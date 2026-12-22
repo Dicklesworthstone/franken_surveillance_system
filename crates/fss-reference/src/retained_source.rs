@@ -37,8 +37,11 @@ mod sealed {
 
 /// Exact snapshot bounds and the aggregate allowance for one immutable source owner.
 ///
-/// `max_read_objects` counts attempted payload reads, including metadata files and
-/// publication records. It does not count filesystem stat/open syscalls. Byte accounting is
+/// `max_read_objects` bounds two quantities independently. It limits attempted payload reads,
+/// including metadata files and publication records, and also the number of distinct objects
+/// retained for final custody checks. To repeat an identical read, allow the larger of
+/// `usage().read_objects` and `custody_objects()` after successful revalidation.
+/// Filesystem stat/open syscalls are excluded from the payload count. Byte accounting is
 /// payload bytes returned by successful bounded readers; failed reads permanently poison
 /// the allowance, so their possibly consumed allowance is never reused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,7 +50,7 @@ pub struct ImmutableRetainedReadLimits {
     pub snapshot: OrientLimits,
     /// Aggregate payload byte allowance, shared through final revalidation.
     pub max_read_bytes: usize,
-    /// Aggregate payload read-attempt allowance, shared through final revalidation.
+    /// Ceiling on both aggregate payload attempts and distinct retained custody keys.
     pub max_read_objects: usize,
 }
 
@@ -478,6 +481,13 @@ impl<'a> ImmutableRetainedSource<'a> {
             read_bytes,
             read_objects,
         }
+    }
+
+    /// Distinct objects whose deletion status must be checked again before release.
+    /// A metadata-only check can add a key without consuming a payload read.
+    #[must_use]
+    pub fn custody_objects(&self) -> usize {
+        self.custody.borrow().len()
     }
 
     fn admit(&self) -> Result<(), FileIngestError> {

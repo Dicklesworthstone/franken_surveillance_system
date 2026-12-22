@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+
 import rc_site
 
 
@@ -108,7 +109,10 @@ def cargo(action, *args, required=(), child_umask=-1):
         for line in transcript.splitlines():
             if re.match(
                 r"^(error\[E\d+\]| +--> crates/|test [\w:]+ \.\.\. FAILED)", line
-            ):
+            ) or (suite == "t22" and re.fullmatch(
+                r"RC_T22_REFUSED (?:executable_set_changed|orient (pulse|brief) -?\d{1,10} "
+                r"(ERR-AGENT-CONTEXT-INCOMPLETE-001|UNCLASSIFIED))", line
+            )):
                 print(line[:200], file=sys.stderr)
         proc.check_returncode()
     if action == "test" and "--no-run" not in args:
@@ -138,6 +142,8 @@ def cargo(action, *args, required=(), child_umask=-1):
                               r"(sha256:[a-f0-9]{64}) (sha256:[a-f0-9]{64})$", transcript)
         require(len(reports) == len(terminal) == 1, "missing signed site or terminal receipt")
         site = json.loads(reports[0])
+        require(site["binaries"] == rc_site.commissioning_binaries(bins),
+                "receiver used different executables")
         require(site["model_sha256"] == basis["model_pin_sha256"]
                 and site["sensor"] == basis["sensor"] and site["frames"] > 0
                 and site["disconnected"]["sequence"] < int(terminal[0][0])
@@ -147,8 +153,24 @@ def cargo(action, *args, required=(), child_umask=-1):
                         ("https://", "rtsp://", "passphrase", "signature", "secret", "body")),
                 "unsafe fixture result")
         sequence, permit, request, verified = terminal[0]
+        samples = re.findall(
+            r"(?m)^RC_T104_FLOOR (pending|verified) (loaded|unavailable) "
+            r"(\d+) (\d+) (\d+) (\d+) (\d+) (sha256:[0-9a-f]{64}) (compression:sha256:[0-9a-f]{64}) "
+            r"(sha256:[0-9a-f]{64}) (compression:sha256:[0-9a-f]{64})$",
+            transcript,
+        )
+        require(len(samples) == transcript.count("RC_T104_FLOOR ") == 4, "missing or duplicate measurement")
+        floors = {f"{phase}_{history}": dict(tokens=int(tokens), reference_bytes=int(cost),
+                  pack_bytes=int(encoded), bytes=int(size), files=int(files), pack=pack, receipt=receipt,
+                  inspected_pack=full_pack, inspected_receipt=full_receipt)
+                  for phase, history, tokens, cost, encoded, size, files, pack, receipt,
+                  full_pack, full_receipt in samples}
+        rc_site.verify_pulse_evidence(site, floors, verified)
         result.update(site=site, event_sequence=int(sequence), permit_digest=permit,
                       request_digest=request, verified_receipt=verified,
+                      pulse_limits=floors,
+                      compact_pulse_within_1536=all(site[k]["pulse"]["within_1536"]
+                                                    for k in ("streamed", "restarted")),
                       same_site_alert_chain=True, corroborated=False,
                       external_sends=0, local_deliveries=1, outstanding_obligations=0)
     if suite == "t25" and "mcp_full_rehearsal_contract" in args:

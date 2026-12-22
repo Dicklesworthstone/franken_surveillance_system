@@ -11,16 +11,17 @@ use fss_core::{
     BudgetVector, CaptureInterval, ContentDigest, OperationId, SensorId, StreamId, TimestampNs,
 };
 use fss_geometry::WorkBudget;
+use fss_object::{SPOOL_OBJECT_HEADER_LEN, encode_spool_object};
 use fss_reference::ingest::mpeg_ts_import::{
     ADAPTER, MpegTsImportReceipt, MpegTsImportRequest, import_mpeg_ts_file,
 };
-use fss_reference::ingest::recorded_decode::ComponentInterpretation;
 use fss_reference::ingest::recorded_decode::h264::{
     DecoderLimits as AvcLimits, RecordedH264Range, RecordedH264Request,
 };
 use fss_reference::ingest::recorded_decode::h265::{
     DecoderLimits as HevcLimits, RecordedH265Range, RecordedH265Request,
 };
+use fss_reference::ingest::recorded_decode::{ComponentInterpretation, RecordedDecodeError};
 use fss_reference::ingest::{
     CaptureHint, FileIngestAdapter, FileIngestRequest, RetainedFileImport, RetainedReadLimits,
     VerifiedChunkCache,
@@ -399,6 +400,10 @@ fn original_damage_missing_proof_and_direct_helpers_cannot_bypass_transport_cust
             .publisher()
             .spool()
             .object_path(receipt.original_digest);
+        let intact = encode_spool_object(receipt.original_digest, &f.original)?;
+        assert_eq!(fs::read(&original)?, intact);
+        let expected = decode(&f, &receipt)?;
+        assert!(!expected.is_empty());
         fs::write(&original, b"damaged original transport")?;
         let batches = f.target()?.ledger().batches().len();
         assert!(
@@ -415,7 +420,10 @@ fn original_damage_missing_proof_and_direct_helpers_cannot_bypass_transport_cust
         assert!(f.run().is_err());
         assert_eq!(f.target()?.ledger().batches().len(), batches);
         assert_eq!(fs::read(&original)?, b"damaged original transport");
-        fs::write(&original, &f.original)?;
+        fs::write(&original, &intact)?;
+        // Isolate the missing proof. Payload bytes alone leave an invalid
+        // envelope that would still refuse even with the proof present.
+        assert_eq!(decode(&f, &receipt)?, expected);
         fs::remove_file(f.target()?.publisher().spool().object_path(receipt.proof))?;
         assert!(f.retained(&receipt).is_err());
         assert!(f.run().is_err());
@@ -578,12 +586,18 @@ fn m2ts_prefix_and_unselected_payload_corruption_refuse_retained_reads_and_decod
         .publisher()
         .spool()
         .object_path(receipt.original_digest);
+    let intact = encode_spool_object(receipt.original_digest, &f.original)?;
+    assert_eq!(fs::read(&original_path)?, intact);
+    let expected = decode(&f, &receipt)?;
+    assert!(!expected.is_empty());
     let batches = f.target()?.ledger().batches().len();
     for byte in [0, 3 * 192 - 1] {
-        let mut damaged = f.original.clone();
-        damaged[byte] ^= 1;
+        // Leave all envelope fields including the original checksum intact.
+        // Neither selected picture data nor the decoded media changes.
+        let mut damaged = intact.clone();
+        damaged[SPOOL_OBJECT_HEADER_LEN + byte] ^= 1;
         let parsed = MpegTsVideo::parse_framed(
-            &damaged,
+            &damaged[SPOOL_OBJECT_HEADER_LEN..],
             TsFraming::M2ts192,
             TsSelection::default(),
             TsLimits::default(),
@@ -600,13 +614,19 @@ fn m2ts_prefix_and_unselected_payload_corruption_refuse_retained_reads_and_decod
                 .read_segment(f.target()?, 0, RetainedReadLimits::default(), &f.cx)
                 .is_err()
         );
-        assert!(decode(&f, &receipt).is_err());
+        let Err(error) = decode(&f, &receipt) else {
+            return Err("recorded decode accepted a changed M2TS object".into());
+        };
+        let refusal = error
+            .downcast_ref::<RecordedDecodeError>()
+            .ok_or("expected a recorded decode refusal")?;
+        assert_eq!(refusal.stable_id(), "ERR-DECODE-CUSTODY-MISMATCH-001");
         assert!(f.run().is_err());
         assert_eq!(f.target()?.ledger().batches().len(), batches);
         assert_eq!(fs::read(&original_path)?, damaged);
-        fs::write(&original_path, &f.original)?;
+        fs::write(&original_path, &intact)?;
+        assert_eq!(decode(&f, &receipt)?, expected);
     }
-    assert!(!decode(&f, &receipt)?.is_empty());
     Ok(())
 }
 

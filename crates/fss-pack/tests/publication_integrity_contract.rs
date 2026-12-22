@@ -245,7 +245,7 @@ fn every_publication_rehashes_root_and_metadata_instead_of_trusting_the_index() 
 }
 
 #[test]
-fn every_publication_refuses_tombstoned_objects_even_if_reappended() -> TestResult {
+fn tombstones_prevent_reappend_and_every_publication_before_and_after_reopen() -> TestResult {
     for operation in PUBLICATIONS {
         for deleted_metadata in [false, true] {
             let dir = TestDirectory::new()?;
@@ -259,35 +259,44 @@ fn every_publication_refuses_tombstoned_objects_even_if_reappended() -> TestResu
                 PackObjectInput::new(PACK_KIND_RAW_PAYLOAD, 0, source),
                 PackObjectInput::new(PACK_KIND_METADATA, 0, metadata),
             ])?;
-            let (deleted, deleted_bytes) = if deleted_metadata {
-                (metadata_digest, metadata.as_slice())
+            let sealed = store.seal_active_pack()?.ok_or("missing source pack")?;
+            let (deleted, kind, deleted_bytes) = if deleted_metadata {
+                (metadata_digest, PACK_KIND_METADATA, metadata.as_slice())
             } else {
-                (source_digest, source.as_slice())
+                (source_digest, PACK_KIND_RAW_PAYLOAD, source.as_slice())
             };
+            let reason = ContentDigest::sha256(b"explicit retirement");
             let _ = store.publish_root(root("retired", deleted, None)?)?;
-            let _ =
-                store.tombstone_root("retired", ContentDigest::sha256(b"explicit retirement"))?;
+            let _ = store.tombstone_root("retired", reason)?;
             assert!(store.resume_root_object_deletion("retired", deleted)?);
-            // An index entry cannot overturn the permanent deletion authority.
-            let _ = store.append_batch(&[PackObjectInput::new(
-                PACK_KIND_RAW_PAYLOAD,
-                0,
-                deleted_bytes,
-            )])?;
-            assert!(store.lookup(&deleted)?.is_some());
-            let before = store.telemetry_snapshot()?.catalog_fsync_count;
-            assert!(
-                matches!(
-                    publish(
-                        &store,
-                        operation,
-                        root("candidate", source_digest, Some(metadata_digest))?,
+            let check = |store: &PackStore| -> TestResult {
+                // The sealed pack still has these bytes. Only the deletion fence excludes them.
+                let footer = store.verify_pack(sealed.pack_id)?;
+                assert!(footer.entries.iter().any(|entry| entry.digest() == deleted));
+                let before = store.telemetry_snapshot()?.catalog_fsync_count;
+                assert!(matches!(
+                    store.append_batch(&[PackObjectInput::new(kind, 0, deleted_bytes)]),
+                    Err(PackError::EvidenceDeleted { digest, reason_digest })
+                        if digest == deleted && reason_digest == reason
+                ));
+                assert!(store.lookup(&deleted)?.is_none());
+                assert!(
+                    matches!(
+                        publish(
+                            store,
+                            operation,
+                            root("candidate", source_digest, Some(metadata_digest))?,
+                        ),
+                        Err(PackError::EvidenceDeleted { digest, reason_digest })
+                            if digest == deleted && reason_digest == reason
                     ),
-                    Err(PackError::EvidenceDeleted { digest, .. }) if digest == deleted
-                ),
-                "{operation:?}, metadata={deleted_metadata}"
-            );
-            assert_refused_without_catalog_change(&store, operation, before)?;
+                    "{operation:?}, metadata={deleted_metadata}"
+                );
+                assert_refused_without_catalog_change(store, operation, before)
+            };
+            check(&store)?;
+            drop(store);
+            check(&PackStore::open(&dir.0, PackConfig::default())?)?;
         }
     }
     Ok(())

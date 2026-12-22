@@ -14,6 +14,7 @@ import sys
 import tarfile
 import zipfile
 from dataclasses import dataclass
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -339,6 +340,39 @@ def source_manifest(ctx: Context, files: list[Path], source_commit: str) -> dict
     }
 
 
+class SourceArchiveMismatch(ValueError):
+    """The exact archive cannot substantiate the proposed source inventory."""
+
+
+def verify_source_archive(path: Path, manifest: dict[str, Any]) -> None:
+    """Compare the finished PAX stream to the rows that will be published, without extraction."""
+    # git_files sorts Path components. The writer orders the POSIX names as strings.
+    rows = sorted(manifest["files"], key=lambda row: row["path"])
+    if len(rows) != manifest["fileCount"] or len({row["path"] for row in rows}) != len(rows):
+        raise SourceArchiveMismatch("source archive mismatch: invalid inventory")
+    try:
+        with tarfile.open(path, "r|xz") as archive:
+            for member, row in zip_longest(archive, rows):
+                name = row["path"] if row is not None else member.name
+                label = json.dumps(name, ensure_ascii=True)[1:-1][:240]
+                if (
+                    member is None
+                    or row is None
+                    or member.name != name
+                    or not member.isfile()
+                    or (member.uid, member.gid, member.mtime) != (0, 0, manifest["sourceDateEpoch"])
+                    or member.size != row["bytes"]
+                    or member.mode != (0o755 if row["executable"] else 0o644)
+                ):
+                    raise SourceArchiveMismatch(f"source archive mismatch: {label} (inventory)")
+                with archive.extractfile(member) as content:
+                    actual = hashlib.file_digest(content, "sha256").hexdigest()
+                if actual != row["sha256"]:
+                    raise SourceArchiveMismatch(f"source archive mismatch: {label} (content)")
+    except (OSError, EOFError, tarfile.TarError, lzma.LZMAError) as exc:
+        raise SourceArchiveMismatch("source archive mismatch: unreadable archive") from exc
+
+
 def slsa_provenance(
     ctx: Context,
     primary: Path,
@@ -444,9 +478,15 @@ def package(ctx: Context, metadata_path: Path, source_commit: str) -> None:
             ctx.source_date_epoch,
             preset=1,
         )
+        try:
+            current = git_files()
+            manifest = source_manifest(ctx, current, source_commit)
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            raise SourceArchiveMismatch("source archive mismatch: source inventory unavailable") from exc
+        verify_source_archive(source_archive, manifest)
         source_checksum = write_single_checksum(source_archive)
         source_manifest_path = ctx.artifacts / f"{ctx.source_base}.manifest.json"
-        write_json(source_manifest_path, source_manifest(ctx, tracked_files, source_commit))
+        write_json(source_manifest_path, manifest)
         common_support.extend([source_archive, source_checksum, source_manifest_path])
 
     sbom_path = ctx.artifacts / f"{ctx.target_base}.sbom.spdx.json"
@@ -539,7 +579,7 @@ def main() -> int:
         if args.metadata is None or args.source_commit is None:
             parser.error("package requires --metadata and --source-commit")
         package(ctx, args.metadata.resolve(), args.source_commit)
-    except NativeReceiptError as exc:
+    except (NativeReceiptError, SourceArchiveMismatch) as exc:
         print(f"release_artifacts: {exc}", file=sys.stderr)
         return 2
     except LeftoverAtomicTempFileError as exc:

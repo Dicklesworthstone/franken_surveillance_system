@@ -8,6 +8,30 @@ agent store selects `reference-local-with-agent-v1`, preserving sessions, worksp
 cases, claims, missions, handoffs, plans, episodes, findings and feedback. Restored agent
 state remains historical and read-only. Copied grants and leases are never activated.
 
+### Check the layout before relying on a backup
+
+A fresh native V2 quickstart uses `reference-native-v2`. With historical agent state
+the corresponding profile is `reference-native-with-agent-v2`. Both use the
+`fss.deployment_backup_manifest.v3` commitment. Layout and manifest version numbers
+describe different things. Version 2 of the **manifest** below describes a V1 site
+with agent history.
+
+**A successful plan before starting the daemon does not prove that the running site's
+history can be recovered.** At `4d1162089` even a disconnected daemon that stopped
+cleanly added control history, notification outbox and their pin directories. The
+native inventory refused that site with `ERR-BACKUP-PROFILE-001` and
+`backup_profile_unsupported: populated_subtree`. This happened with zero frames and
+also after a verified loopback delivery. A healthy `status` alone cannot decide
+recoverability. See [the stopped-site trial](REALITY_CHECK_BRIDGE_PLAN.md#what-changes-after-the-first-daemon-run).
+
+Before depending on this workflow, stop the writers, rerun the plan on the actual
+site and prove an isolated restore. If the inventory refuses an unfamiliar root, keep
+the entire deployment intact. Do not remove, rename or omit the offending directories
+to make a bundle pass. Their records may be needed to establish what was already sent.
+The V2 inventory reports the vault separately. Arrange independent recovery of that
+store. Derived indexes, MVCC state and checkpoints have different recovery rules from
+canonical journals and sealed packs.
+
 ## Reviewing a plan with the unified CLI
 
 Quiesce the site. Choose a private, new bundle directory outside the source tree.

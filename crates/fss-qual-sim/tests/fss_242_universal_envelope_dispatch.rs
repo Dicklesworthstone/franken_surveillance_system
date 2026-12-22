@@ -23,7 +23,8 @@ use fss_core::agent_request::{
 };
 use fss_core::agent_response::{ResponseOutcome, ResponseSafeRetry};
 use fss_core::contract_basis::{
-    SUPERSEDED_CAPABILITY_REGISTRY_DIGEST_V1, reference_contract_basis,
+    ContractBasisError, SUPERSEDED_CAPABILITY_REGISTRY_DIGEST_V1, probe_contract_basis,
+    reference_contract_basis,
 };
 use fss_core::{
     BudgetVector, BudgetVectorSpec, ContentDigest, HydrationLevel, LedgerAnchor, MissionId,
@@ -478,7 +479,7 @@ fn fss_242_adversarial_fault_and_refusal_matrix_fails_closed() -> TestResult {
     let mut stale_basis = reference_contract_basis();
     stale_basis.capability_registry_digest =
         ContentDigest::parse(SUPERSEDED_CAPABILITY_REGISTRY_DIGEST_V1)?;
-    let stale_env = AgentRequestEnvelope::new(AgentRequestEnvelopeParams {
+    let mut request = AgentRequestEnvelopeParams {
         contract_basis: stale_basis,
         operation_name: "session.orient".to_owned(),
         request_id: "req:stale-basis".to_owned(),
@@ -506,10 +507,26 @@ fn fss_242_adversarial_fault_and_refusal_matrix_fails_closed() -> TestResult {
             sources: Vec::new(),
         },
         created_at: TimestampNs(NOW_NS),
-    })?;
+    };
+    // The historical capability digest cannot select an operation row even
+    // before dispatch. Preserve this refusal and exercise stale dispatch
+    // separately with an envelope valid when it was constructed.
+    assert!(matches!(
+        AgentRequestEnvelope::new(request.clone()),
+        Err(ContractBasisError::Contract(
+            fss_core::ContractError::InvalidIdentifier
+        ))
+    ));
+    request.contract_basis = reference_contract_basis();
+    let stale_env = AgentRequestEnvelope::new(request)?;
     let base_ctx =
         DispatchContext::with_full_agent_capabilities(&root, PRINCIPAL, TimestampNs(NOW_NS));
-    let out = dispatcher.dispatch(&stale_env, &base_ctx, EquivalenceMode::BitExactSharedRoot);
+    let mut advanced = base_ctx.clone();
+    advanced.server_basis = probe_contract_basis();
+    advanced
+        .superseded_digests
+        .push(stale_env.contract_basis().operation_registry_digest);
+    let out = dispatcher.dispatch(&stale_env, &advanced, EquivalenceMode::BitExactSharedRoot);
     assert!(!out.succeeded);
     assert_eq!(
         out.projection.error_id.as_deref(),

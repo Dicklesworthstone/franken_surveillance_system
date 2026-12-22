@@ -287,6 +287,13 @@ pub(crate) fn budget_refusal(
         .tokens(budget_tokens)
         .build()
         .map_err(|_| ContractBasisError::Contract(fss_core::ContractError::BudgetExhausted))?;
+    // Both overflows occur after reading this snapshot. Match the stateless
+    // success path's metering scope without inventing a context receipt.
+    let consumed = BudgetVector::builder()
+        .bytes(snapshot.bytes_read)
+        .storage_operations(snapshot.files_read)
+        .build()
+        .map_err(|_| ContractBasisError::Contract(fss_core::ContractError::BudgetExhausted))?;
     build_response(ResponseParts {
         operation: "session.orient",
         request_digest,
@@ -306,11 +313,12 @@ pub(crate) fn budget_refusal(
         contradictions: Vec::new(),
         degradation: vec![
             reason,
+            "The completed deployment read is charged. No context was published. Failed projection CPU and latency are unmetered.".to_owned(),
             "Critical context is never truncated; request --view brief or --view epistemic_map, \
              or a larger --budget-tokens up to the view maximum."
                 .to_owned(),
         ],
-        budgets_json: agent_json::budget_summary(&requested, &BudgetVector::ZERO),
+        budgets_json: agent_json::budget_summary(&requested, &consumed),
         proof_pointers: vec![snapshot.anchor.state_root.to_text()],
         affordances: Vec::new(),
         affordance_objects: Vec::new(),

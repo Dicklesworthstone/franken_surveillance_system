@@ -395,7 +395,10 @@ fn immutable_movie_selection_coexists_with_writer_and_counts_final_read_allowanc
     assert!(rendered.contains("movie_sample=0 segment=3 "));
     assert!(rendered.contains("movie_sample=1 segment=1 "));
     let used_bytes = field(rendered, "payload_read_bytes")?.parse::<usize>()?;
-    let used_objects = field(rendered, "payload_read_attempts")?.parse::<usize>()?;
+    let attempts = field(rendered, "payload_read_attempts")?.parse::<usize>()?;
+    let custody = field(rendered, "custody_objects")?.parse::<usize>()?;
+    assert!(attempts > 0 && custody > 0);
+    let used_objects = attempts.max(custody);
     let mut exact = base.clone();
     exact.extend(text_args(&[
         "--max-read-bytes",

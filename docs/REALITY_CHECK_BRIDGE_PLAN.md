@@ -184,6 +184,35 @@ These changes resolve specific examples. Two small extensions still change the d
   fits, a valid upper bound and a separately reported shortfall. A correct bound does not
   establish that the selected action was good enough.
 
+**Second retest at `9c0dd062a`.** The exact transport solver now obtains 55 and chooses
+the robust action on the three-world example. It also matches the independently computed
+values at radii 0, .196, .49 and .497. At this revision the public configuration still
+documents 0–10,000 bp yet accepts 10,001 and the maximum unsigned 64-bit radius and can
+return a certified robust action on benign worlds. Include the domain check in RC-T100.
+
+The 33-candidate padding case now earns 120 and all 257-candidate orders tested refuse.
+Move the boundary once more. Keep the two (cost 5, value 60) items and give each alternative
+cost 6 and value 73. At capacity 10 the optimum is still 120. With 22 alternatives the
+selector earns 120. With 23 it earns 73, even if the alternatives have one common source.
+The union of the two top-24 lists misses the pair. The 122 upper bound and 5,983 bp
+certificate are conservative for that instance. They expose a selection shortfall.
+Separately, offer one allowed item worth 73 with zero cost on all four axes and give it a
+zero budget. Abstaining is a defensible policy. Reporting zero as a mathematical upper
+bound needs a constraint excluding that item. RC-T101 should check the feasible set,
+certificate and chosen set independently.
+
+**Third retest, 08:10 UTC.** I repeated the same controls against the revised modules.
+The SHA-256 prefixes before and after the run were `af25750f35a2` for
+[transport](../crates/fss-reference/src/dro_scm_guard.rs) and `30bb93645e68` for
+[probe selection](../crates/fss-reference/src/voi_submodular.rs). Radii 10,001 and
+2⁶⁴−1 now produce an uncertified `Probe`, and the three-world value remains 55. The
+22–26 alternative cases all earn 120 with and without shared sources. Both orders at
+257 refuse. With a zero ceiling the free probe now gets no upper bound. Raising the
+ceiling to one admits value 73. These examples no longer refute those implementations.
+They give no evidence that a running camera changes its choice. Repeat the independent
+small-support and subset oracles on the **same build** as the decision, then compare its
+chosen action and price with what the daemon actually did.
+
 ### A passing script can identify the wrong evidence
 
 RC-110/T103 own the following controls. Preserve the successfully executed assertions, then
@@ -202,6 +231,149 @@ selected fixtures, binaries and toolchain, compare expected and observed case se
 and refuse stale output directories. Use the selected-source approach in
 [`rc_contract.py`](../scripts/e2e/rc_contract.py) as a starting point. Independent verification
 must still check what each named test observed.
+
+**Retest at `44508e9ca`.** The common guard covers those 13 scripts and T66. Its six unit
+cases passed in a clean environment. T65 refused the historical ref and the mismatched
+Git-bound executable. T66 rejected the nonexistent revision. But T65 still recorded a pass
+for `5ddb40f36` when I supplied the three explicitly unbound diagnostic executables from
+the earlier debug install. Both standing-history tests really ran. The guard rejects a
+contradictory Git SHA where available. A missing SHA leaves a different question unanswered.
+Require a positive binding for each actual executable, including MCP, or label the whole
+result diagnostic. For an archive verify its manifest against the selected tree. Require a
+separate check that the expected cases ran and measured the counters attributed to them.
+
+**Two further controls.** At `9c0dd062a` the updated T65 guard rejected a Git build naming
+`4d1162089`. The archive build from the same older tree passed in 1,154 ms with the newer
+source label. At `d6bdfdad4` I changed just the explicitly selected MCP executable from the
+archive copy (SHA-256 begins `71dcfcb5`) to the other package (`32251d58`). The guard recorded
+the changed digest and passed in 1,442 ms. With all three binary environment variables unset
+and the old debug target selected by `CARGO_TARGET_DIR`, the tests again passed in 2,234 ms.
+This time the success record omitted binary digests altogether. A digest records the bytes
+encountered. RC-T103 must also establish which source produced them.
+
+**Retest at `344ca3e94`.** After `9b3a6941c`, the [guard](../scripts/e2e/rc_runner_guard.py)
+refused all four old selections with exit 2. These were the earlier clean archive,
+the unbound debug install, the archive with another package's MCP, and fallback discovery
+from the old debug target. The archive manifest differed and the old MCP could not supply
+the requested build provenance. All eight guard tests passed. Requiring both identities
+prevents those false passes. A count of passing tests alone still cannot identify a
+missing required case or show that the running daemon used the claimed feature.
+
+**A mismatch inside the release package (RC-117/T106).** On a moving checkout the command
+succeeded with 56,231 archived bytes for `voi_submodular.rs` and 57,612 in the manifest.
+The compressor had already consumed the file when the manifest builder reopened it. A private
+two-member test reproduced success on three independent changes to length, same-length content
+and execute permission. [The packager](../scripts/release_artifacts.py) now reads the finished
+PAX stream in order, compares every member with the proposed manifest and refuses before
+publishing the source checksums, manifest, qualification or provenance on disagreement.
+The [test](../tests/test_release_artifacts.py) also changes the member list. All four mismatches
+refused. The unchanged fixture and the full 15-test suite passed (342.760 s) with identical
+checkout, tracked-name and diff digests at both ends. The platform fixtures cover x86-64
+Linux, ARM64 Linux and x86-64 Windows. A failed attempt can leave intermediate files in its
+private output directory. The larger claim of an immutable build from the selected revision
+still belongs to RC-89/T82.
+
+### What the automated checks established
+
+I used a Git archive of `4d1162089` on Linux x86-64 with the pinned `nightly-2026-12-07`,
+the locked offline dependencies, no incremental compilation and debug symbols disabled.
+To reproduce the test selection run
+`cargo test --locked --offline --workspace --all-targets --no-fail-fast -- --test-threads=6`
+in a fresh export with a separate target directory. This includes example targets and
+excludes doctests. The initial compilation took 45 min 34 s. The resulting 1,413 test
+summaries included 1,383 successes and **30 failing targets**. Their individual tests
+totalled **20,606 passed, 66 failed, 72 ignored**. The local log digest was
+`sha256:a573df85545e63474c23b62d14988cd144688d98de8735c74ce91cc30b608cd7`.
+Do not treat those totals as a coverage percentage or a statement about a later build.
+
+| Failing targets at intake | What reproduced and where to look next |
+|---|---|
+| 7 CLI | Both doctor contracts failed, as did JPEG planning, zone accounting, optical policy refusal, T19 readback and concurrent MCP latency. Repeat the actual installed command in addition to testing a parser. |
+| 2 core | The build-receipt bridge passed in Git. The stage bridge still failed there. RC-116 now proves that missing and mismatched build receipts refuse before any inventory appears, then uses a matching design fixture for the positive arm. |
+| 4 daemon | Migrated notification veto, observer clocks and T19 outcomes failed. The separate T89 loopback failure reported an unexpected end of the record header. Retain it independently until repeat runs distinguish timing from a reproducible fault. |
+| 3 pack | Two fault suites expected later checks to win. The publication test assumed physically retained bytes could be appended after a permanent tombstone. RC-118 preserves the earlier integrity check and the tombstone. |
+| 2 projection store | The small scale contract and the million-commit benchmark exceeded timing thresholds. See the optimized trials below. |
+| 3 qualification simulator | The FSS-235 transcript and both FSS-242 contracts initially failed. RC-120 now derives its operation inventory from actual comparisons. |
+| 9 reference | Library publication pins, recorded decode, doctor, incremental recovery, transport stream, ONVIF metadata, movie selection, RTP continuity and direct archive preflight. The table below separates changed semantics from stale fixtures. |
+
+`cargo check --locked --offline --workspace --all-targets` passed in 15 min 22 s.
+The corresponding Clippy run with `--keep-going -- -D warnings` reported 341 diagnostics
+across 60 targets. Formatting differed on 631 paths on the same Rust sources.
+RC-105/T98 require all three checks independently. Do not drop targets, run only the
+passing modules or count an ignored test as a pass.
+
+The [qualification entrypoint](../scripts/qualify.sh) made a different distinction.
+The checkout changed during policy verification. The manifest audit found the new
+`scripts/e2e/rc_t44_contract.sh` and the initial Git binding was lost. In the unchanged
+archive, the Rust lane reached the release artifact tests and failed where they needed
+the Git inventory. The ten agent steps passed there, including the CLI rehearsal that
+had failed in the earlier review. Their receipt
+`sha256:bcd7e1199af525d4ffc099e9bf6c2c2431f30d3ef1de834493ce5e7d759ee224`
+names `git:unknown00000000`. Those steps omit the failing T19 and T22 paths. Passing
+them does not qualify even the agent lane for this revision.
+
+### What changed in the focused reruns
+
+Each count here belongs to the named test selection. These overlapping reruns do not
+add to the original workspace totals. Keep the same error identity, custody obligations
+and work ceiling in every reproduction.
+
+| Owner | Reproduction and result |
+|---|---|
+| RC-111 | `package_zones_cli_contract` and `package_zones_contract` passed 1 and 21 cases. Across fourteen frames with two diagnostics and 28 findings, preview and cold reads each pay 112 assessments and four trace reads. Retention pays 168 and six. The reader rejected a single pass, zero work, missing trace work, an omitted counter and an incorrect digest claim. |
+| RC-113/114 | `native_capture_plan_api` passed five cases, plus 30 JPEG tests. An explicit zero is a selected sender. Auto remains unresolved. `watch_stream_entry_cli` and `watch_stream_health_cli` passed eight and six cases. An unknown policy and a recognized policy in an unsupported streaming mode both refuse before creating a site, with different reasons. |
+| RC-118 | All 32 cases across the three pack suites, compaction and tombstone recovery passed. The same object kind and digest remain retired across both reopens. Existing bytes under a seal do not confer permission to publish. |
+| RC-121/122 | Ten receipt, eight MPEG-TS and nine incremental recovery cases passed. Modified retained bytes must yield `ERR-DECODE-CUSTODY-MISMATCH-001` with zero decode work. A discontinuity can precede an attributed lost segment. Full-frame detector exhaustion stays visible alongside the bounded 144-segment recovery control. |
+| RC-T108/T110 | All 20 ONVIF custody cases passed. Final empty-file probes cost an attempt even at zero bytes. The exact fixture used 4,110 bytes and six attempts. Each of eight one-unit reductions refused. All 23 RTP tests and 22 required [E2E steps](../scripts/e2e/cap_ingest_rtp_continuity.sh) passed. The lost end fragment left two contributing packets discarded and no certified first window. |
+| RC-123/T109 | The [movie budget test](../crates/fss-reference/tests/retained_movie_selection_contract/immutable.rs) now measures payload attempts and distinct custody keys. With an existing import, MP4 used 43,555 bytes, 28 attempts and 29 keys. Matroska used 48,214 bytes, 30 attempts and 30 keys. Two selections used 41 and 44 attempts with the same respective key sets. The larger count sets the minimum object ceiling. Opening the import inside the CLI adds work. |
+| RC-T111 | Replaying the earlier selection policy reproduced the bound publication. Restoring the earlier single conditional branch also reproduced the other old pin. Both seals stayed fixed. The new [pins](../crates/fss-reference/src/situation_guard_tests.rs) check the separate world scopes and verified receipts. The publication, selection and orientation filters passed 175 cases. |
+| RC-T112 | A current-thread runtime may have an on-demand blocking pool. Explicitly testing a zero ceiling recovered the missing-pool preflight refusal, unused permit and zero I/O. The local dispatch fixture passed 45 cases with two ignored. No production check was changed. |
+
+For a process-level check on RC-123, import the two fixtures `indexed_avc.mp4` and
+`hevc_av.mkv` from `crates/fss-container/tests/fixtures` with chunk sizes 256, 1,024
+and 65,536. Run `fss-file select-movie` on ticks [400, 800) and [400000000, 600000000)
+respectively. For the middle chunk size the CLI reported 52,402 bytes, 52 attempts and
+39 custody keys for MP4, and 57,958 bytes, 54 attempts and 40 keys for Matroska.
+All six exact replays matched byte for byte. Reducing either ceiling by one produced
+exit 1, `ERR-BUDGET-EXHAUSTED-001`, no selection or manifest and an unchanged site in
+all twelve trials. The old CLI also repeated these six reads because opening the import
+cost enough extra attempts. The failure was visible in the already-open library case.
+
+### What can actually leave the site
+
+**One incident, two clocks (RC-25/T18).** Three camera frames reached the same receive
+tick. Treating the host tick as the media timestamp made distinct presentations look
+like duplicates. The [privacy seal](../crates/fss-reference/src/ingest/privacy_mask/enforce.rs)
+now binds the generation, presentation time and host receive time separately. Media
+time orders the pre-roll. The host clock still controls capture receipts, deadlines and
+delivery. Reconnecting can restart presentation time without granting a new send budget.
+
+The [supervisor check](../scripts/e2e/rc_t18_contract.sh) compared ordered source digests
+at the receiving side, exercised revocation and checked all 16 stages across six tests.
+In the working-tree trial the slow camera dropped four queued frames. The fast camera
+delivered all three distinct frames. The isolation stage recorded 9,216 peak bytes,
+3.3 s delivery age and zero leaked obligations. The transcript digest was
+`sha256:3e4dd2586422464f4dd4a560ef3908a40cb768a722c599b9259307dd2922c183`.
+The two-camera test is synthetic. Its counters are local checks of ordering and
+backpressure, with no field or live-display latency credit.
+
+**A report about another event can veto a notification (RC-115/T105).** The producer
+contracted supporting cameras into a cluster. The independent health report named their
+original circuit. Testing only for equal strings missed the veto. The
+[history reader](../crates/fss-daemon/src/storage/notification_authority/history.rs)
+now verifies the original explanation and its dependencies within the existing read
+budget. It checks the producing revision, continued support, sensor scope and site
+before resolving historical domains. A current manifest cannot stand in for the old one.
+
+In the [migrated-site trial](../crates/fss-daemon/tests/migrated_native_deployment_contract/notifications.rs)
+an unrelated report invalidated the old preview but allowed a fresh one. A matching
+report blocked both. Changing the circuit in the new manifest and reopening cold did
+not remove the block. Restoring the wrong sensor also failed. Restoring the original
+sensor permitted a new preview. A damaged topology, a missing explanation and a
+tombstoned topology with intact bytes each independently blocked new and previously
+prepared work. No refused branch entered the delivery closure. The 12 migrated cases,
+21 notification tests, 22 live-evidence tests and ten explanation checks passed locally.
+Keep this authorization result separate from proof that an endpoint received anything.
 
 ### Installation and incident replay
 
@@ -244,6 +416,47 @@ profile. The independent `compact_wire_client.rs:709` records length. RC-80/T73 
 semantic admission, serialized view size, caller input size and subsequent hydration price.
 Never shorten a gap list or suppress an obligation to make the success case fit.
 
+### What an installed command costs
+
+I also exported `4d1162089` with `git archive` and used the release profile of
+[`package_cli.py`](../scripts/package_cli.py) with `--require-clean`. Admission and the
+installed CLI checks passed. The executable was
+`sha256:e590214c0ab1ff5830cb12afa009845e53ebc9babdacbb5f2e95e3c2f860bace`.
+The effective manifest root was
+`sha256:02b4d3f80a37af729c0294023776ab263f2f1d3fe49af6c0f0277fd6c7526480`
+with 9,953 entries. This is a manifest-bound archive build. The earlier build in the
+shared checkout started at `4d1162089`, finished at `6add78651` and still named the starting
+revision. That shows why admission alone was insufficient. It does not identify which inputs
+the compiler actually consumed in that run.
+
+For the archive install I repeated the incident above. Start one fresh process per command
+with `--root deployment --json`, capture stdout and stderr and include process launch in
+elapsed time. Discard one warm-up round. Shuffle the five calls each round with Python
+`Random(2222)`. The table gives 31 measured rounds with nearest-rank p95 (the 30th ordered
+sample). All 155 calls exited zero. Each command had a single stdout digest over those rounds.
+
+| Installed `fss` command | Median ms | p95 ms | Stdout bytes including newline | Reported tokens |
+|---|---:|---:|---:|---:|
+| `orient --view pulse` | 10.973 | 11.752 | 47,455 | 283 |
+| `orient --view pulse --compact` | 11.358 | 12.186 | 6,492 | Unreported at this path |
+| `orient --view brief` | 12.113 | 13.052 | 75,420 | 1,593 |
+| `query --target events` | 41.582 | 68.380 | 32,813 | 1,537 |
+| `status` | 51.379 | 80.949 | 4,969 | Unreported at this path |
+
+This is a tiny local history on a shared Linux host. The 283-token semantic view can still
+cost a client 47,455 bytes before any hydration. Even the compact reply here is more than
+four times the proposed 1,536-byte allowance. Neither sample establishes SLO-AGENT-001.
+
+**An actual model pass.** In that same archive install, optimized CPU package detection on
+the 64 after-hours frames produced 72 uncalibrated person proposals in 9.46 s at 213% CPU
+and 204,064 KiB peak RSS. The reader reported 564 attempts and 5,857,604 payload bytes,
+with no deployment mutation. Multiple boxes can refer to the same person. There is no
+person count, precision or recall estimate here. On the earlier shared build the four-frame
+scalar and optimized runs agreed on scores and boxes and took 19.71 and 1.12 s respectively.
+Their execution identities differed. The 64-frame scalar read refused at 63.97 s with
+`ERR-RETAINED-READ-DEADLINE-001`. The optimized result matched the archive run. No
+scalar agreement is claimed for the remaining frames.
+
 ### Recovering the incident without the original conversation
 
 I took a local backup of that deployment using the installed debug package. At sequence 14,
@@ -276,6 +489,170 @@ The successful invocation was `fss backup create --root SITE --bundle NEW --allo
 manifest digest. The test in `unified_cli_grammar_contract.rs:663–692` checked only that the
 command contained the pin. A missing destination must be reported to the operator before
 offering an executable approval. Never invent a path or expand original-media access.
+
+**Retest after `478473447` (RC-109/T102).** Supplying a destination to `backup plan`
+now produces a `backup create` proposal. A bare plan reports the missing argument.
+[Three process cases](../tests/test_rc_t66_native_v2_backup.py) ran 44 child processes
+in 41.504 s with 633,763 output bytes. The debug executable was
+`sha256:5b18ab30f19e5bfe7ce38a82ebd75a932cdf0a7cb5eabdbd5d8d7cd27c079db5`.
+The same after-hours event (`7cde2492…`) survived the core and historical-agent
+profiles with 305 and 325 files respectively. Their restored fences were 6 and 7.
+The copied session conveyed no authority. The empty native quickstart also round-tripped.
+In a separate three-recording trial with sibling programs and again with only the
+multicall executable, the approved copy and restore preserved all 27 gaps and advanced
+the incident fence from 14 to 15 to 16. Neither experiment covered a populated native
+control journal. Keep the [profile rules](deployment_backup.md) visible before a move.
+
+### What changes after the first daemon run
+
+**A stopped V2 site can be healthy and impossible to back up.** I repeated this on the
+frozen `4d1162089` debug and release builds. Start a fresh `quickstart` with
+`--camera-id sensor:fixed --no-model` and a loopback socket bound but never listening.
+Use the [T22 disconnected fixture](../scripts/e2e/rc_site.py) twice. After each drain read
+`status` and `backup plan --root SITE --allow-originals --json` from new processes. Compare
+file inventories immediately before and after each plan. None of the plans changed the site.
+
+| State | Sequence | Doctor | Backup plan |
+|---|---:|---|---|
+| Before daemon startup | 0 | healthy | Six files, `reference-native-v2` |
+| First clean stop | 3 | healthy | Exit 1, `ERR-BACKUP-PROFILE-001`, `populated_subtree` |
+| Restart and clean stop | 6 | healthy | Same refusal |
+
+There were no frames, corroborated events, leaked obligations or remaining tasks. The
+daemon recorded a coverage gap. Four new nonempty directories appeared. `control-history`
+and `notification-outbox` held three files each (267 and 271 bytes). Their `-pins`
+directories held five each (514 bytes each). The empty `run` directory is explicitly
+allowed. The [V2 inventory](../crates/fss-reference/src/deployment_backup/native_v2.rs)
+at lines 398–453 admits none of the four. No real camera, alert or lost acknowledgement
+is required to reproduce this failure.
+
+RC-73/T66 need a versioned recovery decision for each of these roots. Prove the writer
+locks, committed prefix, pins, ordering, missing-child and torn-tail semantics, then cold
+restore their meaning with dispatch fenced. If a root can be rebuilt, demonstrate that from
+the retained prefix without the producer. Keep unknown state a refusal. A cut-down bundle
+that quietly loses outbox history could leave an operator unable to tell what was sent.
+
+### Delivery, acknowledgement and the operator's next read
+
+The pinned T22 runner passed build, disconnected-to-streaming, publication cuts, readiness,
+clock and loss, permit, and coverage with a lost acknowledgement. The eighth stage,
+`witness-to-receipt`, failed. Repeating the ignored case
+`authenticated_one_camera_receipt_survives_restart_and_reconciles` in isolation gave the
+same generic loopback error. Running [the receiver](../scripts/e2e/rc_standing.py) directly
+localized it to the post-delivery Pulse check in `rc_site.py`. The receiver had already
+observed the notification.
+
+I separated those steps on a new synthetic loopback site using the installed programs.
+The source sent 16 packets. The receiver observed one signed `unknown_presence` notification.
+The event was explicitly single-sensor. No corroboration or field accuracy follows.
+The receiver matched the event revision, rule, operation identity and permit/request
+binding. The event root was present at sequence 7. A separate reader checked these states.
+
+| Observation | What a second operator could recover |
+|---|---|
+| Drain at 10 | One `adapter_accepted` operation, one unresolved obligation, one `not_observable` gap. Brief on CLI and MCP agreed at that anchor. Full and compact Pulse both refused with exit 5, `ERR-AGENT-CONTEXT-INCOMPLETE-001`. |
+| Reopen at 13 | Same operation, obligation, gap and Pulse refusal. No second send observed. Stale page, acknowledgement and handoff failed. A fresh handoff succeeded. |
+| Independently verify the matching receipt | The library's `reconcile_notification_verified` changed the effect root. A cold reader rejected the old anchor, saw one verified operation and zero open obligations. Pulse succeeded with 296 tokens. Brief used 763. Both still exposed the gap and refused to certify absence. Backup still refused. |
+
+The clean archive trial's receiver transcript digest was
+`sha256:7ca12bf22370df923476c0f1c9f1f5bf682204ccd8d21b9c66394f76d69ae9b4`. Its final receipt
+was `sha256:c8ff4b72f69810d040f0916f70e7c2ea97e92dbf895b96942370d6694c4d3a30`. The receiver
+uses a fresh identity on each run. These identify one diagnostic run. The last step used a
+separate Rust reader against the frozen libraries. It demonstrates a recovery primitive.
+It does not turn the failed T22 workflow into a pass or show an installed operator can
+perform the reconciliation.
+
+**Why the short read failed.** The default and an explicit 300-token request both refused.
+To measure required content only, I asked the library for a larger diagnostic context
+with the CLI advisory input. The seven mandatory items cost 212 bytes for the next
+affordance, 258 for at-risk evidence, 203 for the gap, 315 for the effect, 123 for the
+frame, 221 for the obligation and 199 for the protected world. That is 1,531 **reference**
+bytes, charged as ⌈1,531/4⌉ = 383 tokens against the 300 maximum in AVIEW-001. These are
+different from serialized response bytes. A separate T19 failure occurred at the Pulse
+follow after sequence 6, before the lower-rights comparison. Keep it as an independent
+regression until the rights checks themselves run. After the selector change below,
+the T19 CLI/MCP comparison and main supervisor replay passed. Nine of eighteen daemon
+tests still failed at Pulse admission on the rights fixtures. Those failures concern a
+different combination of mandatory facts. They remain relevant even though the
+operator and read-only transport comparison now succeeds.
+
+**What the second operator can read after RC-112/T104.** The
+[selector](../crates/fss-reference/src/situation_sections.rs) can now share an identity
+that a reader can recover from the required items alone. A world may point to a single
+mandatory claim carrying its one matching evidence digest. A claim with a contradiction
+or withheld text keeps its original basis. The short warning about a pending effect
+requires one operation and one matching duty. The complete statement stays in the
+sealed frame. The receipt records how to recover the shared identities.
+
+| Local journal observed in the revised fixture | Advisory memory | Required UTF-8 bytes | Minimum tokens | Encoded pack bytes |
+|---|---|---:|---:|---:|
+| Accepted, one duty open | Loaded | 1,126 | 282 | 2,581 |
+| Accepted, one duty open | Unavailable | 1,187 | 297 | 2,642 |
+| Verified, no open duty | Loaded | 725 | 182 | 2,005 |
+| Verified, no open duty | Unavailable | 786 | 197 | 2,066 |
+
+The [Rust reader](../crates/fss-cli/tests/commissioning_alert_contract.rs) compares two
+scopes at each step. Full storage inspection and the bounded metadata read have the same
+anchor, context items, operations and open duties. They have **different** pack and
+receipt identities. Compare the CLI against the metadata reader. Reusing either
+inspection's receipt for the other is an error.
+
+The [loopback receiver](../scripts/e2e/rc_standing.py) priced all seven mandatory items
+independently at drain and restart. At the restarted site the 281-token refusal charged
+15 reads and 11,629 bytes, with zero output tokens. The 282- and 300-token requests
+succeeded. Both transports rejected 301. Brief recovered the facts at the same anchor.
+A second duty in a separate synthetic input forced a Pulse refusal and survived in Brief.
+The single-duty fixture recorded one local acceptance and no resend. Reconciliation
+still requires the library call and its independent proof.
+
+**The compact wire target still fails.** At sequences 8 and 11 the compact JSON alone
+occupied 1,679 and 1,681 bytes, excluding the CLI newline. Both exceed 1,536. Hydrating
+with the exact grant reproduced the full document. One byte less or a different principal
+failed. Track these examples alongside the 27-gap site in RC-80/T73. A token pass cannot
+close either wire issue. Replay the [T22 driver](../scripts/e2e/rc_t22_contract.sh) at
+the tested commit and inspect `witness-to-receipt`, `pulse_limits` and the two sets
+of per-call CLI and MCP byte counts. The costs above are from one Linux fixture,
+with no inference about field accuracy or response-time percentiles.
+
+### Can the next caller reach all fourteen operations?
+
+The initial FSS-235 and FSS-242 runs failed before opening the intended mission. The
+local MCP parser refused the original inputs. A fresh, ordinary mission exposed a second
+problem. The three-caller test credited four reads from a separate transcript, so it
+could claim all fourteen operations even when the new mission never used them.
+
+In the [revised trial](../crates/fss-qual-sim/tests/fss_235_transcript_equivalence_harness.rs)
+each caller starts with its own copy of the deployment. The test first checks the original
+refusal, absence of a session write and reuse of the stream. Then it follows from before
+the event, queries events, explains the actual event and asks for the auditor's doctor
+envelope alongside the ten other operations. `--agent` and `envelope=true` select this
+response. The compatibility view returns a different contract. Count operation IDs only
+after comparing the returned rows. In the [dispatch matrix](../crates/fss-qual-sim/tests/fss_242_universal_envelope_dispatch.rs),
+an invalid identifier must fail during construction. Retiring a previously valid generation
+must independently trigger recovery on dispatch.
+
+| Trial using the 4d1162089 local programs and revised tests | Compared steps | Operation IDs | Response bytes per caller | Sum of step times in seconds, API / CLI / MCP / dispatch |
+|---|---:|---:|---:|---:|
+| FSS-235 stateful | 22 | 14 | 598,959 | 2.752 / 3.066 / 3.158 / n.a. |
+| [FSS-242 stateful](../crates/fss-qual-sim/tests/fss_242_universal_envelope_dispatch_contract.rs) | 21 | 14 | 603,630 | 2.833 / 3.072 / 3.028 / 2.847 |
+
+These are response bodies before outer transport framing. Totals vary with run-specific
+values. Within each trial all callers agreed, including on partial results. Doctor
+reported `ERR-DOCTOR-ATTENTION-REQUIRED-001` and the bounded wait reported
+`ERR-OP-TIMEOUT-001` in FSS-235. Its transcript digest was
+`sha256:7669ea8e54d17688b24c65b0ce33fa9261315c5291c20256aade9238e4df869f`.
+The four-caller digest was
+`sha256:d1be54c2cf42aa47c9a3babf4db7c187768f404399b58b5e53ceff34bfba4e1e`.
+All ten tests in the three suites passed, including the separate 17-read comparison,
+planted differences and refusal controls. A separate run of the fourth target,
+`fss_235_transcript_equivalence`, showed another dependency. After 501 seconds of
+compilation on a fresh worker, all four cases failed with `NotFound`. Building the
+simulator alone did not build the sibling programs it launches. The
+[remote runner](../scripts/e2e/lib.sh) now selects the CLI crosswalk integration test
+in the same Cargo invocation for both remote simulator contracts. The later local
+reader stages must still pass independently. RC-120 covers this repair. Agreement gives
+the caller no permission to act. The installed path, deliberate faults with independent
+truth and a source-bound QL-AGENT-001 run are still necessary.
 
 ### One acceptance test for the first operator handoff
 
@@ -336,6 +713,49 @@ trial when owner hardware, field labels or a native host are unavailable.
    from a whole-site replay and the release matrix. Publish nothing on partial evidence.
 
 ### What must be measured, and where
+
+**Which limits failed in optimized builds?** I repeated two failures in the
+`4d1162089` Git archive with the pinned release profile. The host was shared with
+other builds. Keep the failed samples and rerun on the controlled native host before
+assigning a cause. The limits below belong to the tests. They cannot replace the
+end-to-end SLOs.
+
+* [Four concurrent readers](../crates/fss-cli/tests/mcp_14_ops_adversarial_e2e/scenario3_concurrency.rs)
+  made 104 requests against eight simulated cameras. The statistic pools 24 timed
+  orientation and query calls per reader, excluding the eight additional calls. It uses
+  index 94 of the 96 sorted latencies, starting at zero. The first optimized run yielded
+  17.016 ms against a strict <15 ms. The peak ring took 292,138 bytes with 124 verified
+  batches and 24 corroborated events. All four other tests in the binary passed.
+  Ten repeats of the same executable (`fee4ad1bed88…`) returned 35.169, 27.777, 28.881,
+  35.126, 32.708, 25.158, 32.079, 36.088, 39.423 and 24.691 ms. RC-119/T107 require
+  raw samples per reader, full result comparison and independent recomputation. Reducing
+  concurrency or counting only the fastest reader changes the question.
+* The [scale benchmark](../crates/fss-projection-store/tests/scale_million_commit_benchmark.rs)
+  performed one million logical commits for 100 cameras in **201 waves**, publishing
+  104,520 roots and creating 5,000 events. It took five reopen samples per milestone
+  after checkpointing, dropping the writer and loading the current snapshot. The checks
+  compare ledger roots, sequence, snapshot digest and recovery mode. They omit process
+  startup, a cold OS page cache, a damaged tail and the first authorized operator read.
+  Its fast `orient_summary` is an in-process projection. Measure CLI and MCP separately.
+
+| Profile | Ingest commits/s | Peak RSS MiB | Factor at 10 Hz per camera (<0.30) | Projection reopen p95 ms (<15) | Merkle reopen p95 ms (<15) |
+|---|---:|---:|---:|---:|---:|
+| Test, unoptimized | 1,634.4 | 146.504 | 0.611836 | 131.880 | 109.059 |
+| Release, first run | 18,496.2 | 143.836 | 0.054065 | 22.756 | 17.767 |
+| Release, second run | 14,890.2 | 143.676 | 0.067158 | 21.600 | 16.926 |
+| Release, third run | 18,714.1 | 143.754 | 0.053436 | 20.834 | 16.243 |
+
+All three release trials passed all four scrubs and failed both reopen limits. Ingest
+occupied 54.065 s of 578.53 s in the first. The other trials took 761.67 and 881.29 s
+on the shared host. Each used a fresh output root and the same executable
+(`sha256:03c83d7baa36e62556f1fb9923569edcd22dc88f4b819777f242ac375e0a719d`).
+Inspect the [test's](../crates/fss-projection-store/tests/scale_million_commit_benchmark.rs)
+`FSS_SCALE_LOG_DIR/scale_million_report.json` even on failure. Its SHA-256 digests in
+run order were `a1b1aba1a3b4c8212e22351445357bb3f366a80d35d08b897e5aa0373c719341`,
+`177f3e318c6edd5cd1d2dcb885df977fdaefdf97bdf4be95caeb8684c33d11be` and
+`ba45e9ac11d96b3835e4d16d88ab57089f608ab0be6247d738af70aa7ae90507`.
+The other failing counter would be invisible in the final panic alone. Keep this
+work with `fss-h0r1h` and require both counters to pass on the same trial.
 
 At intake, [the SLO registry](../registries/SLOS.md) listed **28 targets and zero achieved**.
 Keep SLO-PRIVACY-001 as a tombstone pointing to SLO-DELETE-001. All 28 have corresponding

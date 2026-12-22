@@ -214,8 +214,12 @@ pending commissioning, repeat the original command with the same inputs and
 `--force`. The retry checks existing vault entries without rotating them. A
 different manifest on a complete site is an explicit replacement, so check the
 camera identity before using `--force`. Stop the writer before replacing it.
-If layout, custody or manifest lineage is incomplete, restore the complete site
-from one backup or commission a separate empty root. Keep the original journals.
+If layout, custody or manifest lineage is incomplete, keep the original journals.
+Use a verified complete backup if one exists or commission a separate empty root.
+Test [backup and restore](docs/deployment_backup.md) **after** a daemon run.
+At the December 22 baseline a cleanly stopped V2 site could return
+`ERR-BACKUP-PROFILE-001` even with zero received frames. Keep the control and
+notification history intact if this occurs.
 
 `fss status` reads committed inventory even when the daemon is stopped. For a
 current observation while the daemon runs, use `fss site status --root ./lab-site
@@ -962,7 +966,7 @@ that the installed service runs a feature on a given site.
 | What you can try locally | Where the evidence stops |
 |---|---|
 | Import and review a recording, retain coverage, publish a reviewed motion candidate and inspect it again. | A missing interval remains unknown. Two single-sensor events do not justify a corroborated alert. |
-| Run quickstart, doctor, status, event queries, session handoff, resume and local backup/restore. | A healthy configuration can have zero observed frames. Confirm source health and custody independently. |
+| Run quickstart, doctor, status, event queries, session handoff and resume. Restore a recorded incident or a fresh V2 quickstart. | A healthy configuration can have zero observed frames. [Recovery after daemon startup](docs/REALITY_CHECK_BRIDGE_PLAN.md#what-changes-after-the-first-daemon-run) remains open. |
 | Run the daemon with a supported manifest and inspect observation and alert state. | The reviewed parser accepts `rtsp`, `rtsp_hevc`, `tutk`, `unifi_protect`, `onvif_http` and `synthetic`. UVC and Tuya are unavailable through that parser. Real Linux V4L2 negotiation is unproven. |
 | Use `fss` or local stdio `fss-mcp` to inspect the same committed evidence. | The remote dispatcher has loopback library tests. The installed MCP program exposes no network listener. Check the response's recovery instructions before requesting a larger view. |
 | Run the pinned detector, use owner-supplied calibration and inspect associations. | Field accuracy, a live second verifier, autonomous next-camera forecasts and full property reconstruction remain unproven. Pose and cross-camera association require supplied evidence. |

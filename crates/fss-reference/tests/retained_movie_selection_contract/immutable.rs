@@ -76,37 +76,98 @@ fn live_writer_preserves_avc_hevc_and_movie_edit_selection_byte_for_byte() -> Te
 #[test]
 fn source_metadata_and_final_validation_share_exact_bytes_and_attempts() -> TestResult {
     let f = Fixture::new("immutable-movie-budgets", "indexed_avc.mp4")?;
+    check_allowances(&f, 400..800, (29, 28))
+}
+
+#[allow(clippy::result_large_err)]
+pub(super) fn check_allowances(
+    f: &Fixture,
+    interval: Range<u64>,
+    first_keys_and_attempts: (usize, usize),
+) -> TestResult {
+    let expected = f.select(interval.clone())?;
     let before = snapshot(&f.root)?;
     let cx = read_context(&f.root)?;
-    let measured = ImmutableRetainedSource::open(&f.root, limits(), &cx)?;
-    select(&f, &measured, &cx)?;
-    measured.revalidate()?;
-    let used = measured.usage();
-    let exact = ImmutableRetainedReadLimits {
-        max_read_bytes: usize::try_from(used.read_bytes)?,
-        max_read_objects: usize::try_from(used.read_objects)?,
-        ..limits()
+    let query = |source: &ImmutableRetainedSource<'_>| {
+        f.retained.select_movie_interval(
+            source,
+            interval.clone(),
+            RetainedReadLimits::default(),
+            MovieSelectionLimits::default(),
+            &cx,
+        )
     };
-    let admitted = ImmutableRetainedSource::open(&f.root, exact, &cx)?;
-    select(&f, &admitted, &cx)?;
-    admitted.revalidate()?;
-    assert_eq!(admitted.usage(), used);
-    for short in [
-        ImmutableRetainedReadLimits {
-            max_read_bytes: exact.max_read_bytes - 1,
-            ..exact
-        },
-        ImmutableRetainedReadLimits {
-            max_read_objects: exact.max_read_objects - 1,
-            ..exact
-        },
-    ] {
-        let source = ImmutableRetainedSource::open(&f.root, short, &cx)?;
-        select(&f, &source, &cx)?;
-        assert!(source.revalidate().is_err());
-        assert!(
-            source.revalidate().is_err(),
-            "final failure replenished the allowance"
+    // One pass binds the custody set. Re-reading the same interval adds
+    // payload attempts while reusing the identical set of deletion checks.
+    for passes in [1, 2] {
+        let measured = ImmutableRetainedSource::open(&f.root, limits(), &cx)?;
+        assert_eq!(query(&measured)?, expected);
+        let keys = measured.custody_objects();
+        if passes == 2 {
+            assert_eq!(query(&measured)?, expected);
+        }
+        measured.revalidate()?;
+        assert_eq!(measured.custody_objects(), keys);
+        let used = measured.usage();
+        let attempts = usize::try_from(used.read_objects)?;
+        if passes == 1 {
+            assert_eq!((keys, attempts), first_keys_and_attempts);
+        } else {
+            assert_eq!(keys, first_keys_and_attempts.0);
+            assert!(attempts > keys, "keys={keys}, usage={used:?}");
+        }
+        let exact = ImmutableRetainedReadLimits {
+            max_read_bytes: usize::try_from(used.read_bytes)?,
+            max_read_objects: attempts.max(keys),
+            ..limits()
+        };
+        let admitted = ImmutableRetainedSource::open(&f.root, exact, &cx)?;
+        for _ in 0..passes {
+            assert_eq!(query(&admitted)?, expected);
+        }
+        admitted.revalidate()?;
+        assert_eq!(admitted.usage(), used);
+        assert_eq!(admitted.custody_objects(), keys);
+        for bytes in [true, false] {
+            let mut short = exact;
+            if bytes {
+                short.max_read_bytes -= 1;
+            } else {
+                short.max_read_objects -= 1;
+            }
+            let source = ImmutableRetainedSource::open(&f.root, short, &cx)?;
+            // At a tie the last key is needed during selection, before
+            // revalidation can spend the last payload attempt.
+            if !bytes && keys >= attempts {
+                assert!(matches!(
+                    query(&source),
+                    Err(FileIngestError::RetainedReadLimit)
+                ));
+                assert_eq!(source.custody_objects(), keys - 1);
+                assert!(source.usage().read_objects < used.read_objects);
+            } else {
+                for _ in 0..passes {
+                    assert_eq!(query(&source)?, expected);
+                }
+                assert!(matches!(
+                    source.revalidate(),
+                    Err(FileIngestError::RetainedReadLimit)
+                ));
+            }
+            let spent = source.usage();
+            assert!(matches!(
+                source.revalidate(),
+                Err(FileIngestError::RetainedReadLimit)
+            ));
+            assert_eq!(
+                source.usage(),
+                spent,
+                "failed read replenished the allowance"
+            );
+        }
+        eprintln!(
+            "movie={:?} passes={passes} keys={keys} usage={used:?}",
+            expected.source_format
         );
     }
     assert_eq!(snapshot(&f.root)?, before);

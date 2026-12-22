@@ -22,8 +22,8 @@
 //!   `holds`, `privacy-masks`), `AOP-011 explain` (`why`, `why_not`, `forensic`), and
 //!   `AOP-004 session.follow`.
 //! - Complete 14-operation (`AOP-001`..`AOP-014`) stateful mission lifecycle across 4 isolated
-//!   deployment clones and live loopback HTTP relays (`202 Accepted`), including tainted literal
-//!   mission text preservation on `session.open`, investigation cases, work claims, shared findings,
+//!   deployment clones and live loopback HTTP relays (`202 Accepted`), including MCP rejection of
+//!   out-of-scope text, admitted untrusted mission text, investigation cases, work claims, shared findings,
 //!   alert plan/prepare/commit/wait/reconcile/close, alert cancel, advisory feedback, handoff,
 //!   resume, and session revocation.
 //! - Exhaustive adversarial & fault matrix: incompatible protocol/registry `ContractBasis`,
@@ -58,10 +58,6 @@ use fss_cli::error::{ERR_CLI_READ_CANCELLED, ExitIdentity};
 use fss_cli::escape_json_str;
 use fss_cli::query_cmd::ops_targets::{CAP_AGENT_QUERY, CAP_OBSERVE_STATUS, CAP_RETENTION_PREPARE};
 use fss_cli::request_control::RequestControl;
-use fss_qual_sim::transcript_equivalence::{
-    NormalizationPolicy, SemanticProjection, StepEquivalenceRow, SurfaceKind, TokenNormalizer,
-    build_report, compare_step, execute_rust_api_argv, project_surface_response,
-};
 use fss_core::contract_basis::{
     SUPERSEDED_CAPABILITY_REGISTRY_DIGEST_V1, SUPERSEDED_CAPABILITY_REGISTRY_DIGEST_V2,
     SUPERSEDED_COST_REGISTRY_DIGEST_V1, probe_contract_basis, reference_contract_basis,
@@ -70,6 +66,10 @@ use fss_core::json_input::{Value, parse_mcp_reply};
 use fss_core::{
     AgentOperation, BudgetVector, ContentDigest, ContextAuthority, LedgerAnchor, OperationId,
     PrincipalId, RequestTaint, RootAuthoritySpec, SessionId, TimestampNs,
+};
+use fss_qual_sim::transcript_equivalence::{
+    NormalizationPolicy, SemanticProjection, StepEquivalenceRow, SurfaceKind, TokenNormalizer,
+    build_report, compare_step, execute_rust_api_argv, project_surface_response,
 };
 use fss_reference::media_fixture::jpeg::{JpegConfig, Subsampling, encode_jpeg};
 use fss_reference::{ADP_REPLAY_ROW_ID, ReferenceDeployment, ReplayCx, ReplayIoAuthority};
@@ -331,9 +331,11 @@ fn seed_corroborated_deployment(work_dir: &Path, dep_root: &Path) -> TestResult<
             "16",
         ];
         args.extend_from_slice(extra);
-        Ok(Command::new(fss_qual_sim::resolve_workspace_bin("fss-event"))
-            .args(args)
-            .output()?)
+        Ok(
+            Command::new(fss_qual_sim::resolve_workspace_bin("fss-event"))
+                .args(args)
+                .output()?,
+        )
     };
     let preview = run_corr(&[])?;
     assert_bin_ok(&preview, "fss-event corroborate preview")?;
@@ -636,6 +638,18 @@ fn verify_four_surface_step(
     p_mcp: SemanticProjection,
 ) -> TestResult {
     let idx = steps.len();
+    if expected_op == "AOP-014" {
+        for reply in [&p_env, &p_api, &p_cli, &p_mcp] {
+            assert_eq!(reply.schema, "fss.agent_response_envelope.v1");
+            assert_eq!(reply.principal_id.as_deref(), Some(PRINCIPAL));
+            assert_eq!(reply.effective_view_id.as_deref(), Some("AVIEW-004"));
+            assert_eq!(
+                reply.payload_schema.as_deref(),
+                Some("fss.agent_cognitive_envelope.v1")
+            );
+            assert!(reply.effective_capabilities.is_empty());
+        }
+    }
     // 1. Compare RustApi == Cli == Mcp
     let row_tri = compare_step(
         idx,
@@ -665,6 +679,28 @@ fn verify_four_surface_step(
         row_env.equivalent,
         "step `{label}` ({expected_op}) diverged on EnvelopeDispatch surface: {:?}",
         row_env.mismatches
+    );
+    // The second comparison reuses the CLI slot for EnvelopeDispatch. Keep
+    // each surface's actual costs and both witness digests in the transcript.
+    let cost = |reply: &SemanticProjection| {
+        object(&[
+            ("elapsedUs", reply.elapsed_us.to_string()),
+            ("rawBytes", reply.raw_bytes.to_string()),
+        ])
+    };
+    println!(
+        "CAPLOG {}",
+        object(&[
+            ("scenario", string("fss_242_four_surface_step")),
+            ("index", idx.to_string()),
+            ("operationId", string(expected_op)),
+            ("api", cost(&row_tri.rust_api)),
+            ("cli", cost(&row_tri.cli)),
+            ("mcp", cost(&row_tri.mcp)),
+            ("dispatch", cost(&row_env.cli)),
+            ("cliStepDigest", string(&row_tri.step_digest.to_text())),
+            ("dispatchStepDigest", string(&row_env.step_digest.to_text())),
+        ])
     );
     steps.push(row_env);
     Ok(())
@@ -705,7 +741,12 @@ fn fss_242_read_only_four_surface_exact_equivalence() -> TestResult {
         let env_outcome = p_env.outcome.clone();
         let (p_api, _) = execute_rust_api_argv(cli_argv, &policy, &tokens)?;
         let (p_cli, _, _) = execute_cli_argv(cli_argv, &policy, &tokens)?;
-        let (p_mcp, _, _) = mcp.call_tool(mcp_tool, payload_json, &policy, &tokens)?;
+        let args = if op == AgentOperation::Doctor {
+            r#"{"envelope":true}"#
+        } else {
+            payload_json
+        };
+        let (p_mcp, _, _) = mcp.call_tool(mcp_tool, args, &policy, &tokens)?;
         verify_four_surface_step(
             &mut steps,
             label,
@@ -723,7 +764,14 @@ fn fss_242_read_only_four_surface_exact_equivalence() -> TestResult {
     run_ro(
         "doctor healthy",
         AgentOperation::Doctor,
-        &os_args(&["doctor", "--json", "--root", root_s]),
+        &os_args(&[
+            "doctor",
+            "--json",
+            "--agent",
+            "--root",
+            root_s,
+            &principal_flag,
+        ]),
         "doctor",
         "{}",
     )?;
@@ -972,9 +1020,30 @@ fn fss_242_full_14_operation_stateful_lifecycle_and_four_surface_equivalence() -
         Ok((v_env, v_api, v_cli, v_mcp))
     };
 
-    // 1. AOP-001 session.open (with tainted literal mission text containing path & flag tokens!)
-    let tainted_mission = "@/etc/passwd --root=/forbidden verify east/west door entry";
+    // 1. Distinguish a transport refusal from an admitted but untrusted mission.
     let objective = "Investigate door entry and dispatch approved alert";
+    let before = snapshot_tree(&dep_mcp)?;
+    let id = mcp.alloc_id();
+    let rejected = "@/etc/passwd --root=/forbidden verify east/west door entry";
+    let args = format!(
+        r#"{{"mission":{},"objective":{},"view":"brief","budget_tokens":64000}}"#,
+        quote(rejected),
+        quote(objective)
+    );
+    mcp.send_line(&format!(
+        r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"session_open","arguments":{args}}}}}"#
+    ))?;
+    let (raw, reply) = mcp.read_reply()?;
+    assert_eq!(field(&reply, &["id"])?.integer(), Some(i128::from(id)));
+    assert_eq!(field(&reply, &["error", "code"])?.integer(), Some(-32602));
+    assert_eq!(
+        text(&reply, &["error", "message"])?,
+        "ERR-MCP-ESCAPE-FS-001"
+    );
+    assert!(field(&reply, &["result"]).is_err());
+    assert!(!raw.contains("/etc/passwd") && !raw.contains("/forbidden"));
+    assert!(snapshot_tree(&dep_mcp)? == before);
+    let tainted_mission = "Verify east and west door entry";
     let open_payload = format!(
         r#"{{"mission":{},"objective":{},"view":"brief","budget_tokens":64000}}"#,
         quote(tainted_mission),
@@ -1923,9 +1992,23 @@ fn fss_242_full_14_operation_stateful_lifecycle_and_four_surface_equivalence() -
         "{}",
         None,
         false,
-        &os_args(&["doctor", "--json", "--root", &root_api_s]),
-        &os_args(&["doctor", "--json", "--root", &root_cli_s]),
-        "{}",
+        &os_args(&[
+            "doctor",
+            "--json",
+            "--agent",
+            "--root",
+            &root_api_s,
+            &principal_flag,
+        ]),
+        &os_args(&[
+            "doctor",
+            "--json",
+            "--agent",
+            "--root",
+            &root_cli_s,
+            &principal_flag,
+        ]),
+        r#"{"envelope":true}"#,
         &norm_env,
         &norm_api,
         &norm_cli,
@@ -1943,6 +2026,7 @@ fn fss_242_full_14_operation_stateful_lifecycle_and_four_surface_equivalence() -
     let report = build_report(steps)?;
     assert!(report.equivalent);
     assert!(!report.grants_effect_authority);
+    assert_eq!(report.steps.len(), 21);
     let expected_all: BTreeSet<String> = REGISTERED_OPERATION_CROSSWALK
         .iter()
         .map(|e| e.operation_id.to_owned())

@@ -3,7 +3,9 @@
 **December 22, 2026 • `reference_implementation_unqualified` • 0 qualified claims.**
 The [installation and replay review](docs/REALITY_CHECK_BRIDGE_PLAN.md) uses
 `4d1162089` as the source baseline. Local CLI and stdio MCP paths, recorded review,
-V2 backup and bounded daemon operation have executable evidence. The next milestone is
+backup of a fresh V2 quickstart and bounded daemon operation have executable evidence.
+[Backup after daemon startup](docs/REALITY_CHECK_BRIDGE_PLAN.md#what-changes-after-the-first-daemon-run)
+refused even a disconnected, cleanly stopped site. The next milestone is
 one incident that another operator can independently recover, explain and reconcile.
 Each dated entry below applies only to its stated inputs. Release authority remains
 `scripts/qualify.sh` with retained DSR receipts for all required targets.

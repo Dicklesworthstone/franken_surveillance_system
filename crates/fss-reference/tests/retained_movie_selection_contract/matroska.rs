@@ -3,7 +3,6 @@
 
 use super::*;
 use fss_container::demux::{MatroskaDurationSource, MatroskaSelectionLimits, MatroskaVideo};
-use fss_reference::retained_source::{ImmutableRetainedReadLimits, ImmutableRetainedSource};
 
 const WHOLE: Range<u64> = 0..3_000_000_000;
 const NARROW: Range<u64> = 400_000_000..600_000_000;
@@ -349,56 +348,9 @@ fn matroska_cancellation_and_invalid_query_refusals_are_atomic_and_typed() -> Te
 }
 
 #[test]
-#[allow(clippy::result_large_err)]
 fn immutable_writer_held_selection_and_final_validation_share_one_allowance() -> TestResult {
     let f = Fixture::new("matroska-movie-immutable", "hevc_av.mkv")?;
-    let expected = f.select(NARROW)?;
-    let before = snapshot(&f.root)?;
-    let cx = super::immutable::read_context(&f.root)?;
-    let limits = super::immutable::limits();
-    let select = |source: &ImmutableRetainedSource<'_>| {
-        f.retained.select_movie_interval(
-            source,
-            NARROW,
-            RetainedReadLimits::default(),
-            MovieSelectionLimits::default(),
-            &cx,
-        )
-    };
-    let measured = ImmutableRetainedSource::open(&f.root, limits, &cx)?;
-    assert_eq!(select(&measured)?, expected);
-    measured.revalidate()?;
-    let used = measured.usage();
-    let exact = ImmutableRetainedReadLimits {
-        max_read_bytes: usize::try_from(used.read_bytes)?,
-        max_read_objects: usize::try_from(used.read_objects)?,
-        ..limits
-    };
-    let admitted = ImmutableRetainedSource::open(&f.root, exact, &cx)?;
-    assert_eq!(select(&admitted)?, expected);
-    admitted.revalidate()?;
-    assert_eq!(admitted.usage(), used);
-    for short in [
-        ImmutableRetainedReadLimits {
-            max_read_bytes: exact.max_read_bytes - 1,
-            ..exact
-        },
-        ImmutableRetainedReadLimits {
-            max_read_objects: exact.max_read_objects - 1,
-            ..exact
-        },
-    ] {
-        let source = ImmutableRetainedSource::open(&f.root, short, &cx)?;
-        assert_eq!(select(&source)?, expected);
-        assert!(source.revalidate().is_err());
-        assert!(
-            source.revalidate().is_err(),
-            "final refusal refilled its read budget"
-        );
-    }
-    assert_eq!(snapshot(&f.root)?, before);
-    cx.drain_and_finalize();
-    Ok(())
+    super::immutable::check_allowances(&f, NARROW, (30, 30))
 }
 
 #[test]

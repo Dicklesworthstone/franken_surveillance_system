@@ -4,8 +4,8 @@ import hashlib
 import hmac
 import json
 import os
-from pathlib import Path
 import re
+import resource
 import select
 import socket
 import ssl
@@ -13,13 +13,32 @@ import struct
 import subprocess
 import sys
 import time
+from copy import deepcopy
+from pathlib import Path
 
-from rc_site import (check_gap, checked, cli, commission_snapshot, commissioning_watch,
-                     disconnected, drain, play, require, start, stop_child)
+from rc_site import (
+    OrientationRefusal,
+    check_gap,
+    checked,
+    cli,
+    commission_snapshot,
+    commissioning_binaries,
+    commissioning_watch,
+    disconnected,
+    drain,
+    play,
+    require,
+    start,
+    stop_child,
+)
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+class ExecutableDrift(RuntimeError):
+    """A competing build changed the test inputs during the incident."""
 
 
 def lab(*cmd, data=None):
@@ -108,24 +127,37 @@ def receive(tls, signing_key):
     return payload, "sha256:" + sha(bytes(raw) + response)
 
 
-def mcp_gap(bins, root, state, standing_obligation=None):
+def mcp_reads(bins, root, queries, principal="principal:commission"):
     calls = [
         ("initialize", dict(protocolVersion="2025-11-25", capabilities={},
                             clientInfo=dict(name="commission", version="1"))),
         ("notifications/initialized", {}),
-        ("tools/call", dict(name="session_orient", arguments=dict(view="brief", budget_tokens=1024))),
     ]
+    calls.extend(("tools/call", dict(name="session_orient", arguments=q)) for q in queries)
     frames = [dict(jsonrpc="2.0", method=m, params=v, **({} if i == 1 else {"id": i}))
               for i, (m, v) in enumerate(calls)]
     peer = subprocess.run(
-        [bins / "fss-mcp", "--root", root, "--principal", "principal:commission"],
+        [bins / "fss-mcp", "--root", root, "--principal", principal],
         input="".join(json.dumps(f) + "\n" for f in frames).encode(),
         capture_output=True, timeout=45, check=True,
     )
     require(b"FSS_SECRET_CANARY" not in peer.stderr, "MCP disclosed a secret")
-    hello, page = [checked(line) for line in peer.stdout.splitlines()]
-    require(hello["id"] == 0 and page["id"] == 2 and not page["result"]["isError"],
-            "missing MCP orientation")
+    # Multiple reads may complete in any order. Require one response per ID.
+    pages = {}
+    for line in peer.stdout.splitlines(keepends=True):
+        reply = checked(line)
+        key = reply["id"]
+        require(type(key) is int and key not in pages and reply["jsonrpc"] == "2.0",
+                "duplicate or malformed MCP answer")
+        pages[key] = (reply, len(line))
+    require(set(pages) == {0, *range(2, len(calls))}
+            and "result" in pages[0][0], "unexpected MCP response set")
+    return [pages[i] for i in range(2, len(calls))]
+
+
+def mcp_gap(bins, root, state, standing_obligation=None):
+    ((page, _),) = mcp_reads(bins, root, [dict(view="brief", budget_tokens=1024)])
+    require(not page["result"]["isError"], "missing MCP orientation")
     oriented = json.loads(page["result"]["content"][0]["text"])
     check_gap(oriented, state)
     if standing_obligation is not None:
@@ -137,8 +169,219 @@ def mcp_gap(bins, root, state, standing_obligation=None):
     state["mcp_sequence"] = anchor["capsuleSequence"]
 
 
+def pending_cost(page, state, operation, proof, budget):
+    """Independent reader for RC-T104. Price UTF-8 fields once across the whole pack."""
+    p = page["payload"]
+    frame, pack, receipt = p["situationFrame"], p["contextPack"], p["compressionReceipt"]
+    anchor = p["anchor"]
+    debt = "ob:standing:" + sha(operation.encode())[:32]
+    warning = f"Obligation {debt} for operation {operation} is pending."
+    effect = f"claim:effect:{operation}:local-state"
+    world = "world:site:unobserved-activity"
+    coverage = "claim:coverage:site"
+    risk = "context:at-risk:sha256:" + sha(warning.encode())
+    action = "context:affordance:affordance:orient:reorient"
+    required = {risk, action, "context:obligation:" + debt, "context:frame:summary",
+                "context:world:" + world, "context:epistemic:" + coverage,
+                "context:epistemic:" + effect}
+    items = {i["itemId"]: i for i in pack["items"]}
+    require(len(items) == len(pack["items"]) and set(items) == required, "wrong mandatory set")
+    require(page["outcome"] == "ok" and page["principalId"] == "principal:commission"
+            and page["effectiveViewId"] == receipt["viewId"] == pack["viewId"] == "AVIEW-001"
+            and anchor == page["inputAnchor"] == pack["anchor"] == frame["anchor"]
+            == receipt["sourceAnchor"] and anchor["capsuleSequence"] == state["sequence"]
+            and anchor["authorityRoot"] == state["state_root"]
+            and p["contractBasis"] == pack["contractBasis"] == page["contractBasis"]
+            and receipt["outputDigest"] == pack["packDigest"]
+            and page["compressionReceiptId"] == pack["compressionReceiptId"] == receipt["receiptId"],
+            "unbound Pulse")
+    require(receipt["criticalPreservation"] == dict(knownCriticalItems=len(required),
+            omittedCriticalItems=0, omittedInvalidations=0, omittedContradictions=0),
+            "critical loss")
+    check_gap(page, state, True)
+    gap = items["context:epistemic:" + coverage]
+    (root,) = gap["basis"]
+    (residual,) = frame["worldEnvelope"]["adversarialResiduals"]
+    require(gap["epistemicState"] == "not_observable" and "not absence" in gap["content"]
+            and re.fullmatch("sha256:[a-f0-9]{64}", root)
+            and root in page["proofPointers"]
+            and items["context:world:" + world]["basis"] == [coverage]
+            and residual["residualId"] == world and residual["affectedScopes"] == [coverage]
+            and residual["protectedLossClass"] == "high"
+            and residual["whyNotRuledOut"] == [f"Evidence root {root} keeps it live."],
+            "unrecoverable coverage witness or residual")
+    local = items["context:epistemic:" + effect]
+    (cell,) = [c for c in frame["knowledgeCells"] if c["cellId"] == effect]
+    require(p["obligations"] == frame["obligations"] == [debt]
+            and items["context:obligation:" + debt]["basis"] == [debt]
+            and items[risk]["basis"] == [frame["frameId"]]
+            and items[risk]["content"] == "Pending for sole operation."
+            and local["epistemicState"] == cell["knowledgeState"] == "indeterminate"
+            and local["basis"] == cell["supportingEvidence"] == [proof]
+            and local["content"] == cell["value"] and "adapter_accepted" in cell["value"],
+            "notification lost its unresolved state")
+    headline = items["context:frame:summary"]
+    require(headline["content"].startswith(f'{state["events"]} events, 0 imports, 1 obligation open.')
+            and any(h.endswith("/coverage") for h in headline["basis"])
+            and items[action]["content"].startswith("session.orient:") and world in items[action]["basis"],
+            "incorrect presence, coverage handle or next read")
+    costs = {key: sum(len(s.encode("utf-8")) for s in
+                      (key, i["kind"], i["content"], *i["basis"], *i["expansionHandles"]))
+             for key, i in items.items()}
+    tokens = (sum(costs.values()) + 3) // 4
+    counters = page["budgets"]
+    require(tokens == receipt["actualTokens"] == pack["tokenCount"] == counters["consumed"]["tokens"]
+            and tokens <= budget == receipt["targetTokens"] == counters["requested"]["tokens"]
+            and counters["remaining"]["tokens"] == budget - tokens, "incorrect token price")
+    return dict(tokens=tokens, components=costs, pack_bytes=receipt["actualBytes"],
+                receipt=receipt["receiptId"], pack=pack["packDigest"], coverage_root=root,
+                observed_op_receipt=proof, obligation=debt)
+
+
+def price_document(document, state, operation, proof, budget):
+    page = checked(document)
+    facts = pending_cost(page, state, operation, proof, budget)
+    receipt = json.dumps(page["payload"]["compressionReceipt"], ensure_ascii=False,
+                         separators=(",", ":")).encode()
+    require(document.count(receipt) == 1, "unmeasured compression receipt")
+    return dict(facts, receipt_bytes=len(receipt), document_bytes=len(document),
+                answer="sha256:" + sha(document), authority=page["inputAnchor"]["authorityRoot"])
+
+
+def test_reader(page, state, operation, proof):
+    # Two equal-length edits cannot be caught by merely recomputing the price.
+    for change in ("presence", "status", "gap", "world"):
+        altered = deepcopy(page)
+        p = altered["payload"]
+        items = p["contextPack"]["items"]
+        if change == "presence":
+            frame = next(i for i in items if i["kind"] == "frame")
+            frame["content"] = "9" + frame["content"][1:]
+        elif change == "status":
+            item = next(i for i in items if "adapter_accepted" in i["content"])
+            item["content"] = item["content"].replace("adapter_accepted", "effect_confirmed")
+        elif change == "gap":
+            items.remove(next(i for i in items if i["itemId"] == "context:epistemic:claim:coverage:site"))
+        else:
+            p["situationFrame"]["worldEnvelope"]["adversarialResiduals"][0]["protectedLossClass"] = "low"
+        try:
+            pending_cost(altered, state, operation, proof, 300)
+        except RuntimeError:
+            continue
+        raise RuntimeError("reader accepted changed mandatory content")
+
+
+def pulse_boundaries(bins, root, state, operation, proof):
+    """Observe the first paid read, both refusals, recovery and a bound replay."""
+    start_ns = time.monotonic_ns()
+    principal = "principal:commission"
+    incomplete = "ERR-AGENT-CONTEXT-INCOMPLETE-001"
+    stale = "ERR-AGENT-SESSION-STALE-001"
+    counts = {}
+
+    def read(label, *args, code=0, who=principal):
+        proc = subprocess.run([bins / "fss", "orient", "--root", root, "--principal", who,
+                               "--json", *args], capture_output=True, timeout=30)
+        if code == 0 and proc.returncode and "--view" in args and proc.stdout:
+            raise OrientationRefusal(args[args.index("--view") + 1], proc.returncode, checked(proc.stdout))
+        require(proc.returncode == code and b"FSS_SECRET_CANARY" not in proc.stderr,
+                "wrong Pulse status")
+        counts[label] = dict(cli_bytes=len(proc.stdout), cli_exit=code)
+        if code == 2:
+            require(not proc.stdout and b"ERR-CLI-MALFORMED-VALUE-001" in proc.stderr,
+                    "wrong oversized request refusal")
+            return b""
+        require(proc.stdout.endswith(b"\n") and b"FSS_SECRET_CANARY" not in proc.stdout,
+                "invalid orientation response")
+        return proc.stdout[:-1]
+
+    maximum = read("max", "--view", "pulse", "--full", "--budget-tokens", "300")
+    page = checked(maximum)
+    price = price_document(maximum, state, operation, proof, 300)
+    test_reader(page, state, operation, proof)
+    floor = price["tokens"]
+    require(120 < floor <= 300, "test no longer crosses the Pulse target")
+    exact = read("exact", "--view", "pulse", "--full", "--budget-tokens", str(floor))
+    paid = price_document(exact, state, operation, proof, floor)
+    require(paid["components"] == price["components"], "mandatory facts changed at exact fit")
+    short = read("short", "--view", "pulse", "--full", "--budget-tokens", str(floor - 1), code=5)
+    refusal = checked(short)
+    require(refusal["inputAnchor"] == page["inputAnchor"] and refusal["payload"] is None
+            and refusal["outcome"] == "refused" and refusal["errorId"] == incomplete
+            and refusal["safeRetry"] == "no" and refusal["recoveryClass"] == "never_unchanged"
+            and refusal["compressionReceiptId"] is None and "--view brief" in " ".join(refusal["degradation"]),
+            "unusable refusal")
+    counters = refusal["budgets"]
+    require(counters["requested"]["tokens"] == counters["remaining"]["tokens"] == floor - 1
+            and counters["consumed"]["tokens"] == 0
+            and all(counters["consumed"][key] == page["budgets"]["consumed"][key] > 0
+                    for key in ("bytes", "storageOperations")), "free or incomplete failed read")
+    brief = read("brief", "--view", "brief", "--full", "--budget-tokens", "1024")
+    recovered = checked(brief)
+    check_gap(recovered, state)
+    require(recovered["inputAnchor"] == page["inputAnchor"]
+            and recovered["payload"]["obligations"] == [price["obligation"]]
+            and proof in recovered["proofPointers"], "recovery changed the pending state")
+    read("over", "--view", "pulse", "--full", "--budget-tokens", "301", code=2)
+    compact = read("compact", "--view", "pulse", "--compact", "--budget-tokens", "300")
+    small = checked(compact)
+    offer = small["hydration"]
+    (gap,) = small["coverageGaps"]
+    require(state["coverage_digest"] in gap and "sensor:fixed" in gap
+            and "zone:entry" in gap and "not_observable" in gap and "Current activity unknown" in gap,
+            "compact lost the exact gap")
+    require(small["wireProfile"] == "compact_pulse" and small["obligations"] == [price["obligation"]]
+            and small["protectedWorlds"] == ["world:site:unobserved-activity"]
+            and not small["absenceCertified"] and small["compressionReceipt"]["digest"] == price["pack"]
+            and offer["answer"] == "sha256:" + sha(maximum) and offer["fullBytes"] == len(maximum)
+            and offer["budgetTokens"] == 300 and offer["estimatedTokens"] == (len(maximum) + 3) // 4,
+            "misleading compact quote")
+    replay = ("--hydrate-compact", compact.decode(), "--max-hydration-bytes")
+    length = str(len(maximum))
+    require(read("replay", *replay, length) == maximum, "replay changed a fact")
+    partial = read("under", *replay, str(len(maximum) - 1), code=5)
+    foreign = read("foreign", *replay, length, code=5, who="principal:other")
+    require(checked(partial)["errorId"] == incomplete and checked(foreign)["errorId"] == stale,
+            "unbound replay")
+
+    def compare(entries, who=principal):
+        replies = mcp_reads(bins, root, [query for _, query, _ in entries], who)
+        for (key, _, expected), (reply, size) in zip(entries, replies, strict=True):
+            counts[key]["mcp_bytes"] = size
+            if key == "over":
+                require("result" not in reply and reply["error"] == dict(
+                    code=-32602, message="Arguments refused by the canonical CLI parser"),
+                    "MCP accepted 301 or returned the wrong refusal")
+            else:
+                result = reply["result"]
+                (content,) = result["content"]
+                require(content["type"] == "text" and content["text"].encode() == expected
+                        and result["isError"] == (counts[key]["cli_exit"] != 0),
+                        "MCP answer differs from the canonical CLI")
+
+    compare([("max", dict(view="pulse", budget_tokens=300, compact=False), maximum),
+             ("exact", dict(view="pulse", budget_tokens=floor, compact=False), exact),
+             ("short", dict(view="pulse", budget_tokens=floor - 1, compact=False), short),
+             ("brief", dict(view="brief", budget_tokens=1024, compact=False), brief),
+             ("over", dict(view="pulse", budget_tokens=301, compact=False), None)])
+    hydration = dict(hydrate_compact=compact.decode(), max_hydration_bytes=len(maximum))
+    compare([("compact", dict(view="pulse", budget_tokens=300, compact=True), compact),
+             ("replay", hydration, maximum),
+             ("under", dict(hydration, max_hydration_bytes=len(maximum) - 1), partial)])
+    compare([("foreign", hydration, foreign)], "principal:other")
+    return dict(maximum=price, exact=paid, reads=counts, refused=incomplete, foreign=stale,
+                over_cli="ERR-CLI-MALFORMED-VALUE-001", over_mcp=-32602, changed_inputs_refused=4,
+                unresolved=1, historical_gap=state["coverage_digest"],
+                read_bytes=counters["consumed"]["bytes"], read_files=counters["consumed"]["storageOperations"],
+                compact_document_bytes=len(compact), within_1536=len(compact) <= 1536,
+                elapsed_ns=time.monotonic_ns() - start_ns,
+                peak_child_bytes_so_far=resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+                * (1 if sys.platform == "darwin" else 1024))
+
+
 def run(bins, directory):
     os.umask(0o077)
+    programs = commissioning_binaries(bins)
     root = directory / "site"
     units, avc_digest = make_pictures((directory / "scene.rgb").read_bytes())
     context, pin = local_identity(directory)
@@ -241,13 +484,17 @@ def run(bins, directory):
         require(op["state"] == "adapter_accepted" and standing["unresolved"] == 1
                 and op["operation_digest"] == "sha256:" + sha(payload["operation_id"].encode()),
                 "missing local operation or premature verification")
+        final["pulse"] = pulse_boundaries(bins, root, final, payload["operation_id"], op["receipt_digest"])
         restart = disconnected(bins, root, sensor, extra)
         resumed = commission_snapshot(bins, root, restart)
         mcp_gap(bins, root, resumed, obligation)
+        resumed["pulse"] = pulse_boundaries(bins, root, resumed, payload["operation_id"], op["receipt_digest"])
         require(not select.select([sink], [], [], 0)[0]
                 and cli(bins, "status", "--root", root)["standing_alerts"] == standing,
                 "resend or receipt drift on restart")
-        return dict(sensor=sensor, frames=row["frames_ingested"], packets=packets,
+        if programs != commissioning_binaries(bins):
+            raise ExecutableDrift
+        return dict(sensor=sensor, frames=row["frames_ingested"], packets=packets, binaries=programs,
                     site_generation=quick["commissioning"]["generation"],
                     witness=witness, motion_sampling="continuous-v1", sentinel_frames=1,
                     stream_generation=health["stream_generation"],
@@ -261,4 +508,11 @@ def run(bins, directory):
 
 
 if __name__ == "__main__":
-    print(json.dumps(run(Path(sys.argv[1]), Path(sys.argv[2])), separators=(",", ":")))
+    try:
+        print(json.dumps(run(Path(sys.argv[1]), Path(sys.argv[2])), separators=(",", ":")))
+    except OrientationRefusal as error:
+        print(error, file=sys.stderr)
+        raise SystemExit(1) from None
+    except ExecutableDrift:
+        print("RC_T22_REFUSED executable_set_changed", file=sys.stderr)
+        raise SystemExit(1) from None

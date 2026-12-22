@@ -1914,7 +1914,7 @@ fn sealed_publication_proof_roots_are_exact() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Pinned v4 seal digest of the fixed compiled publication below.
+/// Pinned v6 seal digest of the fixed compiled publication below.
 ///
 /// Re-pinned for fss-2uftm: every event publication batch now also carries the
 /// `sensor_tamper_status` delta witnessing the lineage tamper status, so the authority batch the
@@ -1926,17 +1926,20 @@ fn sealed_publication_proof_roots_are_exact() -> Result<(), Box<dyn Error>> {
 /// digest domain bumped to fss.agent_knowledge_cell.v2).
 const GOLDEN_SEAL_DIGEST: &str =
     "sha256:9946f2eaf04282cf4bd05374a5758cdb97eb2a9cc21c3c06d70dfeb7b4761bbe";
-/// Pinned v4 publication digest of the fixed compiled publication below.
+/// Pinned v5 publication digest of the fixed compiled publication below.
 ///
 /// Re-pinned for fss-2uftm with the seal digest above (same single cause).
 ///
 /// Re-pinned for fss-x4a.30.83.10 (publication v5 and seal v6 digest domains) and fss-nozug
 /// (the local-state receipt cell is observed provenance, PROV-001).
 /// Re-pinned for fss-gefi6 with the seal digest above (same single cause).
+/// RC-T111 isolated two changes outside the seal. The v2 context frontier
+/// binds selector policy, and 45e6798a1 separates supported and unsafe worlds
+/// into two branches. Replaying both prior rules reproduces 6507773d… exactly.
 const GOLDEN_PUBLICATION_DIGEST: &str =
-    "sha256:6507773dbf53c0b6e16d1940c21e861a3cecbea85b05c53ffc38f39de29810d9";
+    "sha256:f042e1fba5035bd7a8fa8cae088c70972cc5dd31330e7e9bc647870c553b72d9";
 
-/// Review round 4 F5: the seal digest and the v2 publication digest of a fixed compiled
+/// Review round 4 F5: the seal digest and the publication digest of a fixed compiled
 /// publication are pinned, so any change to either encoding has to change these goldens on purpose.
 #[test]
 fn compiled_publication_digests_are_pinned() -> Result<(), Box<dyn Error>> {
@@ -1948,6 +1951,29 @@ fn compiled_publication_digests_are_pinned() -> Result<(), Box<dyn Error>> {
         compile_reference_situation(compile_request, &harness.authority)?,
         &guard_projection_spec()?,
     )?;
+    assert_eq!(publication.verify()?, publication.publication_digest);
+    let receipt = &publication.compression_receipt;
+    assert!(receipt.selection_frontier_digest.is_some());
+    let conditions = &publication.control_envelope.branch_conditions;
+    assert_eq!(conditions.len(), 2);
+    let conditional = publication
+        .situation
+        .capsule
+        .affordances
+        .iter()
+        .find(|a| a.class == fss_core::AffordanceClass::Conditional)
+        .ok_or("missing conditional affordance")?;
+    let id = &conditional.affordance_id;
+    assert!(conditions.iter().any(|branch| {
+        branch.world_ids == conditional.supported_worlds
+            && branch.enabled_affordance_ids.contains(id)
+            && branch.disabled_affordance_ids.is_empty()
+    }));
+    assert!(conditions.iter().any(|branch| {
+        branch.world_ids == conditional.unsafe_worlds
+            && branch.disabled_affordance_ids.contains(id)
+            && branch.enabled_affordance_ids.is_empty()
+    }));
     let seal = publication
         .situation
         .seal_digest()
@@ -2062,7 +2088,7 @@ fn sealed_situation_proof_roots_are_exact() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Pinned v4 seal digest of the fixed compiled publication with effect bindings below.
+/// Pinned v6 seal digest of the fixed compiled publication with effect bindings below.
 ///
 /// Re-pinned for fss-wjisz: the alert intent's precondition digest (a proof root of this
 /// situation) now binds the prepare-time authority ledger head (`...alert_precondition.v2`).
@@ -2082,15 +2108,17 @@ fn sealed_situation_proof_roots_are_exact() -> Result<(), Box<dyn Error>> {
 /// bumped to fss.agent_knowledge_cell.v2).
 const GOLDEN_BOUND_SEAL_DIGEST: &str =
     "sha256:3da331754982a73367d2e9b23b1f5af0308dab6c37508469897bf1ca38f0e0ac";
-/// Pinned v4 publication digest of the fixed compiled publication with effect bindings below.
+/// Pinned v5 publication digest of the fixed compiled publication with effect bindings below.
 ///
 /// Re-pinned for fss-wjisz, fss-2uftm and fss-deir9 with the seal digest above (same causes).
 ///
 /// Re-pinned for fss-x4a.30.83.10 (publication v5 and seal v6 digest domains) and fss-nozug
 /// (the local-state receipt cell is observed provenance, PROV-001).
 /// Re-pinned for fss-gefi6 with the bound seal digest above (same single cause).
+/// RC-T111 isolated the selector change. The v1 frontier alone reproduces
+/// 12c87466… with the same two bound cells and the original v6 seal.
 const GOLDEN_BOUND_PUBLICATION_DIGEST: &str =
-    "sha256:12c8746609df989ffe783c2fe48c4a5ede506ff4e5f04e7549cd5cb21a98f7f6";
+    "sha256:9757d2f39d781e6fa4cec4d6370390ab3a7c915ffccc6e521bfc26e67548ac85";
 
 /// Round 5: pins the binding part of the seal encoding. The verified publication, bound to its
 /// outcome and local-state cells, has a pinned seal digest and publication digest.
@@ -2098,6 +2126,9 @@ const GOLDEN_BOUND_PUBLICATION_DIGEST: &str =
 fn bound_compiled_publication_digests_are_pinned() -> Result<(), Box<dyn Error>> {
     let lifecycle = Lifecycle::new("golden-bound")?;
     let publication = lifecycle.verified(true)?;
+    assert_eq!(publication.verify()?, publication.publication_digest);
+    let receipt = &publication.compression_receipt;
+    assert!(receipt.selection_frontier_digest.is_some());
     let bound_kinds: Vec<_> = publication
         .situation
         .capsule

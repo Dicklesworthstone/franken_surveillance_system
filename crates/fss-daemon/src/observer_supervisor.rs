@@ -595,6 +595,8 @@ pub struct PreRollRawSlot {
     pub key: PreRollSlotKey,
     /// Source media presentation timestamp in nanoseconds.
     pub pts_ns: i128,
+    /// Sealed host receive time for capture receipts, independent of media ordering.
+    pub host_receive_ns: i128,
     /// Authoritative camera `mask_epoch` observed when masking the frame.
     pub mask_epoch: u64,
     /// Masked downscaled RGB pixel buffer scrubbed on drop or eviction.
@@ -1224,6 +1226,8 @@ pub struct ObserverFrameInput {
     pub sensor_id: SensorId,
     /// Source media presentation timestamp in nanoseconds.
     pub pts_ns: i128,
+    /// Sealed host receive time in nanoseconds. Multiple presentations may arrive together.
+    pub host_receive_ns: i128,
     /// Six-tuple mask, geometry, generation, and source-frame digest key.
     pub key: PreRollSlotKey,
     /// Camera `mask_epoch` bound when the caller applied privacy redaction.
@@ -1327,7 +1331,7 @@ pub struct ObserverMaskedFrameHandle {
     /// Per-stream frame sequence number.
     pub frame_sequence: u64,
     /// Host receive timestamp in nanoseconds, identical to the sealed capture timestamp.
-    pub pts_ns: i128,
+    pub host_receive_ns: i128,
     /// Content digest of the retained source frame (or explicit omission digest).
     pub source_digest: ContentDigest,
     /// Source decoded frame dimensions `(width, height)`.
@@ -1358,6 +1362,8 @@ pub struct LocalObserverObservation {
     pub source_digest: ContentDigest,
     /// Presentation timestamp in nanoseconds.
     pub pts_ns: i128,
+    /// Sealed host receive time in nanoseconds.
+    pub host_receive_ns: i128,
     /// Authoritative `mask_epoch` verified at admission.
     pub mask_epoch: u64,
     /// Source stream generation verified at admission.
@@ -1899,7 +1905,7 @@ impl<C: Span03WireCodec + Send + 'static> ObserverBackendSession for Span03Sessi
             payload.zeroize_payload();
             return Err(ObserverBackendError::StaleMaskEpoch);
         }
-        let ts = TimestampNs(slot.pts_ns);
+        let ts = TimestampNs(slot.host_receive_ns);
         let capture = CaptureInterval::new(ts, ts)
             .map_err(|_| ObserverBackendError::Fatal("invalid_capture_interval".to_owned()))?;
         let sent_bytes = frame.encoded_byte_len() as u64;
@@ -2275,7 +2281,7 @@ impl ObserverBackendSession for StatelessObserverSessionAdapter {
             payload.zeroize_payload();
             return Err(ObserverBackendError::StaleMaskEpoch);
         }
-        let ts = TimestampNs(slot.pts_ns);
+        let ts = TimestampNs(slot.host_receive_ns);
         let capture = CaptureInterval::new(ts, ts).map_err(|_| {
             payload.zeroize_payload();
             ObserverBackendError::Fatal("invalid_capture_interval".to_owned())
@@ -2373,7 +2379,7 @@ impl ObserverBackendSession for RealtimeWsSessionAdapter {
             payload.zeroize_payload();
             return Err(ObserverBackendError::StaleMaskEpoch);
         }
-        let ts = TimestampNs(slot.pts_ns);
+        let ts = TimestampNs(slot.host_receive_ns);
         let capture = CaptureInterval::new(ts, ts).map_err(|_| {
             payload.zeroize_payload();
             ObserverBackendError::Fatal("invalid_capture_interval".to_owned())
@@ -4594,6 +4600,7 @@ impl ObserverWorkerCore {
         let slot = PreRollRawSlot {
             key: input.key,
             pts_ns: input.pts_ns,
+            host_receive_ns: input.host_receive_ns,
             mask_epoch: input.mask_epoch,
             masked_downscaled_rgb: input.masked_downscaled_rgb,
             opt_out_requested: input.opt_out_requested,
@@ -6585,10 +6592,13 @@ impl ObserverSessionManager {
 
         // Cross-verify the unforgeable sealed MaskedFrameView metadata against the transfer handle.
         let sealed_meta = handle.masked_view.metadata();
-        if handle.masked_view.stream_generation() != Some(handle.stream_generation)
+        let Some((generation, pts_ns)) = handle.masked_view.stream_position() else {
+            return ctrl.refuse_frame_identity();
+        };
+        if generation != handle.stream_generation
             || handle.stream_generation != ctrl.stream_generation.load(Ordering::Acquire)
             || sealed_meta.frame_sequence != handle.frame_sequence
-            || sealed_meta.capture_ns != handle.pts_ns
+            || sealed_meta.capture_ns != handle.host_receive_ns
         {
             return ctrl.refuse_frame_identity();
         }
@@ -6646,7 +6656,8 @@ impl ObserverSessionManager {
                 guard.push_back(LocalObserverObservation {
                     sensor_id: handle.sensor_id.clone(),
                     source_digest: handle.source_digest,
-                    pts_ns: handle.pts_ns,
+                    pts_ns,
+                    host_receive_ns: sealed_meta.capture_ns,
                     mask_epoch: handle.mask_epoch,
                     stream_generation: handle.stream_generation,
                     mask_binding_digest: handle.mask_binding_digest,
@@ -6826,7 +6837,8 @@ impl ObserverSessionManager {
 
         let input = ObserverFrameInput {
             sensor_id: handle.sensor_id.clone(),
-            pts_ns: handle.pts_ns,
+            pts_ns,
+            host_receive_ns: sealed_meta.capture_ns,
             key: PreRollSlotKey {
                 mask_binding_digest: handle.mask_binding_digest,
                 egress_extra_mask_digest,
@@ -8180,7 +8192,7 @@ mod tests {
         parse_observer_site_config_from_object, restart_required_observer_field,
     };
 
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
     const SECRET_CANARY: &str = "OBSERVER_CANARY_KEY_999";
     const BASE_UNIX_NS: i128 = 1_796_791_610_i128 * 1_000_000_000;
@@ -8302,6 +8314,7 @@ mod tests {
         Ok(ObserverFrameInput {
             sensor_id: SensorId::parse(sensor)?,
             pts_ns,
+            host_receive_ns: pts_ns,
             key,
             mask_epoch,
             masked_downscaled_rgb: Zeroizing::new(vec![0x2a; 32]),
@@ -8839,7 +8852,7 @@ mod tests {
         let rgb = vec![110_u8; 64 * 64 * 3];
         let src_digest = ContentDigest::sha256(&rgb);
         let mut logs = Vec::new();
-        let (s1, s2) = std::thread::scope(|scope| -> Result<(String, String), Box<dyn std::error::Error>> {
+        let (s1, s2) = std::thread::scope(|scope| -> TestResult<(String, String)> {
             let server = scope.spawn(|| fixture.serve_n_sessions(2));
 
             let mut map_v1 = BTreeMap::new();
@@ -8848,6 +8861,7 @@ mod tests {
             assert!(mgr.submit_frame_nonblocking(ObserverFrameInput {
                 sensor_id: sensor.clone(),
                 pts_ns: BASE_UNIX_NS,
+                host_receive_ns: BASE_UNIX_NS,
                 key: PreRollSlotKey {
                     mask_binding_digest: binding_v1.digest(),
                     egress_extra_mask_digest: extra_digest,
@@ -8906,6 +8920,7 @@ mod tests {
             assert!(mgr.submit_frame_nonblocking(ObserverFrameInput {
                 sensor_id: sensor.clone(),
                 pts_ns: t1,
+                host_receive_ns: t1,
                 key: PreRollSlotKey {
                     mask_binding_digest: binding_v1.digest(),
                     egress_extra_mask_digest: extra_digest,
@@ -8927,6 +8942,7 @@ mod tests {
             assert!(mgr.submit_frame_nonblocking(ObserverFrameInput {
                 sensor_id: sensor.clone(),
                 pts_ns: t2,
+                host_receive_ns: t2,
                 key: PreRollSlotKey {
                     mask_binding_digest: binding_v2.digest(),
                     egress_extra_mask_digest: extra_digest,
@@ -8964,7 +8980,10 @@ mod tests {
             assert_eq!(cam.frames_dropped_stale_mask, 1);
             assert_eq!(cam.frames_sent, 2);
             assert_eq!(cam.pre_roll_len, 0);
-            assert_eq!(cam.last_reset_reason.as_deref(), Some("privacy_mask_changed"));
+            assert_eq!(
+                cam.last_reset_reason.as_deref(),
+                Some("privacy_mask_changed")
+            );
             assert_eq!(snap.biometric_queries_sent, 0);
             assert_eq!(snap.egress_audit_records.len(), 2);
             logs.push(format!(
@@ -8973,7 +8992,9 @@ mod tests {
             ));
 
             mgr.shutdown();
-            server.join().map_err(|_| "fixture server thread panicked")??;
+            server
+                .join()
+                .map_err(|_| "fixture server thread panicked")??;
             Ok((beat1.session_id, beat2.session_id))
         })?;
 
@@ -9271,8 +9292,10 @@ mod tests {
         mgr.try_step_nonblocking(now + NS_PER_SEC);
         assert_eq!(mgr.status_snapshot(2, false, None).total_frames_sent, 2);
 
-        // Within the new epoch the same PTS must still be deduplicated.
-        assert!(mgr.submit_frame_nonblocking(motion_frame(2, 2, restarted, true)?));
+        // A retransmission arrived later, but has the same PTS in this generation.
+        let mut duplicate = motion_frame(2, 2, restarted, true)?;
+        duplicate.host_receive_ns = now + 2 * NS_PER_SEC;
+        assert!(mgr.submit_frame_nonblocking(duplicate));
         mgr.try_step_nonblocking(now + 2 * NS_PER_SEC);
         assert_eq!(mgr.status_snapshot(2, false, None).total_frames_sent, 2);
         Ok(())
@@ -9493,6 +9516,7 @@ mod tests {
         assert!(ring.push(PreRollRawSlot {
             key: sample_key(m1, extra, osd, 1),
             pts_ns: NS_PER_SEC,
+            host_receive_ns: NS_PER_SEC,
             mask_epoch: 1,
             masked_downscaled_rgb: Zeroizing::new(vec![7; 16]),
             opt_out_requested: true,
@@ -9501,6 +9525,7 @@ mod tests {
         assert!(ring.push(PreRollRawSlot {
             key: sample_key(m2, extra, osd, 2),
             pts_ns: 2 * NS_PER_SEC,
+            host_receive_ns: 2 * NS_PER_SEC,
             mask_epoch: 2,
             masked_downscaled_rgb: Zeroizing::new(vec![8; 16]),
             opt_out_requested: true,
@@ -9510,6 +9535,7 @@ mod tests {
         assert!(ring.push(PreRollRawSlot {
             key: sample_key(m2, extra, osd, 3),
             pts_ns: 20 * NS_PER_SEC,
+            host_receive_ns: 20 * NS_PER_SEC,
             mask_epoch: 2,
             masked_downscaled_rgb: Zeroizing::new(vec![9; 16]),
             opt_out_requested: true,
@@ -9584,12 +9610,19 @@ mod tests {
         let m = ContentDigest::sha256(b"m");
         let e = ContentDigest::sha256(b"e");
         let o = ObserverWatchContractEntry::empty_osd_ignore_digest();
-        let mut q = VecDeque::from([
-            PreRollRawSlot { key: sample_key(m, e, o, 1), pts_ns: 1, mask_epoch: 1, masked_downscaled_rgb: Zeroizing::new(vec![1; 500]), opt_out_requested: true, estimated_cost_micro_usd: 0 },
-            PreRollRawSlot { key: sample_key(m, e, o, 2), pts_ns: 2, mask_epoch: 1, masked_downscaled_rgb: Zeroizing::new(vec![2; 400]), opt_out_requested: true, estimated_cost_micro_usd: 0 },
-            PreRollRawSlot { key: sample_key(m, e, o, 3), pts_ns: 3, mask_epoch: 1, masked_downscaled_rgb: Zeroizing::new(vec![3; 150]), opt_out_requested: true, estimated_cost_micro_usd: 0 },
-        ]);
-        let dropped = bucket.decimate_oldest_preroll(&mut q, BASE_UNIX_NS, |s| s.masked_downscaled_rgb.len() as u64);
+        let slot = |index: u8, size| PreRollRawSlot {
+            key: sample_key(m, e, o, u64::from(index)),
+            pts_ns: i128::from(index),
+            host_receive_ns: BASE_UNIX_NS,
+            mask_epoch: 1,
+            masked_downscaled_rgb: Zeroizing::new(vec![index; size]),
+            opt_out_requested: true,
+            estimated_cost_micro_usd: 0,
+        };
+        let mut q = VecDeque::from([slot(1, 500), slot(2, 400), slot(3, 150)]);
+        let dropped = bucket.decimate_oldest_preroll(&mut q, BASE_UNIX_NS, |s| {
+            s.masked_downscaled_rgb.len() as u64
+        });
         assert_eq!(dropped, 2);
         assert_eq!(q.front().map(|s| s.pts_ns), Some(3));
 
@@ -10340,6 +10373,7 @@ mod tests {
         assert!(mgr_wake.submit_frame_nonblocking(ObserverFrameInput {
             sensor_id: SensorId::parse("sensor:wake")?,
             pts_ns: BASE_UNIX_NS + NS_PER_SEC,
+            host_receive_ns: BASE_UNIX_NS + NS_PER_SEC,
             key: sample_key(m1, extra, osd, 1),
             mask_epoch: 1,
             masked_downscaled_rgb: Zeroizing::new(vec![1; 16]),
@@ -10352,6 +10386,7 @@ mod tests {
         assert!(mgr_wake.submit_frame_nonblocking(ObserverFrameInput {
             sensor_id: SensorId::parse("sensor:wake")?,
             pts_ns: BASE_UNIX_NS + 2 * NS_PER_SEC,
+            host_receive_ns: BASE_UNIX_NS + 2 * NS_PER_SEC,
             key: sample_key(m1, extra, osd, 2),
             mask_epoch: 1,
             masked_downscaled_rgb: Zeroizing::new(vec![2; 64]),
@@ -10430,6 +10465,7 @@ mod tests {
         let mk_slot = |mask, pts, len| PreRollRawSlot {
             key: sample_key(mask, extra, osd, pts as u64),
             pts_ns: pts,
+            host_receive_ns: pts,
             mask_epoch: 1,
             masked_downscaled_rgb: Zeroizing::new(vec![5; len]),
             opt_out_requested: false,
@@ -10597,6 +10633,7 @@ mod tests {
                 source_frame_digest: ContentDigest::sha256(b"rc14-frame-1"),
             },
             pts_ns: BASE_UNIX_NS,
+            host_receive_ns: BASE_UNIX_NS,
             mask_epoch: 1,
             masked_downscaled_rgb: Zeroizing::new(vec![0x64; 64 * 64 * 3]),
             opt_out_requested: true,
@@ -10800,7 +10837,8 @@ mod tests {
             };
             assert!(mgr.submit_frame_nonblocking(ObserverFrameInput {
                 sensor_id: sensor.clone(),
-                pts_ns: BASE_UNIX_NS,
+                pts_ns: 40_000_000,
+                host_receive_ns: BASE_UNIX_NS,
                 key: key_v1,
                 mask_epoch: 1,
                 masked_downscaled_rgb: Zeroizing::new(vec![0x55; 64 * 64 * 3]),
@@ -10821,6 +10859,11 @@ mod tests {
             assert_eq!(beat.reasoning_tokens_unbilled, 128);
             let receipt = beat.receipt.as_ref().ok_or("expected ObserverBeatReceipt")?;
             assert_eq!(receipt.provenance, ProvenanceClass::VendorClaimed);
+            let received = TimestampNs(BASE_UNIX_NS);
+            assert_eq!(receipt.source_media_pts_ns, Some(40_000_000));
+            assert_eq!(receipt.capture_monotonic_ns, received);
+            assert_eq!(receipt.clock_basis, ClockBasis::HostMonotonic);
+            assert_eq!(receipt.capture, CaptureInterval::new(received, received)?);
             assert_eq!(
                 receipt.plane_locks,
                 fss_core::semantic_observer::ObserverPlaneLocks::all_locked(),
@@ -10848,6 +10891,7 @@ mod tests {
             assert!(mgr.submit_frame_nonblocking(ObserverFrameInput {
                 sensor_id: sensor.clone(),
                 pts_ns: BASE_UNIX_NS + 3 * NS_PER_SEC,
+                host_receive_ns: BASE_UNIX_NS + 3 * NS_PER_SEC,
                 key: key_v2,
                 mask_epoch: snap_after_mask.cameras[0].mask_epoch,
                 masked_downscaled_rgb: Zeroizing::new(vec![0x33; 64 * 64 * 3]),
@@ -10905,6 +10949,7 @@ mod tests {
             assert!(mgr_oai.submit_frame_nonblocking(ObserverFrameInput {
                 sensor_id: sensor.clone(),
                 pts_ns: BASE_UNIX_NS,
+                host_receive_ns: BASE_UNIX_NS,
                 key: key_v1,
                 mask_epoch: 1,
                 masked_downscaled_rgb: Zeroizing::new(vec![0x44; 64 * 64 * 3]),
@@ -10961,6 +11006,7 @@ mod tests {
             assert!(mgr_oai_ok.submit_frame_nonblocking(ObserverFrameInput {
                 sensor_id: sensor.clone(),
                 pts_ns: BASE_UNIX_NS,
+                host_receive_ns: BASE_UNIX_NS,
                 key: key_v1,
                 mask_epoch: 1,
                 masked_downscaled_rgb: Zeroizing::new(vec![0x77; 64 * 64 * 3]),
@@ -11168,6 +11214,7 @@ mod tests {
             assert!(mgr_a.submit_frame_nonblocking(ObserverFrameInput {
                 sensor_id: sensor.clone(),
                 pts_ns: BASE_UNIX_NS,
+                host_receive_ns: BASE_UNIX_NS,
                 key,
                 mask_epoch: 1,
                 masked_downscaled_rgb: Zeroizing::new(vec![0x50; 64 * 64 * 3]),
@@ -11222,6 +11269,7 @@ mod tests {
             assert!(mgr_g.submit_frame_nonblocking(ObserverFrameInput {
                 sensor_id: sensor.clone(),
                 pts_ns: BASE_UNIX_NS,
+                host_receive_ns: BASE_UNIX_NS,
                 key,
                 mask_epoch: 1,
                 masked_downscaled_rgb: Zeroizing::new(vec![0x60; 64 * 64 * 3]),

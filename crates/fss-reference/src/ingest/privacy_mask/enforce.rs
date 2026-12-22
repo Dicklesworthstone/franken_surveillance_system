@@ -709,25 +709,26 @@ mod sealed_spine {
             self.seal(binding, mask_epoch, None)
         }
 
-        /// Seal a live frame to its source stream before handing the view to another consumer.
-        /// Calibration and stream generations advance independently.
+        /// Bind the camera presentation time to its stream generation. This clock may restart
+        /// on reconnect and is independent of the sealed host capture time and calibration.
         pub fn seal_for_stream(
             self,
             binding: &MaskBinding,
             mask_epoch: u64,
             stream_generation: u64,
+            media_pts_ns: i128,
         ) -> Result<Arc<MaskedFrameView>, PrivacyMaskError> {
             if stream_generation == 0 || self.frame_sequence == 0 {
                 return Err(PrivacyMaskError::InvalidRecord);
             }
-            self.seal(binding, mask_epoch, Some(stream_generation))
+            self.seal(binding, mask_epoch, Some((stream_generation, media_pts_ns)))
         }
 
         fn seal(
             mut self,
             binding: &MaskBinding,
             mask_epoch: u64,
-            stream_generation: Option<u64>,
+            stream_position: Option<(u64, i128)>,
         ) -> Result<Arc<MaskedFrameView>, PrivacyMaskError> {
             let masked_regions: Vec<[u32; 4]> = match binding {
                 MaskBinding::NoPolicy => Vec::new(),
@@ -825,7 +826,7 @@ mod sealed_spine {
 
             Ok(Arc::new(MaskedFrameView {
                 metadata,
-                stream_generation,
+                stream_position,
                 luma,
                 chroma_420,
                 planes_10bit,
@@ -855,7 +856,7 @@ mod sealed_spine {
     /// Only [`SealedRawFrame`] can construct a view, after applying the privacy mask.
     pub struct MaskedFrameView {
         metadata: MaskedFrameMetadata,
-        stream_generation: Option<u64>,
+        stream_position: Option<(u64, i128)>,
         luma: Vec<u8>,
         chroma_420: Option<(Vec<u8>, Vec<u8>)>,
         /// Native 10-bit 4:2:0 planes when sealed from an H.265 Main10 picture (already masked).
@@ -876,11 +877,11 @@ mod sealed_spine {
     }
 
     impl MaskedFrameView {
-        /// The source stream bound during sealing. A general-purpose masked view has no
-        /// stream identity and cannot be submitted as a live observer frame.
+        /// Stream generation and camera presentation time in nanoseconds. A general-purpose
+        /// masked view has no stream position and cannot be submitted as a live observer frame.
         #[must_use]
-        pub const fn stream_generation(&self) -> Option<u64> {
-            self.stream_generation
+        pub const fn stream_position(&self) -> Option<(u64, i128)> {
+            self.stream_position
         }
 
         /// Pinned custody, colorimetry, and privacy-mask metadata.

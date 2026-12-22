@@ -220,6 +220,15 @@ fn orient_deployment_for_with_advisories(
     {
         return Err(OrientError::UnsupportedView(request.view));
     }
+    let maximum = u64::from(request.view.maximum_tokens());
+    if let Some(budget_tokens) = request.budget_tokens
+        && !(1..=maximum).contains(&budget_tokens)
+    {
+        return Err(OrientError::ContextBudgetExceeded {
+            view: request.view,
+            budget_tokens,
+        });
+    }
     if snapshot.events.len() > limits.max_events.min(MAX_DEPLOYMENT_EVENTS) {
         return Err(OrientError::TooManyEvents {
             published: snapshot.events.len(),
@@ -254,7 +263,6 @@ fn orient_deployment_for_with_advisories(
         situation.seal_effect_bindings()?;
     }
     let target = u64::from(request.view.target_tokens());
-    let maximum = u64::from(request.view.maximum_tokens());
     let project = |situation: ReferenceSituation, tokens: u64, degraded: bool| {
         project_reference_situation_with_source_omissions(
             situation,

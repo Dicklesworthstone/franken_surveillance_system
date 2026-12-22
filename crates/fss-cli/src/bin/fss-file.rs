@@ -90,6 +90,8 @@ const HELP: &str = "fss-file <import|import-ts|inspect|verify|extract|select-mov
           inspect/verify/extract/select-movie/select-matroska use immutable custody alongside an open writer.\n\
           [--max-read-bytes N] [--max-read-objects N] bound metadata, payload and final rereads\n\
           together (defaults 1 GiB/1,000,000 attempts; maxima 4 GiB/4,000,000).\n\
+          For the same read, set --max-read-objects to at least the larger of\n\
+          payload_read_attempts and custody_objects (distinct objects checked for deletion).\n\
           No journal recovery; no stdout or export before final validation; a cooperative\n\
           60-second deadline is checked at read boundaries, without preempting bounded work.\n\
           Payload loss refuses verify/extract/select-movie/select-matroska, not metadata-only inspection.\n\

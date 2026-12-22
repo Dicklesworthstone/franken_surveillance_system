@@ -40,7 +40,9 @@ use super::types::{
     WORLD_UNOBSERVED_ACTIVITY, cell, digest_of, obligation_state_str, plural, read_cost,
     severity_rank, short_identity,
 };
-use super::{historical_health, learning, liveness, mission, supervision, trauma_guard, world_absence};
+use super::{
+    historical_health, learning, liveness, mission, supervision, trauma_guard, world_absence,
+};
 use crate::deployment_session::trauma_guard::AntiPatternWarning;
 use crate::doctor::DoctorVerdict;
 use crate::situation_guard::{
@@ -279,7 +281,7 @@ pub(super) fn compile_capsule(
             statement: if standing_missing && snapshot.effect_journal_present {
                 if heartbeat {
                     format!(
-                        "Known open: {}; standing alerts unknown. Reconcile before resending.",
+                        "{} known open, standing alerts unknown. Reconcile before resend.",
                         snapshot.open_obligations().len()
                     )
                 } else {
@@ -963,6 +965,20 @@ pub(super) fn compile_capsule(
         )
     };
     let headline_summary = match headline {
+        // In this case the mandatory effect-journal boundary carries the exact
+        // known count, the standing-history gap and the reconciliation warning.
+        Some(top)
+            if heartbeat
+                && snapshot.observer_outcomes.is_some()
+                && standing_missing
+                && snapshot.effect_journal_present =>
+        {
+            format!(
+                "{}, {corroborated} corr. Top {}.",
+                state_counts(&planned),
+                top.id()
+            )
+        }
         // The per-state counts already account for every event. Keep room
         // for the independent doctor warning and the redaction boundary.
         Some(top) if heartbeat && snapshot.observer_outcomes.is_some() => format!(
@@ -1045,7 +1061,8 @@ pub(super) fn compile_capsule(
         &certified_absences,
         &affordances,
     )?;
-    let world_selection_witness_digest = Some(built_world_envelope.selection_witness.witness_digest);
+    let world_selection_witness_digest =
+        Some(built_world_envelope.selection_witness.witness_digest);
     let mut evidence_handles: BTreeSet<String> = proof_roots
         .iter()
         .map(|digest| format!("fss://proof/{digest}"))

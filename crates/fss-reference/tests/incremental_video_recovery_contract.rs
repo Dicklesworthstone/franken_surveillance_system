@@ -13,7 +13,7 @@ use fss_reference::ingest::long_dwell::incremental::{
 };
 use fss_reference::ingest::long_dwell::{LongDwellLimits, LongDwellReport};
 use fss_reference::ingest::privacy_mask::{PrivacyMaskPolicy, declare_mask, preview_mask};
-use fss_reference::ingest::recorded_decode::ComponentInterpretation;
+use fss_reference::ingest::recorded_decode::{ComponentInterpretation, RecordedDecodeError};
 use fss_reference::ingest::recorded_watch::{
     WatchDetectorConfig, WatchError, WatchOptions, WatchPlan, WatchTrackerConfig, WatchZone,
 };
@@ -305,24 +305,69 @@ fn long_avc_recovery_keeps_state_across_the_interactive_frame_bound() -> TestRes
         FileFormatHint::AnnexB,
         Some(1_000_000_000),
     )?;
-    let plan = plan(identity, 144);
+    let mut plan = plan(identity, 144);
+    let before = snapshot(&f.deployment);
+    // Repetition across the full scene exhausts the episode allowance well
+    // before item 128. Keep that refusal at both owners, with no publication.
+    let full_scene = prepare(&f, &plan, false)?;
+    let mut refused = full_scene.start()?;
+    assert!(matches!(
+        refused.advance(&f.deployment, 128, &f.cx),
+        Err(WatchError::Limit)
+    ));
+    assert!(!refused.complete());
+    assert!(refused.retain(&mut f.deployment, &f.cx).is_err());
+    assert!(matches!(
+        LongDwellReport::analyze(&f.deployment, &plan, rule(), TOLERANT, &limits(), &f.cx),
+        Err(WatchError::Limit)
+    ));
+    assert_eq!(snapshot(&f.deployment), before);
+
+    // A central 32x32 zone keeps the same coded pictures, corruption, rule,
+    // decoder, tracker and ceilings. It still produces real dwell proposals.
+    plan.zones[0] = WatchZone {
+        zone_id: "centre".into(),
+        x: 72,
+        y: 56,
+        width: 32,
+        height: 32,
+    };
     let expected = analyze(&f, &plan, false)?;
+    assert_eq!(expected.candidates().len(), 11);
     let prepared = prepare(&f, &plan, false)?;
     let mut running = prepared.start()?;
     running.advance(&f.deployment, 128, &f.cx)?;
     assert!(!running.complete());
     assert_eq!(running.work().frames_decoded, 127);
+    let boundary = running.video_progress().ok_or("boundary progress")?;
+    assert_eq!(boundary.source_segments_consumed, 136);
+    let recovery = boundary.recovery.ok_or("boundary recovery")?;
+    assert_eq!(recovery.continuation_items_processed, 128);
+    assert_eq!(recovery.discontinuities, 1);
+    assert_eq!(recovery.refused_segments, 9);
     running.advance(&f.deployment, 128, &f.cx)?;
     assert!(running.complete());
     assert_complete(&running.video_progress().ok_or("progress")?, 144, 3, 11)?;
-    same_report(&running.finish(&f.deployment, &f.cx)?, &expected)
+    same_report(&running.finish(&f.deployment, &f.cx)?, &expected)?;
+    assert_eq!(snapshot(&f.deployment), before);
+    Ok(())
 }
 
 #[test]
 fn a_gap_checkpoint_cold_replays_exact_items_and_terminal_retry_is_idempotent() -> TestResult {
-    for (bytes, format, count, gap) in [
-        (damaged_avc(3, 1)?, FileFormatHint::AnnexB, 24, [3, 11]),
-        (damaged_hevc()?, FileFormatHint::Hevc, 6, [2, 2]),
+    // HEVC reports the continuity reset and the attributed loss as two
+    // separate items. Verify a cold replay from each side of that boundary.
+    for (bytes, format, count, gap, breaks, attributed) in [
+        (
+            damaged_avc(3, 1)?,
+            FileFormatHint::AnnexB,
+            24,
+            [3, 11],
+            1,
+            true,
+        ),
+        (damaged_hevc()?, FileFormatHint::Hevc, 6, [2, 2], 1, false),
+        (damaged_hevc()?, FileFormatHint::Hevc, 6, [2, 2], 2, true),
     ] {
         let mut f = Fixture::new("incremental-recovery-cold")?;
         let identity = f.ingest("sensor:recovery-cold", &bytes, format, Some(1_000_000_000))?;
@@ -334,22 +379,26 @@ fn a_gap_checkpoint_cold_replays_exact_items_and_terminal_retry_is_idempotent() 
             if running
                 .video_progress()
                 .and_then(|video| video.recovery)
-                .is_some_and(|recovery| recovery.discontinuities != 0)
+                .is_some_and(|recovery| recovery.discontinuities == breaks)
             {
                 break;
             }
         }
         let video = running.video_progress().ok_or("gap progress")?;
         assert!(!video.decoder_drained);
-        assert_eq!(
-            video
-                .recovery
-                .as_ref()
-                .ok_or("recovery")?
-                .decode_refusals
-                .len(),
-            1
-        );
+        let recovery = video.recovery.as_ref().ok_or("recovery")?;
+        assert_eq!(recovery.discontinuities, breaks);
+        assert_eq!(recovery.decode_refusals.len(), usize::from(attributed));
+        if attributed {
+            let refusal = &recovery.decode_refusals[0];
+            assert_eq!([refusal.first_segment, refusal.last_segment], gap);
+            assert_eq!(refusal.error_id, "ERR-DECODE-BOUNDS-001");
+            assert_eq!(recovery.refused_segments, gap[1] - gap[0] + 1);
+        } else {
+            assert_eq!(recovery.refused_segments, 0);
+            assert_eq!(video.source_segments_consumed, 3);
+            assert_eq!(video.display_frames_processed, 2);
+        }
         let prefix = running.work();
         let health = running.health_work();
         let pin = running.retain(&mut f.deployment, &f.cx)?;
@@ -540,10 +589,23 @@ fn precodec_work_is_cumulative_across_cold_resume_and_never_becomes_a_tolerated_
     assert_eq!(resumed.work(), prefix);
     assert_eq!(resumed.video_progress(), video);
     for owner in [&mut running, &mut resumed] {
+        let Err(error) = owner.advance(&f.deployment, 128, &f.cx) else {
+            return Err("five coded pictures must exhaust the original decode allowance".into());
+        };
+        assert_eq!(error.stable_id(), "ERR-DECODE-BOUNDS-001");
         assert!(matches!(
-            owner.advance(&f.deployment, 128, &f.cx),
-            Err(WatchError::Limit)
+            error,
+            WatchError::Decode(inner) if matches!(*inner, RecordedDecodeError::Limit)
         ));
+        let progress = owner.video_progress().ok_or("exhausted progress")?;
+        assert_eq!(progress.display_frames_processed, 4);
+        let recovery = progress.recovery.ok_or("exhausted recovery")?;
+        assert_eq!(recovery.decode_coded_luma_capacity, LUMA_CAPACITY * 5);
+        assert_eq!(recovery.discontinuities, 1);
+        assert_eq!(recovery.refused_segments, 9);
+        assert_eq!(recovery.decode_refusals.len(), 1);
+        let gap = &recovery.decode_refusals[0];
+        assert_eq!((gap.first_segment, gap.last_segment), (3, 11));
         assert!(!owner.complete());
         assert!(owner.retain(&mut f.deployment, &f.cx).is_err());
         assert!(owner.advance(&f.deployment, 1, &f.cx).is_err());

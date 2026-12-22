@@ -9,6 +9,7 @@
 //! Live end-to-end CLI producer/consumer bridge contract connecting:
 //!   REAL `python3 scripts/release_artifacts.py verify` CLI on a staged directory
 //!   (executable binary, non-executable config, 0-byte marker)
+//!     -> REL-INV-005 rejection controls and a typed design-skeleton fixture
 //!     -> `verification.json` + `STAGE_SHA256SUMS.txt`
 //!     -> `fss-core::ReleaseStageVerificationV1::from_json` (`SCHEMA-RELEASE-STAGE-001`,
 //!        `FSSRSV01` wire + Draft 2020-12 oracle)
@@ -25,9 +26,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use fss_core::{
-    ContentDigest, ReleaseCommandStatusV1, ReleaseQualificationCommandV1,
-    ReleaseQualificationReceiptV1, ReleaseQualificationStatusV1, ReleaseQualificationTimestampV1,
-    ReleaseStageVerificationError, ReleaseStageVerificationV1, SourceManifestV1,
+    ContentDigest, ObservedBuildInputs, ReleaseBuildReceiptV1, ReleaseClaimBoundaryV1,
+    ReleaseCommandStatusV1, ReleaseQualificationCommandV1, ReleaseQualificationReceiptV1,
+    ReleaseQualificationStatusV1, ReleaseQualificationTimestampV1, ReleaseStageVerificationError,
+    ReleaseStageVerificationV1, SourceManifestV1,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -102,24 +104,78 @@ fn real_release_artifacts_verify_cli_bridges_to_pure_rust_stage_custody_and_rece
     let version = "0.1.0-rc.1";
     let target = "aarch64-apple-darwin";
     let epoch: u64 = 1_700_000_000;
+    let commit_hex = "00363c16e00112233445566778899aabbccddeef";
+    let verification_json_path = receipts_dir.join("verification.json");
+    let stage_sums_path = receipts_dir.join("STAGE_SHA256SUMS.txt");
+    let verify = |source: &str| {
+        Command::new("python3")
+            .arg(&script)
+            .args(["verify", "--version", version, "--target", target])
+            .arg("--stage")
+            .arg(&stage_dir)
+            .arg("--artifacts")
+            .arg(&artifacts_dir)
+            .arg("--receipts")
+            .arg(&receipts_dir)
+            .arg("--source-date-epoch")
+            .arg(epoch.to_string())
+            .args(["--source-commit", source])
+            .output()
+    };
 
-    // 1. Run REAL `scripts/release_artifacts.py verify` CLI against our staged directory.
-    let cli_out = Command::new("python3")
-        .arg(&script)
-        .arg("verify")
-        .arg("--version")
-        .arg(version)
-        .arg("--target")
-        .arg(target)
-        .arg("--stage")
-        .arg(&stage_dir)
-        .arg("--artifacts")
-        .arg(&artifacts_dir)
-        .arg("--receipts")
-        .arg(&receipts_dir)
-        .arg("--source-date-epoch")
-        .arg(epoch.to_string())
-        .output()?;
+    // 1. The inventory cannot be issued before a matching build receipt is present.
+    let missing = verify(commit_hex)?;
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&missing.stderr)
+            .contains("REL-INV-005 missing or malformed build.json")
+    );
+    assert!(!verification_json_path.exists() && !stage_sums_path.exists());
+
+    // These are deterministic fixture inputs, never native host or release evidence.
+    let inputs = ObservedBuildInputs {
+        cargo_lock: b"stage:lock",
+        cargo_metadata: br#"{"packages":[]}"#,
+        smoke_help: b"fss-stage-smoke\n",
+        capabilities:
+            br#"{"schema":"fss.capabilities.v1","status":"design_skeleton","qualified":[]}"#,
+        manifest_layers: None,
+    };
+    let hex = |bytes: &[u8]| {
+        ContentDigest::sha256(bytes)
+            .to_text()
+            .trim_start_matches("sha256:")
+            .to_owned()
+    };
+    let build = ReleaseBuildReceiptV1 {
+        version: version.to_owned(),
+        target: target.to_owned(),
+        host_target: target.to_owned(),
+        toolchain: "nightly-2026-08-31".to_owned(),
+        source_commit: commit_hex.to_owned(),
+        source_date_epoch: epoch,
+        cargo_lock_sha256: hex(inputs.cargo_lock),
+        repository_manifest_sha256: hex(b"stage:manifest"),
+        repository_manifest_layers: None,
+        cargo_metadata_sha256: hex(inputs.cargo_metadata),
+        smoke_help_sha256: hex(inputs.smoke_help),
+        capabilities_sha256: hex(inputs.capabilities),
+        claim_boundary: ReleaseClaimBoundaryV1::DesignSkeleton,
+    };
+    build.verify_observed_inputs(inputs)?;
+    let build_path = receipts_dir.join("build.json");
+    let build_json = build.to_canonical_json()?;
+    std::fs::write(&build_path, &build_json)?;
+    let wrong_source = verify("10363c16e00112233445566778899aabbccddeef")?;
+    assert_eq!(wrong_source.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&wrong_source.stderr)
+            .contains("REL-INV-005 build receipt sourceCommit mismatch")
+    );
+    assert!(!verification_json_path.exists() && !stage_sums_path.exists());
+    assert_eq!(std::fs::read_to_string(&build_path)?, build_json);
+
+    let cli_out = verify(commit_hex)?;
     assert!(
         cli_out.status.success(),
         "release_artifacts.py verify failed:\nstdout: {}\nstderr: {}",
@@ -127,13 +183,13 @@ fn real_release_artifacts_verify_cli_bridges_to_pure_rust_stage_custody_and_rece
         String::from_utf8_lossy(&cli_out.stderr)
     );
 
-    let verification_json_path = receipts_dir.join("verification.json");
-    let stage_sums_path = receipts_dir.join("STAGE_SHA256SUMS.txt");
+    assert_eq!(std::fs::read_to_string(&build_path)?, build_json);
     let verification_json = std::fs::read_to_string(&verification_json_path)?;
     let stage_sums_txt = std::fs::read_to_string(&stage_sums_path)?;
 
     // 2. Parse REAL CLI output with pure-Rust owner + wire round-trip + Draft 2020-12 oracle.
     let parsed = ReleaseStageVerificationV1::from_json(&verification_json)?;
+    build.verify_matches_stage_verification(&parsed)?;
     assert!(!parsed.grants_effect_authority());
     assert_eq!(parsed.file_count, 3);
     assert_eq!(parsed.target, target);
@@ -198,27 +254,18 @@ fn real_release_artifacts_verify_cli_bridges_to_pure_rust_stage_custody_and_rece
     //    `LeftoverAtomicTempFile`.
     let temp_rel = "bin/.fss.tmp.crash42";
     std::fs::write(stage_dir.join(temp_rel), b"interrupted write")?;
-    let temp_cli_out = Command::new("python3")
-        .arg(&script)
-        .arg("verify")
-        .arg("--version")
-        .arg(version)
-        .arg("--target")
-        .arg(target)
-        .arg("--stage")
-        .arg(&stage_dir)
-        .arg("--artifacts")
-        .arg(&artifacts_dir)
-        .arg("--receipts")
-        .arg(&receipts_dir)
-        .arg("--source-date-epoch")
-        .arg(epoch.to_string())
-        .output()?;
+    let temp_cli_out = verify(commit_hex)?;
     assert_eq!(
         temp_cli_out.status.code(),
         Some(3),
         "real CLI must exit 3 on leftover atomic temp file"
     );
+    assert_eq!(std::fs::read_to_string(&build_path)?, build_json);
+    assert_eq!(
+        std::fs::read_to_string(&verification_json_path)?,
+        verification_json
+    );
+    assert_eq!(std::fs::read_to_string(&stage_sums_path)?, stage_sums_txt);
     let mut observed_with_temp = observed;
     observed_with_temp.insert(temp_rel.to_owned(), (b"interrupted write", false));
     assert_eq!(
@@ -231,7 +278,6 @@ fn real_release_artifacts_verify_cli_bridges_to_pure_rust_stage_custody_and_rece
     // 5. Cross-artifact custody bridges:
     //    - ReleaseQualificationReceiptV1 (`SCHEMA-RELEASE-RECEIPT-001`, exact target alignment)
     //    - SourceManifestV1 (`SCHEMA-SOURCE-MANIFEST-001`, exact version & sourceDateEpoch alignment)
-    let commit_hex = "00363c16e00112233445566778899aabbccddeef";
     let qual_receipt = ReleaseQualificationReceiptV1 {
         receipt_id: "local:release:stage-bridge".to_owned(),
         lane_id: "QL-RELEASE-001".to_owned(),
@@ -267,6 +313,7 @@ fn real_release_artifacts_verify_cli_bridges_to_pure_rust_stage_custody_and_rece
         status: ReleaseQualificationStatusV1::Passed,
     };
     parsed.verify_matches_qualification_receipt(&qual_receipt)?;
+    build.verify_matches_qualification_receipt(&qual_receipt)?;
 
     let mut wrong_target_receipt = qual_receipt;
     wrong_target_receipt.target = "x86_64-unknown-linux-gnu".to_owned();
@@ -280,6 +327,7 @@ fn real_release_artifacts_verify_cli_bridges_to_pure_rust_stage_custody_and_rece
     let source_manifest =
         SourceManifestV1::from_observed_files(version, commit_hex, epoch, &src_files)?;
     parsed.verify_matches_source_manifest(&source_manifest)?;
+    build.verify_matches_source_manifest(&source_manifest)?;
 
     let mut wrong_epoch_manifest = source_manifest.clone();
     wrong_epoch_manifest.source_date_epoch += 60;

@@ -1238,6 +1238,17 @@ fn every_orientation_view_binds_its_registered_view_and_budget() -> TestResult {
         "ERR-AGENT-CONTEXT-INCOMPLETE-001"
     );
     assert_eq!(refused.get("payload")?, &Json::Null);
+    assert_eq!(refused.get("inputAnchor")?, pulse.get("inputAnchor")?);
+    for dimension in ["bytes", "storageOperations"] {
+        let path = &["budgets", "consumed", dimension];
+        let charge = refused.path(path)?.number()?;
+        assert!(charge > 0);
+        assert_eq!(charge, pulse.path(path)?.number()?);
+    }
+    let budgets = refused.get("budgets")?;
+    assert_eq!(budgets.path(&["consumed", "tokens"])?.number()?, 0);
+    assert_eq!(budgets.path(&["remaining", "tokens"])?.number()?, 8);
+    assert_eq!(refused.get("compressionReceiptId")?, &Json::Null);
     assert_eq!(tree_digest(&root)?, before);
     Ok(())
 }

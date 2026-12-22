@@ -187,8 +187,8 @@ pub struct AdmittedMaskedFrame {
     pub stream_generation: u64,
     /// Per-stream frame sequence number.
     pub frame_sequence: u64,
-    /// Source media presentation / receive timestamp in nanoseconds.
-    pub pts_ns: i128,
+    /// Host receive time in nanoseconds. The sealed view also binds the camera media clock.
+    pub host_receive_ns: i128,
     /// Content digest of the retained source frame (or explicit omission digest).
     pub source_digest: ContentDigest,
     /// Source decoded frame dimensions `(width, height)`.
@@ -603,7 +603,7 @@ impl PerceptionEngine {
                     sensor_id: frame.sensor_id.clone(),
                     stream_generation: frame.stream_generation,
                     frame_sequence: frame.sequence,
-                    pts_ns: frame.host_receive_ns,
+                    host_receive_ns: frame.host_receive_ns,
                     source_digest: frame.source_digest,
                     dimensions: (frame.dimensions[0], frame.dimensions[1]),
                     mask_binding_digest: masked_view.mask_binding_digest(),

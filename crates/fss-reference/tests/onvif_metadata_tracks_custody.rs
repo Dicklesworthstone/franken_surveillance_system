@@ -685,9 +685,10 @@ fn immutable_native_exact_allowances_include_both_passes_and_final_history() -> 
         &dir.cx()?,
     )?;
     let usage = measured.native.read_usage;
-    // The final empty effects-journal probe still needs one byte of remaining allowance.
+    // The empty effects-journal probe costs an attempt but no payload bytes.
+    // Both passes must fit exactly, including that final probe.
     let mut exact = NativeOnvifReadLimits {
-        max_deployment_read_bytes: usize::try_from(measured.deployment_read_bytes)? + 1,
+        max_deployment_read_bytes: usize::try_from(measured.deployment_read_bytes)?,
         max_deployment_read_attempts: usize::try_from(measured.deployment_read_attempts)?,
         ..NativeOnvifReadLimits::default()
     };
@@ -728,9 +729,23 @@ fn immutable_native_exact_allowances_include_both_passes_and_final_history() -> 
             7 => short.source.max_work_units -= 1,
             _ => return Err("unexpected immutable allowance dimension".into()),
         }
-        assert!(
-            NativeOnvifRead::open(&dir.0, SITE, &pins, &analysis, short, &dir.cx()?,).is_err(),
-            "one-unit-short immutable allowance {dimension} released a report"
+        let Err(error) = NativeOnvifRead::open(&dir.0, SITE, &pins, &analysis, short, &dir.cx()?)
+        else {
+            return Err(format!("short allowance {dimension} released a report").into());
+        };
+        let expected = match dimension {
+            0 | 1 => "onvif.native_read.deployment",
+            2 | 4..=6 => "ERR-ONVIF-METADATA-LIMIT-001",
+            3 => "custody_audit_budget_exhausted",
+            7 => "onvif.tracks.limit",
+            _ => return Err("unexpected refusal dimension".into()),
+        };
+        assert_eq!(error.code(), expected, "dimension {dimension}");
+        eprintln!(
+            "RC_T108 dimension={dimension} bytes={} attempts={} refusal={}",
+            measured.deployment_read_bytes,
+            measured.deployment_read_attempts,
+            error.code()
         );
         assert_eq!(immutable_tree(&dir.0)?, before);
     }

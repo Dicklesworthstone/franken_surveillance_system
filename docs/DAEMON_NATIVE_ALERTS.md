@@ -165,6 +165,16 @@ conflicts and historical health conflicts overlapping the event. It verifies the
 actual retained source frames, sensor identities, stream generations, and active
 event-owned retention pins.
 
+For live fusion, a support edge names a cluster. Preview and commit each replay
+the recorded explanation at its producing revision to recover the original
+camera, power and network domains in that cluster. A later manifest edit
+cannot clear a historical match. A matching open report blocks a fresh
+preview until a valid later restoration for the same identity. An unrelated
+report changes the ledger head, so obtain a new preview before acting.
+Missing, changed or ambiguous explanation data blocks clustered support.
+The check uses the existing metadata budget and reads at most eight proof
+objects totaling 512 KiB for the live explanation.
+
 Current privacy authority comes from the complete canonical object inventory.
 When a mask applies, both model and cascade derivatives must refer to the same
 retained frame receipt and the current policy generation. Missing proofs, policy

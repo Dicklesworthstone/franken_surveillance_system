@@ -209,6 +209,23 @@ class E2eLibFailClosed(unittest.TestCase):
         )
         self.assertTrue(record["repro"].endswith(" --only alpha"))
 
+    def test_live_simulator_targets_build_their_cli_readers_on_the_same_worker(self):
+        for target in ("fss_235_transcript_equivalence", "fss_242_universal_envelope_dispatch"):
+            with self.subTest(target=target):
+                body = f'e2e_cargo_test "fss-qual-sim" "{target}"\ne2e_summary'
+                rc, recs, log, res = self.run_suite(
+                    body, stderr=f"CAPLOG {PASS_A}\n", extra_env={"FSS_E2E_CARGO_JOBS": "2"}
+                )
+                self.assert_pass(rc, recs, log, res, ["alpha"])
+                record = next(r for r in recs if r["step"] == "alpha")
+                self.assertEqual(
+                    record["cmd"],
+                    f"RCH_REQUIRE_REMOTE=1 rch exec -- cargo test -p fss-qual-sim --test {target} "
+                    "--locked --offline -p fss-cli --test operation_crosswalk_contract -j 2 -- --nocapture",
+                )
+                rc, recs, log, res = self.run_suite(body, stderr=f"CAPLOG {PASS_A}\n", stub_exit=101)
+                self.assert_fail_closed(rc, recs, log, res, run_failure="cargo_test_failed")
+
     def test_fail_on_stderr_only_fails_closed(self):
         rc, recs, log, res = self.run_suite('e2e_cargo_test "fss-reference" "contract"\ne2e_summary',
                                             stderr=f"running 1 test\nCAPLOG {FAIL_H}\n")

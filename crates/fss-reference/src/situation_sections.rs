@@ -451,8 +451,9 @@ fn project_context(
     base_digest: ContentDigest,
     spec: &ReferenceProjectionSpec,
     source: &SourceOmissions,
-    (candidates, redundancy_records): (Vec<ContextCandidate>, Vec<RedundancyRecord>),
+    (mut candidates, redundancy_records): (Vec<ContextCandidate>, Vec<RedundancyRecord>),
 ) -> Result<(SemanticContextPack, SemanticCompressionReceipt), ReferenceError> {
+    let shared = share_required_identities(situation, spec, &mut candidates);
     let frontier_digest = context_frontier_digest(&candidates);
     let identity = if source.is_empty() {
         projection_identity(base_digest, spec, frontier_digest)
@@ -525,6 +526,21 @@ fn project_context(
             .to_owned(),
         ),
     }];
+    if shared {
+        transforms.push(CompressionTransform {
+            kind: CompressionTransformKind::Deduplicate,
+            scope: "required context identities v1".to_owned(),
+            loss_class: CompressionLossClass::Lossless,
+            details: Some(
+                concat!(
+                    "Read each full ID after its item prefix. A world can cite its required ",
+                    "claim's sole evidence digest through that claim. An open obligation needs ",
+                    "terminal proof. A sole pending duty refers to the only bound operation."
+                )
+                .to_owned(),
+            ),
+        });
+    }
     for record in &redundancy_records {
         transforms.push(CompressionTransform {
             kind: CompressionTransformKind::Deduplicate,
@@ -1085,6 +1101,125 @@ pub struct RedundancyRecord {
     pub kind: String,
     /// Explanatory reason for redundancy removal.
     pub reason: String,
+}
+
+/// Share only identities recoverable from other mandatory fields of this very pack.
+/// No optional item, history read, abbreviation of a digest or later hydration is
+/// needed to recover them. Use the registered maximum as the threshold so changing
+/// the requested budget by one token never changes the protected representation.
+fn share_required_identities(
+    situation: &ReferenceSituation,
+    spec: &ReferenceProjectionSpec,
+    candidates: &mut [ContextCandidate],
+) -> bool {
+    use fss_core::AgentView;
+
+    let Ok(view @ (AgentView::Pulse | AgentView::Brief)) = AgentView::from_id(&spec.view_id) else {
+        return false;
+    };
+    let maximum = u64::from(view.maximum_tokens());
+    let bytes = candidates
+        .iter()
+        .filter(|c| c.critical)
+        .fold(0_u64, |sum, c| {
+            sum.saturating_add(c.item.reference_token_bytes())
+        });
+    if spec.target_tokens > maximum || bytes <= maximum * 4 {
+        return false;
+    }
+
+    let mut items: BTreeMap<_, _> = candidates
+        .iter_mut()
+        .filter(|c| c.critical)
+        .map(|c| (c.item.item_id.clone(), &mut c.item))
+        .collect();
+    let frame = &situation.capsule.frame;
+    let mut changed = false;
+    let mut witnesses = BTreeMap::new();
+    for cell in &frame.knowledge_cells {
+        let claim = cell.claim_id();
+        // Preserve redactions, contradictions and all IDs on merged boundaries.
+        if !cell.withholds_statement()
+            && cell.knowledge_state() != KnowledgeState::Conflicted
+            && cell.contradictions().is_empty()
+            && let [reference] = cell.evidence()
+            && let Some(item) = items.get_mut(&format!("context:epistemic:{claim}"))
+            && item.basis.len() == 2
+            && item.basis.contains(&reference.digest.to_string())
+            && item.basis.remove(claim)
+        {
+            witnesses.insert(claim, reference.digest);
+            changed = true;
+        }
+    }
+    for world in frame
+        .world_envelope
+        .alternatives
+        .iter()
+        .chain(&frame.world_envelope.adversarial_residuals)
+    {
+        let Some(item) = items.get_mut(&format!("context:world:{}", world.world_id)) else {
+            continue;
+        };
+        if item.basis.len() > 1
+            && !world.claim_ids.contains(&world.world_id)
+            && !world
+                .evidence
+                .iter()
+                .any(|d| d.to_string() == world.world_id)
+        {
+            changed |= item.basis.remove(&world.world_id);
+        }
+        // A reader must be able to resolve the digest without first knowing it.
+        // Multiple cited claims are ambiguous even if only one digest matches.
+        if let [digest] = world.evidence.as_slice()
+            && world.claim_ids.len() == 1
+            && let Some(claim) = world.claim_ids.first()
+            && *claim != digest.to_string()
+            && witnesses.get(claim.as_str()) == Some(digest)
+        {
+            changed |= item.basis.remove(&digest.to_string());
+        }
+    }
+    for affordance in &situation.capsule.affordances {
+        let id = &affordance.affordance_id;
+        if let Some(item) = items.get_mut(&format!("context:affordance:{id}"))
+            && item.basis.len() > 1
+            && *id != affordance.target
+            && !affordance.supported_worlds.contains(id)
+        {
+            changed |= item.basis.remove(id);
+        }
+    }
+    for id in &situation.capsule.obligations {
+        if let Some(item) = items.get_mut(&format!("context:obligation:{id}")) {
+            item.content = "Open until terminal proof.".to_owned();
+            changed = true;
+        }
+    }
+
+    // Keep the full warning on the sealed frame and its digest in the item ID.
+    // Only the exact one-to-one relation can be written without repeating both
+    // long names. Conflicting, terminal and ambiguous cases retain their text.
+    let mut effects = frame.knowledge_cells.iter().filter_map(|cell| {
+        situation
+            .effect_operation(cell.claim_id())
+            .map(|binding| (cell.claim_id(), binding))
+    });
+    if let [debt] = situation.capsule.obligations.as_slice()
+        && let Some((claim, (operation, None))) = effects.next()
+        && effects.next().is_none()
+        && witnesses.contains_key(claim)
+        && items.contains_key(&format!("context:obligation:{debt}"))
+    {
+        let warning = format!("Obligation {debt} for operation {operation} is pending.");
+        for item in items.values_mut() {
+            if item.kind == "at_risk" && item.content == warning {
+                item.content = "Pending for sole operation.".to_owned();
+            }
+        }
+    }
+    changed
 }
 
 fn remaining_token_bytes(target: u64, items: &[ContextItem]) -> u64 {

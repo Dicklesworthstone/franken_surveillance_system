@@ -1378,7 +1378,7 @@ fn foreign_payload_types_open_no_generation(label: &str, payload_types: [u8; 2])
 /// Probe P2 (review mutant G): the packet right before the first picture's first packet (the last
 /// SEI fragment, which the picture does not need) is lost. The picture still decodes, but a lost
 /// position between the baseline and the first frame keeps the generation from a first frame: it
-/// degrades with exactly `first_frame_not_verified` and `packet_loss`, and no window exists.
+/// records both the missing packet and the incomplete SEI assembly, and no window exists.
 ///
 /// Planted negative: ignoring lost positions between the baseline and the first frame (the
 /// generation would observe a first frame and only window 0 would degrade).
@@ -1397,12 +1397,25 @@ fn loss_between_baseline_and_first_frame_blocks_the_first_frame() -> TestResult 
         config_for(SSRC_A),
         policy(1_000),
     )?;
+    let next = &run.import.records()[v - 1];
+    let position = next.sequence.as_ref().ok_or("unsequenced picture")?;
+    assert_eq!(position.extended_sequence, Some(ext(v)));
+    assert_eq!(position.stats.missing, 1);
+    assert!(next.gap_before);
+    let discard = next.discarded.as_ref().ok_or("missing SEI discard")?;
+    assert_eq!(discard.reason, fss_packet::H264Error::Gap);
+    assert_eq!(discard.key.ssrc, SSRC_A);
+    assert_eq!(discard.key.generation, next.generation);
+    assert_eq!(discard.first_sequence, ext(v - 3));
+    assert_eq!(discard.last_sequence, ext(v - 2));
+    assert_eq!(discard.fragments, 2);
     let g = &run.report.generations()[0];
     assert!(g.first_picture.is_none());
     assert_eq!(
         g.pre_first_frame_lost,
         vec![
             LOST_FIRST_FRAME_NOT_VERIFIED.to_owned(),
+            LOST_MEDIA_RECONSTRUCTION.to_owned(),
             LOST_PACKET_LOSS.to_owned()
         ]
     );

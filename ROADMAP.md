@@ -25,7 +25,8 @@ links the work to existing FSS requirements and beads without changing their sta
 - [x] Ordered reference `EvidenceDeltaBatch` authority ledger.
 - [x] Durable journal recovery and incomplete-tail policy.
 - [x] Deterministic virtual source, delivery mutation, replay bundle, and mock-model path.
-- [x] Local storage, MVCC projections, rebuild, V2 site backup and restore, retention and deletion reference paths.
+- [x] Local storage, MVCC projections, rebuild, backup and restore of a fresh V2 quickstart, retention and deletion reference paths.
+- [ ] Recover a stopped V2 site after a daemon run, preserving control and notification history and their pins with dispatch fenced (RC-73/T66).
 - [x] ATP, RaptorQ, eviction checks and local parity repair components.
 - [ ] Prove a real archive fallback and cold recovery for the same incident after a lost acknowledgement. Follow every held or inaccessible derivative to a blocker or deletion receipt.
 

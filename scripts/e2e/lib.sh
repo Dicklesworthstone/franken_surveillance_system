@@ -1430,6 +1430,14 @@ e2e_cargo_test() {
 
     local test_exit=0
     local cmd_args=(rch exec -- cargo test -p "$crate" --test "$target" --locked --offline)
+    # These simulator contracts launch fss and fss-mcp from their own Cargo profile.
+    # Selecting the CLI crosswalk integration test builds both on the same worker,
+    # even when the simulator is the first target run in a fresh directory.
+    case "$crate/$target" in
+        fss-qual-sim/fss_235_transcript_equivalence|fss-qual-sim/fss_242_universal_envelope_dispatch)
+            cmd_args+=(-p fss-cli --test operation_crosswalk_contract)
+            ;;
+    esac
     # An explicit job count lets the dispatcher reserve the same capacity Cargo will use.
     local cargo_jobs=""
     if [[ "${FSS_E2E_CARGO_JOBS:-}" =~ ^[1-9][0-9]*$ ]]; then

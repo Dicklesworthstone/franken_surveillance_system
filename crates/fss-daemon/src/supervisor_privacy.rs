@@ -136,7 +136,7 @@ impl DaemonSupervisor {
                         sensor_id: admitted.sensor_id.clone(),
                         stream_generation: admitted.stream_generation,
                         frame_sequence: admitted.frame_sequence,
-                        pts_ns: admitted.pts_ns,
+                        host_receive_ns: admitted.host_receive_ns,
                         source_digest: admitted.source_digest,
                         dimensions: admitted.dimensions,
                         mask_binding_digest: admitted.mask_binding_digest,
@@ -419,10 +419,11 @@ mod forced_probe_recovery_tests {
         }
     }
 
+    type TwoCameraSupervisor = (DaemonSupervisor, Vec<Arc<SyntheticCameraControl>>);
+
     fn start_two_camera_supervisor(
         dir: &TempDir,
-    ) -> Result<(DaemonSupervisor, Vec<Arc<SyntheticCameraControl>>), Box<dyn std::error::Error>>
-    {
+    ) -> Result<TwoCameraSupervisor, Box<dyn std::error::Error>> {
         let cam = |name: &str| {
             format!(
                 r#"{{

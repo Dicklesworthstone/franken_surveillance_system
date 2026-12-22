@@ -41,6 +41,41 @@ raise SystemExit(release_artifacts.main())
 EPOCH = 1_700_000_000
 COMMIT = "0000000000000000000000000000000000000001"
 
+# Freeze a two-member input inventory in a private directory. Only the path selection and
+# the timing of a local edit are controlled here. Run the actual compressor, schema validator,
+# manifest, receipt, qualification and exit-code owners in a separate Python process.
+SOURCE_DRIFT_HARNESS = """
+import pathlib, sys
+script, source, change, *args = sys.argv[1:]
+sys.path.insert(0, str(pathlib.Path(script).parent))
+import release_artifacts as release
+source = pathlib.Path(source)
+member = source / "Cargo.lock"
+compressed = False
+def inventory():
+    release.ROOT = source
+    if compressed and change == "inventory":
+        return [source / "MANIFEST.sha256"]
+    return [member, source / "MANIFEST.sha256"]
+release.git_files = inventory
+compress = release.deterministic_tar_xz
+def compress_then_edit(files, output, *args, **kwargs):
+    global compressed
+    result = compress(files, output, *args, **kwargs)
+    if output.name == "fss-source.tar.xz":
+        compressed = True
+        if change == "same-size":
+            member.write_bytes(b"other")
+        elif change == "length":
+            member.write_bytes(b"shorter or longer")
+        elif change == "mode":
+            member.chmod(0o755)
+    return result
+release.deterministic_tar_xz = compress_then_edit
+sys.argv = [script, *args]
+raise SystemExit(release.main())
+"""
+
 
 def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -281,6 +316,58 @@ class ReleaseArtifactTests(unittest.TestCase):
             for path in candidates
             if path.is_file()
         }
+
+    def test_source_archive_and_manifest_require_identical_bytes_and_mode(self) -> None:
+        for change in ("stable", "same-size", "length", "mode", "inventory"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                self.make_input(root)
+                source = root / "source"
+                source.mkdir()
+                member = source / "Cargo.lock"
+                member.write_bytes(b"first")
+                member.chmod(0o644)
+                (source / "MANIFEST.sha256").write_text(f"{digest(member)}  Cargo.lock\n")
+                target = "x86_64-unknown-linux-gnu"
+                result = subprocess.run(
+                    [sys.executable, "-B", "-c", SOURCE_DRIFT_HARNESS, str(SCRIPT), str(source), change,
+                     "package", *self.verify_args(root, target)[1:],
+                     "--metadata", str(root / "metadata.json"), "--source-commit", COMMIT],
+                    cwd=ROOT, capture_output=True, text=True, timeout=30,
+                )
+                artifacts = root / "artifacts"
+                with tarfile.open(artifacts / "fss-source.tar.xz", "r:xz") as archive:
+                    self.assertEqual(archive.getnames(), ["Cargo.lock", "MANIFEST.sha256"])
+                    entry = archive.getmember("Cargo.lock")
+                    self.assertEqual(entry.mode, 0o644)
+                    with archive.extractfile(entry) as contents:
+                        archived = contents.read()
+                    self.assertEqual(archived, b"first")
+                manifest = artifacts / "fss-source.manifest.json"
+                if change == "stable":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    rows = json.loads(manifest.read_bytes())["files"]
+                    self.assertEqual(rows[0], {
+                        "path": "Cargo.lock", "sha256": hashlib.sha256(archived).hexdigest(),
+                        "bytes": len(archived), "executable": False,
+                    })
+                    self.assertEqual(len(self.checksum_listings(root)), 2)
+                    continue
+                if change == "mode":
+                    self.assertTrue(member.stat().st_mode & 0o100)
+                elif change != "inventory":
+                    self.assertNotEqual(member.read_bytes(), archived)
+                    self.assertEqual(member.stat().st_size == len(archived), change == "same-size")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("source archive mismatch:", result.stderr)
+                if change != "inventory":
+                    self.assertIn("Cargo.lock", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertFalse(manifest.exists())
+                self.assertFalse((artifacts / "fss-source.tar.xz.sha256").exists())
+                self.assertFalse(list(artifacts.glob("*.qualification.json")))
+                self.assertFalse(list(artifacts.glob("*.provenance.intoto.json")))
+                self.assertFalse(self.checksum_listings(root))
 
     def test_native_stage_accepts_long_commit_and_complete_layered_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as td:

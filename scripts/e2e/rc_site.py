@@ -4,12 +4,12 @@ import base64
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import socket
 import struct
 import subprocess
 import time
+from pathlib import Path
 
 
 def require(condition, reason):
@@ -22,11 +22,32 @@ def checked(raw):
     return json.loads(raw)
 
 
+def commissioning_binaries(bins):
+    result = {}
+    for name in ("fss", "fss-daemon", "fss-mcp"):
+        with (bins / name).open("rb") as binary:
+            result[name] = hashlib.file_digest(binary, "sha256").hexdigest()
+    return result
+
+
+class OrientationRefusal(RuntimeError):
+    """Safe to forward through the loopback test without argv, paths or private output."""
+
+    def __init__(self, view, code, page):
+        identity = page.get("errorId")
+        if identity != "ERR-AGENT-CONTEXT-INCOMPLETE-001":
+            identity = "UNCLASSIFIED"
+        require(view in ("pulse", "brief"), "unexpected commissioning view")
+        super().__init__(f"RC_T22_REFUSED orient {view} {code} {identity}")
+
+
 def cli(bins, *args, success=True):
     result = subprocess.run(
         [bins / "fss", *args, "--json"], capture_output=True, timeout=30
     )
     require(b"FSS_SECRET_CANARY" not in result.stderr, "secret on stderr")
+    if success and result.returncode and args[0] == "orient" and "--view" in args and result.stdout:
+        raise OrientationRefusal(args[args.index("--view") + 1], result.returncode, checked(result.stdout))
     require(
         (result.returncode == 0) == success,
         f"unexpected {args[0]} exit {result.returncode}",
@@ -398,6 +419,94 @@ def check_gap(page, state, pulse=False):
                 and "not_observable" in item["content"]
                 and (pulse or state["coverage_digest"] in item["content"])
                 for item in items), "bounded view lost historical gap")
+
+
+def verify_pulse_evidence(site, floors, verified):
+    """Validate the retained RC-T104 observations independently of the camera process."""
+    programs = site["binaries"]
+    require(set(programs) == {"fss", "fss-daemon", "fss-mcp"}
+            and len(set(programs.values())) == 3
+            and all(re.fullmatch("[0-9a-f]{64}", value) for value in programs.values()),
+            "missing executable identity")
+    op = site["operation"]
+    debt = "ob:standing:" + hashlib.sha256(op.encode()).hexdigest()[:32]
+    warning = f"Obligation {debt} for operation {op} is pending."
+    mandatory = {"context:affordance:affordance:orient:reorient",
+                 "context:at-risk:sha256:" + hashlib.sha256(warning.encode()).hexdigest(),
+                 "context:epistemic:claim:coverage:site", "context:frame:summary",
+                 "context:world:world:site:unobserved-activity", "context:obligation:" + debt,
+                 f"context:epistemic:claim:effect:{op}:local-state"}
+    sha = r"sha256:[0-9a-f]{64}"
+    require(re.fullmatch(r"op:standing:[0-9a-f]{32}", op)
+            and all(re.fullmatch(sha, v) for v in (site["accepted_receipt"], verified))
+            and site["accepted_receipt"] != verified, "missing journal transition")
+    expected = {f"{stage}_{memory}" for stage in ("pending", "verified")
+                for memory in ("loaded", "unavailable")}
+    require(set(floors) == expected, "incomplete Pulse budgets")
+    for f in floors.values():
+        require(0 < (f["reference_bytes"] + 3) // 4 == f["tokens"] <= 300
+                and f["pack_bytes"] >= f["reference_bytes"] and min(f["bytes"], f["files"]) > 0
+                and all(re.fullmatch(sha, f[prefix + "pack"])
+                        and re.fullmatch("compression:" + sha, f[prefix + "receipt"])
+                        for prefix in ("", "inspected_")),
+                "impossible context cost")
+    for key in ("pack", "receipt"):
+        require(len({f[prefix + key] for f in floors.values()
+                     for prefix in ("", "inspected_")}) == 8,
+                "stale journal, inspection scope or advisory identity")
+    # The only additional Pulse field on this site is the inline uncertainty notice.
+    notice = len(b" Advisory memory unavailable (no absence of harmful history).")
+    for stage in ("pending", "verified"):
+        loaded, unknown = floors[stage + "_loaded"], floors[stage + "_unavailable"]
+        require(all(loaded[k] == unknown[k] for k in ("bytes", "files"))
+                and all(loaded[k] + notice == unknown[k] for k in ("reference_bytes", "pack_bytes")),
+                "missing or mispriced uncertainty about advisory history")
+    require(floors["verified_loaded"]["tokens"] < floors["pending_loaded"]["tokens"]
+            and floors["verified_loaded"]["bytes"] > floors["pending_loaded"]["bytes"],
+            "no evidence of reconciliation in the context and journal prices")
+    exits = dict(max=0, exact=0, short=5, over=2, compact=0, replay=0, under=5, foreign=5, brief=0)
+    streamed, restarted = site["streamed"], site["restarted"]
+    require(streamed["sequence"] < restarted["sequence"]
+            and streamed["state_root"] != restarted["state_root"], "duplicate site observation")
+    for observation in (streamed, restarted):
+        p = observation["pulse"]
+        require(p["historical_gap"] == observation["coverage_digest"] and p["unresolved"] == 1
+                and p["refused"] == "ERR-AGENT-CONTEXT-INCOMPLETE-001"
+                and p["foreign"] == "ERR-AGENT-SESSION-STALE-001"
+                and p["over_cli"] == "ERR-CLI-MALFORMED-VALUE-001" and p["over_mcp"] == -32602
+                and p["changed_inputs_refused"] == 4 and p["elapsed_ns"] > 0
+                and p["peak_child_bytes_so_far"] > 0, "incomplete refusal or cost observations")
+        rows = p["reads"]
+        require(set(rows) == set(exits) and all(
+            rows[k]["cli_exit"] == code and rows[k]["mcp_bytes"] > 0
+            and (rows[k]["cli_bytes"] > 0) == (code != 2) for k, code in exits.items()),
+            "missing or mislabelled CLI/MCP read")
+        require(p["compact_document_bytes"] + 1 == rows["compact"]["cli_bytes"]
+                and p["within_1536"] == (p["compact_document_bytes"] <= 1536)
+                and min(p["read_bytes"], p["read_files"]) > 0
+                and rows["max"]["cli_bytes"] == rows["replay"]["cli_bytes"],
+                "unaccounted wire bytes")
+        require(all(p["maximum"][k] == p["exact"][k] for k in ("tokens", "components", "pack_bytes"))
+                and all(p["maximum"][k] != p["exact"][k] for k in ("pack", "receipt", "answer")),
+                "changed mandatory facts or replayed the wrong token budget")
+        for label, price in [("max", p["maximum"]), ("exact", p["exact"])]:
+            costs = price["components"]
+            require(set(costs) == mandatory and min(costs.values()) > 0
+                    and 120 < (sum(costs.values()) + 3) // 4 == price["tokens"] <= 300
+                    and price["obligation"] == debt and price["observed_op_receipt"] == site["accepted_receipt"]
+                    and price["authority"] == observation["state_root"]
+                    and re.fullmatch(sha, price["answer"]) and re.fullmatch(sha, price["pack"])
+                    and re.fullmatch("compression:" + sha, price["receipt"])
+                    and price["document_bytes"] + 1 == rows[label]["cli_bytes"]
+                    and 0 < price["receipt_bytes"] < price["document_bytes"],
+                    "mispriced or unbound mandatory facts")
+    pending = floors["pending_loaded"]
+    exact = restarted["pulse"]["exact"]
+    require(all(exact[k] == pending[k] for k in ("tokens", "pack_bytes", "pack", "receipt"))
+            and sum(exact["components"].values()) == pending["reference_bytes"]
+            and restarted["pulse"]["read_bytes"] == pending["bytes"]
+            and restarted["pulse"]["read_files"] == pending["files"],
+            "independent Rust reader and restarted deployment disagree")
 
 
 def commissioning_watch(bins, site):

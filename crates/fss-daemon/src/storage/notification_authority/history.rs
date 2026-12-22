@@ -9,6 +9,10 @@ use fss_projection_store::{
     DeletionTarget, EventRevisionPayload, FAMILY_COVERAGE_WITNESS, FAMILY_DELETION_TOMBSTONE,
     FAMILY_EVENT_REVISION, FAMILY_SENSOR_TAMPER_STATUS,
 };
+use fss_reference::ingest::live_corroborate::{
+    LIVE_EXPLANATION_FAILURE_DOMAIN, LiveExplanationProof, MAX_LIVE_EXPLANATION_BYTES,
+    MAX_LIVE_EXPLANATION_OBJECTS, verify_live_explanation,
+};
 
 use super::*;
 use crate::storage_types::sanitize_object_part;
@@ -29,11 +33,7 @@ impl StorageEngine {
     ) -> Result<BTreeSet<u64>, DaemonError> {
         let mut chains = BTreeMap::<EventId, Vec<EventHypothesis>>::new();
         let mut tamper = SensorTamperStatus::default();
-        let domains = target
-            .evidence
-            .iter()
-            .map(|edge| edge.failure_domain.as_str())
-            .collect::<BTreeSet<_>>();
+        let mut last_other_scope = None;
         let mut target_sequences = BTreeSet::new();
         let mut current = BTreeMap::new();
         // Retain only the immediately preceding conflict per contributing
@@ -98,6 +98,9 @@ impl StorageEngine {
                             Some(event.interval),
                         );
                         if event.event_id == target.event_id {
+                            if payload.sensor_ids != sensors {
+                                last_other_scope = Some(event.revision);
+                            }
                             target_sequences.insert(receipt.sequence);
                         }
                     }
@@ -208,11 +211,28 @@ impl StorageEngine {
             EventHypothesis::verify_chain(chain)
                 .map_err(|_| invalid("native notification history has invalid event lineage"))?;
         }
-        if chains.get(&target.event_id).and_then(|chain| chain.last()) != Some(target) {
+        let chain = chains
+            .get(&target.event_id)
+            .ok_or_else(|| invalid("native notification event history is absent"))?;
+        if chain.last() != Some(target) {
             return Err(invalid(
                 "native notification event is superseded or absent from complete history",
             ));
         }
+        let mut domains = target
+            .evidence
+            .iter()
+            .map(|edge| edge.failure_domain.clone())
+            .collect::<BTreeSet<_>>();
+        domains.extend(live_failure_domains(
+            chain,
+            sensors,
+            &self.site_id,
+            last_other_scope,
+            |digest, maximum| {
+                self.read_live_evidence_metadata(digest, maximum, budget, deletions, cx, tree)
+            },
+        )?);
         if tamper
             .open_domains
             .iter()
@@ -238,6 +258,96 @@ impl StorageEngine {
         }
         Ok(target_sequences)
     }
+}
+
+// The fusion event records contracted component IDs. Recover their original members from the
+// exact producing revision, even when a review has carried that decision to a later head.
+// A camera's current configuration cannot attest to its historical power or network dependencies.
+fn live_failure_domains(
+    chain: &[EventHypothesis],
+    sensors: &[SensorId],
+    site_id: &str,
+    last_other_scope: Option<u64>,
+    mut read: impl FnMut(ContentDigest, usize) -> Result<Vec<u8>, DaemonError>,
+) -> Result<BTreeSet<String>, DaemonError> {
+    let current = chain
+        .last()
+        .ok_or_else(|| invalid("native notification lacks a current decision"))?;
+    let marker =
+        |edge: &&fss_core::EventEvidence| edge.failure_domain == LIVE_EXPLANATION_FAILURE_DOMAIN;
+    let Some(edge) = current.evidence.iter().find(marker) else {
+        if current.evidence.iter().any(|edge| {
+            edge.failure_domain.starts_with("live-cluster:")
+                || edge.failure_domain == "live-corroborate:fss-fusion"
+        }) {
+            return Err(invalid("native notification lacks its live explanation"));
+        }
+        return Ok(BTreeSet::new());
+    };
+    let bytes = read(edge.digest, MAX_LIVE_EXPLANATION_BYTES)?;
+    let header = LiveExplanationProof::decode_verified(&bytes, edge.digest)
+        .map_err(|_| invalid("native notification live explanation header is invalid"))?;
+    let start = chain
+        .iter()
+        .position(|event| event.revision == header.event_revision)
+        .ok_or_else(|| invalid("native notification lacks its live producer"))?;
+    let producer = &chain[start];
+    if last_other_scope.is_some_and(|revision| revision >= producer.revision)
+        || chain[start..].iter().any(|event| {
+            !event.evidence.iter().filter(marker).eq([edge])
+                || !event
+                    .evidence
+                    .iter()
+                    .filter(|e| e.counts_as_support())
+                    .eq(producer.evidence.iter().filter(|e| e.counts_as_support()))
+        })
+    {
+        return Err(invalid(
+            "native notification live decision changed source scope",
+        ));
+    }
+    let dependencies = header.dependencies();
+    if dependencies.len() >= MAX_LIVE_EXPLANATION_OBJECTS {
+        return Err(invalid(
+            "native notification live proof exceeds its object bound",
+        ));
+    }
+    let limit = || invalid("native notification live proof exceeds its byte bound");
+    let mut remaining = MAX_LIVE_EXPLANATION_BYTES
+        .checked_sub(bytes.len())
+        .ok_or_else(limit)?;
+    let mut objects = vec![(edge.digest, bytes)];
+    for digest in dependencies {
+        let bytes = read(digest, remaining)?;
+        remaining = remaining.checked_sub(bytes.len()).ok_or_else(limit)?;
+        objects.push((digest, bytes));
+    }
+    let verified = verify_live_explanation(producer, edge.digest, &objects)
+        .map_err(|_| invalid("native notification live proof differs from its producer"))?;
+    let observed = verified
+        .observations
+        .iter()
+        .map(|observation| observation.sensor_id.as_str())
+        .collect::<BTreeSet<_>>();
+    if verified.topology.site_id != site_id
+        || !observed
+            .into_iter()
+            .eq(sensors.iter().map(SensorId::as_str))
+    {
+        return Err(invalid(
+            "native notification live proof has a different site or sensor set",
+        ));
+    }
+    let mut domains = BTreeSet::new();
+    for cluster in verified.topology.failure_domain_clusters() {
+        if sensors
+            .iter()
+            .any(|sensor| cluster.cameras.contains(sensor.as_str()))
+        {
+            domains.extend(cluster.failure_domains);
+        }
+    }
+    Ok(domains)
 }
 
 fn verify_native_revision(

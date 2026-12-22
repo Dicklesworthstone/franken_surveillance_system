@@ -345,7 +345,7 @@ impl MigratedFixture {
     }
 }
 
-fn stop(mut daemon: DaemonSupervisor) -> Test {
+fn stop(daemon: DaemonSupervisor) -> Test {
     let report = daemon.shutdown_graceful()?;
     assert_eq!(report.region_proof.active_tasks, 0);
     assert_eq!(report.region_proof.leaked_obligations, 0);
@@ -353,6 +353,10 @@ fn stop(mut daemon: DaemonSupervisor) -> Test {
 }
 
 fn record_native_event(fixture: &MigratedFixture) -> Test<EventHypothesis> {
+    record_native_motion(fixture, 1)
+}
+
+fn record_native_motion(fixture: &MigratedFixture, frames: u64) -> Test<EventHypothesis> {
     let mut config = fixture.config(START)?;
     let mut controls = BTreeMap::new();
     for camera in &fixture.manifest.cameras {
@@ -369,22 +373,29 @@ fn record_native_event(fixture: &MigratedFixture) -> Test<EventHypothesis> {
     for tick in 1..=2 {
         daemon.step_tick(START + tick * 100_000_000)?;
     }
-    for (index, control) in controls.values().enumerate() {
-        control.inject_motion(
-            ImageRect::new(10 + index as u32, 10, 12, 12)?,
-            "person",
-            950_000,
-            Some([16.0, 22.0]),
-            index as u64 + 1,
+    let mut lineage = Vec::new();
+    for frame in 0..frames {
+        for (index, control) in controls.values().enumerate() {
+            control.inject_motion(
+                ImageRect::new(10 + index as u32, 10, 12, 12)?,
+                "person",
+                950_000,
+                Some([16.0, 22.0]),
+                index as u64 + 1,
+            );
+        }
+        let motion = daemon.step_tick(START + (3 + i128::from(frame)) * 100_000_000)?;
+        let before = lineage.len();
+        lineage.extend(
+            motion
+                .decisions
+                .iter()
+                .filter_map(|decision| decision.outcome.event().cloned()),
         );
+        assert!(lineage.len() > before, "missing native motion decision");
     }
-    let motion = daemon.step_tick(START + 300_000_000)?;
-    let event = motion
-        .decisions
-        .iter()
-        .rev()
-        .find_map(|decision| decision.outcome.event().cloned())
-        .ok_or("migrated masked cameras failed to publish cognition")?;
+    EventHypothesis::verify_chain(&lineage)?;
+    let event = lineage.pop().ok_or("missing native event")?;
     assert_eq!(event.state, EventState::Corroborated);
     let projected = daemon.storage().projection().snapshot_latest();
     assert_eq!(

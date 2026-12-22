@@ -483,12 +483,13 @@ fn make_stream_handle(
         BASE_UNIX_NS + (seq as i128) * NS_PER_SEC,
         vec![0x77; 32 * 32],
     )?;
-    let masked_view = raw.seal_for_stream(binding, mask_epoch, stream_generation)?;
+    let media_pts_ns = i128::from(seq) * 40_000_000;
+    let masked_view = raw.seal_for_stream(binding, mask_epoch, stream_generation, media_pts_ns)?;
     Ok(ObserverMaskedFrameHandle {
         sensor_id: sensor.clone(),
         stream_generation,
         frame_sequence: seq,
-        pts_ns: BASE_UNIX_NS + (seq as i128) * NS_PER_SEC,
+        host_receive_ns: BASE_UNIX_NS + (seq as i128) * NS_PER_SEC,
         source_digest,
         dimensions: (32, 32),
         mask_binding_digest: binding.digest(),
@@ -628,18 +629,18 @@ fn continuity_frame_identity_survives_masking_and_reconnect() -> TestResult {
             ColorimetrySpec::Bt709Limited,
             [32, 32],
             sequence,
-            valid.pts_ns,
+            valid.host_receive_ns,
             vec![0x77; 32 * 32],
         )
     };
     assert!(
         raw(1)?
-            .seal_for_stream(&MaskBinding::NoPolicy, epoch, 0)
+            .seal_for_stream(&MaskBinding::NoPolicy, epoch, 0, 0)
             .is_err()
     );
     assert!(
         raw(0)?
-            .seal_for_stream(&MaskBinding::NoPolicy, epoch, 1)
+            .seal_for_stream(&MaskBinding::NoPolicy, epoch, 1, 0)
             .is_err()
     );
     let mut unbound = valid.clone();
@@ -647,7 +648,7 @@ fn continuity_frame_identity_survives_masking_and_reconnect() -> TestResult {
     let mut sequence = valid.clone();
     sequence.frame_sequence += 1;
     let mut timestamp = valid.clone();
-    timestamp.pts_ns -= 1;
+    timestamp.host_receive_ns -= 1;
     let mut generation = valid.clone();
     generation.stream_generation += 1;
     let dispositions = [sequence, timestamp, generation, unbound].map(|handle| {
@@ -689,6 +690,8 @@ fn continuity_frame_identity_survives_masking_and_reconnect() -> TestResult {
     let local = mgr.local_session_observations(sensor.as_str());
     assert_eq!(local.len(), 1);
     assert_eq!(local[0].stream_generation, 2);
+    assert_eq!(local[0].pts_ns, 40_000_000);
+    assert_eq!(local[0].host_receive_ns, BASE_UNIX_NS + NS_PER_SEC);
     // Duplicate or delayed reconnect notifications cannot erase new memory.
     let reset = mgr.reset_handle();
     for generation in [2, 1] {
@@ -2203,7 +2206,7 @@ fn test_04_two_camera_queue_isolation_and_preroll_plus_inflight_revocation_sink_
                 ctrl_slow.push_spec(SyntheticFrameSpec::Stall);
                 ctrl_fast.push_spec(SyntheticFrameSpec::Stall);
                 let _ = supervisor.step_tick(now_ns)?;
-                if fast_captured.lock().map(|g| g.len()).unwrap_or(0) >= 2 {
+                if fast_captured.lock().map(|g| g.len()).unwrap_or(0) >= 3 {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(30));
@@ -2241,12 +2244,13 @@ fn test_04_two_camera_queue_isolation_and_preroll_plus_inflight_revocation_sink_
                 .lock()
                 .map_err(|_| "fast_captured poisoned")?
                 .clone();
-            assert!(
-                fast_subs.len() >= 2,
-                "cam-2-fast must deliver masked frames without stalling, saw {}",
-                fast_subs.len()
+            // The receive tick is identical for all three. Their strictly increasing camera
+            // timestamps must survive the privacy seal, pre-roll and delivery queue.
+            assert_eq!(
+                fast_subs.len(),
+                3,
+                "cam-2-fast lost a distinct presentation"
             );
-            assert!(fast_subs.len() <= 3);
             for (seq, sub) in (1_u64..).zip(&fast_subs) {
                 assert!(sub.jpeg_metadata_stripped);
                 assert_eq!(
@@ -2261,7 +2265,7 @@ fn test_04_two_camera_queue_isolation_and_preroll_plus_inflight_revocation_sink_
                 case: "two_camera_queue_isolation",
                 seed: SEED_BASE + 13,
                 source_digest: source_digest(2, &quiet),
-                fixture_digest: ContentDigest::sha256(b"rc-t18:two-camera-isolation:v2"),
+                fixture_digest: ContentDigest::sha256(b"rc-t18:two-camera-isolation:v3"),
                 stream_generation: 1,
                 mask_epoch: 1,
                 memory_epoch: 1,

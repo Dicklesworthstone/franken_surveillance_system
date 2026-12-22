@@ -11,12 +11,16 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fss_core::{
-    CanonicalEncoder, ContentDigest, EffectState, ObligationState, TimestampNs, json_input,
+    AgentView, CanonicalEncoder, ContentDigest, EffectState, ObligationId, ObligationState,
+    PrincipalId, TimestampNs, json_input,
 };
 use fss_daemon::SiteManifest;
 use fss_reference::DurableEffectJournal;
 use fss_reference::agent_follow::{AnchorToken, resolve_anchor, snapshot_anchor_token};
-use fss_reference::agent_orient::{DeploymentHistory, OrientLimits};
+use fss_reference::agent_orient::{
+    DeploymentHistory, DeploymentSnapshot, OrientError, OrientLimits, OrientRequest,
+    orient_deployment_with_advisories,
+};
 use fss_reference::deployment_status::{
     HostStatusReadIo, StatusError, StatusLimits, inspect_deployment_status,
     inspect_deployment_status_with,
@@ -137,6 +141,115 @@ fn status_never_certifies_a_torn_or_replaced_standing_journal() -> TestResult {
     Ok(())
 }
 
+/// Price the same read with known-empty and unavailable advisory history.
+/// The exact fit is measured separately after the terminal journal append.
+fn verify_pulse_floors(
+    root: &Path,
+    inspected: &DeploymentSnapshot,
+    pending: Option<&ObligationId>,
+) -> TestResult {
+    let view = AgentView::Pulse;
+    let maximum = u64::from(view.maximum_tokens());
+    assert_eq!((view.target_tokens(), maximum), (120, 300));
+    let limits = OrientLimits::default();
+    let principal = PrincipalId::parse("principal:commission")?;
+    // AOP-003 admits metadata only. A reader that also ran the full spool
+    // doctor can agree on the incident while committing to a different scope.
+    let history = DeploymentHistory::read_orientation_cancellable(root, &limits, &|| false)?;
+    let snapshot = history.snapshot_at(history.head())?;
+    assert!(inspected.doctor_inspected && !snapshot.doctor_inspected);
+    assert_eq!(
+        snapshot_anchor_token(&snapshot),
+        snapshot_anchor_token(inspected)
+    );
+    assert_eq!(snapshot.operations, inspected.operations);
+    assert_eq!(snapshot.open_obligations(), inspected.open_obligations());
+    for loaded in [true, false] {
+        let read = |source: &DeploymentSnapshot, tokens| {
+            orient_deployment_with_advisories(
+                source,
+                &OrientRequest {
+                    view,
+                    principal: principal.clone(),
+                    budget_tokens: Some(tokens),
+                },
+                &limits,
+                if loaded { Some(&[]) } else { None },
+            )
+        };
+        let admitted = read(&snapshot, maximum)?;
+        let floor = admitted.publication.required_context_tokens()?;
+        assert!((2..=maximum).contains(&floor));
+        for source in [&snapshot, inspected] {
+            for budget_tokens in [floor - 1, maximum + 1] {
+                assert!(matches!(
+                    read(source, budget_tokens),
+                    Err(OrientError::ContextBudgetExceeded {
+                        view: AgentView::Pulse,
+                        budget_tokens: refused
+                    }) if refused == budget_tokens
+                ));
+            }
+        }
+        let exact = read(&snapshot, floor)?;
+        let full = read(inspected, floor)?;
+        for (source, result) in [
+            (&snapshot, &admitted),
+            (&snapshot, &exact),
+            (inspected, &full),
+        ] {
+            let p = &result.publication;
+            let receipt = &p.compression_receipt;
+            assert_eq!(p.verify()?, p.publication_digest);
+            assert_eq!(receipt.source_anchor, snapshot.anchor);
+            assert_eq!(receipt.target_tokens, result.target_tokens);
+            assert_eq!(receipt.actual_bytes, p.context_pack.encoded_bytes());
+            assert!(receipt.critical_preservation.is_lossless());
+            assert_eq!(result.consumed.bytes, source.bytes_read);
+            assert_eq!(result.consumed.storage_operations, source.files_read);
+            assert_eq!(result.open_obligations, pending.cloned().as_slice());
+            assert!(p.context_pack.items.iter().any(|i| {
+                i.kind == "frame" && i.content.contains("Advisory memory unavailable") != loaded
+            }));
+        }
+        let bytes: u64 = exact
+            .publication
+            .context_pack
+            .items
+            .iter()
+            .map(fss_core::ContextItem::reference_token_bytes)
+            .sum();
+        assert_eq!(floor, bytes.div_ceil(4));
+        assert_eq!(exact.consumed.tokens, floor);
+        let full_pack = &full.publication.context_pack;
+        let wire_pack = &exact.publication.context_pack;
+        assert_eq!(full_pack.items, wire_pack.items);
+        assert_eq!(full.consumed.tokens, floor);
+        assert_ne!(full_pack.pack_digest, wire_pack.pack_digest);
+        assert_ne!(
+            full_pack.compression_receipt_id,
+            wire_pack.compression_receipt_id
+        );
+        println!(
+            "RC_T104_FLOOR {} {} {floor} {bytes} {} {} {} {} {} {} {}",
+            if pending.is_some() {
+                "pending"
+            } else {
+                "verified"
+            },
+            if loaded { "loaded" } else { "unavailable" },
+            exact.publication.compression_receipt.actual_bytes,
+            exact.consumed.bytes,
+            exact.consumed.storage_operations,
+            wire_pack.pack_digest,
+            wire_pack.compression_receipt_id,
+            full_pack.pack_digest,
+            full_pack.compression_receipt_id,
+        );
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "RC-T22 explicitly runs the local Python, OpenSSL and FFmpeg lab peers with both built binaries"]
 fn authenticated_one_camera_receipt_survives_restart_and_reconciles() -> TestResult {
@@ -155,7 +268,32 @@ fn authenticated_one_camera_receipt_survives_restart_and_reconciles() -> TestRes
         .arg(bins)
         .arg(&temp.0)
         .output()?;
-    assert!(receiver.status.success(), "loopback receiver failed");
+    if !receiver.status.success() {
+        // Never relay the raw output of the receiver or its subprocesses.
+        let diagnostic = std::str::from_utf8(&receiver.stderr).unwrap_or_default();
+        let parts = diagnostic.split_ascii_whitespace().collect::<Vec<_>>();
+        if let ["RC_T22_REFUSED", "executable_set_changed"] = parts.as_slice() {
+            eprintln!("RC_T22_REFUSED executable_set_changed");
+            return Err("commissioning executable identity changed".into());
+        }
+        if let [
+            "RC_T22_REFUSED",
+            "orient",
+            view @ ("pulse" | "brief"),
+            code,
+            identity,
+        ] = parts.as_slice()
+            && matches!(
+                *identity,
+                "ERR-AGENT-CONTEXT-INCOMPLETE-001" | "UNCLASSIFIED"
+            )
+            && let Ok(exit) = code.parse::<i32>()
+        {
+            eprintln!("RC_T22_REFUSED orient {view} {exit} {identity}");
+            return Err("commissioning orientation refused".into());
+        }
+        return Err("loopback receiver failed".into());
+    }
     assert!(receiver.stderr.is_empty());
     let summary = std::str::from_utf8(&receiver.stdout)?.trim();
     let parsed = json_input::parse(summary)?;
@@ -261,6 +399,46 @@ fn authenticated_one_camera_receipt_survives_restart_and_reconciles() -> TestRes
     assert_eq!(pending.open_obligations().len(), 1);
     assert_eq!(&pending.open_obligations()[0].operation_id, id);
     assert_eq!(pending.operations, vec![accepted.clone()]);
+    verify_pulse_floors(
+        &root,
+        &pending,
+        Some(&pending.open_obligations()[0].obligation_id),
+    )?;
+    // Branch a synthetic compiler input only. A second pending obligation
+    // cannot borrow the one-to-one encoding or silently displace the first.
+    let mut multiple = pending.clone();
+    let mut another = multiple.open_obligations()[0].clone();
+    another.obligation_id = ObligationId::parse("ob:standing:second-independent-duty")?;
+    multiple.obligations.push(another);
+    let read = |view| {
+        orient_deployment_with_advisories(
+            &multiple,
+            &OrientRequest {
+                view,
+                principal: PrincipalId::parse("principal:commission")?,
+                budget_tokens: None,
+            },
+            &OrientLimits::default(),
+            Some(&[]),
+        )
+    };
+    assert!(matches!(
+        read(AgentView::Pulse),
+        Err(OrientError::ContextBudgetExceeded {
+            view: AgentView::Pulse,
+            budget_tokens: 300
+        })
+    ));
+    let recovered = read(AgentView::Brief)?;
+    recovered.publication.verify()?;
+    assert_eq!(recovered.open_obligations.len(), 2);
+    for debt in multiple.open_obligations() {
+        assert!(recovered.publication.context_pack.items.iter().any(|item| {
+            item.kind == "at_risk"
+                && item.content.contains(debt.obligation_id.as_str())
+                && item.content.contains(id.as_str())
+        }));
+    }
     let limited = OrientLimits {
         max_journal_bytes: usize::try_from(fs::metadata(&path)?.len())? - 1,
         ..OrientLimits::default()
@@ -309,6 +487,7 @@ fn authenticated_one_camera_receipt_survives_restart_and_reconciles() -> TestRes
     assert!(reconciled.open_obligations().is_empty());
     assert_eq!(reconciled.operations, vec![verified.clone()]);
     assert_ne!(pending.effect_journal_root, reconciled.effect_journal_root);
+    verify_pulse_floors(&root, &reconciled, None)?;
     let reread = inspect_deployment_status(&root, &StatusLimits::default())?;
     assert!(reread.snapshot.operations.is_empty());
     assert_eq!(reread.snapshot.position, head);

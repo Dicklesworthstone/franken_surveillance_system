@@ -160,6 +160,7 @@ pub(super) fn run(options: &Options, out: &mut impl Write) -> RunResult<()> {
         writeln!(report, "deployment_mutated=false")?;
         writeln!(report, "payload_read_bytes={}", usage.read_bytes)?;
         writeln!(report, "payload_read_attempts={}", usage.read_objects)?;
+        writeln!(report, "custody_objects={}", owner.custody_objects())?;
         if let Some((path, bytes)) = source_export {
             write_new(path, &bytes, &root, &cx)?;
         }

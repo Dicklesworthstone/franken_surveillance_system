@@ -147,9 +147,8 @@ fn base(root: &Path, identity: ContentDigest) -> Vec<OsString> {
     ]
 }
 fn run(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(args)
-        .output()?)
+    let event = fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event");
+    Ok(Command::new(event).args(args).output()?)
 }
 fn good(output: Output) -> Test<String> {
     assert!(
@@ -311,14 +310,28 @@ fn inapplicable_modes_and_budget_names_fail_before_deployment_io() -> Test {
             vec!["--stream-pixel-budget", "100"],
             "require --stream-watch",
         ),
-        (
-            vec!["--stream-watch", "--sensor-health", "latest"],
-            "requires policy conservative-v1",
-        ),
     ] {
         let mut args = prefix.clone();
         args.extend(extra.into_iter().map(OsString::from));
         refuses(run(&args)?, reason);
+        assert!(!root.exists());
+    }
+    // A recognized short-watch policy must not silently downgrade to the stream policy.
+    for (policy, reason) in [
+        (
+            "latest",
+            "--sensor-health requires conservative-v1 or conservative-optical-v1",
+        ),
+        (
+            "conservative-optical-v1",
+            "conservative-optical-v1 requires short entry watch, short dwell or short corroboration; streaming modes are unsupported",
+        ),
+    ] {
+        let mut args = prefix.clone();
+        args.extend(["--stream-watch", "--sensor-health", policy].map(OsString::from));
+        let output = run(&args)?;
+        assert_eq!(output.status.code(), Some(2));
+        refuses(output, &format!("ERR-CLI-MALFORMED-VALUE-001: {reason}"));
         assert!(!root.exists());
     }
     Ok(())

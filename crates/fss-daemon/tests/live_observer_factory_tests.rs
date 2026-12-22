@@ -416,6 +416,7 @@ fn rc_t08_live_tls13_multi_driver_mask_teardown_prompt_injection_and_budget_chao
         if !mgr_sys.submit_frame_nonblocking(ObserverFrameInput {
             sensor_id: sensor.clone(),
             pts_ns: BASE_UNIX_NS,
+            host_receive_ns: BASE_UNIX_NS,
             key: key_v1,
             mask_epoch: 1,
             masked_downscaled_rgb: Zeroizing::new(vec![0x55; 64 * 64 * 3]),
@@ -470,6 +471,7 @@ fn rc_t08_live_tls13_multi_driver_mask_teardown_prompt_injection_and_budget_chao
         let _ = mgr_sys.submit_frame_nonblocking(ObserverFrameInput {
             sensor_id: sensor.clone(),
             pts_ns: BASE_UNIX_NS + 3 * NS_PER_SEC,
+            host_receive_ns: BASE_UNIX_NS + 3 * NS_PER_SEC,
             key: key_v2,
             mask_epoch: snap_mask.cameras[0].mask_epoch,
             masked_downscaled_rgb: Zeroizing::new(vec![0x33; 64 * 64 * 3]),
@@ -529,6 +531,7 @@ fn rc_t08_live_tls13_multi_driver_mask_teardown_prompt_injection_and_budget_chao
             let _ = mgr_oai.submit_frame_nonblocking(ObserverFrameInput {
                 sensor_id: sensor.clone(),
                 pts_ns: BASE_UNIX_NS,
+                host_receive_ns: BASE_UNIX_NS,
                 key: key_v1,
                 mask_epoch: 1,
                 masked_downscaled_rgb: Zeroizing::new(vec![0x44; 64 * 64 * 3]),
@@ -607,6 +610,7 @@ fn rc_t08_live_tls13_multi_driver_mask_teardown_prompt_injection_and_budget_chao
             let _ = mgr.submit_frame_nonblocking(ObserverFrameInput {
                 sensor_id: sensor.clone(),
                 pts_ns: BASE_UNIX_NS,
+                host_receive_ns: BASE_UNIX_NS,
                 key: key_v1,
                 mask_epoch: 1,
                 masked_downscaled_rgb: Zeroizing::new(vec![0x66; 64 * 64 * 3]),
@@ -678,6 +682,7 @@ fn rc_t08_live_tls13_multi_driver_mask_teardown_prompt_injection_and_budget_chao
         let _ = mgr_429.submit_frame_nonblocking(ObserverFrameInput {
             sensor_id: sensor.clone(),
             pts_ns: BASE_UNIX_NS,
+            host_receive_ns: BASE_UNIX_NS,
             key: key_v1,
             mask_epoch: 1,
             masked_downscaled_rgb: Zeroizing::new(vec![0x22; 64 * 64 * 3]),

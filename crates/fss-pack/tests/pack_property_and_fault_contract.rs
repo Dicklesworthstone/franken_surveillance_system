@@ -560,7 +560,7 @@ fn fault_corrupt_crc32c_sha256_footer_magic_and_footer_digest_detection() -> Tes
     let pack_path = store.packs_dir().join(loc.pack_id.file_name());
     let clean_bytes = fs::read(&pack_path)?;
 
-    // Fault 1: Corrupt payload byte -> read_verified catches CRC32C mismatch, verify_pack catches digest mismatch.
+    // Both readers check the record CRC before the payload and whole-pack digests.
     {
         let mut raw = clean_bytes.clone();
         let pos = (loc.offset as usize) + PACK_RECORD_HEADER_LEN + 19;
@@ -572,7 +572,7 @@ fn fault_corrupt_crc32c_sha256_footer_magic_and_footer_digest_detection() -> Tes
         ));
         assert!(matches!(
             store.verify_pack(loc.pack_id),
-            Err(PackError::DigestMismatch { .. })
+            Err(PackError::CrcMismatch { expected, actual }) if expected != actual
         ));
     }
 
@@ -589,6 +589,10 @@ fn fault_corrupt_crc32c_sha256_footer_magic_and_footer_digest_detection() -> Tes
         assert!(matches!(
             store.read_verified(&digest),
             Err(PackError::DigestMismatch { .. })
+        ));
+        assert!(matches!(
+            store.verify_pack(loc.pack_id),
+            Err(PackError::DigestMismatch { expected, actual }) if expected == digest && actual != digest
         ));
     }
 

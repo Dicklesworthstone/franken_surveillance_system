@@ -427,6 +427,196 @@ fn fss_217_shared_gap_preserves_each_unobservable_domain() -> Result<(), Box<dyn
 }
 
 #[test]
+fn pulse_shares_only_the_mandatory_claims_exact_evidence() -> Result<(), Box<dyn Error>> {
+    let mut reference = situation(false)?;
+    let claim = "claim:presence";
+    let digest = ContentDigest::sha256(claim.as_bytes());
+    let frame = &mut reference.capsule.frame;
+    frame.knowledge_cells[1] = cell(claim, "Camera offline.", KnowledgeState::NotObservable)?;
+    frame.world_envelope.alternatives[0].evidence = vec![digest];
+    frame.changed.clear();
+    frame.unknown.clear();
+    reference.proof_roots.insert(digest);
+
+    // Set the unshared floor just above the registered maximum. The larger
+    // projection is an estimator control, never an admitted orient request.
+    let raw = project_reference_situation(reference.clone(), &spec(10_000))?;
+    let ids = ReferenceSituationPublication::required_context_item_ids(&reference)?;
+    let raw_bytes: u64 = raw
+        .context_pack
+        .items
+        .iter()
+        .filter(|i| ids.contains(&i.item_id))
+        .map(fss_core::ContextItem::reference_token_bytes)
+        .sum();
+    let padding = 1_201_u64
+        .checked_sub(raw_bytes)
+        .ok_or("fixture floor grew")?;
+    reference.capsule.frame.now[0].push_str(&"x".repeat(usize::try_from(padding)?));
+
+    let full = project_reference_situation(reference.clone(), &spec(10_000))?;
+    assert_eq!(full.required_context_tokens()?, 301);
+    let bounded = project_reference_situation(reference.clone(), &spec(300))?;
+    let required = bounded.required_context_tokens()?;
+    let exact = project_reference_situation(reference.clone(), &spec(required))?;
+    assert_eq!(exact.verify()?, exact.publication_digest);
+    assert_eq!(exact.context_pack.token_count, required);
+    assert_eq!(exact.situation.capsule, full.situation.capsule);
+    let items = &exact.context_pack.items;
+    assert_eq!(
+        items
+            .iter()
+            .map(|i| i.item_id.clone())
+            .collect::<BTreeSet<_>>(),
+        ids
+    );
+    assert!(
+        items
+            .iter()
+            .any(|item| item.item_id == "context:world:world:protected"
+                && item.basis == BTreeSet::from([claim.to_owned()]))
+    );
+    assert!(
+        items
+            .iter()
+            .any(|item| item.item_id == "context:epistemic:claim:presence"
+                && item.epistemic_state == KnowledgeState::NotObservable
+                && item.basis == BTreeSet::from([digest.to_text()]))
+    );
+    assert!(exact.compression_receipt.transforms.iter().any(|t| {
+        t.kind == fss_core::CompressionTransformKind::Deduplicate
+            && t.scope == "required context identities v1"
+            && t.loss_class == fss_core::CompressionLossClass::Lossless
+    }));
+    assert!(matches!(
+        project_reference_situation(reference.clone(), &spec(required - 1)),
+        Err(ReferenceError::Contract(ContractError::BudgetExhausted))
+    ));
+
+    // Knowing the original digest would make this look unique, but that is
+    // exactly the information the reader has to recover from the witness.
+    let mut multiple = reference.clone();
+    multiple.capsule.frame.world_envelope.alternatives[0]
+        .claim_ids
+        .insert("claim:policy".to_owned());
+    let ambiguous = project_reference_situation(multiple, &spec(300))?;
+    ambiguous.verify()?;
+    assert!(ambiguous.context_pack.items.iter().any(|item| {
+        item.kind == "protected_world"
+            && item.basis
+                == BTreeSet::from([
+                    claim.to_owned(),
+                    "claim:policy".to_owned(),
+                    digest.to_text(),
+                ])
+    }));
+    let mut relabelled = ambiguous;
+    relabelled.compression_receipt = exact.compression_receipt.clone();
+    assert!(relabelled.verify().is_err());
+
+    // Same statement and link, but a different proof. Both roots must fit.
+    let other = ContentDigest::sha256(b"other source");
+    reference.proof_roots.insert(other);
+    reference.capsule.frame.world_envelope.alternatives[0].evidence = vec![other];
+    let different = project_reference_situation(reference.clone(), &spec(300))?;
+    different.verify()?;
+    assert!(
+        different.context_pack.items.iter().any(|item| {
+            item.kind == "protected_world" && item.basis.contains(&other.to_text())
+        })
+    );
+    assert!(different.required_context_tokens()? > required);
+    assert!(matches!(
+        project_reference_situation(reference, &spec(required)),
+        Err(ReferenceError::Contract(ContractError::BudgetExhausted))
+    ));
+    Ok(())
+}
+
+#[test]
+fn pending_warning_shares_only_one_visible_unresolved_operation() -> Result<(), Box<dyn Error>> {
+    use fss_core::KnowledgeState::{Conflicted, Indeterminate, Known, Redacted};
+    use fss_core::{AgentView, EffectState, OperationId};
+
+    // Drive the same selector as Pulse with enough room to retain a full
+    // warning even in the ambiguous cases. The loopback test covers the
+    // public 300-token read against a real standing journal.
+    let view = AgentView::Brief;
+    let maximum = u64::from(view.maximum_tokens());
+    let limits = |target| ReferenceProjectionSpec {
+        view_id: view.id().to_owned(),
+        ..spec(target)
+    };
+    let op = OperationId::parse("op:standing:receipt")?;
+    let claim = format!("claim:effect:{op}:local-state");
+    let other = OperationId::parse("op:standing:other")?;
+    for (state, knowledge, second, shared) in [
+        (EffectState::AdapterAccepted, Indeterminate, false, true),
+        (EffectState::Indeterminate, Indeterminate, false, true),
+        (EffectState::AdapterAccepted, Indeterminate, true, false),
+        (EffectState::Verified, Known, false, false),
+        (EffectState::Indeterminate, Conflicted, false, false),
+        (EffectState::Indeterminate, Redacted, false, false),
+    ] {
+        let mut source = situation(false)?;
+        let warning = format!(
+            "Obligation {} for operation {op} is pending.",
+            source.capsule.obligations[0]
+        );
+        source.capsule.frame.at_risk = vec![warning.clone()];
+        let mut bind = |operation: &OperationId, state: EffectState, knowledge| {
+            let id = format!("claim:effect:{operation}:local-state");
+            let value = cell(&id, state.as_str(), knowledge)?;
+            source.bind_effect_cell(crate::EffectCellKind::LocalState, operation, state, &value)?;
+            source.proof_roots.extend(value.evidence_digests());
+            source.capsule.frame.knowledge_cells.push(value);
+            Ok::<_, Box<dyn Error>>(())
+        };
+        bind(&op, state, knowledge)?;
+        if second {
+            bind(&other, EffectState::Indeterminate, Indeterminate)?;
+        }
+        source.seal_effect_bindings()?;
+        let raw = project_reference_situation(source.clone(), &limits(10_000))?;
+        let bytes = raw.required_context_tokens()? * 4;
+        let padding = ((maximum + 1) * 4).checked_sub(bytes).ok_or("floor grew")?;
+        source.capsule.frame.now[0].push_str(&"x".repeat(usize::try_from(padding)?));
+        source.seal_effect_bindings()?;
+        let admitted = project_reference_situation(source.clone(), &limits(maximum))?;
+        let floor = admitted.required_context_tokens()?;
+        let exact = project_reference_situation(source.clone(), &limits(floor))?;
+        exact.verify()?;
+        let items = &exact.context_pack.items;
+        let risk = items.iter().find(|i| i.kind == "at_risk").ok_or("risk")?;
+        let expected = if shared {
+            "Pending for sole operation."
+        } else {
+            &warning
+        };
+        assert_eq!(risk.content, expected);
+        assert_eq!(exact.situation.capsule.frame.at_risk, [warning]);
+        if knowledge != Known {
+            let key = format!("context:epistemic:{claim}");
+            let effect = items.iter().find(|i| i.item_id == key).ok_or("effect")?;
+            assert_eq!(effect.epistemic_state, knowledge);
+            let digest = ContentDigest::sha256(claim.as_bytes()).to_text();
+            assert!(effect.basis.contains(&digest));
+            if matches!(knowledge, Conflicted | Redacted) {
+                assert!(effect.basis.contains(&claim));
+            }
+            if knowledge == Redacted {
+                assert_eq!(effect.content, REDACTED_STATEMENT_MARKER);
+            }
+        }
+        assert!(matches!(
+            project_reference_situation(source, &limits(floor - 1)),
+            Err(ReferenceError::Contract(ContractError::BudgetExhausted))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn fss_217_inline_coverage_stays_bound_to_frame_and_envelope() -> Result<(), Box<dyn Error>> {
     let reference = situation(false)?;
     let full = project_reference_situation(reference.clone(), &spec(10_000))?;

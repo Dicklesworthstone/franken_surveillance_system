@@ -9,7 +9,8 @@
 # the locked nightly toolchain, validates per-stage JSONL logs (required cases, digests,
 # generations, expected == observed dispositions, zero leaked obligations, zero secret canaries,
 # zero payload bytes), and emits a JSONL summary to stdout (and optionally to
-# FSS_RC_T18_RECEIPT_DIR).
+# FSS_RC_T18_RECEIPT_DIR). Set FSS_RC_T18_KEEP_STAGE=1 to retain the private stage
+# with the full Cargo transcript and per-case logs for independent review.
 #
 # Local contract pass != owning qualification lane (QL-AGENT-001 / QL-SECURITY-001).
 set -euo pipefail
@@ -26,7 +27,7 @@ if [[ "${GIT_REF}" == "--working-tree" ]]; then
   REPLAY_REF="--working-tree"
 else
   USE_WORKING_TREE=0
-  SOURCE_COMMIT="$(git rev-parse --verify --end-of-options "${GIT_REF}^{}")"
+  SOURCE_COMMIT="$(git rev-parse --verify --end-of-options "${GIT_REF}^{commit}")"
   SOURCE_TREE="$(git rev-parse --verify "${SOURCE_COMMIT}^{tree}")"
   REPLAY_REF="${SOURCE_COMMIT}"
 fi
@@ -52,7 +53,11 @@ cleanup() {
     python3 -B -c 'import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)' "${STAGE_DIR}"
   fi
 }
-trap cleanup EXIT
+if [[ "${FSS_RC_T18_KEEP_STAGE:-0}" == 1 ]]; then
+  echo "rc_t18_contract: retaining ${STAGE_DIR}" >&2
+else
+  trap cleanup EXIT
+fi
 
 if [[ "${USE_WORKING_TREE}" -eq 1 ]]; then
   WORK_DIR="${REPO_ROOT}"
@@ -70,7 +75,7 @@ START_NS="$(python3 -B -c 'import time; print(time.monotonic_ns())')"
 set +e
 (
   cd "${WORK_DIR}"
-  cargo test --locked --offline -j "${JOBS}" --target-dir "${TARGET_DIR}" \
+  cargo test --locked --offline --message-format=json-render-diagnostics -j "${JOBS}" --target-dir "${TARGET_DIR}" \
     -p fss-daemon --test rc_t18_supervisor_observer_routing_contract -- --nocapture
 ) >"${TRANSCRIPT}" 2>&1
 CARGO_RC=$?
@@ -122,9 +127,23 @@ for canary in FORBIDDEN_CANARIES:
 if "test result: ok." not in transcript_text or "test result: FAILED" in transcript_text:
     raise SystemExit("rc_t18_contract: missing passing test result or detected FAILED test")
 
-passed_tests = sum(int(n) for n in re.findall(r"test result: ok\. (\d+) passed", transcript_text))
-if passed_tests < 4:
-    raise SystemExit(f"rc_t18_contract: expected at least 4 passing test functions, saw {passed_tests}")
+passed_tests = sum(int(n) for n in re.findall(r"^test result: ok\. (\d+) passed", transcript_text, re.M))
+if passed_tests != 6:
+    raise SystemExit(f"rc_t18_contract: expected 6 passing test functions, saw {passed_tests}")
+
+executables = []
+for line in transcript_text.splitlines():
+    if not line.startswith("{"):
+        continue
+    msg = json.loads(line)
+    if (msg.get("reason") == "compiler-artifact"
+            and msg["target"]["name"] == "rc_t18_supervisor_observer_routing_contract"
+            and msg["target"]["kind"] == ["test"] and msg["executable"]):
+        executables.append(pathlib.Path(msg["executable"]))
+if len(executables) != 1:
+    raise SystemExit("rc_t18_contract: missing or ambiguous Cargo test executable")
+with executables[0].open("rb") as test_binary:
+    binary_sha256 = hashlib.file_digest(test_binary, "sha256").hexdigest()
 
 REQUIRED_CASES = {
     "refusal_disabled",
@@ -184,6 +203,10 @@ for jf in jsonl_files:
         missing = sorted(REQUIRED_KEYS - set(rec.keys()))
         if missing:
             raise SystemExit(f"rc_t18_contract: {jf.name}:{line_no} missing keys: {missing}")
+        if rec["case"] not in REQUIRED_CASES or rec["case"] in seen_cases:
+            raise SystemExit(f"rc_t18_contract: unexpected or duplicate case in {jf.name}:{line_no}")
+        if rec["exit_identity"] != "EXIT-OK-000" or rec["replay_command"] != os.environ["FSS_RC_T18_REPLAY_CMD"]:
+            raise SystemExit(f"rc_t18_contract: invalid replay or exit identity for {rec['case']}")
         if rec["expected_disposition"] != rec["observed_disposition"]:
             raise SystemExit(
                 f"rc_t18_contract: case={rec['case']} disposition mismatch: "
@@ -196,10 +219,11 @@ for jf in jsonl_files:
         if rec["case"] in {"inflight_revocation_sink_fence", "inflight_revocation_cancelled"}:
             if rec["frames_dropped_stale_mask"] != 2 or rec["frames_dropped_queue"] != 0:
                 raise SystemExit(f"rc_t18_contract: case={rec['case']} expected two stale drops and no saturation")
-        if not str(rec["source_digest"]).startswith("sha256:"):
-            raise SystemExit(f"rc_t18_contract: case={rec['case']} invalid source_digest")
-        if not str(rec["fixture_digest"]).startswith("sha256:"):
-            raise SystemExit(f"rc_t18_contract: case={rec['case']} invalid fixture_digest")
+        if rec["case"] == "two_camera_queue_isolation" and rec["frames_dropped_queue"] < 3:
+            raise SystemExit("rc_t18_contract: missing slow camera saturation")
+        for key in ("source_digest", "fixture_digest"):
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", rec[key]):
+                raise SystemExit(f"rc_t18_contract: case={rec['case']} invalid {key}")
         seen_cases.add(rec["case"])
         records.append(rec)
 
@@ -212,8 +236,10 @@ summary = {
     "case": "rc_t18_suite_summary",
     "qualification_claim": "local_contract_pass_not_owning_qualification_lane",
     "source_mode": source_mode,
-    "source_commit": source_commit,
-    "source_tree": source_tree,
+    "source_commit": source_commit if source_mode == "git_archive" else None,
+    "source_tree": source_tree if source_mode == "git_archive" else None,
+    "checkout_base_commit": source_commit,
+    "test_binary_sha256_after_run": f"sha256:{binary_sha256}",
     "tests_passed": passed_tests,
     "stages_verified": len(records),
     "required_cases_verified": len(REQUIRED_CASES),

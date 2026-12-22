@@ -4427,13 +4427,13 @@ fn exercise_rollover_inner(
     } else {
         None
     };
-    let runtime = if archive_media || combined_start || audio_mode != 0 {
-        RuntimeBuilder::current_thread()
-            .blocking_threads(1, 1)
-            .build()?
-    } else {
-        RuntimeBuilder::current_thread().build()?
-    };
+    // A current-thread runtime can still have an on-demand blocking pool.
+    // The missing-pool refusal requires a zero ceiling, not just zero idle workers.
+    let needs_pool = archive_media || combined_start || audio_mode != 0;
+    let workers = usize::from(needs_pool);
+    let runtime = RuntimeBuilder::current_thread()
+        .blocking_threads(workers, workers)
+        .build()?;
     let checkpoint_scope =
         checkpoint::Scope::from_plan(&plan, ContentDigest::sha256(b"fixture certificate"))?;
     let key = checkpoint::Key::new([7; 32])?;
@@ -4877,7 +4877,8 @@ fn exercise_rollover_inner(
                                     "preflight-archive",
                                     conditions.camera,
                                 )?;
-                                let expected = if archive_media || combined_start || audio_mode != 0 {
+                                assert_eq!(cx.blocking_pool_handle().is_some(), needs_pool);
+                                let expected = if needs_pool {
                                     archive_policy.media_limits.max_samples = 0;
                                     media_archive::StartPreflight::Policy
                                 } else {

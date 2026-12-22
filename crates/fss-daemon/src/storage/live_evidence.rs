@@ -31,7 +31,10 @@ pub(crate) struct RetainedPerceptionEvidence {
 
 impl RetainedPerceptionEvidence {
     /// Exact observed sensors are independent of optional contextual clock receipts.
-    pub(crate) fn event_sensors(&self, event: &EventHypothesis) -> Result<Vec<SensorId>, DaemonError> {
+    pub(crate) fn event_sensors(
+        &self,
+        event: &EventHypothesis,
+    ) -> Result<Vec<SensorId>, DaemonError> {
         self.prepared.event_sensors(event)
     }
 }
@@ -48,12 +51,15 @@ impl StorageEngine {
     ) -> Result<RetainedPerceptionEvidence, DaemonError> {
         // Account record framing before the first write. The same allowance also pays for
         // any prior-epoch privacy lineage that the final publication fence has to resolve.
-        let minimum_read_bytes = prepared.objects().iter().try_fold(
-            0_usize,
-            |total, (_, bytes)| total
-                .checked_add(bytes.len())
-                .and_then(|value| value.checked_add(PACK_RECORD_OVERHEAD_LEN)),
-        ).ok_or(DaemonError::EventHistoryBudgetExhausted)?;
+        let minimum_read_bytes = prepared
+            .objects()
+            .iter()
+            .try_fold(0_usize, |total, (_, bytes)| {
+                total
+                    .checked_add(bytes.len())
+                    .and_then(|value| value.checked_add(PACK_RECORD_OVERHEAD_LEN))
+            })
+            .ok_or(DaemonError::EventHistoryBudgetExhausted)?;
         if minimum_read_bytes > MAX_PERCEPTION_EVIDENCE_BYTES {
             return Err(DaemonError::EventHistoryBudgetExhausted);
         }
@@ -78,9 +84,12 @@ impl StorageEngine {
             for (digest, bytes) in prepared.objects() {
                 checkpoint(cx, tree)?;
                 if let Some(location) = self.pack_store.lookup(digest)?
-                    && (location.object_kind != PACK_KIND_METADATA || location.len != bytes.len() as u64)
+                    && (location.object_kind != PACK_KIND_METADATA
+                        || location.len != bytes.len() as u64)
                 {
-                    return Err(invalid("live explanation object has incompatible retained metadata"));
+                    return Err(invalid(
+                        "live explanation object has incompatible retained metadata",
+                    ));
                 }
             }
             if !prepared.objects().is_empty() && self.is_quota_pinned() {
@@ -91,10 +100,14 @@ impl StorageEngine {
             }
             for chunk in prepared.objects().chunks(128) {
                 checkpoint(cx, tree)?;
-                let inputs: Vec<_> = chunk.iter().map(|(digest, bytes)| {
-                    PackObjectInput::with_digest(PACK_KIND_METADATA, 0, bytes, *digest)
-                }).collect();
-                self.pack_store.append_batch_with_authority(cx, tree, &inputs)?;
+                let inputs: Vec<_> = chunk
+                    .iter()
+                    .map(|(digest, bytes)| {
+                        PackObjectInput::with_digest(PACK_KIND_METADATA, 0, bytes, *digest)
+                    })
+                    .collect();
+                self.pack_store
+                    .append_batch_with_authority(cx, tree, &inputs)?;
             }
             checkpoint(cx, tree)?;
         } else {
@@ -106,9 +119,10 @@ impl StorageEngine {
         Ok(RetainedPerceptionEvidence {
             owner: Arc::clone(&self.pack_store),
             prepared,
-            privacy: bindings.iter().map(|(sensor, binding)| {
-                (sensor.clone(), binding.digest())
-            }).collect(),
+            privacy: bindings
+                .iter()
+                .map(|(sensor, binding)| (sensor.clone(), binding.digest()))
+                .collect(),
             budget: PackReadBudget::new(MAX_PERCEPTION_EVIDENCE_BYTES as u64),
         })
     }
@@ -129,10 +143,14 @@ impl StorageEngine {
         if !Arc::ptr_eq(&self.pack_store, &retained.owner)
             || retained.privacy.len() != bindings.len()
             || retained.privacy.iter().any(|(sensor, digest)| {
-                bindings.get(sensor).is_none_or(|binding| binding.digest() != *digest)
+                bindings
+                    .get(sensor)
+                    .is_none_or(|binding| binding.digest() != *digest)
             })
         {
-            return Err(invalid("live explanation custody belongs to another owner or privacy epoch"));
+            return Err(invalid(
+                "live explanation custody belongs to another owner or privacy epoch",
+            ));
         }
         retained.prepared.require_events(events)?;
         if retained.prepared.has_events() {
@@ -158,14 +176,18 @@ impl StorageEngine {
                 tree,
             )?;
             if &bytes != expected {
-                return Err(invalid("live explanation retained bytes changed before publication"));
+                return Err(invalid(
+                    "live explanation retained bytes changed before publication",
+                ));
             }
             verified.insert(*digest, bytes);
         }
         for observation in retained.prepared.observations() {
             checkpoint(cx, tree)?;
             let sensor = SensorId::parse(&observation.sensor_id)?;
-            let binding = bindings.get(&sensor).ok_or(PrivacyMaskError::InvalidRecord)?;
+            let binding = bindings
+                .get(&sensor)
+                .ok_or(PrivacyMaskError::InvalidRecord)?;
             let mut read_error = None;
             let privacy = verify_observation_privacy(observation, binding, |digest, maximum| {
                 let result = (|| {
@@ -173,7 +195,9 @@ impl StorageEngine {
                     self.require_live_evidence_available(digest, deletions)?;
                     if let Some(bytes) = verified.get(&digest) {
                         if bytes.len() > maximum {
-                            return Err(invalid("live privacy preimage exceeds its declared bound"));
+                            return Err(invalid(
+                                "live privacy preimage exceeds its declared bound",
+                            ));
                         }
                         return Ok(bytes.clone());
                     }
@@ -229,15 +253,19 @@ impl StorageEngine {
     ) -> Result<(), DaemonError> {
         self.require_native_explanation_deletion_authority(deletions)?;
         if !deletions.is_available(digest) {
-            return Err(invalid("live explanation cites committed reference deletion authority"));
+            return Err(invalid(
+                "live explanation cites committed reference deletion authority",
+            ));
         }
         if self.pack_store.object_tombstone(&digest)?.is_some() {
-            return Err(invalid("live explanation cites permanently deleted evidence"));
+            return Err(invalid(
+                "live explanation cites permanently deleted evidence",
+            ));
         }
         Ok(())
     }
 
-    fn read_live_evidence_metadata(
+    pub(super) fn read_live_evidence_metadata(
         &self,
         digest: ContentDigest,
         maximum: usize,
@@ -248,17 +276,21 @@ impl StorageEngine {
     ) -> Result<Vec<u8>, DaemonError> {
         checkpoint(cx, tree)?;
         self.require_live_evidence_available(digest, deletions)?;
-        let location = self.pack_store.lookup(&digest)?
+        let location = self
+            .pack_store
+            .lookup(&digest)?
             .ok_or_else(|| invalid("live explanation immutable preimage is unavailable"))?;
         if location.object_kind != PACK_KIND_METADATA || location.len > maximum as u64 {
-            return Err(invalid("live explanation preimage exceeds its kind or byte bound"));
+            return Err(invalid(
+                "live explanation preimage exceeds its kind or byte bound",
+            ));
         }
-        self.pack_store.read_verified_with_budget(&digest, budget).map_err(|error| {
-            match error {
+        self.pack_store
+            .read_verified_with_budget(&digest, budget)
+            .map_err(|error| match error {
                 PackError::ReadLimitExceeded { .. } => DaemonError::EventHistoryBudgetExhausted,
                 error => error.into(),
-            }
-        })
+            })
     }
 }
 

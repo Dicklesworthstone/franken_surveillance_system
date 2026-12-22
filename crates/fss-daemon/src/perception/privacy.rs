@@ -422,7 +422,12 @@ impl PerceptionEngine {
                 3_u8,
             ),
         };
-        let view = sealed.seal_for_stream(binding, mask_epoch, frame.stream_generation)?;
+        let view = sealed.seal_for_stream(
+            binding,
+            mask_epoch,
+            frame.stream_generation,
+            frame.media_pts_ns,
+        )?;
         let MaskBinding::Policy(retained) = binding else {
             return Ok((view, None));
         };

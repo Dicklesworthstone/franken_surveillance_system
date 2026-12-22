@@ -255,11 +255,11 @@ fn assert_sound_certificate(
     cert: &VoiSelectionCertificate,
     known_opt: u64,
 ) {
-    if let Err(err) =
-        verify_sound_certificate(candidates, partitions, budget, caps, cert, known_opt)
-    {
-        panic!("VOI certificate verification failed: {err}");
-    }
+    assert_eq!(
+        verify_sound_certificate(candidates, partitions, budget, caps, cert, known_opt),
+        Ok(()),
+        "VOI certificate verification failed"
+    );
 }
 
 #[test]

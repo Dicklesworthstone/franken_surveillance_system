@@ -522,7 +522,7 @@ pub(super) fn build_capsule_affordances(
             operation: "session.orient",
             target: input.deployment_handle.to_owned(),
             rationale: if input.heartbeat {
-                "Re-orient when ledger advances.".to_owned()
+                "On ledger advance.".to_owned()
             } else {
                 "Re-orient once the ledger head advances past this capsule's anchor.".to_owned()
             },

@@ -144,7 +144,7 @@ fn corruption_detection_catches_crc_and_sha256_and_footer_tampering() -> TestRes
     let sealed = store.seal_active_pack()?.ok_or("expected sealed pack")?;
     assert_eq!(sealed.pack_id, loc.pack_id);
 
-    // Case 1: Flip 1 byte in the payload -> read_verified catches CRC32C mismatch.
+    // Both readers check the record CRC before the payload and whole-pack digests.
     let pack_path = dir
         .path
         .join("objects")
@@ -161,7 +161,7 @@ fn corruption_detection_catches_crc_and_sha256_and_footer_tampering() -> TestRes
     ));
     assert!(matches!(
         store.verify_pack(loc.pack_id),
-        Err(PackError::DigestMismatch { .. })
+        Err(PackError::CrcMismatch { expected, actual }) if expected != actual
     ));
 
     // Case 2: Recompute valid CRC32C over tampered payload -> read_verified catches SHA-256 mismatch.
@@ -174,6 +174,10 @@ fn corruption_detection_catches_crc_and_sha256_and_footer_tampering() -> TestRes
     assert!(matches!(
         store.read_verified(&digest),
         Err(PackError::DigestMismatch { .. })
+    ));
+    assert!(matches!(
+        store.verify_pack(loc.pack_id),
+        Err(PackError::DigestMismatch { expected, actual }) if expected == digest && actual != digest
     ));
     Ok(())
 }

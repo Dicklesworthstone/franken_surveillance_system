@@ -341,6 +341,22 @@ fn too_small_budget_is_refused_not_truncated() -> TestResult {
     let root = empty_deployment("budget")?;
     let limits = OrientLimits::default();
     let snapshot = read_deployment(&root, &limits)?;
+    for view in [AgentView::Pulse, AgentView::Brief, AgentView::EpistemicMap] {
+        let mut bounded = request(view)?;
+        let maximum = u64::from(view.maximum_tokens());
+        bounded.budget_tokens = Some(maximum);
+        let answer = orient_deployment(&snapshot, &bounded, &limits)?;
+        assert!(answer.consumed.tokens <= maximum);
+        answer.publication.verify()?;
+        for budget in [0, maximum + 1, u64::MAX] {
+            bounded.budget_tokens = Some(budget);
+            assert!(matches!(
+                orient_deployment(&snapshot, &bounded, &limits),
+                Err(OrientError::ContextBudgetExceeded { view: refused, budget_tokens })
+                    if refused == view && budget_tokens == budget
+            ));
+        }
+    }
     let mut tiny = request(AgentView::Brief)?;
     tiny.budget_tokens = Some(8);
     assert!(matches!(

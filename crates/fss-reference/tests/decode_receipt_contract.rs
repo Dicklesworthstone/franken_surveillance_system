@@ -535,8 +535,8 @@ fn flip_last_byte(path: &Path) -> TestResult {
     Ok(())
 }
 
-/// A byte flipped in the stored chunk: the custody read refuses with the typed source/custody
-/// identity before any codec work, and no decode receipt or refusal is retained.
+/// A flipped byte in a present chunk fails the digest check. The source reader reports
+/// the custody mismatch before codec work and retains no decode receipt or refusal.
 #[test]
 fn stored_chunk_tamper_refuses_before_decode_and_retains_nothing() -> TestResult {
     let root = Root::new("tamper")?;
@@ -562,8 +562,9 @@ fn stored_chunk_tamper_refuses_before_decode_and_retains_nothing() -> TestResult
             Err(error) => error.stable_id(),
             Ok(_) => "decoded",
         };
+        let expected = "ERR-DECODE-CUSTODY-MISMATCH-001";
         let pass = matches!(result, Err(RecordedDecodeError::Source(_)))
-            && observed == "ERR-DECODE-SOURCE-UNAVAILABLE-001"
+            && observed == expected
             && budget.used() == 0;
         Record::new(&format!("tamper_segment_{segment}"))
             .check(
@@ -571,7 +572,7 @@ fn stored_chunk_tamper_refuses_before_decode_and_retains_nothing() -> TestResult
                 true,
                 matches!(result, Err(RecordedDecodeError::Source(_))),
             )
-            .check("error_id", "ERR-DECODE-SOURCE-UNAVAILABLE-001", observed)
+            .check("error_id", expected, observed)
             .check("work_units", 0_u64, budget.used())
             .emit_checked(0, pass);
         assert!(pass, "segment {segment}: {result:?}");

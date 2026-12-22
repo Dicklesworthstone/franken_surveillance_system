@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RC-T66 independent process-level verifier for native v2 local deployment backup & restore.
+"""RC-T66 and RC-T102 process checks for local deployment backup and restore.
 
 Freezes pre-backup expectations outside FSS, exercises the real compiled `fss` binary
 (`fss quickstart`, `fss backup plan/create/inspect/restore`, `fss status`, `fss orient`),
@@ -18,6 +18,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -87,19 +88,37 @@ class RcT66NativeV2BackupTests(unittest.TestCase):
         isolated_bin = Path(cls._bin_tmp.name) / "fss"
         shutil.copy2(src_fss, isolated_bin)
         cls.fss = isolated_bin
+        with isolated_bin.open("rb") as binary:
+            cls.binary_digest = "sha256:" + hashlib.file_digest(binary, "sha256").hexdigest()
 
     @classmethod
     def tearDownClass(cls) -> None:
         cls._bin_tmp.cleanup()
 
+    def setUp(self) -> None:
+        self.started = time.monotonic_ns()
+        self.results: list[tuple[int, int]] = []
+
+    def tearDown(self) -> None:
+        print(json.dumps({
+            "case": self._testMethodName,
+            "fss_digest": self.binary_digest,
+            "elapsed_ms": (time.monotonic_ns() - self.started) // 1_000_000,
+            "process_count": len(self.results),
+            "exit_codes": [code for code, _ in self.results],
+            "output_bytes": sum(size for _, size in self.results),
+        }, sort_keys=True))
+
     def run_fss(self, *args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
+        result = subprocess.run(
             [str(self.fss), *args],
             cwd=str(cwd),
             capture_output=True,
             text=True,
             timeout=60,
         )
+        self.results.append((result.returncode, len(result.stdout.encode()) + len(result.stderr.encode())))
+        return result
 
     def test_01_quickstart_v2_roundtrip_status_orient_and_vault_exclusion(self) -> None:
         canary = b"VAULT-SECRET-CANARY-RC-T66-DO-NOT-COPY"
@@ -149,6 +168,15 @@ class RcT66NativeV2BackupTests(unittest.TestCase):
             self.assertEqual(plan["approval_digest"], pin)
             self.assertIsNone(plan["approve_command"])
             self.assertEqual(plan["approval_requires"], ["--bundle"])
+            for invalid in (["--bundle"], ["--bundle="], ["--bundle", "one", "--bundle=two"]):
+                with self.subTest(invalid=invalid):
+                    rejected = self.run_fss(
+                        "backup", "plan", "--root", str(site), "--allow-originals", "--json",
+                        *invalid, cwd=work,
+                    )
+                    self.assertEqual(rejected.returncode, 2)
+                    self.assertFalse((work / "one").exists() or (work / "two").exists())
+                    self.assertEqual(snapshot_tree(site), frozen_before)
 
             # RC-T102. A plan can propose a destination without creating or opening it.
             proposed = self.run_fss(
@@ -351,6 +379,106 @@ class RcT66NativeV2BackupTests(unittest.TestCase):
             altered2["profile"] = "reference-core-local-v1"
             with self.assertRaises(AssertionError):
                 verify_backup_report(altered2, "planned", "reference-native-v2")
+
+    def test_03_recorded_incident_and_historical_session_follow_the_proposed_command(self) -> None:
+        """RC-T102. Keep the expected incident and absence limit independent of the copy."""
+        movie = REPO_ROOT / "website/public/watch/night-digest/after-hours.mp4"
+        movie_digest = "sha256:46d6ff6b1c9459e062722f975d80d69515cd35ee8f0dffe4a32ea5129372587d"
+        event_digest = "sha256:7cde2492f39df6fdc10f5dfade7146d6a564fa11ce146be051f88be0982cd281"
+        self.assertEqual("sha256:" + hashlib.sha256(movie.read_bytes()).hexdigest(), movie_digest)
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+
+            def invoke(*args: str) -> dict:
+                proc = self.run_fss(*args, cwd=work)
+                self.assertEqual(proc.returncode, 0, (args[:2], proc.stderr[:300], proc.stdout[:300]))
+                return json.loads(proc.stdout)
+
+            def verify_incident(root: str) -> None:
+                events = invoke("query", "--root", root, "--target", "events", "--json")
+                handles = [h for h in events["payload"]["evidenceHandles"] if h["kind"] == "event_manifest"]
+                self.assertEqual([h["objectDigest"] for h in handles], [event_digest])
+                self.assertEqual(handles[0]["availability"], "available")
+                self.assertEqual(handles[0]["privacyClass"], "private:property")
+                self.assertEqual(handles[0]["requiredCapability"], "CAP-AGENT-QUERY-001")
+                self.assertEqual(handles[0]["allowedHydration"], ["H0"])
+                brief = invoke("orient", "--view", "brief", "--root", root, "--json")
+                coverage = brief["payload"]["situationFrame"]["coverage"]
+                self.assertFalse(coverage["absenceClaimsCertified"])
+                self.assertEqual(coverage["gaps"], ["No CoverageWitness is retained for the site."])
+
+            site = ["--root", "recorded", "--site", "site:juniper-house"]
+            imported = invoke(
+                "media", "import", *site, "--input", str(movie), "--sensor", "sensor:porch",
+                "--stream", "stream:after-hours", "--media-format", "mp4avc",
+                "--receive-time-ns", "110000000000", "--capture-start-ns", "100000000000",
+                "--capture-uncertainty-ns", "1000000", "--assumed-fps", "8", "--json",
+            )
+            self.assertEqual(imported["input_sha256"], movie_digest)
+            watch = [
+                "event", "watch", *site, "--import-id", imported["import_identity"],
+                "--interpretation", "ycbcr", "--zone", "porch:0,0,640,360",
+                "--pixel-threshold", "12", "--threshold-sigma", "2", "--min-region-pixels", "100",
+                "--confirmation-hits", "2", "--first-segment", "0", "--segment-count", "64", "--json",
+            ]
+            preview = invoke(*watch)
+            published = invoke(*watch, "--approve", preview["candidates"][0]["proposal_digest"])
+            self.assertEqual(published["published_count"], 1)
+            self.assertFalse(published["effects_authorized"])
+            verify_incident("recorded")
+
+            def transfer(source: str, destination: str, profile: str, historical: bool) -> None:
+                bundle = destination + " bundle"
+                before = snapshot_tree(work / source)
+                flags = ["--root", source, "--bundle", bundle, "--allow-originals", "--json"]
+                plan = invoke("backup", "plan", *flags)
+                self.assertEqual(plan["profile"], profile)
+                self.assertEqual(plan["status"], "planned")
+                self.assertFalse((work / bundle).exists())
+                self.assertEqual(snapshot_tree(work / source), before)
+                pin = plan["manifest_digest"]
+                self.assertEqual(plan["approval_digest"], pin)
+                argv = shlex.split(plan["approve_command"])
+                self.assertEqual(argv, ["fss", "backup", "create", *flags, "--approve", pin])
+                created = invoke(*argv[1:])
+                self.assertEqual(snapshot_tree(work / source), before)
+                read = ["--bundle", bundle, "--allow-originals", "--approve", pin, "--json"]
+                inspected = invoke("backup", "inspect", *read)
+                restored = invoke("backup", "restore", *read, "--root", destination)
+                for doc, status in ((created, "created"), (inspected, "verified"), (restored, "restored")):
+                    self.assertEqual(doc["status"], status)
+                    self.assertEqual(doc["manifest_digest"], pin)
+                    self.assertEqual(doc["profile"], profile)
+                    self.assertEqual(doc["source_anchor"], plan["source_anchor"])
+                    self.assertEqual(doc["excluded_roots"], ["external_archives", "secret_stores"])
+                fence = restored["restoration"]
+                self.assertTrue(fence["alert_effects_disabled"])
+                self.assertFalse(fence["effect_reconciliation_performed"])
+                self.assertEqual(fence["agent_mutations_disabled"], historical)
+                self.assertEqual(
+                    fence["destination_anchor"]["capsuleSequence"], plan["source_anchor"]["capsuleSequence"] + 1
+                )
+                if historical:
+                    self.assertEqual(restored["agent_state"]["session_count"], 1)
+                verify_incident(destination)
+                print(json.dumps({
+                    "profile": profile, "fixture": movie_digest, "event": event_digest,
+                    "manifest": pin, "files": plan["file_count"], "status": restored["status"],
+                    "fence": fence["destination_anchor"]["capsuleSequence"],
+                }, sort_keys=True))
+
+            transfer("recorded", "cold", "reference-core-local-v1", False)
+            session = invoke(
+                "session", "open", "--root", "cold", "--mission-text", "Review the porch event",
+                "--objective", "Account for the missing coverage", "--budget-tokens", "10000", "--json",
+            )
+            handoff = invoke("handoff", "--root", "cold", "--session", session["sessionId"], "--json")
+            transfer("cold", "history", "reference-local-with-agent-v1", True)
+            resume = ["session", "resume", "--handoff", handoff["payload"]["handoffId"], "--json"]
+            self.assertEqual(invoke(*resume, "--root", "cold")["outcome"], "ok")
+            denied = self.run_fss(*resume, "--root", "history", cwd=work)
+            self.assertEqual(denied.returncode, 5)
+            self.assertEqual(json.loads(denied.stdout)["errorId"], "ERR-AGENT-SESSION-STORE-INVALID-001")
 
 
 if __name__ == "__main__":

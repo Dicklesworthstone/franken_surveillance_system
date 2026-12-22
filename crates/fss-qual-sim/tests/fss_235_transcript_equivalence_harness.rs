@@ -10,8 +10,8 @@
 //!
 //! Proves semantic equivalence across ALL THREE real public control-plane surfaces:
 //! 1. **Direct Rust API** (`fss_cli::parse_fss_args` + `fss_cli::execute_live_fss_with_exit`)
-//! 2. **Live `fss` CLI binary** (`CARGO_BIN_EXE_fss` over OS argv, stdout, stderr, exit code)
-//! 3. **Live `fss-mcp` stdio server** (`CARGO_BIN_EXE_fss-mcp` over JSON-RPC 2.0 `tools/call`)
+//! 2. **Live `fss` CLI binary** (workspace reader over OS argv, stdout, stderr, exit code)
+//! 3. **Live `fss-mcp` stdio server** (workspace reader over JSON-RPC 2.0 `tools/call`)
 //!
 //! Covers:
 //! - Exact bit-for-bit canonical JSON, `ContractBasis`, `WorldEnvelope`, control-envelope
@@ -21,7 +21,8 @@
 //!   `graph`, `holds`, `privacy-masks`), `AOP-011 explain` (`why`, `why_not`, `forensic`),
 //!   and `AOP-004 session.follow`.
 //! - Full 14-operation stateful mission lifecycle across three bit-identical isolated
-//!   deployment clones (`AOP-001 session.open` -> `AOP-003` -> `AOP-006 investigate`
+//!   deployment clones (`AOP-001 session.open` -> `AOP-003` -> `AOP-004 follow` ->
+//!   `AOP-005 query` -> `AOP-011 explain` -> `AOP-014 doctor` -> `AOP-006 investigate`
 //!   [`open`/`inspect`/`list`/`claim`/`claim-list`] -> `AOP-007 plan` [preview + prepare] ->
 //!   `AOP-008 commit` [dispatch against live loopback HTTP relay] -> `AOP-009 wait` ->
 //!   `AOP-008 commit` [reconcile preview + approve] -> `AOP-007 plan` [close] ->
@@ -48,14 +49,14 @@ use fss_cli::agent_json::{object, string};
 use fss_cli::crosswalk::REGISTERED_OPERATION_CROSSWALK;
 use fss_cli::escape_json_str;
 use fss_cli::query_cmd::ops_targets::{CAP_AGENT_QUERY, CAP_OBSERVE_STATUS};
+use fss_core::json_input::{Value, parse_mcp_reply};
+use fss_core::{
+    BudgetVector, ContentDigest, ContextAuthority, OperationId, RootAuthoritySpec, TimestampNs,
+};
 use fss_qual_sim::transcript_equivalence::{
     NormalizationPolicy, SemanticProjection, StepEquivalenceRow, SurfaceKind, TokenNormalizer,
     TranscriptEquivalenceReport, build_report, compare_step, execute_rust_api_argv,
     project_surface_response,
-};
-use fss_core::json_input::{Value, parse_mcp_reply};
-use fss_core::{
-    BudgetVector, ContentDigest, ContextAuthority, OperationId, RootAuthoritySpec, TimestampNs,
 };
 use fss_reference::media_fixture::jpeg::{JpegConfig, Subsampling, encode_jpeg};
 use fss_reference::{ADP_REPLAY_ROW_ID, ReferenceDeployment, ReplayCx, ReplayIoAuthority};
@@ -302,9 +303,11 @@ fn seed_corroborated_deployment(work_dir: &Path, dep_root: &Path) -> TestResult<
             "16",
         ];
         args.extend_from_slice(extra);
-        Ok(Command::new(fss_qual_sim::resolve_workspace_bin("fss-event"))
-            .args(args)
-            .output()?)
+        Ok(
+            Command::new(fss_qual_sim::resolve_workspace_bin("fss-event"))
+                .args(args)
+                .output()?,
+        )
     };
     let preview = run_corr(&[])?;
     assert_bin_ok(&preview, "fss-event corroborate preview")?;
@@ -806,7 +809,7 @@ fn fss_235_read_only_and_query_three_surface_exact_equivalence() -> TestResult {
 fn fss_235_full_14_op_stateful_mission_lifecycle_three_surface_equivalence() -> TestResult {
     let tmp = TempDir::new("st")?;
     let seed_root = tmp.path.join("seed");
-    let (_, event_id) = seed_corroborated_deployment(&tmp.path, &seed_root)?;
+    let (anchor_before, event_id) = seed_corroborated_deployment(&tmp.path, &seed_root)?;
 
     // Create 3 bit-identical isolated clones so Direct Rust API, CLI, and MCP each mutate
     // their own durable agent/effect journals independently.
@@ -834,10 +837,6 @@ fn fss_235_full_14_op_stateful_mission_lifecycle_three_surface_equivalence() -> 
     tok_mcp.push(dep_mcp.to_str().ok_or("utf8 mcp root")?, "<DEPLOY_ROOT>")?;
 
     let mut steps = Vec::new();
-    let mut covered_all_14: BTreeSet<String> = ["AOP-004", "AOP-005", "AOP-011", "AOP-014"]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
 
     // Helper closure macro-style for stateful step comparison
     let mut record = |label: &str,
@@ -853,14 +852,13 @@ fn fss_235_full_14_op_stateful_mission_lifecycle_three_surface_equivalence() -> 
             "stateful step `{label}` ({op}) diverged: {:?}",
             row.mismatches
         );
-        covered_all_14.insert(op.to_owned());
         steps.push(row);
         Ok(())
     };
 
-    // 1. AOP-001 session.open with tainted literal mission/objective (must stay literal on all 3 surfaces)
-    let tainted_mission = "Inspect east door ../etc/passwd --root=/tmp/evil";
-    let tainted_objective = "Verify corroborated alert $(id) without shell expansion";
+    // 1. Use a mission admitted by all three transports. Exercise MCP refusals separately.
+    let mission = "Inspect east door";
+    let objective = "Verify corroborated alert";
     let (p_api, raw_api) = execute_rust_api_argv(
         &os_args(&[
             "session",
@@ -869,8 +867,8 @@ fn fss_235_full_14_op_stateful_mission_lifecycle_three_surface_equivalence() -> 
             "--root",
             root_api,
             &principal_flag,
-            &format!("--mission={tainted_mission}"),
-            &format!("--objective={tainted_objective}"),
+            &format!("--mission={mission}"),
+            &format!("--objective={objective}"),
             "--view=brief",
             "--budget-tokens=40000",
         ]),
@@ -885,8 +883,8 @@ fn fss_235_full_14_op_stateful_mission_lifecycle_three_surface_equivalence() -> 
             "--root",
             root_cli,
             &principal_flag,
-            &format!("--mission={tainted_mission}"),
-            &format!("--objective={tainted_objective}"),
+            &format!("--mission={mission}"),
+            &format!("--objective={objective}"),
             "--view=brief",
             "--budget-tokens=40000",
         ]),
@@ -896,8 +894,8 @@ fn fss_235_full_14_op_stateful_mission_lifecycle_three_surface_equivalence() -> 
     let (p_mcp, raw_mcp_open, env_mcp) = mcp.call_tool(
         "session_open",
         &object(&[
-            ("mission", string(tainted_mission)),
-            ("objective", string(tainted_objective)),
+            ("mission", string(mission)),
+            ("objective", string(objective)),
             ("view", string("brief")),
             ("budget_tokens", "40000".to_owned()),
         ]),
@@ -942,13 +940,7 @@ fn fss_235_full_14_op_stateful_mission_lifecycle_three_surface_equivalence() -> 
         &policy,
         &tok_mcp,
     )?;
-    record(
-        "session.open literal tainted mission",
-        "AOP-001",
-        p_api,
-        p_cli,
-        p_mcp,
-    )?;
+    record("session.open", "AOP-001", p_api, p_cli, p_mcp)?;
 
     // 2. AOP-003 session-bound orient
     let (p_api, _) = execute_rust_api_argv(
@@ -984,6 +976,62 @@ fn fss_235_full_14_op_stateful_mission_lifecycle_three_surface_equivalence() -> 
         &tok_mcp,
     )?;
     record("session-bound orient brief", "AOP-003", p_api, p_cli, p_mcp)?;
+
+    // Observe these four operations on the same three durable clones. The
+    // separate read-only test cannot supply coverage for a stateful transcript.
+    for (op, verb, tool, flags, args) in [
+        (
+            "AOP-004",
+            "follow",
+            "session_follow",
+            vec![format!("--since={anchor_before}"), "--view=brief".into()],
+            object(&[("since", string(&anchor_before)), ("view", string("brief"))]),
+        ),
+        (
+            "AOP-005",
+            "query",
+            "query",
+            vec!["--target=events".into()],
+            object(&[("target", string("events"))]),
+        ),
+        (
+            "AOP-011",
+            "explain",
+            "explain",
+            vec![format!("--event-id={event_id}")],
+            object(&[("event_id", string(&event_id))]),
+        ),
+        (
+            "AOP-014",
+            "doctor",
+            "doctor",
+            vec!["--agent".into()],
+            object(&[("envelope", "true".to_owned())]),
+        ),
+    ] {
+        let argv = |root: &str| {
+            let mut args = os_args(&[verb, "--json", "--root", root, &principal_flag]);
+            args.extend(flags.iter().map(OsString::from));
+            args
+        };
+        let (api, _) = execute_rust_api_argv(&argv(root_api), &policy, &tok_api)?;
+        let (cli, _, _, _) = execute_cli_argv(&argv(root_cli), &policy, &tok_cli)?;
+        let (rpc, _, _) = mcp.call_tool(tool, &args, &policy, &tok_mcp)?;
+        for reply in [&api, &cli, &rpc] {
+            assert_eq!(reply.operation_id.as_deref(), Some(op));
+            if op == "AOP-014" {
+                assert_eq!(reply.outcome.as_deref(), Some("partial"));
+                assert_eq!(
+                    reply.error_id.as_deref(),
+                    Some("ERR-DOCTOR-ATTENTION-REQUIRED-001")
+                );
+            } else {
+                assert_eq!(reply.outcome.as_deref(), Some("ok"), "{verb}");
+                assert_eq!(reply.error_id, None, "{verb}");
+            }
+        }
+        record(verb, op, api, cli, rpc)?;
+    }
 
     // 3. AOP-006 investigate (open -> inspect -> list -> claim -> claim-list)
     let case_id = "case:fss235-door";
@@ -1942,12 +1990,13 @@ fn fss_235_full_14_op_stateful_mission_lifecycle_three_surface_equivalence() -> 
         .iter()
         .map(|entry| entry.operation_id.to_owned())
         .collect();
+    let report = build_report(steps)?;
+    assert_eq!(report.steps.len(), 22);
     assert_eq!(
-        covered_all_14, expected_14,
+        report.operations_covered, expected_14,
         "FSS-235 must cover all 14 registered AOP-001..AOP-014 operations"
     );
 
-    let report = build_report(steps)?;
     assert!(report.equivalent);
     assert_eq!(report.total_mismatches, 0);
     assert!(!report.grants_effect_authority);
@@ -2025,6 +2074,37 @@ fn fss_235_refusals_faults_canary_isolation_and_planted_divergence() -> TestResu
     let mut mcp = LiveMcp::spawn(&dep, OPS_READ_CAPS)?;
     let mut steps = Vec::new();
     let mut captured_blobs: Vec<(&str, String)> = Vec::new();
+
+    // The transport must refuse the old mission fixture without opening a
+    // durable session, echoing the rejected text or closing the MCP stream.
+    let agent_dir = dep.join(fss_reference::deployment_session::AGENT_DIR);
+    assert!(!agent_dir.try_exists()?);
+    let id = mcp.alloc_id();
+    let args = object(&[
+        (
+            "mission",
+            string("Inspect east door ../etc/passwd --root=/tmp/evil"),
+        ),
+        (
+            "objective",
+            string("Verify corroborated alert $(id) without shell expansion"),
+        ),
+        ("view", string("brief")),
+        ("budget_tokens", "40000".to_owned()),
+    ]);
+    mcp.send_line(&format!(
+        r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"session_open","arguments":{args}}}}}"#
+    ))?;
+    let (raw, reply) = mcp.read_reply()?;
+    assert_eq!(field(&reply, &["id"])?.integer(), Some(i128::from(id)));
+    assert_eq!(field(&reply, &["error", "code"])?.integer(), Some(-32602));
+    assert_eq!(
+        text(&reply, &["error", "message"])?,
+        "ERR-MCP-ESCAPE-SHELL-001"
+    );
+    assert!(field(&reply, &["result"]).is_err());
+    assert!(!raw.contains("/etc/passwd") && !raw.contains("$(id)"));
+    assert!(!agent_dir.try_exists()?);
 
     // Refusal 1: explain nonexistent event -> exact 3-surface error parity
     let (a, c, m) = run_read_only_step(
