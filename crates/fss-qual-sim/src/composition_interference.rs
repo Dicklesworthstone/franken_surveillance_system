@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use asupersync::lab::{LabConfig, LabRuntime};
+use asupersync::{LabConfig, LabRuntime};
 use asupersync::types::Budget as LabBudget;
 use fss_core::build_provenance::BuildProvenance;
 use fss_core::{AffordanceClass, BudgetVector, ContentDigest, SensorId, TimestampNs, sha256};
