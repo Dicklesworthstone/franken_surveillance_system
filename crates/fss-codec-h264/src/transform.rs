@@ -165,10 +165,10 @@ fn idct8_1d(x: [i32; 8]) -> [i32; 8] {
     ]
 }
 
-/// 8x8 inverse integer transform (clause 8.5.13.2): rows, then columns,
+/// Scalar reference 8x8 inverse integer transform (clause 8.5.13.2): rows, then columns,
 /// then `(x + 32) >> 6`.
 #[must_use]
-pub fn inverse_transform_8x8(d: &[i32; 64]) -> [i32; 64] {
+pub fn inverse_transform_8x8_scalar(d: &[i32; 64]) -> [i32; 64] {
     let mut rows = [0i32; 64];
     for i in 0..8 {
         let row = idct8_1d(std::array::from_fn(|j| d[i * 8 + j]));
@@ -182,6 +182,13 @@ pub fn inverse_transform_8x8(d: &[i32; 64]) -> [i32; 64] {
         }
     }
     out
+}
+
+/// 8x8 inverse integer transform (clause 8.5.13.2), accelerated via safe `core::simd`
+/// (`0-LSB` identical to [`inverse_transform_8x8_scalar`]).
+#[must_use]
+pub fn inverse_transform_8x8(d: &[i32; 64]) -> [i32; 64] {
+    crate::simd_kernels::inverse_transform_8x8_simd(d)
 }
 
 /// Adds an 8x8 residual to a prediction in a plane, clipping to 8 bits.
@@ -284,10 +291,10 @@ pub fn chroma_dc_inverse_scaled(c: &[i32; 4], qp: i32, weight: u8) -> [i32; 4] {
     f.map(|value| saturate(((value * scale) << div) >> 5))
 }
 
-/// 4x4 inverse integer transform (clause 8.5.12.2): horizontal (row)
+/// Scalar reference 4x4 inverse integer transform (clause 8.5.12.2): horizontal (row)
 /// transforms first, then vertical, then `(x + 32) >> 6`.
 #[must_use]
-pub fn inverse_transform_4x4(d: &[i32; 16]) -> [i32; 16] {
+pub fn inverse_transform_4x4_scalar(d: &[i32; 16]) -> [i32; 16] {
     let mut h = [0i32; 16];
     for row in 0..4 {
         let [d0, d1, d2, d3] = [d[row * 4], d[row * 4 + 1], d[row * 4 + 2], d[row * 4 + 3]];
@@ -313,6 +320,13 @@ pub fn inverse_transform_4x4(d: &[i32; 16]) -> [i32; 16] {
         r[12 + col] = (g0 - g3 + 32) >> 6;
     }
     r
+}
+
+/// 4x4 inverse integer transform (clause 8.5.12.2), accelerated via safe `core::simd`
+/// (`0-LSB` identical to [`inverse_transform_4x4_scalar`]).
+#[must_use]
+pub fn inverse_transform_4x4(d: &[i32; 16]) -> [i32; 16] {
+    crate::simd_kernels::inverse_transform_4x4_simd(d)
 }
 
 /// Adds a residual block to a 4x4 prediction in a plane, clipping to 8 bits.

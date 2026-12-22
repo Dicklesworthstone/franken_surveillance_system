@@ -30,8 +30,15 @@ pub const H265_SCALAR_DECODER_GENERATION_V1: &str = "fss-codec-h265:scalar-ref:v
 /// Immutable scalar-reference decoder generation identity for tiled H.265 (`Decoder::new`).
 pub const H265_SCALAR_DECODER_GENERATION_V2: &str = "fss-codec-h265:scalar-ref:v2-tiled";
 
-/// Fixed pixel layout spelling emitted by [`BoundedH265Engine`].
+/// Immutable scalar-reference decoder generation identity for Main10 10-bit H.265
+/// (`Decoder::new_main10`, `RC-23`).
+pub const H265_SCALAR_DECODER_GENERATION_V3_MAIN10: &str = "fss-codec-h265:scalar-ref:v3-main10";
+
+/// Fixed 8-bit pixel layout spelling emitted by [`BoundedH265Engine`].
 pub const H265_PIXEL_FORMAT: &str = "i420-8bit";
+
+/// Fixed 10-bit little-endian pixel layout spelling emitted by [`BoundedH265Engine`] on Main10.
+pub const H265_PIXEL_FORMAT_10BIT: &str = "i420-10le";
 
 /// Conservative deterministic per-NAL work charge ceiling: NAL bytes plus configured luma-sample
 /// capacity divided by 64 (8x8 coding block quanta), checked against overflow.
@@ -98,7 +105,9 @@ pub struct BoundedH265Engine {
     budget: DecodeWorkBudget,
     state: DecodeEngineState,
     admit_tiles: bool,
+    admit_main10: bool,
     observed_tiles: bool,
+    observed_main10: bool,
     last_source_span: Option<DecodeSourceSpan>,
 }
 
@@ -114,7 +123,22 @@ impl BoundedH265Engine {
         limits: DecoderLimits,
         lease: DecodeGenerationLease,
     ) -> Result<Self, DecodeEngineError> {
-        Self::construct(authorized, limits, lease, true)
+        Self::construct(authorized, limits, lease, true, false)
+    }
+
+    /// Constructs a bounded H.265 scalar decode engine admitting Main (8-bit) and Main10 (10-bit)
+    /// 4:2:0 streams with tiles (`v3-main10` when a 10-bit Main10 picture is decoded; `v2`/`v1`
+    /// while the stream remains 8-bit Main).
+    ///
+    /// # Errors
+    /// Returns [`DecodeEngineError::Unauthorized`], [`DecodeEngineError::InvalidContract`], or
+    /// [`DecodeEngineError::LimitExceeded`].
+    pub fn new_main10(
+        authorized: bool,
+        limits: DecoderLimits,
+        lease: DecodeGenerationLease,
+    ) -> Result<Self, DecodeEngineError> {
+        Self::construct(authorized, limits, lease, true, true)
     }
 
     /// Constructs a bounded H.265 scalar decode engine pinned strictly to the historical `v1`
@@ -128,7 +152,7 @@ impl BoundedH265Engine {
         limits: DecoderLimits,
         lease: DecodeGenerationLease,
     ) -> Result<Self, DecodeEngineError> {
-        Self::construct(authorized, limits, lease, false)
+        Self::construct(authorized, limits, lease, false, false)
     }
 
     fn construct(
@@ -136,6 +160,7 @@ impl BoundedH265Engine {
         limits: DecoderLimits,
         lease: DecodeGenerationLease,
         admit_tiles: bool,
+        admit_main10: bool,
     ) -> Result<Self, DecodeEngineError> {
         if !authorized {
             return Err(DecodeEngineError::Unauthorized);
@@ -154,7 +179,9 @@ impl BoundedH265Engine {
             max_pictures: limits.max_pictures.min(lease.max_output_pictures),
             ..limits
         };
-        let decoder = if admit_tiles {
+        let decoder = if admit_main10 {
+            Decoder::new_main10(narrowed)
+        } else if admit_tiles {
             Decoder::new(narrowed)
         } else {
             Decoder::new_v1(narrowed)
@@ -169,7 +196,9 @@ impl BoundedH265Engine {
             budget,
             state: DecodeEngineState::Active,
             admit_tiles,
+            admit_main10,
             observed_tiles: false,
+            observed_main10: false,
             last_source_span: None,
         })
     }
@@ -201,7 +230,9 @@ impl BoundedH265Engine {
     /// Active immutable decoder generation identity pinned to this session's observed profile.
     #[must_use]
     pub const fn active_decoder_generation(&self) -> &'static str {
-        if self.admit_tiles && (self.observed_tiles || self.decoder.used_tile_generation()) {
+        if self.admit_main10 && (self.observed_main10 || self.decoder.used_main10_generation()) {
+            H265_SCALAR_DECODER_GENERATION_V3_MAIN10
+        } else if self.admit_tiles && (self.observed_tiles || self.decoder.used_tile_generation()) {
             H265_SCALAR_DECODER_GENERATION_V2
         } else {
             H265_SCALAR_DECODER_GENERATION_V1
@@ -487,9 +518,25 @@ impl BoundedH265Engine {
         if picture.uses_tiles() {
             self.observed_tiles = true;
         }
+        let is_main10 = picture.bit_depth() == 10;
+        if is_main10 {
+            self.observed_main10 = true;
+        }
         let output_index = self.budget.reserve_output_picture()?;
-        let pixel_sha256 = ContentDigest::new(DigestAlgorithm::Sha256, picture.i420_sha256());
-        let decoder_generation = if picture.uses_tiles() {
+        let (pixel_format, pixel_sha256) = if is_main10 {
+            let bytes = picture
+                .to_i420_10le()
+                .ok_or(DecodeEngineError::MalformedInput)?;
+            (H265_PIXEL_FORMAT_10BIT, ContentDigest::sha256(&bytes))
+        } else {
+            (
+                H265_PIXEL_FORMAT,
+                ContentDigest::new(DigestAlgorithm::Sha256, picture.i420_sha256()),
+            )
+        };
+        let decoder_generation = if is_main10 {
+            H265_SCALAR_DECODER_GENERATION_V3_MAIN10
+        } else if picture.uses_tiles() {
             H265_SCALAR_DECODER_GENERATION_V2
         } else {
             H265_SCALAR_DECODER_GENERATION_V1
@@ -504,7 +551,7 @@ impl BoundedH265Engine {
             decode_index: picture.decode_index(),
             width: picture.width(),
             height: picture.height(),
-            pixel_format: H265_PIXEL_FORMAT,
+            pixel_format,
             pixel_sha256,
             source_span,
             work_units_charged,

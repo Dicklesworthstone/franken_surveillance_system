@@ -8,8 +8,13 @@ use std::sync::Arc;
 use crate::ctu::{PicState, SegmentContinuation, SliceDecoder, SliceInputs};
 use crate::deblock::{FilterParams, deblock};
 use crate::inter::{ColMv, ColPic, RefList};
+use crate::mv_cbp_gate::{
+    GateDisposition, MvCbpGatedOutput, MvCbpPreGate, RawMvCbpSummary, summarize_pic_state,
+};
 use crate::nal::{NalHeader, rbsp_from_ebsp, stop_bit_position, tile_entry_boundaries, unit_type};
-use crate::params::{MAX_DPB, Pps, Sps, parse_pps, parse_pps_v1, parse_sps, parse_vps_id};
+use crate::params::{
+    MAX_DPB, Pps, Sps, parse_pps, parse_pps_v1, parse_sps, parse_sps_main10, parse_vps_id,
+};
 use crate::picture::{Frame, Picture, PictureMeta};
 use crate::residual::Scans;
 use crate::sao::apply as apply_sao;
@@ -87,6 +92,15 @@ struct DpbPicture {
     waiting: bool,
     crop: [u32; 4],
     meta: PictureMeta,
+    raw_summary: Option<RawMvCbpSummary>,
+}
+
+/// Deferred output slot used while compressed-domain H.265 MV/CBF gating is active.
+struct GatedPicSlot {
+    frame: Arc<Frame>,
+    crop: [u32; 4],
+    meta: PictureMeta,
+    summary: Option<RawMvCbpSummary>,
 }
 
 /// A picture whose slice segments are still arriving.
@@ -142,9 +156,13 @@ struct SkippedPicture {
 pub struct Decoder {
     limits: DecoderLimits,
     admit_tiles: bool,
+    admit_main10: bool,
     /// Sticky within this decoder lifetime: even an unused tiled PPS is an
     /// input the v1 decoder would refuse, so later receipts must name v2.
     used_tile_generation: bool,
+    /// Sticky within this decoder lifetime: even an unused Main10 SPS is an
+    /// input the v1/v2 decoders would refuse, so later receipts must name v3-main10.
+    used_main10_generation: bool,
     vps: [bool; 16],
     sps: Vec<Option<Arc<Sps>>>,
     pps: Vec<Option<Arc<Pps>>>,
@@ -164,6 +182,10 @@ pub struct Decoder {
     pictures: u64,
     scans: Scans,
     matrix: Box<[[i32; 32]; 32]>,
+    mv_gate_mode: bool,
+    mv_gate_threshold_qpel: i32,
+    mv_gate_roi_padding_px: u32,
+    gated_queue: VecDeque<GatedPicSlot>,
 }
 
 impl std::fmt::Debug for Decoder {
@@ -180,12 +202,21 @@ impl std::fmt::Debug for Decoder {
 }
 
 impl Decoder {
-    /// Creates a decoder with validated limits.
+    /// Creates a decoder with validated limits (8-bit 4:2:0 Main + tiles).
     ///
     /// # Errors
     /// [`DecodeError::Limit`] when a limit is zero or above its ceiling.
     pub fn new(limits: DecoderLimits) -> Result<Self, DecodeError> {
-        Self::with_tiles(limits, true)
+        Self::with_profile(limits, true, false)
+    }
+
+    /// Creates a Main10-capable decoder admitting both 8-bit Main and 10-bit Main10 (4:2:0)
+    /// profiles with tile support (`RC-23`).
+    ///
+    /// # Errors
+    /// [`DecodeError::Limit`] when a limit is zero or above its ceiling.
+    pub fn new_main10(limits: DecoderLimits) -> Result<Self, DecodeError> {
+        Self::with_profile(limits, true, true)
     }
 
     /// Preserves the historical untiled admission profile, including immediate
@@ -195,15 +226,21 @@ impl Decoder {
     /// # Errors
     /// [`DecodeError::Limit`] when a limit is zero or above its ceiling.
     pub fn new_v1(limits: DecoderLimits) -> Result<Self, DecodeError> {
-        Self::with_tiles(limits, false)
+        Self::with_profile(limits, false, false)
     }
 
-    fn with_tiles(limits: DecoderLimits, admit_tiles: bool) -> Result<Self, DecodeError> {
+    fn with_profile(
+        limits: DecoderLimits,
+        admit_tiles: bool,
+        admit_main10: bool,
+    ) -> Result<Self, DecodeError> {
         limits.validate()?;
         Ok(Self {
             limits,
             admit_tiles,
+            admit_main10,
             used_tile_generation: false,
+            used_main10_generation: false,
             vps: [false; 16],
             sps: (0..16).map(|_| None).collect(),
             pps: (0..64).map(|_| None).collect(),
@@ -218,6 +255,10 @@ impl Decoder {
             pictures: 0,
             scans: Scans::new(),
             matrix: Box::new(transform_matrix()),
+            mv_gate_mode: false,
+            mv_gate_threshold_qpel: 4,
+            mv_gate_roi_padding_px: 32,
+            gated_queue: VecDeque::new(),
         })
     }
 
@@ -241,6 +282,12 @@ impl Decoder {
     #[must_use]
     pub const fn used_tile_generation(&self) -> bool {
         self.used_tile_generation
+    }
+
+    /// Whether this decoder lifetime has admitted any 10-bit Main10 SPS (sticky for generation lineage).
+    #[must_use]
+    pub const fn used_main10_generation(&self) -> bool {
+        self.used_main10_generation
     }
 
     /// Decodes one NAL unit (two-byte header included, no start code) and
@@ -314,6 +361,56 @@ impl Decoder {
         Ok(pictures)
     }
 
+    /// Decodes an Annex-B HEVC byte stream under compressed-domain [`MvCbpPreGate`] control,
+    /// extracting per-CTU MV/CBF metrics before pixel materialization and enforcing mandatory
+    /// `<= 2.0 s` periodic full-frame heartbeats (`OPEN-010`, `RC-20`).
+    pub fn decode_annex_b_gated(
+        &mut self,
+        bytes: &[u8],
+        frame_interval_ns: u64,
+        gate: &mut MvCbpPreGate,
+    ) -> Result<Vec<MvCbpGatedOutput>, DecodeError> {
+        let mut outputs = Vec::new();
+        let mut next_pts_ns = 0_u64;
+        for nal in annex_b_nal_units(bytes) {
+            let cfg = gate.config();
+            self.mv_gate_mode = true;
+            self.mv_gate_threshold_qpel = cfg.mv_threshold_qpel;
+            self.mv_gate_roi_padding_px = cfg.roi_padding_px;
+            let res = self.decode_nal_inner(nal);
+            self.mv_gate_mode = false;
+            if let Err(err) = res {
+                self.pending = None;
+                self.skipping = None;
+                self.need_irap = true;
+                self.gated_queue.clear();
+                return Err(err);
+            }
+            while let Some(slot) = self.gated_queue.pop_front() {
+                outputs.push(materialize_h265_gated_slot(slot, next_pts_ns, gate)?);
+                next_pts_ns = next_pts_ns.saturating_add(frame_interval_ns);
+            }
+        }
+        let cfg = gate.config();
+        self.mv_gate_mode = true;
+        self.mv_gate_threshold_qpel = cfg.mv_threshold_qpel;
+        self.mv_gate_roi_padding_px = cfg.roi_padding_px;
+        let incomplete = self.finish_pending().is_err();
+        let flush_res = self.flush_output(false);
+        self.mv_gate_mode = false;
+        flush_res?;
+        if incomplete {
+            self.need_irap = true;
+            self.active_sps = None;
+            return Err(DecodeError::IncompletePicture);
+        }
+        while let Some(slot) = self.gated_queue.pop_front() {
+            outputs.push(materialize_h265_gated_slot(slot, next_pts_ns, gate)?);
+            next_pts_ns = next_pts_ns.saturating_add(frame_interval_ns);
+        }
+        Ok(outputs)
+    }
+
     /// Ends the stream: releases every picture still held in the decoded
     /// picture buffer, in output order (together with any already-released
     /// pictures not yet taken).
@@ -342,7 +439,11 @@ impl Decoder {
 
     fn store_sps(&mut self, payload: &[u8]) -> Result<(), DecodeError> {
         let rbsp = rbsp_from_ebsp(payload, self.limits.max_nal_bytes)?;
-        let sps = parse_sps(&rbsp)?;
+        let sps = if self.admit_main10 {
+            parse_sps_main10(&rbsp)?
+        } else {
+            parse_sps(&rbsp)?
+        };
         if sps.width > self.limits.max_width
             || sps.height > self.limits.max_height
             || sps.luma_samples() > self.limits.max_luma_samples
@@ -353,6 +454,7 @@ impl Decoder {
         if !self.vps[usize::from(sps.vps_id)] {
             return Err(DecodeError::MissingParameterSet);
         }
+        self.used_main10_generation |= sps.bit_depth_luma == 10;
         let id = usize::from(sps.id);
         self.sps[id] = Some(Arc::new(sps));
         Ok(())
@@ -885,8 +987,31 @@ impl Decoder {
             nal_type: pending.nal.unit_type,
             decode_index: self.pictures,
             uses_tiles: self.used_tile_generation,
+            video_signal: pending.sps.video_signal,
         };
         self.pictures += 1;
+        let raw_summary = if self.mv_gate_mode {
+            let vis_w = pending
+                .sps
+                .width
+                .saturating_sub(pending.sps.crop[0].saturating_add(pending.sps.crop[1]));
+            let vis_h = pending
+                .sps
+                .height
+                .saturating_sub(pending.sps.crop[2].saturating_add(pending.sps.crop[3]));
+            let is_key = pending.nal.is_irap()
+                || matches!(pending.independent_header.slice_type, SliceType::I);
+            Some(summarize_pic_state(
+                &pending.state,
+                vis_w,
+                vis_h,
+                is_key,
+                self.mv_gate_threshold_qpel,
+                self.mv_gate_roi_padding_px,
+            ))
+        } else {
+            None
+        };
         let motion = Arc::new(pending.state.col_motion());
         self.dpb.push(DpbPicture {
             motion,
@@ -896,6 +1021,7 @@ impl Decoder {
             waiting: pending.output,
             crop: pending.sps.crop,
             meta,
+            raw_summary,
         });
         // Output ("bumping") as the oracle's decoder does it: while more
         // pictures wait than the reorder depth allows, or the buffer holds
@@ -929,8 +1055,17 @@ impl Decoder {
         };
         let picture = &mut self.dpb[index];
         picture.waiting = false;
-        let out = Picture::from_frame(&picture.frame, picture.crop, picture.meta)?;
-        self.output.push_back(out);
+        if self.mv_gate_mode {
+            self.gated_queue.push_back(GatedPicSlot {
+                frame: Arc::clone(&picture.frame),
+                crop: picture.crop,
+                meta: picture.meta,
+                summary: picture.raw_summary.clone(),
+            });
+        } else {
+            let out = Picture::from_frame(&picture.frame, picture.crop, picture.meta)?;
+            self.output.push_back(out);
+        }
         if picture.marking == Marking::Unused {
             self.dpb.remove(index);
         }
@@ -951,6 +1086,38 @@ impl Decoder {
             .retain(|picture| picture.marking != Marking::Unused);
         Ok(())
     }
+}
+
+fn materialize_h265_gated_slot(
+    slot: GatedPicSlot,
+    pts_ns: u64,
+    gate: &mut MvCbpPreGate,
+) -> Result<MvCbpGatedOutput, DecodeError> {
+    let vis_w = (slot.frame.width as u32)
+        .saturating_sub(slot.crop[0].saturating_add(slot.crop[1]));
+    let vis_h = (slot.frame.height as u32)
+        .saturating_sub(slot.crop[2].saturating_add(slot.crop[3]));
+    let summary = slot.summary.unwrap_or(RawMvCbpSummary {
+        width: vis_w,
+        height: vis_h,
+        is_keyframe: false,
+        total_blocks: 0,
+        skip_blocks: 0,
+        mv_active_blocks: 0,
+        cbp_active_blocks: 0,
+        intra_blocks: 0,
+        max_mv_qpel: 0,
+        pixel_decode_skipped: false,
+        roi_crops: Vec::new(),
+    });
+    let telemetry = gate.evaluate_frame(pts_ns, &summary);
+    let picture = match &telemetry.disposition {
+        GateDisposition::SkipStatic => None,
+        GateDisposition::RunFullFrameHeartbeat { .. } | GateDisposition::RunActiveRoi { .. } => {
+            Some(Picture::from_frame(&slot.frame, slot.crop, slot.meta)?)
+        }
+    };
+    Ok(MvCbpGatedOutput { telemetry, picture })
 }
 
 /// Splits an Annex-B byte stream on `00 00 01` start codes, dropping the

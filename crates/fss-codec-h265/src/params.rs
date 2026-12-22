@@ -288,6 +288,28 @@ impl ScalingList {
     }
 }
 
+/// Raw colour-description values from an HEVC SPS VUI, not independent source proof.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ColorDescription {
+    /// `colour_primaries` code, including unspecified or reserved values.
+    pub primaries: u8,
+    /// `transfer_characteristics` code, including unspecified or reserved values.
+    pub transfer: u8,
+    /// `matrix_coeffs` code, including unspecified or reserved values.
+    pub matrix: u8,
+}
+
+/// Video-signal fields actually present in an HEVC SPS VUI (clause E.2.1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VideoSignal {
+    /// Three-bit `video_format` claim, including unspecified or reserved values.
+    pub format: u8,
+    /// The explicitly present `video_full_range_flag`.
+    pub full_range: bool,
+    /// Colour description, absent when `colour_description_present_flag` is zero.
+    pub color: Option<ColorDescription>,
+}
+
 /// Decode-relevant sequence parameter set fields.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Sps {
@@ -303,6 +325,10 @@ pub struct Sps {
     pub height: u32,
     /// Conformance window in luma samples: left, right, top, bottom.
     pub crop: [u32; 4],
+    /// `BitDepthY` (`8` for Main, `10` for Main10).
+    pub bit_depth_luma: u8,
+    /// `BitDepthC` (`8` for Main, `10` for Main10).
+    pub bit_depth_chroma: u8,
     /// `log2_max_pic_order_cnt_lsb_minus4 + 4`.
     pub log2_max_poc_lsb: u32,
     /// `sps_max_dec_pic_buffering_minus1 + 1` of the highest sub-layer.
@@ -343,6 +369,8 @@ pub struct Sps {
     pub temporal_mvp_enabled: bool,
     /// `strong_intra_smoothing_enabled_flag`.
     pub strong_intra_smoothing: bool,
+    /// Untrusted VUI video-signal / colourimetry fields when present in the SPS.
+    pub video_signal: Option<VideoSignal>,
 }
 
 /// PCM sample parameters (clause 7.4.3.2.1).
@@ -381,11 +409,11 @@ impl Sps {
 }
 
 /// `profile_tier_level(1, maxNumSubLayersMinus1)` (clause 7.3.3); returns
-/// whether the general profile is decodable Main / Main Still Picture.
+/// `(main_8bit_ok, main10_ok)`.
 fn profile_tier_level(
     reader: &mut BitReader<'_>,
     max_sub_layers_minus1: u32,
-) -> Result<bool, DecodeError> {
+) -> Result<(bool, bool), DecodeError> {
     let _profile_space = reader.uint(2)?;
     let _tier = reader.flag()?;
     let profile_idc = reader.uint(5)?;
@@ -412,10 +440,13 @@ fn profile_tier_level(
             reader.skip(8)?;
         }
     }
-    // Main (1) or Main Still Picture (3), or a stream that declares
-    // compatibility with Main (general_profile_compatibility_flag[1]).
+    // Main (1) or Main Still Picture (3), or general_profile_compatibility_flag[1].
     let main_compatible = compatibility & (1 << 30) != 0;
-    Ok(profile_idc == 1 || profile_idc == 3 || main_compatible)
+    // Main 10 (2) or general_profile_compatibility_flag[2].
+    let main10_compatible = compatibility & (1 << 29) != 0;
+    let main_ok = profile_idc == 1 || profile_idc == 3 || main_compatible;
+    let main10_ok = main_ok || profile_idc == 2 || main10_compatible;
+    Ok((main_ok, main10_ok))
 }
 
 /// Parses a VPS just far enough to validate its id.
@@ -477,11 +508,11 @@ fn hrd_parameters(
     Ok(())
 }
 
-/// VUI (clause E.2.1); returns `field_seq_flag`.
+/// VUI (clause E.2.1); returns `(field_seq_flag, video_signal)`.
 fn vui_parameters(
     reader: &mut BitReader<'_>,
     max_sub_layers_minus1: u32,
-) -> Result<bool, DecodeError> {
+) -> Result<(bool, Option<VideoSignal>), DecodeError> {
     if reader.flag()? {
         let aspect_ratio_idc = reader.uint(8)?;
         if aspect_ratio_idc == 255 {
@@ -491,12 +522,26 @@ fn vui_parameters(
     if reader.flag()? {
         reader.skip(1)?;
     }
-    if reader.flag()? {
-        reader.skip(3 + 1)?;
-        if reader.flag()? {
-            reader.skip(24)?;
-        }
-    }
+    let video_signal = if reader.flag()? {
+        let format = reader.uint(3)? as u8;
+        let full_range = reader.flag()?;
+        let color = if reader.flag()? {
+            Some(ColorDescription {
+                primaries: reader.uint(8)? as u8,
+                transfer: reader.uint(8)? as u8,
+                matrix: reader.uint(8)? as u8,
+            })
+        } else {
+            None
+        };
+        Some(VideoSignal {
+            format,
+            full_range,
+            color,
+        })
+    } else {
+        None
+    };
     if reader.flag()? {
         reader.ue(5)?;
         reader.ue(5)?;
@@ -526,16 +571,31 @@ fn vui_parameters(
         reader.ue(16)?;
         reader.ue(16)?;
     }
-    Ok(field_seq)
+    Ok((field_seq, video_signal))
 }
 
-/// Parses an SPS RBSP (header bytes removed).
+/// Parses an SPS RBSP (header bytes removed), admitting 8-bit 4:2:0 Main profile only.
 ///
 /// # Errors
 /// [`DecodeError::Unsupported`] for profiles, formats and extensions
 /// outside the admitted set; [`DecodeError::Malformed`] /
 /// [`DecodeError::Limit`] on bad or truncated syntax.
 pub fn parse_sps(rbsp: &[u8]) -> Result<Sps, DecodeError> {
+    parse_sps_with_profile(rbsp, false)
+}
+
+/// Parses an SPS RBSP (header bytes removed), admitting both 8-bit Main and 10-bit Main10
+/// (4:2:0) profiles (`RC-23`).
+///
+/// # Errors
+/// [`DecodeError::Unsupported`] for profiles, formats and extensions
+/// outside the admitted set; [`DecodeError::Malformed`] /
+/// [`DecodeError::Limit`] on bad or truncated syntax.
+pub fn parse_sps_main10(rbsp: &[u8]) -> Result<Sps, DecodeError> {
+    parse_sps_with_profile(rbsp, true)
+}
+
+fn parse_sps_with_profile(rbsp: &[u8], admit_main10: bool) -> Result<Sps, DecodeError> {
     let mut reader = BitReader::new(rbsp, rbsp.len() * 8);
     let r = &mut reader;
     let vps_id = r.uint(4)? as u8;
@@ -544,7 +604,7 @@ pub fn parse_sps(rbsp: &[u8]) -> Result<Sps, DecodeError> {
         return Err(DecodeError::Malformed);
     }
     let _temporal_id_nesting = r.flag()?;
-    let main = profile_tier_level(r, max_sub_layers_minus1)?;
+    let (main_ok, main10_ok) = profile_tier_level(r, max_sub_layers_minus1)?;
     let id = r.ue(15)? as u8;
     let chroma_format_idc = r.ue(3)?;
     if chroma_format_idc == 3 {
@@ -563,10 +623,16 @@ pub fn parse_sps(rbsp: &[u8]) -> Result<Sps, DecodeError> {
     }
     let bit_depth_luma = r.ue(8)? + 8;
     let bit_depth_chroma = r.ue(8)? + 8;
-    if chroma_format_idc != 1 || bit_depth_luma != 8 || bit_depth_chroma != 8 {
+    let depth_admitted = if admit_main10 {
+        (bit_depth_luma == 8 || bit_depth_luma == 10) && bit_depth_chroma == bit_depth_luma
+    } else {
+        bit_depth_luma == 8 && bit_depth_chroma == 8
+    };
+    if chroma_format_idc != 1 || !depth_admitted {
         return Err(DecodeError::Unsupported(UnsupportedFeature::SampleFormat));
     }
-    if !main {
+    let profile_admitted = if admit_main10 { main10_ok } else { main_ok };
+    if !profile_admitted {
         return Err(DecodeError::Unsupported(UnsupportedFeature::Profile));
     }
     let log2_max_poc_lsb = r.ue(12)? + 4;
@@ -609,16 +675,19 @@ pub fn parse_sps(rbsp: &[u8]) -> Result<Sps, DecodeError> {
     let amp_enabled = r.flag()?;
     let sao_enabled = r.flag()?;
     let pcm = if r.flag()? {
-        let bit_depth_luma = r.uint(4)? + 1;
-        let bit_depth_chroma = r.uint(4)? + 1;
+        let pcm_bit_depth_luma = r.uint(4)? + 1;
+        let pcm_bit_depth_chroma = r.uint(4)? + 1;
         let log2_min = r.ue(2)? + 3;
         let log2_max = log2_min + r.ue(2)?;
-        if bit_depth_luma > 8 || bit_depth_chroma > 8 || log2_max > ctb_log2.min(5) {
+        if pcm_bit_depth_luma > bit_depth_luma
+            || pcm_bit_depth_chroma > bit_depth_chroma
+            || log2_max > ctb_log2.min(5)
+        {
             return Err(DecodeError::Malformed);
         }
         Some(PcmParams {
-            bit_depth_luma,
-            bit_depth_chroma,
+            bit_depth_luma: pcm_bit_depth_luma,
+            bit_depth_chroma: pcm_bit_depth_chroma,
             log2_min,
             log2_max,
             loop_filter_disabled: r.flag()?,
@@ -643,9 +712,15 @@ pub fn parse_sps(rbsp: &[u8]) -> Result<Sps, DecodeError> {
     }
     let temporal_mvp_enabled = r.flag()?;
     let strong_intra_smoothing = r.flag()?;
-    if r.flag()? && vui_parameters(r, max_sub_layers_minus1)? {
-        return Err(DecodeError::Unsupported(UnsupportedFeature::Interlaced));
-    }
+    let video_signal = if r.flag()? {
+        let (field_seq, signal) = vui_parameters(r, max_sub_layers_minus1)?;
+        if field_seq {
+            return Err(DecodeError::Unsupported(UnsupportedFeature::Interlaced));
+        }
+        signal
+    } else {
+        None
+    };
     if r.flag()? {
         let range = r.flag()?;
         let multilayer = r.flag()?;
@@ -672,6 +747,8 @@ pub fn parse_sps(rbsp: &[u8]) -> Result<Sps, DecodeError> {
         width,
         height,
         crop,
+        bit_depth_luma: bit_depth_luma as u8,
+        bit_depth_chroma: bit_depth_chroma as u8,
         log2_max_poc_lsb,
         max_dec_pic_buffering: max_dec,
         max_num_reorder: reorder,
@@ -692,6 +769,7 @@ pub fn parse_sps(rbsp: &[u8]) -> Result<Sps, DecodeError> {
         lt_ref_pics_sps,
         temporal_mvp_enabled,
         strong_intra_smoothing,
+        video_signal,
     })
 }
 
@@ -801,7 +879,7 @@ fn parse_pps_with_tiles(rbsp: &[u8], admit_tiles: bool) -> Result<Pps, DecodeErr
     let cabac_init_present = r.flag()?;
     let num_ref_idx_l0_default = r.ue(14)? + 1;
     let num_ref_idx_l1_default = r.ue(14)? + 1;
-    let init_qp = r.se(-26, 25)? + 26;
+    let init_qp = r.se(-38, 25)? + 26;
     let constrained_intra_pred = r.flag()?;
     let transform_skip_enabled = r.flag()?;
     let cu_qp_delta_enabled = r.flag()?;

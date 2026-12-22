@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Bounded, dependency-free packet truth for owner-authorized media ingestion.
 //!
 //! This crate parses supplied wire bytes. It performs no I/O, authenticates no

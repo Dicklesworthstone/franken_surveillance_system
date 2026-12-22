@@ -3,18 +3,18 @@
 //! DST-VII for intra luma, and the 4..32-point inverse DCTs, with the
 //! intermediate clipping of clause 8.6.4.2.
 
-use crate::tables::DST_MATRIX;
+use crate::simd_kernels::inverse_1d_simd;
 
 /// `levelScale[]` (equation 8-309).
 const LEVEL_SCALE: [i64; 6] = [40, 45, 51, 57, 64, 72];
 
 /// Scales the parsed levels in place (clause 8.6.3):
 /// `d = Clip3(-32768, 32767, (level * m * levelScale[qP % 6] << (qP / 6)
-/// + (1 << (bdShift - 1))) >> bdShift)` with `bdShift = 8 + log2 - 5`.
+/// + (1 << (bdShift - 1))) >> bdShift)` with `bdShift = BitDepth + log2 - 5`.
 /// `factors` is the row-major `m[x][y]` matrix (all 16 when flat).
-pub(crate) fn scale(coeffs: &mut [i32], log2: u32, qp: i32, factors: &[u8]) {
+pub(crate) fn scale(coeffs: &mut [i32], log2: u32, qp: i32, bit_depth: u8, factors: &[u8]) {
     let size = 1usize << log2;
-    let shift = 8 + log2 - 5;
+    let shift = u32::from(bit_depth) + log2 - 5;
     let add = 1i64 << (shift - 1);
     let scale = LEVEL_SCALE[(qp % 6) as usize] << (qp / 6);
     for (i, coeff) in coeffs.iter_mut().take(size * size).enumerate() {
@@ -28,52 +28,36 @@ pub(crate) fn scale(coeffs: &mut [i32], log2: u32, qp: i32, factors: &[u8]) {
 }
 
 /// Residual of a transform-skipped block (clause 8.6.4.2 with
-/// `transform_skip_flag`): `r = d << 7`, then the final `bdShift` of 12.
-pub(crate) fn transform_skip(coeffs: &mut [i32], log2: u32) {
+/// `transform_skip_flag`): `r = d << 7`, then final `bdShift = 20 - BitDepth`.
+pub(crate) fn transform_skip(coeffs: &mut [i32], log2: u32, bit_depth: u8) {
     let size = 1usize << log2;
+    let bd_shift = 20 - u32::from(bit_depth);
+    let add = 1i32 << (bd_shift - 1);
     for coeff in coeffs.iter_mut().take(size * size) {
-        *coeff = ((*coeff << 7) + (1 << 11)) >> 12;
+        *coeff = ((*coeff << 7) + add) >> bd_shift;
     }
 }
 
-/// One 1-D inverse transform of `n` inputs.
-///
-/// Accumulates each nonzero input's matrix row into all `n` exact `i64` sums (|coefficient| <=
-/// 90, |input| < 2^31, n <= 32: no overflow), so the result equals the per-output sum in any
-/// order. The row-wise loop reads matrix rows contiguously.
+/// One 1-D inverse transform of `n` inputs, accelerated via safe `core::simd` (`0-LSB` identical
+/// to [`crate::simd_kernels::inverse_1d_scalar`]).
 fn inverse_1d(input: &[i32], output: &mut [i32], n: usize, matrix: &[[i32; 32]; 32], dst: bool) {
-    let row_step = 32 / n;
-    let mut sums = [0i64; 32];
-    for (k, &x) in input.iter().take(n).enumerate() {
-        if x == 0 {
-            continue;
-        }
-        let x = i64::from(x);
-        let row: &[i32] = if dst {
-            &DST_MATRIX[k]
-        } else {
-            &matrix[k * row_step]
-        };
-        for (sum, &coefficient) in sums[..n].iter_mut().zip(row) {
-            *sum += i64::from(coefficient) * x;
-        }
-    }
-    for (out, &sum) in output.iter_mut().take(n).zip(&sums) {
-        *out = sum.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-    }
+    inverse_1d_simd(input, output, n, matrix, dst);
 }
 
 /// Two-stage inverse transform (clause 8.6.4.2): columns first with the
 /// intermediate clip `Clip3(-32768, 32767, (e + 64) >> 7)`, then rows with
-/// `bdShift = 20 - BitDepth = 12`. `coeffs` is row-major `d[x][y]` at
-/// `y * size + x`; the residual replaces it.
+/// `bdShift = 20 - BitDepth` (`12` for 8-bit, `10` for 10-bit). `coeffs` is
+/// row-major `d[x][y]` at `y * size + x`; the residual replaces it.
 pub(crate) fn inverse_transform(
     coeffs: &mut [i32],
     log2: u32,
+    bit_depth: u8,
     dst: bool,
     matrix: &[[i32; 32]; 32],
 ) {
     let n = 1usize << log2;
+    let bd_shift = 20 - u32::from(bit_depth);
+    let bd_add = 1i32 << (bd_shift - 1);
     let mut column = [0i32; 32];
     let mut transformed = [0i32; 32];
     for x in 0..n {
@@ -92,7 +76,7 @@ pub(crate) fn inverse_transform(
         let row = &mut coeffs[y * n..(y + 1) * n];
         inverse_1d(row, &mut transformed, n, matrix, dst);
         for (x, value) in row.iter_mut().enumerate() {
-            *value = (transformed[x] + 2048) >> 12;
+            *value = (transformed[x] + bd_add) >> bd_shift;
         }
     }
 }
@@ -113,11 +97,11 @@ mod tests {
             let n = 1usize << log2;
             let mut block = vec![0i32; n * n];
             block[0] = 1000;
-            inverse_transform(&mut block, log2, false, &matrix);
+            inverse_transform(&mut block, log2, 8, false, &matrix);
             assert!(block.iter().all(|&v| v == 8), "log2 {log2}");
             block.fill(0);
             block[0] = 100;
-            inverse_transform(&mut block, log2, false, &matrix);
+            inverse_transform(&mut block, log2, 8, false, &matrix);
             assert!(block.iter().all(|&v| v == 1), "log2 {log2}");
         }
     }
@@ -133,7 +117,7 @@ mod tests {
         let matrix = transform_matrix();
         let mut block = [0i32; 16];
         block[0] = 64;
-        inverse_transform(&mut block, 2, true, &matrix);
+        inverse_transform(&mut block, 2, 8, true, &matrix);
         assert_eq!(&block[..4], &[0, 0, 0, 0]);
         assert_eq!(&block[12..], &[0, 1, 1, 1]);
     }
@@ -147,22 +131,22 @@ mod tests {
         let flat = [16u8; 1024];
         let mut block = [0i32; 16];
         block[0] = 1;
-        scale(&mut block, 2, 4, &flat);
+        scale(&mut block, 2, 4, 8, &flat);
         assert_eq!(block[0], 32);
         block[0] = 1;
-        scale(&mut block, 2, 10, &flat);
+        scale(&mut block, 2, 10, 8, &flat);
         assert_eq!(block[0], 64);
         block[0] = -3;
-        scale(&mut block, 2, 0, &flat);
+        scale(&mut block, 2, 0, 8, &flat);
         assert_eq!(block[0], -60);
         block[0] = 30_000;
-        scale(&mut block, 2, 51, &flat);
+        scale(&mut block, 2, 51, 8, &flat);
         assert_eq!(block[0], 32767);
         // 32x32 at QP 22 (bdShift 8): 5 * 16 * 64 << 3 = 40960 -> +128 >>
         // 8 = 160.
         let mut big = vec![0i32; 1024];
         big[33] = 5;
-        scale(&mut big, 5, 22, &flat);
+        scale(&mut big, 5, 22, 8, &flat);
         assert_eq!(big[33], 160);
     }
 
@@ -173,7 +157,7 @@ mod tests {
         block[0] = 64;
         block[1] = -48;
         block[2] = 15;
-        transform_skip(&mut block, 2);
+        transform_skip(&mut block, 2, 8);
         assert_eq!(&block[..3], &[2, -1, 0]);
     }
 }

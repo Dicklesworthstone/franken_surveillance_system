@@ -500,6 +500,8 @@ fn interpolate(
 ) {
     let Block { x, y, w, h } = block;
     let plane = &frame.planes[c];
+    let shift1 = u32::from(frame.bit_depth) - 8;
+    let shift3 = 14 - u32::from(frame.bit_depth);
     let (pw, ph) = (
         frame.plane_width(c) as isize,
         frame.plane_height(c) as isize,
@@ -535,21 +537,13 @@ fn interpolate(
             &CHROMA_FILTER[frac]
         }
     };
-    // Weighted sum of `coefficients` against `source[base + t * stride]`.
-    let tap = |coefficients: &[i32], source: &[i32], base: usize, stride: usize| -> i32 {
-        let mut sum = 0;
-        for (t, coefficient) in coefficients.iter().enumerate() {
-            sum += coefficient * source[base + t * stride];
-        }
-        sum
-    };
     out.clear();
     out.resize(w * h, 0);
     if fx == 0 && fy == 0 {
         for j in 0..h {
             let row = &window[(j + half) * ww + half..][..w];
             for (o, &v) in out[j * w..(j + 1) * w].iter_mut().zip(row) {
-                *o = v << 6;
+                *o = v << shift3;
             }
         }
         return;
@@ -557,32 +551,52 @@ fn interpolate(
     if fy == 0 {
         let cx = filter(fx);
         for j in 0..h {
-            for i in 0..w {
-                out[j * w + i] = tap(cx, window, (j + half) * ww + i, 1);
-            }
+            let row = &window[(j + half) * ww..];
+            crate::simd_kernels::interpolate_horiz_row_simd(
+                row,
+                cx,
+                shift1,
+                &mut out[j * w..(j + 1) * w],
+            );
         }
         return;
     }
     if fx == 0 {
         let cy = filter(fy);
         for j in 0..h {
-            for i in 0..w {
-                out[j * w + i] = tap(cy, window, j * ww + i + half, ww);
-            }
+            crate::simd_kernels::interpolate_vert_row_simd(
+                window,
+                ww,
+                j,
+                half,
+                cy,
+                shift1,
+                &mut out[j * w..(j + 1) * w],
+            );
         }
         return;
     }
     let (cx, cy) = (filter(fx), filter(fy));
     let mut temp = vec![0i32; wh * w];
     for r in 0..wh {
-        for i in 0..w {
-            temp[r * w + i] = tap(cx, window, r * ww + i, 1);
-        }
+        let row = &window[r * ww..];
+        crate::simd_kernels::interpolate_horiz_row_simd(
+            row,
+            cx,
+            shift1,
+            &mut temp[r * w..(r + 1) * w],
+        );
     }
     for j in 0..h {
-        for i in 0..w {
-            out[j * w + i] = tap(cy, &temp, j * w + i, w) >> 6;
-        }
+        crate::simd_kernels::interpolate_vert_row_simd(
+            &temp,
+            w,
+            j,
+            0,
+            cy,
+            6,
+            &mut out[j * w..(j + 1) * w],
+        );
     }
 }
 
@@ -591,6 +605,8 @@ fn interpolate(
 fn interpolate_reference(frame: &Frame, c: usize, block: Block, mv: [i16; 2], out: &mut Vec<i32>) {
     let Block { x, y, w, h } = block;
     let plane = &frame.planes[c];
+    let shift1 = u32::from(frame.bit_depth) - 8;
+    let shift3 = 14 - u32::from(frame.bit_depth);
     let (pw, ph) = (
         frame.plane_width(c) as isize,
         frame.plane_height(c) as isize,
@@ -619,7 +635,7 @@ fn interpolate_reference(frame: &Frame, c: usize, block: Block, mv: [i16; 2], ou
     if fx == 0 && fy == 0 {
         for j in 0..h {
             for i in 0..w {
-                out[j * w + i] = sample(x0 + i as isize, y0 + j as isize) << 6;
+                out[j * w + i] = sample(x0 + i as isize, y0 + j as isize) << shift3;
             }
         }
         return;
@@ -632,7 +648,7 @@ fn interpolate_reference(frame: &Frame, c: usize, block: Block, mv: [i16; 2], ou
                     sum +=
                         coeff(fx, t) * sample(x0 + i as isize + t as isize - half, y0 + j as isize);
                 }
-                out[j * w + i] = sum;
+                out[j * w + i] = sum >> shift1;
             }
         }
         return;
@@ -645,7 +661,7 @@ fn interpolate_reference(frame: &Frame, c: usize, block: Block, mv: [i16; 2], ou
                     sum +=
                         coeff(fy, t) * sample(x0 + i as isize, y0 + j as isize + t as isize - half);
                 }
-                out[j * w + i] = sum;
+                out[j * w + i] = sum >> shift1;
             }
         }
         return;
@@ -659,7 +675,7 @@ fn interpolate_reference(frame: &Frame, c: usize, block: Block, mv: [i16; 2], ou
                 sum += coeff(fx, t)
                     * sample(x0 + i as isize + t as isize - half, y0 + r as isize - half);
             }
-            temp[r * w + i] = sum;
+            temp[r * w + i] = sum >> shift1;
         }
     }
     for j in 0..h {
@@ -673,12 +689,18 @@ fn interpolate_reference(frame: &Frame, c: usize, block: Block, mv: [i16; 2], ou
     }
 }
 
-/// Writes `value(k)` for every sample `k` of `area` (raster order), clipped to 8 bits.
-fn store_block(plane: &mut [u8], stride: usize, area: Block, value: impl Fn(usize) -> i32) {
+/// Writes `value(k)` for every sample `k` of `area` (raster order), clipped to `0..=max_sample`.
+fn store_block(
+    plane: &mut [u16],
+    stride: usize,
+    area: Block,
+    max_sample: i32,
+    value: impl Fn(usize) -> i32,
+) {
     for j in 0..area.h {
         let row = &mut plane[(area.y + j) * stride + area.x..][..area.w];
         for (i, sample) in row.iter_mut().enumerate() {
-            *sample = value(j * area.w + i).clamp(0, 255) as u8;
+            *sample = value(j * area.w + i).clamp(0, max_sample) as u16;
         }
     }
 }
@@ -772,6 +794,12 @@ pub(crate) fn predict(
             out
         });
         let stride = dst.plane_width(c);
+        let bit_depth = dst.bit_depth;
+        let max_sample = dst.max_sample();
+        let bd_shift = u32::from(bit_depth) - 8;
+        let shift1 = 14 - u32::from(bit_depth);
+        let offset1 = 1i32 << (shift1 - 1);
+        let offset2 = 1i32 << shift1;
         let plane = &mut dst.planes[c];
         // One weighting rule per block (clause 8.5.3.3.4), applied row by row.
         let area = Block {
@@ -781,27 +809,32 @@ pub(crate) fn predict(
             h: ch,
         };
         match (used, &explicit) {
-            ([true, true], None) => store_block(plane, stride, area, |k| {
-                (preds[0][k] + preds[1][k] + 64) >> 7
+            ([true, true], None) => store_block(plane, stride, area, max_sample, |k| {
+                (preds[0][k] + preds[1][k] + offset2) >> (shift1 + 1)
             }),
             ([true, true], Some(wp)) => {
-                let log2wd = wp.log2_denom + 6;
-                let rounding = (wp.offset[0] + wp.offset[1] + 1) << log2wd;
-                store_block(plane, stride, area, |k| {
+                let log2wd = wp.log2_denom + shift1;
+                let o0 = wp.offset[0] << bd_shift;
+                let o1 = wp.offset[1] << bd_shift;
+                let rounding = (o0 + o1 + 1) << log2wd;
+                store_block(plane, stride, area, max_sample, |k| {
                     (preds[0][k] * wp.weight[0] + preds[1][k] * wp.weight[1] + rounding)
                         >> (log2wd + 1)
                 });
             }
             ([a, _], None) => {
                 let p = &preds[usize::from(!a)];
-                store_block(plane, stride, area, |k| (p[k] + 32) >> 6);
+                store_block(plane, stride, area, max_sample, |k| {
+                    (p[k] + offset1) >> shift1
+                });
             }
             ([a, _], Some(wp)) => {
                 let l = usize::from(!a);
-                let log2wd = wp.log2_denom + 6;
+                let log2wd = wp.log2_denom + shift1;
+                let o = wp.offset[l] << bd_shift;
                 let p = &preds[l];
-                store_block(plane, stride, area, |k| {
-                    ((p[k] * wp.weight[l] + (1 << (log2wd - 1))) >> log2wd) + wp.offset[l]
+                store_block(plane, stride, area, max_sample, |k| {
+                    ((p[k] * wp.weight[l] + (1 << (log2wd - 1))) >> log2wd) + o
                 });
             }
         }
@@ -833,7 +866,7 @@ mod tests {
         let mut frame = Frame::new(48, 32).unwrap_or_else(|_| unreachable!());
         for plane in &mut frame.planes {
             for sample in plane.iter_mut() {
-                *sample = (next() >> 24) as u8;
+                *sample = u16::from((next() >> 24) as u8);
             }
         }
         let (mut fast, mut slow, mut window) = (Vec::new(), Vec::new(), Vec::new());

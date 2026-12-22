@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Stateless baseline and progressive JPEG/MJPEG decoding, with no foreign runtime.
 //!
 //! Accepts exactly one complete, owner-framed JPEG image, not an HTTP/UVC/AVI stream.

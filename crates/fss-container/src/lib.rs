@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Deterministic bounded media containers without ambient I/O (FSS-115).
 //!
 //! Narrow IDR-led AVC/HEVC writers and an explicit FLV AVC/AAC A/V derivative,
@@ -26,6 +27,8 @@ mod hevc;
 mod init;
 /// Adversarial malformed compressed-stream corpus and deterministic minimizer (`FSS-125`).
 pub mod malformed_minimizer;
+/// Lossless compressed H.264/AVC and H.265/HEVC Matroska (`.mkv`) muxing (`RC-23`).
+pub mod matroska_avc_hevc;
 /// Allocation-free framing for timed, lossless grayscale Matroska derivatives.
 pub mod matroska_gray;
 /// Bounded AVC/HEVC MPEG-TS extraction with checked PSI/PES and original byte spans.

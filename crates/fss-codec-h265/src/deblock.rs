@@ -111,6 +111,8 @@ pub(crate) fn deblock(pic: &mut PicState, slices: &[SliceFilter], params: Filter
 
 fn luma_edges(pic: &mut PicState, slices: &[SliceFilter], vertical: bool) {
     let (width, height) = (pic.frame.width, pic.frame.height);
+    let bd_shift = u32::from(pic.frame.bit_depth) - 8;
+    let max_sample = pic.frame.max_sample();
     for by in 0..pic.h4 {
         for bx in 0..pic.w4 {
             let (x, y) = (bx * 4, by * 4);
@@ -126,9 +128,10 @@ fn luma_edges(pic: &mut PicState, slices: &[SliceFilter], vertical: bool) {
                 .copied()
                 .unwrap_or_default();
             let qp = (i32::from(p.qp_y) + i32::from(q.qp_y) + 1) >> 1;
-            let beta = BETA_TABLE[(qp + slice.beta_offset).clamp(0, 51) as usize];
-            let tc =
-                TC_TABLE[(qp + 2 * (i32::from(bs) - 1) + slice.tc_offset).clamp(0, 53) as usize];
+            let beta = BETA_TABLE[(qp + slice.beta_offset).clamp(0, 51) as usize] << bd_shift;
+            let tc = TC_TABLE
+                [(qp + 2 * (i32::from(bs) - 1) + slice.tc_offset).clamp(0, 53) as usize]
+                << bd_shift;
             let lines = if vertical {
                 height.min(y + 4) - y
             } else {
@@ -142,6 +145,7 @@ fn luma_edges(pic: &mut PicState, slices: &[SliceFilter], vertical: bool) {
                 lines,
                 (beta, tc),
                 (!p.no_filter, !q.no_filter),
+                max_sample,
             );
         }
     }
@@ -150,14 +154,16 @@ fn luma_edges(pic: &mut PicState, slices: &[SliceFilter], vertical: bool) {
 /// One four-line luma edge segment (clauses 8.7.2.5.3, 8.7.2.5.6,
 /// 8.7.2.5.7). `at(i, k)` addresses sample `k` (p3..p0 = -4..-1, q0..q3 =
 /// 0..3) of line `i`.
+#[allow(clippy::too_many_arguments)]
 fn filter_luma_segment(
-    plane: &mut [u8],
+    plane: &mut [u16],
     stride: usize,
     (x, y): (usize, usize),
     vertical: bool,
     lines: usize,
     (beta, tc): (i32, i32),
     (filter_p, filter_q): (bool, bool),
+    max_sample: i32,
 ) {
     if tc == 0 && beta == 0 {
         return;
@@ -169,7 +175,7 @@ fn filter_luma_segment(
             ((y as isize + k) as usize) * stride + x + i
         }
     };
-    let s = |plane: &[u8], i: usize, k: isize| i32::from(plane[index(i, k)]);
+    let s = |plane: &[u16], i: usize, k: isize| i32::from(plane[index(i, k)]);
     if lines < 4 {
         return;
     }
@@ -191,6 +197,63 @@ fn filter_luma_segment(
     let strong = strong_line(0, dpq0) && strong_line(3, dpq3);
     let side = (beta + (beta >> 1)) >> 3;
     let (de_p, de_q) = (dp < side, dq < side);
+    if !strong {
+        let p0 = [
+            s(plane, 0, -1),
+            s(plane, 1, -1),
+            s(plane, 2, -1),
+            s(plane, 3, -1),
+        ];
+        let p1 = [
+            s(plane, 0, -2),
+            s(plane, 1, -2),
+            s(plane, 2, -2),
+            s(plane, 3, -2),
+        ];
+        let p2 = [
+            s(plane, 0, -3),
+            s(plane, 1, -3),
+            s(plane, 2, -3),
+            s(plane, 3, -3),
+        ];
+        let q0 = [
+            s(plane, 0, 0),
+            s(plane, 1, 0),
+            s(plane, 2, 0),
+            s(plane, 3, 0),
+        ];
+        let q1 = [
+            s(plane, 0, 1),
+            s(plane, 1, 1),
+            s(plane, 2, 1),
+            s(plane, 3, 1),
+        ];
+        let q2 = [
+            s(plane, 0, 2),
+            s(plane, 1, 2),
+            s(plane, 2, 2),
+            s(plane, 3, 2),
+        ];
+        let (out_p0, out_p1, out_q0, out_q1) =
+            crate::simd_kernels::deblock_luma_weak_4lines_simd(
+                p0, p1, p2, q0, q1, q2, tc, max_sample,
+            );
+        for i in 0..4 {
+            if filter_p {
+                plane[index(i, -1)] = out_p0[i] as u16;
+                if de_p {
+                    plane[index(i, -2)] = out_p1[i] as u16;
+                }
+            }
+            if filter_q {
+                plane[index(i, 0)] = out_q0[i] as u16;
+                if de_q {
+                    plane[index(i, 1)] = out_q1[i] as u16;
+                }
+            }
+        }
+        return;
+    }
     for i in 0..4 {
         let p = [
             s(plane, i, -1),
@@ -204,52 +267,31 @@ fn filter_luma_segment(
             s(plane, i, 2),
             s(plane, i, 3),
         ];
-        if strong {
-            let clip = |v: i32, center: i32| v.clamp(center - 2 * tc, center + 2 * tc);
-            if filter_p {
-                let p0 = clip(
-                    (p[2] + 2 * p[1] + 2 * p[0] + 2 * q[0] + q[1] + 4) >> 3,
-                    p[0],
-                );
-                let p1 = clip((p[2] + p[1] + p[0] + q[0] + 2) >> 2, p[1]);
-                let p2 = clip((2 * p[3] + 3 * p[2] + p[1] + p[0] + q[0] + 4) >> 3, p[2]);
-                plane[index(i, -1)] = p0 as u8;
-                plane[index(i, -2)] = p1 as u8;
-                plane[index(i, -3)] = p2 as u8;
-            }
-            if filter_q {
-                let q0 = clip(
-                    (p[1] + 2 * p[0] + 2 * q[0] + 2 * q[1] + q[2] + 4) >> 3,
-                    q[0],
-                );
-                let q1 = clip((p[0] + q[0] + q[1] + q[2] + 2) >> 2, q[1]);
-                let q2 = clip((p[0] + q[0] + q[1] + 3 * q[2] + 2 * q[3] + 4) >> 3, q[2]);
-                plane[index(i, 0)] = q0 as u8;
-                plane[index(i, 1)] = q1 as u8;
-                plane[index(i, 2)] = q2 as u8;
-            }
-            continue;
-        }
-        let mut delta = (9 * (q[0] - p[0]) - 3 * (q[1] - p[1]) + 8) >> 4;
-        if delta.abs() >= tc * 10 {
-            continue;
-        }
-        delta = delta.clamp(-tc, tc);
+        let clip = |v: i32, center: i32| {
+            v.clamp(center - 2 * tc, center + 2 * tc)
+                .clamp(0, max_sample)
+        };
         if filter_p {
-            plane[index(i, -1)] = (p[0] + delta).clamp(0, 255) as u8;
-            if de_p {
-                let dp =
-                    ((((p[2] + p[0] + 1) >> 1) - p[1] + delta) >> 1).clamp(-(tc >> 1), tc >> 1);
-                plane[index(i, -2)] = (p[1] + dp).clamp(0, 255) as u8;
-            }
+            let p0 = clip(
+                (p[2] + 2 * p[1] + 2 * p[0] + 2 * q[0] + q[1] + 4) >> 3,
+                p[0],
+            );
+            let p1 = clip((p[2] + p[1] + p[0] + q[0] + 2) >> 2, p[1]);
+            let p2 = clip((2 * p[3] + 3 * p[2] + p[1] + p[0] + q[0] + 4) >> 3, p[2]);
+            plane[index(i, -1)] = p0 as u16;
+            plane[index(i, -2)] = p1 as u16;
+            plane[index(i, -3)] = p2 as u16;
         }
         if filter_q {
-            plane[index(i, 0)] = (q[0] - delta).clamp(0, 255) as u8;
-            if de_q {
-                let dq =
-                    ((((q[2] + q[0] + 1) >> 1) - q[1] - delta) >> 1).clamp(-(tc >> 1), tc >> 1);
-                plane[index(i, 1)] = (q[1] + dq).clamp(0, 255) as u8;
-            }
+            let q0 = clip(
+                (p[1] + 2 * p[0] + 2 * q[0] + 2 * q[1] + q[2] + 4) >> 3,
+                q[0],
+            );
+            let q1 = clip((p[0] + q[0] + q[1] + q[2] + 2) >> 2, q[1]);
+            let q2 = clip((p[0] + q[0] + q[1] + 3 * q[2] + 2 * q[3] + 4) >> 3, q[2]);
+            plane[index(i, 0)] = q0 as u16;
+            plane[index(i, 1)] = q1 as u16;
+            plane[index(i, 2)] = q2 as u16;
         }
     }
 }
@@ -264,6 +306,8 @@ fn chroma_edges(
     vertical: bool,
 ) {
     let (cw, ch) = (pic.frame.plane_width(c), pic.frame.plane_height(c));
+    let bd_shift = u32::from(pic.frame.bit_depth) - 8;
+    let max_sample = pic.frame.max_sample();
     let offset = if c == 1 {
         params.cb_qp_offset
     } else {
@@ -291,8 +335,12 @@ fn chroma_edges(
                 .copied()
                 .unwrap_or_default();
             let qpi = ((i32::from(p.qp_y) + i32::from(q.qp_y) + 1) >> 1) + offset;
-            let qpc = chroma_qp(qpi.clamp(0, 57));
-            let tc = TC_TABLE[(qpc + 2 + slice.tc_offset).clamp(0, 53) as usize];
+            let qpc = if qpi < 0 {
+                qpi
+            } else {
+                chroma_qp(qpi.min(57))
+            };
+            let tc = TC_TABLE[(qpc + 2 + slice.tc_offset).clamp(0, 53) as usize] << bd_shift;
             if tc == 0 {
                 continue;
             }
@@ -319,10 +367,10 @@ fn chroma_edges(
                 let (p1, q1) = (i32::from(plane[ip1]), i32::from(plane[iq1]));
                 let delta = ((((q0 - p0) << 2) + p1 - q1 + 4) >> 3).clamp(-tc, tc);
                 if !p.no_filter {
-                    plane[ip0] = (p0 + delta).clamp(0, 255) as u8;
+                    plane[ip0] = (p0 + delta).clamp(0, max_sample) as u16;
                 }
                 if !q.no_filter {
-                    plane[iq0] = (q0 - delta).clamp(0, 255) as u8;
+                    plane[iq0] = (q0 - delta).clamp(0, max_sample) as u16;
                 }
             }
         }
@@ -392,22 +440,31 @@ mod tests {
     #[test]
     fn weak_luma_filter_by_hand() {
         let stride = 8;
-        let mut plane = vec![0u8; 8 * 4];
+        let mut plane = vec![0u16; 8 * 4];
         for row in 0..4 {
             for col in 0..8 {
                 plane[row * stride + col] = if col < 4 { 60 } else { 70 };
             }
         }
-        filter_luma_segment(&mut plane, stride, (4, 0), true, 4, (38, 4), (true, true));
+        filter_luma_segment(&mut plane, stride, (4, 0), true, 4, (38, 4), (true, true), 255);
         assert_eq!(&plane[..8], &[60, 60, 62, 64, 66, 68, 70, 70]);
         // The q side is protected (PCM / bypass): only p changes.
-        let mut plane2 = vec![0u8; 8 * 4];
+        let mut plane2 = vec![0u16; 8 * 4];
         for row in 0..4 {
             for col in 0..8 {
                 plane2[row * stride + col] = if col < 4 { 60 } else { 70 };
             }
         }
-        filter_luma_segment(&mut plane2, stride, (4, 0), true, 4, (38, 4), (true, false));
+        filter_luma_segment(
+            &mut plane2,
+            stride,
+            (4, 0),
+            true,
+            4,
+            (38, 4),
+            (true, false),
+            255,
+        );
         assert_eq!(&plane2[..8], &[60, 60, 62, 64, 70, 70, 70, 70]);
     }
 }

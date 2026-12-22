@@ -8,6 +8,9 @@ license-file.workspace = true
 [dependencies]
 fss-core = { path = "../fss-core" }
 
+[features]
+rtsp-tls = []
+
 [lints]
 workspace = true
 

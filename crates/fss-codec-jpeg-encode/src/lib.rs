@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 //! Deterministic, bounded baseline JPEG derivatives in first-party Rust.
 //!
 //! The owner supplies exact tightly packed grayscale or RGB pixels and their independently

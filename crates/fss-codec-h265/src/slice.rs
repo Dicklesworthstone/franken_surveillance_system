@@ -448,9 +448,13 @@ pub(crate) fn parse_slice_header_with_previous<'p>(
         }
         header.max_num_merge_cand = 5 - r.ue(4)?;
     }
-    let qp_delta = r.se(-(26 + 25), 25 + 26)?;
+    let qp_bd_offset = 6 * (i32::from(sps.bit_depth_luma) - 8);
+    if pps.init_qp < -qp_bd_offset {
+        return Err(DecodeError::Malformed);
+    }
+    let qp_delta = r.se(-(26 + qp_bd_offset + 25), 25 + 26 + qp_bd_offset)?;
     header.slice_qp = pps.init_qp + qp_delta;
-    if !(0..=51).contains(&header.slice_qp) {
+    if !(-qp_bd_offset..=51).contains(&header.slice_qp) {
         return Err(DecodeError::Malformed);
     }
     if pps.slice_chroma_qp_offsets_present {

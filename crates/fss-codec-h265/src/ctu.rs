@@ -89,7 +89,7 @@ impl PicState {
     pub fn new(sps: &Sps, pps: &Pps) -> Result<Self, DecodeError> {
         let width = sps.width as usize;
         let height = sps.height as usize;
-        let frame = Frame::new(width, height)?;
+        let frame = Frame::new_with_bit_depth(width, height, sps.bit_depth_luma)?;
         let (w4, h4) = (width.div_ceil(4), height.div_ceil(4));
         let mut info = Vec::new();
         info.try_reserve_exact(w4 * h4)
@@ -621,9 +621,10 @@ impl<'a, 'b> SliceDecoder<'a, 'b> {
                 continue;
             }
             let mut magnitudes = [0i32; 4];
+            let c_max = (1i32 << (self.sps.bit_depth_luma.min(10) - 5)) - 1;
             for magnitude in &mut magnitudes {
                 // TR binarisation, cMax = (1 << (Min(bitDepth, 10) - 5)) - 1.
-                while *magnitude < 7 && self.cabac.bypass()? == 1 {
+                while *magnitude < c_max && self.cabac.bypass()? == 1 {
                     *magnitude += 1;
                 }
             }
@@ -789,8 +790,11 @@ impl<'a, 'b> SliceDecoder<'a, 'b> {
 
     /// `QpY` from the group prediction and `CuQpDeltaVal` (equation 8-283).
     fn update_qp(&mut self) {
+        let qp_bd_offset = 6 * (i32::from(self.sps.bit_depth_luma) - 8);
         self.qp_y = if self.pps.cu_qp_delta_enabled {
-            (self.qg_pred + self.cu_qp_delta + 52).rem_euclid(52)
+            (self.qg_pred + self.cu_qp_delta + 52 + 2 * qp_bd_offset)
+                .rem_euclid(52 + qp_bd_offset)
+                - qp_bd_offset
         } else {
             self.header.slice_qp
         };
@@ -1215,11 +1219,16 @@ impl<'a, 'b> SliceDecoder<'a, 'b> {
             } else {
                 (pcm.bit_depth_chroma, size / 2, x0 / 2, y0 / 2)
             };
+            let sps_depth = u32::from(if c == 0 {
+                self.sps.bit_depth_luma
+            } else {
+                self.sps.bit_depth_chroma
+            });
             let stride = self.pic.frame.plane_width(c);
             for y in 0..n {
                 for x in 0..n {
-                    let value = reader.uint(depth)? << (8 - depth);
-                    self.pic.frame.planes[c][(yc + y) * stride + xc + x] = value as u8;
+                    let value = reader.uint(depth)? << (sps_depth - depth);
+                    self.pic.frame.planes[c][(yc + y) * stride + xc + x] = value as u16;
                 }
             }
         }
@@ -1338,7 +1347,8 @@ impl<'a, 'b> SliceDecoder<'a, 'b> {
             } else {
                 delta
             };
-            if !(-26..=25).contains(&delta) {
+            let half_bd_offset = 3 * (i32::from(self.sps.bit_depth_luma) - 8);
+            if !(-(26 + half_bd_offset)..=(25 + half_bd_offset)).contains(&delta) {
                 return Err(DecodeError::Malformed);
             }
             self.is_cu_qp_delta_coded = true;
@@ -1437,36 +1447,45 @@ impl<'a, 'b> SliceDecoder<'a, 'b> {
                 return Err(err);
             }
         };
+        let bit_depth = if c == 0 {
+            self.sps.bit_depth_luma
+        } else {
+            self.sps.bit_depth_chroma
+        };
+        let qp_bd_offset = 6 * (i32::from(bit_depth) - 8);
         if !bypass {
             let qp = if c == 0 {
-                self.qp_y
+                self.qp_y + qp_bd_offset
             } else {
                 let offset = if c == 1 {
                     self.pps.cb_qp_offset + self.header.cb_qp_offset
                 } else {
                     self.pps.cr_qp_offset + self.header.cr_qp_offset
                 };
-                chroma_qp((self.qp_y + offset).clamp(0, 57))
+                let qpi = (self.qp_y + offset).clamp(-qp_bd_offset, 57);
+                let qpc = if qpi < 0 { qpi } else { chroma_qp(qpi) };
+                qpc + qp_bd_offset
             };
             let matrix_id = c + if self.cu.intra { 0 } else { 3 };
             let factors = match self.scaling {
                 Some(list) => list.factors(log2 as usize - 2, matrix_id),
                 None => &FLAT[..],
             };
-            scale(&mut levels, log2, qp, factors);
+            scale(&mut levels, log2, qp, bit_depth, factors);
             if skip {
-                transform_skip(&mut levels, log2);
+                transform_skip(&mut levels, log2, bit_depth);
             } else {
                 let dst = self.cu.intra && c == 0 && log2 == 2;
-                inverse_transform(&mut levels, log2, dst, self.matrix);
+                inverse_transform(&mut levels, log2, bit_depth, dst, self.matrix);
             }
         }
+        let max_sample = (1i32 << bit_depth) - 1;
         let stride = self.pic.frame.plane_width(c);
         let plane = &mut self.pic.frame.planes[c];
         for row in 0..n {
             let line = &mut plane[(y + row) * stride + x..(y + row) * stride + x + n];
             for (sample, &residual) in line.iter_mut().zip(&levels[row * n..(row + 1) * n]) {
-                *sample = (i32::from(*sample) + residual).clamp(0, 255) as u8;
+                *sample = (i32::from(*sample) + residual).clamp(0, max_sample) as u16;
             }
         }
         self.levels = levels;
@@ -1478,12 +1497,17 @@ impl<'a, 'b> SliceDecoder<'a, 'b> {
     fn predict_intra(&mut self, c: usize, x: usize, y: usize, log2: u32, mode: u8) {
         let n = 1usize << log2;
         let shift = usize::from(c > 0);
+        let bit_depth = if c == 0 {
+            self.sps.bit_depth_luma
+        } else {
+            self.sps.bit_depth_chroma
+        };
         let (pw, ph) = (
             self.pic.frame.plane_width(c) as isize,
             self.pic.frame.plane_height(c) as isize,
         );
         let constrained = self.pps.constrained_intra_pred;
-        let mut samples = [0u8; 4 * 32 + 1];
+        let mut samples = [0u16; 4 * 32 + 1];
         let mut available = [false; 4 * 32 + 1];
         let len = 4 * n + 1;
         let stride = pw as usize;
@@ -1508,16 +1532,17 @@ impl<'a, 'b> SliceDecoder<'a, 'b> {
                 samples[i] = self.pic.frame.planes[c][py as usize * stride + px as usize];
             }
         }
-        intra::substitute(&mut samples[..len], &available[..len]);
+        intra::substitute(&mut samples[..len], &available[..len], bit_depth);
         let refs = intra::filter(
             &samples[..len],
             n,
             mode,
             c == 0,
             self.sps.strong_intra_smoothing,
+            bit_depth,
         );
-        let mut block = [0u8; 32 * 32];
-        intra::predict(&refs, n, mode, c == 0, &mut block);
+        let mut block = [0u16; 32 * 32];
+        intra::predict(&refs, n, mode, c == 0, bit_depth, &mut block);
         let plane = &mut self.pic.frame.planes[c];
         for row in 0..n {
             let start = (y + row) * stride + x;

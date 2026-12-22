@@ -63,6 +63,8 @@ pub(crate) fn apply(
     if sao.iter().all(|p| p.type_idx == [SAO_NONE; 3]) {
         return;
     }
+    let band_shift = u32::from(pic.frame.bit_depth) - 5;
+    let max_sample = pic.frame.max_sample();
     let deblocked = pic.frame.planes.clone();
     for (addr, params) in sao.iter().enumerate() {
         let (rx, ry) = (addr % ctb_width, addr / ctb_width);
@@ -98,7 +100,7 @@ pub(crate) fn apply(
                     let index = if interior {
                         let value = i32::from(src[y * pw + x]);
                         if band {
-                            band_table[(value >> 3) as usize]
+                            band_table[(value >> band_shift) as usize]
                         } else {
                             let at = |dx: isize, dy: isize| {
                                 i32::from(
@@ -120,8 +122,8 @@ pub(crate) fn apply(
                         continue;
                     }
                     let value = i32::from(src[y * pw + x]);
-                    let out = (value + params.offsets[c][index - 1]).clamp(0, 255);
-                    pic.frame.planes[c][y * pw + x] = out as u8;
+                    let out = (value + params.offsets[c][index - 1]).clamp(0, max_sample);
+                    pic.frame.planes[c][y * pw + x] = out as u16;
                 }
             }
         }
@@ -133,7 +135,7 @@ pub(crate) fn apply(
 #[allow(clippy::too_many_arguments)]
 fn full_index(
     pic: &PicState,
-    src: &[u8],
+    src: &[u16],
     params: &SaoParams,
     c: usize,
     shift: usize,
@@ -143,6 +145,7 @@ fn full_index(
     y: usize,
 ) -> Option<usize> {
     let (pw, ph) = (pic.frame.plane_width(c), pic.frame.plane_height(c));
+    let band_shift = u32::from(pic.frame.bit_depth) - 5;
     let (lx, ly) = (x << shift, y << shift);
     let info = pic.info[(ly >> 2) * pic.w4 + (lx >> 2)];
     if info.no_filter {
@@ -150,7 +153,7 @@ fn full_index(
     }
     let value = i32::from(src[y * pw + x]);
     if params.type_idx[c] == SAO_BAND {
-        return Some(band_table[(value >> 3) as usize]);
+        return Some(band_table[(value >> band_shift) as usize]);
     }
     let mut raw = 2i32;
     for &(dx, dy) in &EDGE_NEIGHBOURS[usize::from(params.eo_class[c] & 3)] {
@@ -190,6 +193,8 @@ fn apply_reference(
     if sao.iter().all(|p| p.type_idx == [SAO_NONE; 3]) {
         return;
     }
+    let band_shift = u32::from(pic.frame.bit_depth) - 5;
+    let max_sample = pic.frame.max_sample();
     let deblocked = pic.frame.planes.clone();
     for (addr, params) in sao.iter().enumerate() {
         let (rx, ry) = (addr % ctb_width, addr / ctb_width);
@@ -216,7 +221,7 @@ fn apply_reference(
                     }
                     let value = i32::from(src[y * pw + x]);
                     let index = if params.type_idx[c] == SAO_BAND {
-                        band_table[(value >> 3) as usize]
+                        band_table[(value >> band_shift) as usize]
                     } else {
                         let mut raw = 2i32;
                         let mut usable = true;
@@ -250,8 +255,8 @@ fn apply_reference(
                     if index == 0 {
                         continue;
                     }
-                    let out = (value + params.offsets[c][index - 1]).clamp(0, 255);
-                    pic.frame.planes[c][y * pw + x] = out as u8;
+                    let out = (value + params.offsets[c][index - 1]).clamp(0, max_sample);
+                    pic.frame.planes[c][y * pw + x] = out as u16;
                 }
             }
         }
@@ -282,7 +287,7 @@ mod tests {
             let mut frame = Frame::new(width, height).unwrap_or_else(|_| unreachable!());
             for plane in &mut frame.planes {
                 for sample in plane.iter_mut() {
-                    *sample = (next() >> 24) as u8;
+                    *sample = u16::from((next() >> 24) as u8);
                 }
             }
             let (w4, h4) = (width.div_ceil(4), height.div_ceil(4));

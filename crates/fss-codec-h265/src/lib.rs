@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unreachable))]
+#![feature(portable_simd)]
 //! H.265/HEVC Main-profile pixel decode (8-bit 4:2:0), scalar reference
 //! implementation.
 //!
@@ -58,12 +60,16 @@ pub mod cabac;
 // to the generator output rather than reflowed by rustfmt.
 #[rustfmt::skip]
 pub mod cabac_tables;
+/// H.265 Main10 VUI HDR/SDR colourimetry provenance and fail-closed tone-mapping guard (`RC-98`).
+pub mod color_provenance;
 mod ctu;
 mod deblock;
 pub mod decoder;
 pub mod engine;
 mod inter;
 mod intra;
+/// Compressed-domain H.265/HEVC MV/CBF pre-gate with mandatory periodic full-frame heartbeat (`OPEN-010`, `RC-20`).
+pub mod mv_cbp_gate;
 pub mod nal;
 /// Sealed offline FFmpeg decode & display-order timestamp differential oracle (FSS-060).
 pub mod oracle;
@@ -71,12 +77,15 @@ pub mod params;
 pub mod picture;
 mod residual;
 mod sao;
+/// Safe portable `core::simd` codec hot loops with 0-LSB scalar parity (`RC-23`).
+pub mod simd_kernels;
 pub mod slice;
 mod tables;
 mod tiles;
 mod transform;
 
 pub use decoder::{Decoder, DecoderLimits, annex_b_nal_units};
+pub use params::{ColorDescription, VideoSignal};
 pub use picture::Picture;
 
 /// A coding tool or stream property outside the admitted tool set. Refusal

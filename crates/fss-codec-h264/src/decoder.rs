@@ -11,7 +11,12 @@ use fss_packet::avc::{AvcSps, AvcSyntaxLimits};
 use crate::bits::BitReader;
 use crate::deblock::deblock_frame;
 use crate::macroblock::{
-    MbInfo, PictureState, RefEntry, SliceContext, SliceInfo, WeightMode, decode_slice_data,
+    MbInfo, MbKind, NO_PICTURE, PictureState, RefEntry, SliceContext, SliceInfo, WeightMode,
+    decode_slice_data,
+};
+use crate::mv_cbp_gate::{
+    GateDisposition, MvCbpGatedOutput, MvCbpPreGate, RawMvCbpSummary, probe_all_p_skip_slice,
+    summarize_mb_infos,
 };
 use crate::params::{PicParams, SeqParams, parse_pps, parse_sps, resolve_scaling};
 use crate::picture::{Frame, Picture, PictureMeta};
@@ -106,6 +111,15 @@ struct DpbFrame {
     waiting: bool,
     crop: [u32; 4],
     meta: PictureMeta,
+    raw_summary: Option<RawMvCbpSummary>,
+}
+
+/// Deferred output frame emitted while compressed-domain MV/CBP pre-gating is active.
+struct GatedFrameSlot {
+    frame: Arc<Frame>,
+    crop: [u32; 4],
+    meta: PictureMeta,
+    summary: Option<RawMvCbpSummary>,
 }
 
 impl DpbFrame {
@@ -163,6 +177,10 @@ pub struct Decoder {
     prev_frame_num_offset: i64,
     pictures: u64,
     next_ref_id: u64,
+    mv_gate_mode: bool,
+    mv_gate_threshold_qpel: i32,
+    mv_gate_roi_padding_px: u32,
+    gated_queue: VecDeque<GatedFrameSlot>,
 }
 
 impl std::fmt::Debug for Decoder {
@@ -206,6 +224,10 @@ impl Decoder {
             prev_frame_num_offset: 0,
             pictures: 0,
             next_ref_id: 0,
+            mv_gate_mode: false,
+            mv_gate_threshold_qpel: 4,
+            mv_gate_roi_padding_px: 32,
+            gated_queue: VecDeque::new(),
         })
     }
 
@@ -304,6 +326,121 @@ impl Decoder {
         Ok(pictures)
     }
 
+    /// Decodes one NAL unit under compressed-domain [`MvCbpPreGate`] control (`OPEN-010`, `RC-20`).
+    ///
+    /// On 100% `P_Skip` static P-frames, bypasses pixel buffer allocation, inter prediction,
+    /// IDCT, and deblocking completely while preserving `0-LSB` bit-exact DPB reference state.
+    /// Materializes a cropped [`Picture`] only when the gate mandates full-frame heartbeat or
+    /// active-ROI inference (`GateDisposition::SkipStatic` returns `picture: None`).
+    pub fn decode_nal_gated(
+        &mut self,
+        nal: &[u8],
+        pts_ns: u64,
+        gate: &mut MvCbpPreGate,
+    ) -> Result<Vec<MvCbpGatedOutput>, DecodeError> {
+        let cfg = gate.config();
+        self.mv_gate_mode = true;
+        self.mv_gate_threshold_qpel = cfg.mv_threshold_qpel;
+        self.mv_gate_roi_padding_px = cfg.roi_padding_px;
+        let res = self.decode_nal_inner(nal);
+        self.mv_gate_mode = false;
+        if let Err(err) = res {
+            self.pending = None;
+            self.need_idr = true;
+            self.gated_queue.clear();
+            return Err(err);
+        }
+        let mut out = Vec::new();
+        while let Some(slot) = self.gated_queue.pop_front() {
+            out.push(materialize_gated_slot(slot, pts_ns, gate)?);
+        }
+        Ok(out)
+    }
+
+    /// Decodes an entire Annex-B byte stream under compressed-domain [`MvCbpPreGate`] control,
+    /// assigning monotonic `pts_ns = frame_idx * frame_interval_ns` to each released frame and
+    /// flushing the DPB at end-of-stream.
+    pub fn decode_annex_b_gated(
+        &mut self,
+        bytes: &[u8],
+        frame_interval_ns: u64,
+        gate: &mut MvCbpPreGate,
+    ) -> Result<Vec<MvCbpGatedOutput>, DecodeError> {
+        let mut outputs = Vec::new();
+        let mut next_pts_ns = 0_u64;
+        for nal in annex_b_nal_units(bytes) {
+            let cfg = gate.config();
+            self.mv_gate_mode = true;
+            self.mv_gate_threshold_qpel = cfg.mv_threshold_qpel;
+            self.mv_gate_roi_padding_px = cfg.roi_padding_px;
+            let res = self.decode_nal_inner(nal);
+            self.mv_gate_mode = false;
+            if let Err(err) = res {
+                self.pending = None;
+                self.need_idr = true;
+                self.gated_queue.clear();
+                return Err(err);
+            }
+            while let Some(slot) = self.gated_queue.pop_front() {
+                outputs.push(materialize_gated_slot(slot, next_pts_ns, gate)?);
+                next_pts_ns = next_pts_ns.saturating_add(frame_interval_ns);
+            }
+        }
+        let cfg = gate.config();
+        self.mv_gate_mode = true;
+        self.mv_gate_threshold_qpel = cfg.mv_threshold_qpel;
+        self.mv_gate_roi_padding_px = cfg.roi_padding_px;
+        let finish_res = self.finish_inner_for_gate();
+        self.mv_gate_mode = false;
+        finish_res?;
+        while let Some(slot) = self.gated_queue.pop_front() {
+            outputs.push(materialize_gated_slot(slot, next_pts_ns, gate)?);
+            next_pts_ns = next_pts_ns.saturating_add(frame_interval_ns);
+        }
+        Ok(outputs)
+    }
+
+    fn finish_inner_for_gate(&mut self) -> Result<(), DecodeError> {
+        let incomplete = self.pending.take().is_some();
+        self.flush_output()?;
+        if incomplete {
+            self.need_idr = true;
+            return Err(DecodeError::IncompletePicture);
+        }
+        Ok(())
+    }
+
+    /// Decodes an Annex-B byte stream and classifies unsupported profiles, interlaced/MBAFF, and
+    /// 4:2:2 bitstreams explicitly as [`crate::DecodeStatus::UnsupportedProfileFailClosed`] paired
+    /// with a degraded `not_observable` [`crate::FailClosedCoverageWitness`] (`RC-23`).
+    #[must_use]
+    pub fn decode_annex_b_with_status(&mut self, bytes: &[u8]) -> crate::DecodeStatus {
+        match self.decode_annex_b(bytes) {
+            Ok(mut pictures) => match self.finish() {
+                Ok(more) => {
+                    pictures.extend(more);
+                    crate::DecodeStatus::Decoded(pictures)
+                }
+                Err(DecodeError::Unsupported(feature)) => {
+                    crate::DecodeStatus::UnsupportedProfileFailClosed {
+                        feature,
+                        coverage_witness: crate::FailClosedCoverageWitness::for_unsupported(
+                            feature,
+                        ),
+                    }
+                }
+                Err(err) => crate::DecodeStatus::Error(err),
+            },
+            Err(DecodeError::Unsupported(feature)) => {
+                crate::DecodeStatus::UnsupportedProfileFailClosed {
+                    feature,
+                    coverage_witness: crate::FailClosedCoverageWitness::for_unsupported(feature),
+                }
+            }
+            Err(err) => crate::DecodeStatus::Error(err),
+        }
+    }
+
     /// Ends the stream: releases every picture still held in the decoded
     /// picture buffer, in output order (together with any already-released
     /// pictures not yet taken). A picture still missing macroblocks is
@@ -388,6 +525,20 @@ impl Decoder {
         if pps.entropy_coding_mode {
             // The CABAC engine consumes the rbsp_stop_one_bit itself.
             reader = reader.with_bit_limit(stop + 1);
+        }
+
+        // Compressed-domain 100% P_Skip bypass BEFORE pixel allocation, inter prediction, IDCT,
+        // or deblocking (mathematically 0-LSB identical to full decode via H.264 8.4.1.1 & 8.7.2.1).
+        if self.mv_gate_mode
+            && header.first_mb == 0
+            && self.pending.is_none()
+            && !self.need_idr
+            && self.active_sps.as_ref() == Some(&sps)
+            && self.pictures < self.limits.max_pictures
+            && probe_all_p_skip_slice(reader, &header, &sps, &pps)
+            && self.try_finish_all_p_skip(&header, &sps)?
+        {
+            return Ok(());
         }
 
         if header.first_mb == 0 {
@@ -743,6 +894,28 @@ impl Decoder {
             video_signal: pending.sps.video_signal,
         };
         self.pictures += 1;
+        let raw_summary = if self.mv_gate_mode {
+            let vis_w = pending
+                .sps
+                .coded_width()
+                .saturating_sub(pending.sps.crop[0].saturating_add(pending.sps.crop[1]));
+            let vis_h = pending
+                .sps
+                .coded_height()
+                .saturating_sub(pending.sps.crop[2].saturating_add(pending.sps.crop[3]));
+            let is_key = header.idr || matches!(header.kind, SliceKind::I);
+            Some(summarize_mb_infos(
+                &pending.infos,
+                pending.sps.width_mbs,
+                vis_w,
+                vis_h,
+                is_key,
+                self.mv_gate_threshold_qpel,
+                self.mv_gate_roi_padding_px,
+            ))
+        } else {
+            None
+        };
         let current = DpbFrame {
             id: self.next_ref_id,
             frame: Arc::new(pending.frame),
@@ -753,9 +926,122 @@ impl Decoder {
             waiting: true,
             crop: pending.sps.crop,
             meta,
+            raw_summary,
         };
         self.next_ref_id += 1;
         self.store_and_output(current, &pending.sps)
+    }
+
+    /// Completes a 100% `P_Skip` static P-picture directly from `RefPicList0[0]` without
+    /// allocating pixel planes or executing inter prediction, IDCT, or deblocking.
+    fn try_finish_all_p_skip(
+        &mut self,
+        header: &SliceHeader,
+        sps: &SeqParams,
+    ) -> Result<bool, DecodeError> {
+        let max_frame_num = 1u32 << sps.log2_max_frame_num;
+        if header.frame_num != self.prev_ref_frame_num
+            && header.frame_num != (self.prev_ref_frame_num + 1) % max_frame_num
+        {
+            return Err(DecodeError::FrameNumGap);
+        }
+        let (mut poc, poc_msb, frame_num_offset) = self.picture_order_count(header, sps)?;
+        let index_lists =
+            build_ref_lists(&self.dpb, header, sps, poc, self.max_long_term_frame_idx)?;
+        let Some(ref0) = index_lists[0]
+            .first()
+            .and_then(|&slot| slot)
+            .and_then(|i| self.dpb.get(i))
+        else {
+            return Ok(false);
+        };
+        let ref0_frame = Arc::clone(&ref0.frame);
+        let ref0_id = ref0.id;
+        let mbs = usize::try_from(sps.mbs()).map_err(|_| DecodeError::Limit)?;
+        let mut skip_mb = MbInfo::EMPTY;
+        skip_mb.slice = 1;
+        skip_mb.kind = MbKind::Inter;
+        skip_mb.skip = true;
+        skip_mb.qp = header.qp.clamp(0, 51) as u8;
+        skip_mb.ref_idx = [[0; 4], [-1; 4]];
+        skip_mb.ref_pic = [[ref0_id; 4], [NO_PICTURE; 4]];
+        let mut skip_infos = Vec::new();
+        skip_infos
+            .try_reserve_exact(mbs)
+            .map_err(|_| DecodeError::Limit)?;
+        skip_infos.resize(mbs, skip_mb);
+
+        let reference = header.nal_ref_idc != 0;
+        let (current_marking, mmco5) = if reference {
+            self.mark_references(header, sps)?
+        } else {
+            (Marking::Unused, false)
+        };
+        let mut frame_num = header.frame_num;
+        if mmco5 {
+            self.flush_output()?;
+            poc = 0;
+            frame_num = 0;
+            if sps.poc_type == 0 {
+                self.prev_poc_msb = 0;
+                self.prev_poc_lsb = header.delta_poc_bottom.saturating_neg().max(0);
+            }
+            self.prev_frame_num_offset = 0;
+            self.prev_frame_num = 0;
+        } else {
+            if reference && sps.poc_type == 0 {
+                self.prev_poc_msb = poc_msb;
+                self.prev_poc_lsb = i32::try_from(header.poc_lsb).unwrap_or(0);
+            }
+            self.prev_frame_num_offset = frame_num_offset;
+            self.prev_frame_num = header.frame_num;
+        }
+        if reference {
+            self.prev_ref_frame_num = frame_num;
+        }
+        let meta = PictureMeta {
+            frame_num: header.frame_num,
+            poc,
+            idr: false,
+            reference,
+            decode_index: self.pictures,
+            video_signal: sps.video_signal,
+        };
+        self.pictures += 1;
+        let vis_w = sps
+            .coded_width()
+            .saturating_sub(sps.crop[0].saturating_add(sps.crop[1]));
+        let vis_h = sps
+            .coded_height()
+            .saturating_sub(sps.crop[2].saturating_add(sps.crop[3]));
+        let summary = RawMvCbpSummary {
+            width: vis_w,
+            height: vis_h,
+            is_keyframe: false,
+            total_blocks: mbs as u32,
+            skip_blocks: mbs as u32,
+            mv_active_blocks: 0,
+            cbp_active_blocks: 0,
+            intra_blocks: 0,
+            max_mv_qpel: 0,
+            pixel_decode_skipped: true,
+            roi_crops: Vec::new(),
+        };
+        let current = DpbFrame {
+            id: self.next_ref_id,
+            frame: ref0_frame,
+            motion: Arc::new(skip_infos),
+            frame_num,
+            poc,
+            marking: current_marking,
+            waiting: true,
+            crop: sps.crop,
+            meta,
+            raw_summary: Some(summary),
+        };
+        self.next_ref_id += 1;
+        self.store_and_output(current, sps)?;
+        Ok(true)
     }
 
     /// Reference picture marking (8.2.5) of the picture just decoded:
@@ -937,8 +1223,18 @@ impl Decoder {
             .ok_or(DecodeError::Malformed)?;
         let frame = self.dpb.get_mut(index).ok_or(DecodeError::Malformed)?;
         frame.waiting = false;
-        let picture = Picture::from_frame(&frame.frame, frame.crop, frame.meta)?;
-        self.output.push_back(picture);
+        if self.mv_gate_mode {
+            let slot = GatedFrameSlot {
+                frame: Arc::clone(&frame.frame),
+                crop: frame.crop,
+                meta: frame.meta,
+                summary: frame.raw_summary.clone(),
+            };
+            self.gated_queue.push_back(slot);
+        } else {
+            let picture = Picture::from_frame(&frame.frame, frame.crop, frame.meta)?;
+            self.output.push_back(picture);
+        }
         if self
             .dpb
             .get(index)
@@ -950,8 +1246,17 @@ impl Decoder {
     }
 
     fn output_frame(&mut self, frame: &DpbFrame) -> Result<(), DecodeError> {
-        let picture = Picture::from_frame(&frame.frame, frame.crop, frame.meta)?;
-        self.output.push_back(picture);
+        if self.mv_gate_mode {
+            self.gated_queue.push_back(GatedFrameSlot {
+                frame: Arc::clone(&frame.frame),
+                crop: frame.crop,
+                meta: frame.meta,
+                summary: frame.raw_summary.clone(),
+            });
+        } else {
+            let picture = Picture::from_frame(&frame.frame, frame.crop, frame.meta)?;
+            self.output.push_back(picture);
+        }
         Ok(())
     }
 
@@ -962,6 +1267,40 @@ impl Decoder {
         }
         Ok(())
     }
+}
+
+/// Materializes a cropped [`Picture`] ONLY when the gate mandates full-frame or active-ROI
+/// evaluation, skipping pixel copy completely on static gated frames.
+fn materialize_gated_slot(
+    slot: GatedFrameSlot,
+    pts_ns: u64,
+    gate: &mut MvCbpPreGate,
+) -> Result<MvCbpGatedOutput, DecodeError> {
+    let vis_w = (slot.frame.width as u32)
+        .saturating_sub(slot.crop[0].saturating_add(slot.crop[1]));
+    let vis_h = (slot.frame.height as u32)
+        .saturating_sub(slot.crop[2].saturating_add(slot.crop[3]));
+    let summary = slot.summary.unwrap_or(RawMvCbpSummary {
+        width: vis_w,
+        height: vis_h,
+        is_keyframe: slot.meta.idr,
+        total_blocks: 0,
+        skip_blocks: 0,
+        mv_active_blocks: 0,
+        cbp_active_blocks: 0,
+        intra_blocks: 0,
+        max_mv_qpel: 0,
+        pixel_decode_skipped: false,
+        roi_crops: Vec::new(),
+    });
+    let telemetry = gate.evaluate_frame(pts_ns, &summary);
+    let picture = match &telemetry.disposition {
+        GateDisposition::SkipStatic => None,
+        GateDisposition::RunFullFrameHeartbeat { .. } | GateDisposition::RunActiveRoi { .. } => {
+            Some(Picture::from_frame(&slot.frame, slot.crop, slot.meta)?)
+        }
+    };
+    Ok(MvCbpGatedOutput { telemetry, picture })
 }
 
 /// `PicNum` of a short-term frame relative to the current `frame_num`.
