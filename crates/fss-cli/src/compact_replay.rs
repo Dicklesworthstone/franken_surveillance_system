@@ -10,15 +10,31 @@ use fss_core::{AgentView, ContentDigest};
 const REPLAY_ARGUMENTS: &str = "--hydrate-compact --max-hydration-bytes";
 const REPLAY_WITH_CONTEXT: &str = "--root --principal --hydrate-compact --max-hydration-bytes";
 
+/// Bind the price and identity once, before trying different compact layouts.
+#[derive(Clone, Copy)]
+pub(crate) struct FullAnswer {
+    bytes: usize,
+    pub(crate) digest: ContentDigest,
+}
+
+impl From<&str> for FullAnswer {
+    fn from(full: &str) -> Self {
+        Self {
+            bytes: full.len(),
+            digest: ContentDigest::sha256(full.as_bytes()),
+        }
+    }
+}
+
 /// Price the exact native JSON envelope, excluding transport framing. The full
 /// envelope contains both /contractBasis and /payload in one admission.
-fn offer(full: &str, tokens: Option<u64>, durable: bool, requires: &str) -> String {
+fn offer(full: FullAnswer, tokens: Option<u64>, durable: bool, requires: &str) -> String {
     if durable {
         // A live session read can persist a clock watermark. Neither a second
         // open nor a current workspace projection recovers an immutable opening.
         return resnapshot("session_clock_admission");
     }
-    if full.len() > MAX_MCP_TOOL_OUTPUT_BYTES {
+    if full.bytes > MAX_MCP_TOOL_OUTPUT_BYTES {
         return resnapshot("answer_exceeds_output_bound");
     }
     // The enclosing op/operationId already identifies AOP-003. Preserve the
@@ -26,12 +42,9 @@ fn offer(full: &str, tokens: Option<u64>, durable: bool, requires: &str) -> Stri
     let mut fields = vec![
         ("v", "2".into()),
         ("requires", string(requires)),
-        ("fullBytes", full.len().to_string()),
-        ("estimatedTokens", full.len().div_ceil(4).to_string()),
-        (
-            "answer",
-            string(&ContentDigest::sha256(full.as_bytes()).to_text()),
-        ),
+        ("fullBytes", full.bytes.to_string()),
+        ("estimatedTokens", full.bytes.div_ceil(4).to_string()),
+        ("answer", string(&full.digest.to_text())),
     ];
     if let Some(limit) = tokens {
         fields.push(("budgetTokens", limit.to_string()));
@@ -55,34 +68,43 @@ pub(crate) enum Profile {
     Orient,
 }
 
+impl Profile {
+    fn describe(self, handle: String) -> (&'static str, String) {
+        if self == Self::Pulse {
+            return ("hydration", handle);
+        }
+        let mut handles = vec![("fullCapsule", handle)];
+        if self == Self::Orient {
+            handles.push((
+                "contractBasis",
+                object(&[
+                    ("via", string("fullCapsule")),
+                    ("pointer", string("/contractBasis")),
+                ]),
+            ));
+        }
+        ("hydrationHandles", object(&handles))
+    }
+
+    /// The cold reader compares the full warnings and contradictions against
+    /// the compact document. A price would promise an unverifiable replay.
+    pub(crate) fn require_full_view(self, mut fields: Vec<(&str, String)>) -> String {
+        fields.push(self.describe(resnapshot("safety_context_requires_full_view")));
+        object(&fields)
+    }
+}
+
 /// Preserve critical context even if the projection itself cannot be submitted
 /// as a single native argument. Never advertise an unreachable read.
 pub(crate) fn projection(
     mut fields: Vec<(&str, String)>,
-    full: &str,
+    full: FullAnswer,
     tokens: Option<u64>,
     durable: bool,
     profile: Profile,
 ) -> String {
     let durable = durable || profile == Profile::Open;
-    let describe = |handle: String| {
-        if profile == Profile::Pulse {
-            ("hydration", handle)
-        } else {
-            let mut handles = vec![("fullCapsule", handle)];
-            if profile == Profile::Orient {
-                handles.push((
-                    "contractBasis",
-                    object(&[
-                        ("via", string("fullCapsule")),
-                        ("pointer", string("/contractBasis")),
-                    ]),
-                ));
-            }
-            ("hydrationHandles", object(&handles))
-        }
-    };
-    fields.push(describe(offer(full, tokens, durable, REPLAY_WITH_CONTEXT)));
+    fields.push(profile.describe(offer(full, tokens, durable, REPLAY_WITH_CONTEXT)));
     let wire = object(&fields);
     // A deployment-only reader already supplied the root and principal. When
     // repeating those two flag names would force a Pulse refusal, list just the
@@ -92,18 +114,18 @@ pub(crate) fn projection(
         .saturating_sub(crate::compact_envelope::COMPACT_PULSE_MAX_BYTES);
     if profile == Profile::Pulse
         && !durable
-        && full.len() <= MAX_MCP_TOOL_OUTPUT_BYTES
+        && full.bytes <= MAX_MCP_TOOL_OUTPUT_BYTES
         && (1..=REPLAY_WITH_CONTEXT.len() - REPLAY_ARGUMENTS.len()).contains(&excess)
     {
         fields.pop();
-        fields.push(describe(offer(full, tokens, durable, REPLAY_ARGUMENTS)));
+        fields.push(profile.describe(offer(full, tokens, durable, REPLAY_ARGUMENTS)));
         return object(&fields);
     }
     if wire.len() <= crate::MAX_ARG_TOKEN_BYTES || durable {
         return wire;
     }
     fields.pop();
-    fields.push(describe(resnapshot("projection_exceeds_input_bound")));
+    fields.push(profile.describe(resnapshot("projection_exceeds_input_bound")));
     object(&fields)
 }
 
@@ -240,7 +262,7 @@ mod tests {
             ("protectedWorlds", r#"["must-keep"]"#.into()),
             (
                 "hydration",
-                offer(answer, Some(120), durable, REPLAY_WITH_CONTEXT),
+                offer(answer.into(), Some(120), durable, REPLAY_WITH_CONTEXT),
             ),
         ])
     }
@@ -299,7 +321,7 @@ mod tests {
     fn pulse_preserves_the_price_and_authority_at_the_exact_wire_limit() {
         use crate::compact_envelope::COMPACT_PULSE_MAX_BYTES;
 
-        let answer = "an immutable full answer";
+        let answer = FullAnswer::from("an immutable full answer");
         let project = |principal: &str, durable| {
             projection(
                 vec![("principalId", string(principal))],
@@ -329,11 +351,12 @@ mod tests {
     fn unavailable_replay_preserves_warnings_without_offering_commands() {
         let warning = "x".repeat(crate::MAX_ARG_TOKEN_BYTES);
         let fields = vec![("warnings", string(&warning))];
-        let oversized = projection(fields.clone(), "answer", None, false, Profile::Orient);
+        let answer = FullAnswer::from("answer");
+        let oversized = projection(fields.clone(), answer, None, false, Profile::Orient);
         assert!(oversized.contains(&warning));
         assert!(oversized.contains("projection_exceeds_input_bound"));
         assert!(!oversized.contains("requires"));
-        let opening = projection(fields, "answer", None, false, Profile::Open);
+        let opening = projection(fields, answer, None, false, Profile::Open);
         assert!(opening.contains("session_clock_admission"));
         assert!(!opening.contains("requires"));
         assert!(!opening.contains("session open"));

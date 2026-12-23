@@ -17,7 +17,7 @@ use super::diagnostics::{
     RenderError, internal_failure_with_detail, read_only_boundary, read_refusal, rendered,
 };
 use super::history;
-use super::response::{ResponseParts, build_response, build_response_for_root};
+use super::response::{ResponseParts, build_response, render_response_for_root};
 use crate::agent_json;
 use crate::compact_replay::{Refusal, Replay};
 use crate::error::ExitIdentity;
@@ -140,7 +140,6 @@ fn orient_response(
         )
     };
     let full_payload_digest = ContentDigest::sha256(payload_json.as_bytes());
-    let extra_warnings = warnings.clone();
     let budgets_json = if session.is_some() {
         agent_json::session_budget_summary(
             orientation.session_ledger,
@@ -151,7 +150,7 @@ fn orient_response(
     } else {
         agent_json::budget_summary(&orientation.requested, &orientation.consumed)
     };
-    let full_json = build_response_for_root(
+    let full = render_response_for_root(
         &args.root,
         ResponseParts {
             operation: "session.orient",
@@ -186,8 +185,9 @@ fn orient_response(
             idempotency_key: None,
         },
     )?;
+    let full_json = full.json;
     if args.compact || args.replay.is_some() {
-        let compact = crate::compact_envelope::render_compact_orientation(
+        let compact = crate::compact_envelope::render_compact_with_warnings(
             &crate::compact_envelope::CompactOrientInput {
                 operation_id: "AOP-003",
                 principal: &capsule.principal_id,
@@ -198,8 +198,9 @@ fn orient_response(
                 budget_tokens: args.budget_tokens,
                 full_payload_digest,
                 basis_mode: crate::compact_envelope::BasisEmissionMode::DigestOnlyWithHydration,
-                extra_warnings: &extra_warnings,
+                extra_warnings: &[],
             },
+            &full.warnings,
         )?;
         if let Some(replay) = &args.replay {
             // Compare both views of this one admission. Never re-read after verification.

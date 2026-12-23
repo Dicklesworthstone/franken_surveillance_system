@@ -73,8 +73,22 @@ pub(crate) fn build_response(parts: ResponseParts) -> Result<String, Box<dyn std
 /// notices) when `<root>/state/live_search/` exists on disk (`RC-92`).
 pub(crate) fn build_response_for_root(
     root: &std::path::Path,
-    mut parts: ResponseParts,
+    parts: ResponseParts,
 ) -> Result<String, Box<dyn std::error::Error>> {
+    Ok(render_response_for_root(root, parts)?.json)
+}
+
+/// The exact validated warnings travel with the bytes that commit to them.
+/// Compact orientation must not inspect a changing search index a second time.
+pub(super) struct RenderedResponse {
+    pub(super) json: String,
+    pub(super) warnings: Vec<String>,
+}
+
+pub(super) fn render_response_for_root(
+    root: &std::path::Path,
+    mut parts: ResponseParts,
+) -> Result<RenderedResponse, Box<dyn std::error::Error>> {
     let inspection =
         fss_reference::live_search_memory::inspect_live_search_read_only(root, &parts.anchor, None);
     if let Some(ptr) = inspection.proof_pointer()
@@ -516,6 +530,7 @@ fn build_response_for_basis_privacy_and_capabilities(
         capabilities,
         None,
     )
+    .map(|response| response.json)
 }
 
 fn build_response_for_basis_privacy_capabilities_and_search(
@@ -525,7 +540,7 @@ fn build_response_for_basis_privacy_capabilities_and_search(
     privacy: String,
     capabilities: Vec<String>,
     search_generation: Option<&str>,
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> Result<RenderedResponse, Box<dyn std::error::Error>> {
     let payload_digest = ContentDigest::sha256(parts.payload_json.as_bytes());
     let short = parts.request_digest.to_text();
     let hex = short.split_once(':').map_or(short.as_str(), |(_, hex)| hex);
@@ -571,10 +586,14 @@ fn build_response_for_basis_privacy_capabilities_and_search(
         parts.created_at_ns,
     )?;
     envelope.validate().map_err(ContractBasisError::Contract)?;
-    agent_json::response_envelope_with_search(
+    let json = agent_json::response_envelope_with_search(
         &envelope,
         &parts.affordance_objects,
         search_generation,
     )
-    .ok_or_else(|| RenderError("affordance objects do not match the envelope").into())
+    .ok_or(RenderError("affordance objects do not match the envelope"))?;
+    Ok(RenderedResponse {
+        json,
+        warnings: envelope.warnings,
+    })
 }

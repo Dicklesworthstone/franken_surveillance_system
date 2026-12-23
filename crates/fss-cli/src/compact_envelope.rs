@@ -4,8 +4,8 @@
 //! `pulse`), `ContractBasis` digest elision after `session.open`, `SemanticCompressionReceipt`
 //! preservation guarantees, and `AgentResponseEnvelope` wrapping for `fss doctor` (`RC-10`).
 //!
-//! Semantic plane: `"support"` (lossless decision-preserving projection over already-compiled
-//! `DeploymentOrientation` / `AgentResponseEnvelope` values; grants zero effect authority).
+//! Semantic plane: `"support"` (bounded projection over already-compiled
+//! `DeploymentOrientation` / `AgentResponseEnvelope` values with no effect authority).
 
 use fss_core::{
     AgentResponseEnvelope, AgentView, BudgetVector, Completeness, ContentDigest, ContractBasis,
@@ -18,7 +18,7 @@ use fss_reference::agent_orient::{
 use fss_reference::doctor::DoctorVerdict;
 
 use crate::agent_json;
-use crate::compact_replay::Profile;
+use crate::compact_replay::{FullAnswer, Profile};
 use crate::json_output::{array, object, string, strings};
 
 /// Explicit additive schema identifier for compact orientation projections (`RC-80`).
@@ -129,9 +129,9 @@ fn native_pulse_gap(orientation: &DeploymentOrientation) -> Option<String> {
     ))
 }
 
-fn combined_warnings(orientation: &DeploymentOrientation, extra: &[String]) -> Vec<String> {
-    let mut out = Vec::with_capacity(orientation.warnings.len() + extra.len());
-    for w in orientation.warnings.iter().chain(extra.iter()) {
+fn combined_warnings(full: &[String], extra: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(full.len() + extra.len());
+    for w in full.iter().chain(extra.iter()) {
         if !out.contains(w) {
             out.push(w.clone());
         }
@@ -139,21 +139,93 @@ fn combined_warnings(orientation: &DeploymentOrientation, extra: &[String]) -> V
     out
 }
 
-/// Renders a lossless decision-preserving compact wire envelope for `session.open` (`<= 4,096 B`),
+struct RefusalContent<'a> {
+    warnings: Vec<&'a str>,
+    contradictions: &'a [String],
+    worlds: &'a [&'a str],
+    obligations: &'a [&'a str],
+    indeterminate: &'a [&'a str],
+    omitted: usize,
+    include_hint: bool,
+    safety_withheld: bool,
+}
+
+/// An exact replay has to pass the independent reader's safety comparison.
+/// Spend the remaining space on the original strings before diagnostic prose.
+/// The typed stop and the hydration handle are present in every rendering.
+fn fit_refusal<'a>(
+    mut content: RefusalContent<'a>,
+    diagnostic: &'a str,
+    cap: usize,
+    render: impl Fn(&RefusalContent<'_>) -> String,
+) -> Result<String, Box<dyn std::error::Error>> {
+    // Up to three groups. Keep complete identity lists or count them as
+    // withheld. A shortened list could look like a smaller set of duties.
+    loop {
+        for message in [Some(diagnostic), Some(ERR_COMPACT_WIRE_OVER_BUDGET), None] {
+            content.include_hint = message.is_some();
+            content.warnings.extend(message);
+            let wire = render(&content);
+            if wire.len() <= cap {
+                return Ok(wire);
+            }
+            if message.is_some() {
+                content.warnings.pop();
+            }
+        }
+        if !content.worlds.is_empty() {
+            content.omitted = content.omitted.saturating_add(content.worlds.len());
+            content.worlds = &[];
+        } else if !content.obligations.is_empty() || !content.indeterminate.is_empty() {
+            content.omitted = content
+                .omitted
+                .saturating_add(content.obligations.len())
+                .saturating_add(content.indeterminate.len());
+            content.obligations = &[];
+            content.indeterminate = &[];
+        } else {
+            break;
+        }
+    }
+    content.safety_withheld = true;
+    content.omitted = content
+        .omitted
+        .saturating_add(content.warnings.len())
+        .saturating_add(content.contradictions.len());
+    content.warnings.clear();
+    content.warnings.push(ERR_COMPACT_WIRE_OVER_BUDGET);
+    content.contradictions = &[];
+    let wire = render(&content);
+    if wire.len() <= cap {
+        return Ok(wire);
+    }
+    Err(fss_core::ContractError::BudgetExhausted.into())
+}
+
+/// Renders a bounded compact wire envelope for `session.open` (`<= 4,096 B`),
 /// `orient` / `session.orient` (`<= 4,096 B`), or `pulse` (`<= 1,536 B`).
 ///
-/// Constitutional guarantee (`AGENTS.md` §Agent-facing output):
-/// - NEVER omits any protected high-loss `PossibleWorld`, contradiction, coverage gap, active
-///   obligation, indeterminate effect, or safety warning.
-/// - Attaches a compression receipt and an exact read quote or a resnapshot reason.
+/// If protected context cannot fit, return a refusal with the retained counts
+/// and either a price for the exact full answer or a reason to resnapshot.
+/// Only a successful projection can serve as compact decision context.
 pub fn render_compact_orientation(
     input: &CompactOrientInput<'_>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    render_compact_with_warnings(input, &input.orientation.warnings)
+}
+
+/// Root-aware reads may add a search notice after compiling the orientation.
+/// These warnings are part of the priced answer and mandatory on replay.
+pub(crate) fn render_compact_with_warnings(
+    input: &CompactOrientInput<'_>,
+    full_warnings: &[String],
 ) -> Result<String, Box<dyn std::error::Error>> {
     let orientation = input.orientation;
     let capsule = orientation.capsule();
     let basis = &capsule.contract_basis;
     let basis_digest = basis.basis_digest();
-    let full_response_digest = ContentDigest::sha256(input.full_envelope.as_bytes());
+    let full_answer = FullAnswer::from(input.full_envelope);
+    let full_response_digest = full_answer.digest;
     let decision_fp = capsule.decision_fingerprint()?;
     let receipt = &orientation.publication.compression_receipt;
     let receipt_digest = receipt.output_digest;
@@ -166,7 +238,7 @@ pub fn render_compact_orientation(
     let project = |fields| {
         crate::compact_replay::projection(
             fields,
-            input.full_envelope,
+            full_answer,
             input.budget_tokens,
             durable,
             profile,
@@ -174,7 +246,7 @@ pub fn render_compact_orientation(
     };
 
     let (cov_status, absence_certified, cov_gaps) = coverage_summary(orientation);
-    let warnings = combined_warnings(orientation, input.extra_warnings);
+    let warnings = combined_warnings(full_warnings, input.extra_warnings);
     let all_worlds: Vec<&fss_core::PossibleWorld> = capsule
         .frame
         .world_envelope
@@ -189,6 +261,28 @@ pub fn render_compact_orientation(
         .iter()
         .map(|id| id.as_str())
         .collect();
+    let refusal = || RefusalContent {
+        warnings: warnings.iter().map(String::as_str).collect(),
+        contradictions: &orientation.contradictions,
+        worlds: &protected_world_ids,
+        obligations: &obligation_ids,
+        indeterminate: &indeterminate_ids,
+        omitted: receipt.omitted_classes.len().saturating_add(cov_gaps.len()),
+        include_hint: true,
+        safety_withheld: false,
+    };
+    let project_refusal = |fields, content: &RefusalContent<'_>| {
+        // Only supplemental diagnostics can be absent from a replayable
+        // original. A durable request already requires a fresh snapshot.
+        if content.safety_withheld
+            && !durable
+            && (!full_warnings.is_empty() || !orientation.contradictions.is_empty())
+        {
+            profile.require_full_view(fields)
+        } else {
+            project(fields)
+        }
+    };
 
     if profile == Profile::Pulse {
         // Both renderings carry the same number of protected items. Price the
@@ -260,33 +354,26 @@ pub fn render_compact_orientation(
             }
         }
         let refusal_warning = format!(
-            "{ERR_COMPACT_WIRE_OVER_BUDGET}: {}B>{COMPACT_PULSE_MAX_BYTES}B (w={},g={},c={},o={}); hydrate full reply.",
+            "{ERR_COMPACT_WIRE_OVER_BUDGET}: {}B>{COMPACT_PULSE_MAX_BYTES}B (w={},g={},c={},o={}). Read hydration key.",
             wire.len(),
             protected_world_ids.len(),
             cov_gaps.len(),
             orientation.contradictions.len(),
             obligation_ids.len(),
         );
-        let omitted_total = receipt
-            .omitted_classes
-            .len()
-            .saturating_add(protected_world_ids.len())
-            .saturating_add(orientation.contradictions.len())
-            .saturating_add(cov_gaps.len())
-            .saturating_add(obligation_ids.len())
-            .saturating_add(warnings.len());
-        let refusal_receipt = object(&[
-            ("digest", string(&receipt_digest.to_text())),
-            ("stop", string(ERR_COMPACT_WIRE_OVER_BUDGET)),
-            ("fullBytes", input.full_envelope.len().to_string()),
-            ("protectedWorlds", "0".to_owned()),
-            ("contradictions", "0".to_owned()),
-            ("coverageGaps", "0".to_owned()),
-            ("obligations", "0".to_owned()),
-            ("warnings", "1".to_owned()),
-            ("omittedClasses", omitted_total.to_string()),
-        ]);
-        let build_pulse_refusal = |warn_msg: &str| {
+        let build_pulse_refusal = |content: &RefusalContent<'_>| {
+            let refusal_receipt = object(&[
+                ("digest", string(&receipt_digest.to_text())),
+                ("stop", string(ERR_COMPACT_WIRE_OVER_BUDGET)),
+                ("fullBytes", input.full_envelope.len().to_string()),
+                ("protectedWorlds", content.worlds.len().to_string()),
+                ("contradictions", content.contradictions.len().to_string()),
+                ("coverageGaps", "0".to_owned()),
+                ("obligations", content.obligations.len().to_string()),
+                ("warnings", content.warnings.len().to_string()),
+                ("omittedClasses", content.omitted.to_string()),
+            ]);
+            let hint = content.include_hint.then_some("orient.full_reply");
             let mut refusal_fields: Vec<(&str, String)> = vec![
                 ("schema", string(COMPACT_RESPONSE_ENVELOPE_SCHEMA)),
                 ("wireProfile", string("compact_pulse")),
@@ -309,28 +396,25 @@ pub fn render_compact_orientation(
                 ("coverageStatus", string(cov_status)),
                 ("absenceCertified", absence_certified.to_string()),
                 ("coverageGaps", "[]".to_owned()),
-                ("protectedWorlds", "[]".to_owned()),
-                ("contradictions", "[]".to_owned()),
-                ("obligations", "[]".to_owned()),
-                ("indeterminate", "[]".to_owned()),
-                ("warnings", strings([warn_msg])),
-                ("affordances", strings(["orient.full_reply"])),
-                ("compressionReceipt", refusal_receipt.clone()),
+                ("protectedWorlds", strings(content.worlds)),
+                ("contradictions", strings(content.contradictions)),
+                ("obligations", strings(content.obligations)),
+                ("indeterminate", strings(content.indeterminate)),
+                ("warnings", strings(&content.warnings)),
+                ("affordances", strings(hint)),
+                ("compressionReceipt", refusal_receipt),
             ];
             if let Some(sid) = input.session_id {
                 refusal_fields.insert(5, ("sessionId", string(sid)));
             }
-            project(refusal_fields)
+            project_refusal(refusal_fields, content)
         };
-        let refusal_wire = build_pulse_refusal(&refusal_warning);
-        if refusal_wire.len() <= COMPACT_PULSE_MAX_BYTES {
-            return Ok(refusal_wire);
-        }
-        let minimal_wire = build_pulse_refusal(ERR_COMPACT_WIRE_OVER_BUDGET);
-        if minimal_wire.len() <= COMPACT_PULSE_MAX_BYTES {
-            return Ok(minimal_wire);
-        }
-        return Err(fss_core::ContractError::BudgetExhausted.into());
+        return fit_refusal(
+            refusal(),
+            &refusal_warning,
+            COMPACT_PULSE_MAX_BYTES,
+            build_pulse_refusal,
+        );
     }
 
     // Compact brief / session.open / orient projection (<= 4,096 bytes)
@@ -451,9 +535,9 @@ pub fn render_compact_orientation(
         return Ok(wire);
     }
     let refusal_warning = format!(
-        "{ERR_COMPACT_WIRE_OVER_BUDGET}: compact envelope serialized to {} UTF-8 B (> {COMPACT_ENVELOPE_MAX_BYTES} B cap; \
-         {} worlds, {} gaps, {} contradictions, {} obligations, {} warnings); safety content not truncated; \
-         hydrate fullCapsule or run full `fss orient --json`.",
+        "{ERR_COMPACT_WIRE_OVER_BUDGET} Compact envelope exceeds the {COMPACT_ENVELOPE_MAX_BYTES} B cap \
+         ({} UTF-8 B, {} worlds, {} gaps, {} contradictions, {} obligations, {} warnings). \
+         Check the fullCapsule handle before requesting the full view.",
         wire.len(),
         protected_world_ids.len(),
         cov_gaps.len(),
@@ -461,83 +545,90 @@ pub fn render_compact_orientation(
         obligation_ids.len(),
         warnings.len(),
     );
-    let omitted_total = receipt
-        .omitted_classes
-        .len()
-        .saturating_add(protected_world_ids.len())
-        .saturating_add(orientation.contradictions.len())
-        .saturating_add(cov_gaps.len())
-        .saturating_add(obligation_ids.len())
-        .saturating_add(warnings.len());
-    let refusal_receipt = object(&[
-        ("schema", string("fss.semantic_compression_receipt.v1")),
-        ("receiptId", string(&receipt.receipt_id)),
-        ("receiptDigest", string(&receipt_digest.to_text())),
-        ("stopReason", string(ERR_COMPACT_WIRE_OVER_BUDGET)),
-        ("fullEnvelopeBytes", input.full_envelope.len().to_string()),
-        ("omittedClasses", omitted_total.to_string()),
-        ("preservedProtectedWorlds", "0".to_owned()),
-        ("preservedContradictions", "0".to_owned()),
-        ("preservedCoverageGaps", "0".to_owned()),
-        ("preservedObligations", "0".to_owned()),
-        ("preservedWarnings", "1".to_owned()),
-    ]);
-    let refusal_payload = object(&[
-        ("capsuleId", string(&capsule.capsule_id)),
-        ("revision", capsule.revision.to_string()),
-        ("coverageStatus", string(cov_status)),
-        ("absenceClaimsCertified", absence_certified.to_string()),
-        ("coverageGaps", "[]".to_owned()),
-        ("protectedWorlds", "[]".to_owned()),
-        ("salientEvents", "[]".to_owned()),
-        ("contradictions", "[]".to_owned()),
-        ("obligations", "[]".to_owned()),
-        ("indeterminateEffects", "[]".to_owned()),
-        ("affordances", "[]".to_owned()),
-    ]);
-    let refusal_fields: Vec<(&str, String)> = vec![
-        ("schema", string(COMPACT_RESPONSE_ENVELOPE_SCHEMA)),
-        ("wireProfile", string("compact")),
-        ("fullSchema", string(AgentResponseEnvelope::SCHEMA)),
-        (
-            "fullResponseDigest",
-            string(&full_response_digest.to_text()),
-        ),
-        ("operationId", string(input.operation_id)),
-        ("outcome", string("refused")),
-        ("principalId", string(input.principal.as_str())),
-        ("sessionId", agent_json::optional_string(input.session_id)),
-        ("missionId", string(capsule.mission_id.as_str())),
-        (
-            "workspaceRevision",
-            input
-                .workspace_revision
-                .map_or_else(|| "null".to_owned(), |r| r.to_string()),
-        ),
-        ("effectiveViewId", string(orientation.view.id())),
-        ("contractBasisDigest", string(&basis_digest.to_text())),
-        ("anchor", compact_anchor_json(&capsule.anchor)),
-        (
-            "epistemicState",
-            string(orientation.epistemic_state.as_str()),
-        ),
-        ("completeness", string("bounded")),
-        ("warnings", strings(&[refusal_warning])),
-        ("contradictions", "[]".to_owned()),
-        ("payloadSchema", string("fss.situation_capsule.v1")),
-        (
-            "payloadDigest",
-            string(&input.full_payload_digest.to_text()),
-        ),
-        ("decisionFingerprint", string(&decision_fp.to_text())),
-        ("compressionReceipt", refusal_receipt),
-        ("payload", refusal_payload),
-    ];
-    let refusal_wire = project(refusal_fields);
-    if refusal_wire.len() <= COMPACT_ENVELOPE_MAX_BYTES {
-        return Ok(refusal_wire);
-    }
-    Err(fss_core::ContractError::BudgetExhausted.into())
+    let build_refusal = |content: &RefusalContent<'_>| {
+        let refusal_receipt = object(&[
+            ("schema", string("fss.semantic_compression_receipt.v1")),
+            ("receiptId", string(&receipt.receipt_id)),
+            ("receiptDigest", string(&receipt_digest.to_text())),
+            ("stopReason", string(ERR_COMPACT_WIRE_OVER_BUDGET)),
+            ("fullEnvelopeBytes", input.full_envelope.len().to_string()),
+            ("omittedClasses", content.omitted.to_string()),
+            ("preservedProtectedWorlds", content.worlds.len().to_string()),
+            (
+                "preservedContradictions",
+                content.contradictions.len().to_string(),
+            ),
+            ("preservedCoverageGaps", "0".to_owned()),
+            (
+                "preservedObligations",
+                content.obligations.len().to_string(),
+            ),
+            ("preservedWarnings", content.warnings.len().to_string()),
+        ]);
+        let worlds = if content.worlds.is_empty() {
+            "[]".to_owned()
+        } else {
+            array(&compact_worlds)
+        };
+        let refusal_payload = object(&[
+            ("capsuleId", string(&capsule.capsule_id)),
+            ("revision", capsule.revision.to_string()),
+            ("coverageStatus", string(cov_status)),
+            ("absenceClaimsCertified", absence_certified.to_string()),
+            ("coverageGaps", "[]".to_owned()),
+            ("protectedWorlds", worlds),
+            ("salientEvents", "[]".to_owned()),
+            ("contradictions", strings(content.contradictions)),
+            ("obligations", strings(content.obligations)),
+            ("indeterminateEffects", strings(content.indeterminate)),
+            ("affordances", "[]".to_owned()),
+        ]);
+        let refusal_fields = vec![
+            ("schema", string(COMPACT_RESPONSE_ENVELOPE_SCHEMA)),
+            ("wireProfile", string("compact")),
+            ("fullSchema", string(AgentResponseEnvelope::SCHEMA)),
+            (
+                "fullResponseDigest",
+                string(&full_response_digest.to_text()),
+            ),
+            ("operationId", string(input.operation_id)),
+            ("outcome", string("refused")),
+            ("principalId", string(input.principal.as_str())),
+            ("sessionId", agent_json::optional_string(input.session_id)),
+            ("missionId", string(capsule.mission_id.as_str())),
+            (
+                "workspaceRevision",
+                input
+                    .workspace_revision
+                    .map_or_else(|| "null".to_owned(), |r| r.to_string()),
+            ),
+            ("effectiveViewId", string(orientation.view.id())),
+            ("contractBasisDigest", string(&basis_digest.to_text())),
+            ("anchor", compact_anchor_json(&capsule.anchor)),
+            (
+                "epistemicState",
+                string(orientation.epistemic_state.as_str()),
+            ),
+            ("completeness", string("bounded")),
+            ("warnings", strings(&content.warnings)),
+            ("contradictions", strings(content.contradictions)),
+            ("payloadSchema", string("fss.situation_capsule.v1")),
+            (
+                "payloadDigest",
+                string(&input.full_payload_digest.to_text()),
+            ),
+            ("decisionFingerprint", string(&decision_fp.to_text())),
+            ("compressionReceipt", refusal_receipt),
+            ("payload", refusal_payload),
+        ];
+        project_refusal(refusal_fields, content)
+    };
+    fit_refusal(
+        refusal(),
+        &refusal_warning,
+        COMPACT_ENVELOPE_MAX_BYTES,
+        build_refusal,
+    )
 }
 
 /// Compatibility projection for the original CLI `--envelope` option.

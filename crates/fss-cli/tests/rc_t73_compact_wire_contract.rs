@@ -20,8 +20,9 @@
 //! - Hydrated full envelope digest & safety-field parity with compact projection.
 
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fss_cli::compact_envelope::{
@@ -33,6 +34,8 @@ use fss_cli::compact_wire_client::{
     COMPACT_WIRE_SCHEMA, CompactHydrationState, CompactWireError, FULL_RESPONSE_SCHEMA,
     ParsedAgentWireReply, WireClientPolicy, classify_and_validate_agent_reply,
 };
+use fss_cli::json_output::{object, string, strings};
+use fss_core::json_input::{Value, parse_mcp_reply};
 use fss_core::{
     AgentView, BudgetVector, ContentDigest, ContextAuthority, OperationId, PrincipalId,
     RootAuthoritySpec,
@@ -51,7 +54,7 @@ struct TempSite {
 }
 
 impl TempSite {
-    fn new(tag: &str) -> TestResult<Self> {
+    fn empty(tag: &str) -> TestResult<Self> {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -59,7 +62,12 @@ impl TempSite {
         let dir =
             std::env::temp_dir().join(format!("fss-rc-t73-{tag}-{}-{nanos}", std::process::id()));
         let root = dir.join("deployment");
-        fs::create_dir_all(&dir)?;
+        fs::create_dir(&dir)?;
+        Ok(Self { dir, root })
+    }
+
+    fn new(tag: &str) -> TestResult<Self> {
+        let site = Self::empty(tag)?;
         let authority = ContextAuthority::new_root(RootAuthoritySpec {
             trace_id: "trace:rc-t73".into(),
             operation_id: OperationId::parse("operation:rc-t73")?,
@@ -78,10 +86,10 @@ impl TempSite {
         })?;
         let cx = ReplayCx::new(ReplayIoAuthority::from_context_authority(
             &authority,
-            root.clone(),
+            site.root.clone(),
         )?);
-        let _deployment = ReferenceDeployment::open(&root, SITE_ID, &cx)?;
-        Ok(Self { dir, root })
+        let _deployment = ReferenceDeployment::open(&site.root, SITE_ID, &cx)?;
+        Ok(site)
     }
 
     fn root_str(&self) -> Result<&str, &'static str> {
@@ -498,6 +506,50 @@ fn case_3_utf8_wire_byte_cap_bounded_refusal_and_client_oversized_rejection() ->
             summary.hydration,
             CompactHydrationState::PricedOffer { full_bytes, .. } if full_bytes == full_envelope.len()
         ));
+
+        // A warning or contradiction in the full answer is different from a
+        // supplemental diagnostic. Never quote a replay the reader must reject.
+        let mut with_safety = orientation;
+        for contradiction in [false, true] {
+            with_safety.warnings.clear();
+            with_safety.contradictions.clear();
+            if contradiction {
+                with_safety
+                    .contradictions
+                    .push(unicode_chunk.repeat(repeats));
+            } else {
+                with_safety.warnings.push(unicode_chunk.repeat(repeats));
+            }
+            let safety_answer = object(&[
+                ("warnings", strings(&with_safety.warnings)),
+                ("contradictions", strings(&with_safety.contradictions)),
+            ]);
+            let refused = render_compact_orientation(&CompactOrientInput {
+                operation_id: "AOP-003",
+                principal: &principal,
+                session_id: None,
+                workspace_revision: None,
+                orientation: &with_safety,
+                full_envelope: &safety_answer,
+                budget_tokens: None,
+                full_payload_digest,
+                basis_mode: BasisEmissionMode::DigestOnlyWithHydration,
+                extra_warnings: &[],
+            })?;
+            assert!(refused.len() <= max_cap);
+            let stopped = match classify_and_validate_agent_reply(&refused, &strict)? {
+                ParsedAgentWireReply::CompactPulse(s) if view == AgentView::Pulse => s,
+                ParsedAgentWireReply::CompactOrient(s) if view != AgentView::Pulse => s,
+                _ => return Err("wrong refusal profile".into()),
+            };
+            assert!(stopped.is_wire_budget_refusal());
+            assert_eq!(stopped.cost.quoted_hydration_bytes, None);
+            assert!(matches!(
+                stopped.check_hydration_budget(usize::MAX),
+                Err(CompactWireError::ResnapshotRequired { reason, operation })
+                    if reason == "safety_context_requires_full_view" && operation == "session.orient"
+            ));
+        }
     }
 
     // 3. Forged oversized "outcome":"ok" compact reply (1 UTF-8 byte over cap!) MUST be rejected
@@ -542,5 +594,317 @@ fn case_3_utf8_wire_byte_cap_bounded_refusal_and_client_oversized_rejection() ->
                 if wire_bytes > max_bytes && max_bytes == max_cap
         ));
     }
+    Ok(())
+}
+
+fn field<'a>(value: &'a Value, key: &str) -> TestResult<&'a Value> {
+    value
+        .object()
+        .and_then(|obj| obj.get(key))
+        .ok_or_else(|| format!("missing field {key}").into())
+}
+
+// Use the same sources, order and recording decisions as website/scripts/night-digest.py.
+// Do not substitute the published summaries for a new deployment.
+fn record_night(root: &str) -> TestResult {
+    let watch = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../website/public/watch");
+    for (name, file, zone, seconds) in [
+        ("after-hours", "after-hours.mp4", "porch", 100_u64),
+        ("delivery-dropout", "dropout.mkv", "porch", 200),
+        ("wildlife", "wildlife.mp4", "garden", 300),
+    ] {
+        let gap = name == "delivery-dropout";
+        let dir = watch.join(if gap { name } else { "night-digest" });
+        let call = |tool: &str, action: &str, args: &[&str]| -> TestResult<String> {
+            let out = Command::new(env!("CARGO_BIN_EXE_fss"))
+                .current_dir(&dir)
+                .env("FSS_MULTICALL_ARGV0", tool)
+                .args([action, "--root", root, "--site", "site:juniper-house"])
+                .args(args)
+                .output()?;
+            assert!(
+                out.status.success(),
+                "{name} {action} failed {:?} {}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            Ok(String::from_utf8(out.stdout)?)
+        };
+        let receipt = call(
+            "fss-file",
+            "import",
+            &[
+                "--input",
+                file,
+                "--sensor",
+                &format!("sensor:{zone}"),
+                "--stream",
+                &format!("stream:{name}"),
+                "--media-format",
+                if gap { "mkvavc" } else { "mp4avc" },
+                "--receive-time-ns",
+                &format!("{}000000000", seconds + 10),
+                "--capture-start-ns",
+                &format!("{seconds}000000000"),
+                "--capture-uncertainty-ns",
+                "1000000",
+                "--assumed-fps",
+                "8",
+            ],
+        )?;
+        let value = |key: &str| receipt.lines().find_map(|line| line.strip_prefix(key));
+        let import = value("import_identity=").ok_or("missing import id")?;
+        let count = value("segment_count=").ok_or("missing segment count")?;
+        let input = ContentDigest::sha256(&fs::read(dir.join(file))?).to_text();
+        assert_eq!(value("input_sha256="), Some(input.as_str()));
+        if gap {
+            call(
+                "fss-file",
+                "select-movie",
+                &[
+                    "--import-id",
+                    import,
+                    "--start-movie-tick",
+                    "0",
+                    "--end-movie-tick",
+                    "8000000000",
+                ],
+            )?;
+        }
+        let bounds = format!("{zone}:0,0,640,360");
+        let mut args = vec![
+            "--import-id",
+            import,
+            "--interpretation",
+            "ycbcr",
+            "--zone",
+            &bounds,
+        ];
+        if !gap {
+            args.extend([
+                "--pixel-threshold",
+                "12",
+                "--threshold-sigma",
+                "2",
+                "--min-region-pixels",
+                "100",
+                "--confirmation-hits",
+                "2",
+            ]);
+        }
+        args.extend([
+            "--first-segment",
+            "0",
+            "--segment-count",
+            if gap { count } else { "64" },
+        ]);
+        let preview = parse_mcp_reply(&call("fss-event", "watch", &args)?)?;
+        if gap {
+            let id = field(field(&preview, "coverage")?, "approval_digest")?;
+            args.extend(["--retain-coverage", id.text().ok_or("coverage id")?]);
+        } else {
+            let first = field(&preview, "candidates")?
+                .array()
+                .and_then(|items| items.first())
+                .ok_or("missing motion candidate")?;
+            let id = field(first, "proposal_digest")?;
+            args.extend(["--approve", id.text().ok_or("candidate id")?]);
+        }
+        let result = parse_mcp_reply(&call("fss-event", "watch", &args)?)?;
+        assert_eq!(
+            field(&result, "published_count")?.integer(),
+            Some(if gap { 0 } else { 1 })
+        );
+        for key in [
+            "alert_authorized",
+            "effects_authorized",
+            "absence_certifiable",
+        ] {
+            assert_eq!(field(&result, key)?, &Value::Bool(false));
+        }
+    }
+    Ok(())
+}
+
+fn mcp_orient(root: &str, principal: &str, args: &str, expect_refusal: bool) -> TestResult<String> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fss-mcp"))
+        .args(["--root", root, "--principal", principal])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"rc-t73","version":"1"}}}"#;
+    let ready = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+    let request = format!(
+        r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"session_orient","arguments":{args}}}}}"#
+    );
+    let mut stdin = child.stdin.take().ok_or("MCP stdin")?;
+    let written = writeln!(stdin, "{init}\n{ready}\n{request}");
+    drop(stdin);
+    let out = child.wait_with_output()?;
+    written?;
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout)?;
+    let rpc = parse_mcp_reply(stdout.lines().last().ok_or("missing MCP response")?)?;
+    assert_eq!(field(&rpc, "id")?.integer(), Some(7));
+    let reply = field(&rpc, "result")?;
+    assert_eq!(field(reply, "isError")?.boolean(), Some(expect_refusal));
+    let [part] = field(reply, "content")?.array().ok_or("MCP content")? else {
+        return Err("expected one response envelope".into());
+    };
+    Ok(field(part, "text")?.text().ok_or("MCP text")?.to_owned())
+}
+
+#[test]
+fn case_4_recorded_gaps_replay_the_exact_full_answer_through_both_transports() -> TestResult {
+    let site = TempSite::empty("night")?;
+    let root = site.root_str()?;
+    record_night(root)?;
+    let longest = format!("principal:{}", "p".repeat(118));
+    for principal in ["principal:local-operator", longest.as_str()] {
+        let strict = WireClientPolicy {
+            expected_principal: Some(principal.to_owned()),
+            expected_basis_digest: None,
+            allow_legacy_v1_compact_fallback: false,
+        };
+        let orient = |args: &[&str], exit: i32| -> TestResult<String> {
+            let mut cmd = vec!["orient", "--root", root, "--principal", principal, "--json"];
+            cmd.extend_from_slice(args);
+            let (status, body, err) = run_fss(&cmd)?;
+            assert_eq!(status, exit, "{err}");
+            Ok(body.trim_end_matches(['\r', '\n']).to_owned())
+        };
+        for view in ["pulse", "brief", "epistemic_map"] {
+            let wire = orient(&["--compact", "--view", view], 0)?;
+            let compact = match classify_and_validate_agent_reply(&wire, &strict)? {
+                ParsedAgentWireReply::CompactPulse(s) if view == "pulse" => s,
+                ParsedAgentWireReply::CompactOrient(s) if view != "pulse" => s,
+                _ => return Err("wrong compact profile".into()),
+            };
+            assert!(compact.is_wire_budget_refusal());
+            assert_eq!(compact.anchor_site, "site:juniper-house");
+            assert_eq!(compact.anchor_seq, 14);
+            let cap = if view == "pulse" {
+                COMPACT_PULSE_MAX_BYTES
+            } else {
+                COMPACT_ENVELOPE_MAX_BYTES
+            };
+            assert!(wire.len() <= cap);
+            assert_eq!(compact.cost.wire_bytes, wire.len());
+            let issued = format!(r#"{{"view":"{view}","compact":true}}"#);
+            assert_eq!(mcp_orient(root, principal, &issued, false)?, wire);
+            let price = compact.receipt_full_bytes;
+            assert!(matches!(
+                compact.check_hydration_budget(price - 1),
+                Err(CompactWireError::HydrationOverBudget { .. })
+            ));
+            assert_eq!(compact.check_hydration_budget(price)?, price);
+            assert_eq!(compact.check_hydration_budget(price + 1)?, price);
+            let quoted = string(&wire);
+            for limit in [price - 1, price, price + 1] {
+                let short = limit < price;
+                let replay = orient(
+                    &[
+                        "--hydrate-compact",
+                        &wire,
+                        "--max-hydration-bytes",
+                        &limit.to_string(),
+                    ],
+                    if short { 5 } else { 0 },
+                )?;
+                let request =
+                    format!(r#"{{"hydrate_compact":{quoted},"max_hydration_bytes":{limit}}}"#);
+                assert_eq!(mcp_orient(root, principal, &request, short)?, replay);
+                if short {
+                    let refusal = parse_mcp_reply(&replay)?;
+                    assert_eq!(
+                        field(&refusal, "errorId")?.text(),
+                        Some("ERR-AGENT-CONTEXT-INCOMPLETE-001")
+                    );
+                    assert_eq!(field(&refusal, "payload")?, &Value::Null);
+                    continue;
+                }
+                assert_eq!(replay.len(), price);
+                assert_eq!(replay, orient(&["--full", "--view", view], 0)?);
+                let full = compact.verify_hydrated_full_reply(&replay)?;
+                assert!(
+                    full.warnings
+                        .iter()
+                        .any(|w| w.contains("2 published events are single-sensor"))
+                );
+                let recovered = parse_mcp_reply(&replay)?;
+                let frame = field(field(&recovered, "payload")?, "situationFrame")?;
+                let coverage = field(frame, "coverage")?;
+                assert_eq!(field(coverage, "status")?.text(), Some("not_observable"));
+                assert_eq!(field(coverage, "gaps")?.array().ok_or("gaps")?.len(), 27);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn case_5_new_search_warning_invalidates_the_quote_and_survives_compaction() -> TestResult {
+    let site = TempSite::new("search")?;
+    let root = site.root_str()?;
+    let strict = WireClientPolicy {
+        expected_principal: Some(PRINCIPAL.to_owned()),
+        expected_basis_digest: None,
+        allow_legacy_v1_compact_fallback: false,
+    };
+    let read = |args: &[&str], expected| -> TestResult<String> {
+        let mut cmd = vec!["orient", "--root", root, "--principal", PRINCIPAL, "--json"];
+        cmd.extend_from_slice(args);
+        let (exit, body, err) = run_fss(&cmd)?;
+        assert_eq!(exit, expected, "{err}");
+        Ok(body.trim_end_matches(['\r', '\n']).to_owned())
+    };
+    let prior = read(&["--view", "brief", "--compact"], 0)?;
+    // Change only derived state. The ledger anchor stays fixed.
+    let search = site.root.join("state/live_search");
+    fs::create_dir_all(&search)?;
+    let checkpoint = search.join("search-checkpoint.fssd");
+    fs::File::create_new(&checkpoint)?.write_all(b"incomplete")?;
+    let stale = read(
+        &[
+            "--hydrate-compact",
+            &prior,
+            "--max-hydration-bytes",
+            "1048576",
+        ],
+        5,
+    )?;
+    assert_eq!(
+        field(&parse_mcp_reply(&stale)?, "errorId")?.text(),
+        Some("ERR-AGENT-SESSION-STALE-001")
+    );
+    for view in ["pulse", "brief", "epistemic_map"] {
+        let wire = read(&["--view", view, "--compact"], 0)?;
+        let compact = match classify_and_validate_agent_reply(&wire, &strict)? {
+            ParsedAgentWireReply::CompactPulse(s) if view == "pulse" => s,
+            ParsedAgentWireReply::CompactOrient(s) if view != "pulse" => s,
+            _ => return Err("wrong compact search profile".into()),
+        };
+        let issued = format!(r#"{{"view":"{view}","compact":true}}"#);
+        assert_eq!(mcp_orient(root, PRINCIPAL, &issued, false)?, wire);
+        let price = compact.receipt_full_bytes;
+        assert_eq!(compact.check_hydration_budget(price)?, price);
+        let request = format!(
+            r#"{{"hydrate_compact":{},"max_hydration_bytes":{price}}}"#,
+            string(&wire)
+        );
+        let replay = mcp_orient(root, PRINCIPAL, &request, false)?;
+        assert_eq!(read(&["--view", view, "--full"], 0)?, replay);
+        let full = compact.verify_hydrated_full_reply(&replay)?;
+        assert!(
+            full.warnings
+                .iter()
+                .any(|w| w.contains("search checkpoint corrupt"))
+        );
+        assert_eq!(
+            field(&parse_mcp_reply(&wire)?, "anchor")?,
+            field(&parse_mcp_reply(&prior)?, "anchor")?
+        );
+    }
+    assert_eq!(fs::read(checkpoint)?, b"incomplete");
     Ok(())
 }

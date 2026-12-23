@@ -257,6 +257,7 @@ fn verify_cold_pulse(
     snapshot: &DeploymentSnapshot,
     principal: &PrincipalId,
     pending: Option<&ObligationId>,
+    expect_wire_refusal: bool,
 ) -> TestResult {
     use fss_cli::compact_wire_client::{
         CompactWireError, ParsedAgentWireReply, WireClientPolicy, classify_and_validate_agent_reply,
@@ -285,7 +286,14 @@ fn verify_cold_pulse(
     else {
         return Err("expected a compact Pulse".into());
     };
-    assert_eq!(reply.outcome, "ok");
+    if expect_wire_refusal {
+        assert!(reply.is_wire_budget_refusal());
+        assert!(wire.contains(fss_cli::compact_envelope::ERR_COMPACT_WIRE_OVER_BUDGET));
+        assert!(reply.coverage_gaps.is_empty());
+    } else {
+        assert_eq!(reply.outcome, "ok");
+        assert_eq!(reply.coverage_gaps.len(), 1);
+    }
     assert_eq!(reply.cost.wire_bytes, wire.len());
     assert!(wire.len() <= 1_536);
     assert_eq!(reply.anchor_site, snapshot.site_lineage);
@@ -295,7 +303,6 @@ fn verify_cold_pulse(
         reply.protected_world_ids,
         ["world:site:unobserved-activity"]
     );
-    assert_eq!(reply.coverage_gaps.len(), 1);
     let duties: Vec<_> = pending.into_iter().map(ObligationId::as_str).collect();
     assert_eq!(reply.obligation_ids, duties);
     let price = reply.receipt_full_bytes;
@@ -312,6 +319,10 @@ fn verify_cold_pulse(
         &price.to_string(),
     ])?;
     assert_eq!(full.len(), price);
+    assert_eq!(
+        full,
+        read(&["--view", "pulse", "--full", "--budget-tokens", "300"])?
+    );
     reply.verify_hydrated_full_reply(&full)?;
     Ok(())
 }
@@ -339,7 +350,11 @@ fn verify_pulse_floors(
     );
     assert_eq!(snapshot.operations, inspected.operations);
     assert_eq!(snapshot.open_obligations(), inspected.open_obligations());
-    verify_cold_pulse(root, &snapshot, &principal, pending)?;
+    verify_cold_pulse(root, &snapshot, &principal, pending, false)?;
+    // The longest legal principal forces a wire refusal even though the
+    // context pack fits. The reader still needs the world and exact duty.
+    let longest = PrincipalId::parse(format!("principal:{}", "p".repeat(118)))?;
+    verify_cold_pulse(root, &snapshot, &longest, pending, true)?;
     for loaded in [true, false] {
         let read = |source: &DeploymentSnapshot, tokens| {
             orient_deployment_with_advisories(
