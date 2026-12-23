@@ -96,6 +96,7 @@ run_bounded_cargo() {
     RCH_ENABLED=false \
     CARGO_TARGET_DIR="${TARGET_DIR}" \
     FSS_RC_T39_JSONL="${JSONL_PATH}" \
+    FSS_CAMPAIGN_STAGES="${JSONL_PATH}" \
     timeout "${TIMEOUT_SECS}" python3 -B scripts/check_cargo_tests.py "$@"
   ) >> "${LOG_PATH}" 2>&1
 }
@@ -122,10 +123,14 @@ run_bounded_cargo "fss-qual-sim: slo_accounting_001_qualification_contract" \
 
 # 5. Strictly validate JSONL completeness, expected == observed dispositions, zero leaked
 #    obligations, zero secret canaries, zero raw payload bytes, and write retained summary JSON.
-python3 - "${JSONL_PATH}" "${SUMMARY_PATH}" "${LOG_PATH}" "${MODE}" "${SOURCE_DIGEST}" <<'PY'
+python3 -B - "${JSONL_PATH}" "${SUMMARY_PATH}" "${LOG_PATH}" "${MODE}" "${SOURCE_DIGEST}" "${RUN_ROOT}" <<'PY'
 import json
 import sys
 from pathlib import Path
+
+root = Path(sys.argv[6])
+sys.path.insert(0, str(root / "scripts"))
+from check_cargo_tests import read_campaign_stages
 
 jsonl_path = Path(sys.argv[1])
 summary_path = Path(sys.argv[2])
@@ -133,89 +138,45 @@ log_path = Path(sys.argv[3])
 mode = sys.argv[4]
 source_digest = sys.argv[5]
 
-required_cases = [
-    "inventory_28_slos_41_costs_16_lanes_audit",
-    "mutation_relabel_modeled_as_wall_recomputed_id",
-    "mutation_remove_timeout_recomputed_id",
-    "mutation_substitute_host_recomputed_id",
-    "mutation_reverse_clock_interval_recomputed_id",
-    "mutation_missing_denominator_refused",
-    "mutation_tombstone_privacy_slo_refused",
-    "mutation_drift_cost_claimed_direct_refused",
-    "mutation_zero_error_zero_rate_fallacy_refused",
-    "mutation_site_pooling_fallacy_refused",
-    "mutation_pooled_cold_warm_tail_refused",
-    "mutation_insufficient_exposure_undisclosed_refused",
-    "mutation_incomplete_16_lane_accounting_refused",
-    "nominal_observed_wall_modeled_separation_and_replay_parity",
-    "fsac_v1_v2_disk_migration_and_rollback",
-]
-required_keys = [
-    "case",
-    "seed",
-    "source_digest",
-    "fixture_digest",
-    "generations",
-    "expected_disposition",
-    "observed_disposition",
-    "wall_time_ms",
-    "peak_bytes",
-    "leaked_obligations",
-    "exit_identity",
-    "replay_command",
-]
+required_cases = {
+    "inventory_28_slos_41_costs_16_lanes_audit": ("verified", "OK"),
+    "mutation_relabel_modeled_as_wall_recomputed_id": ("refused", "ERR-SLO-ACCT-CLOCK-CLASS-MISMATCH-001"),
+    "mutation_remove_timeout_recomputed_id": ("refused", "ERR-SLO-ACCT-SAMPLE-COUNT-DRIFT-001"),
+    "mutation_substitute_host_recomputed_id": ("refused", "ERR-SLO-ACCT-HOST-SUBSTITUTION-001"),
+    "mutation_reverse_clock_interval_recomputed_id": ("refused", "ERR-SLO-ACCT-REVERSED-CLOCK-001"),
+    "mutation_missing_denominator_refused": ("refused", "ERR-SLO-ACCT-MISSING-DENOMINATOR-001"),
+    "mutation_tombstone_privacy_slo_refused": ("refused", "ERR-SLO-ACCT-TOMBSTONE-SLO-001"),
+    "mutation_drift_cost_claimed_direct_refused": ("refused", "ERR-SLO-ACCT-UNRESOLVED-COST-001"),
+    "mutation_zero_error_zero_rate_fallacy_refused": ("refused", "ERR-SLO-ACCT-ZERO-RATE-FALLACY-001"),
+    "mutation_site_pooling_fallacy_refused": ("refused", "ERR-SLO-ACCT-SITE-POOLING-FALLACY-001"),
+    "mutation_pooled_cold_warm_tail_refused": ("refused", "ERR-SLO-ACCT-COLD-WARM-POOLED-001"),
+    "mutation_insufficient_exposure_undisclosed_refused": ("refused", "ERR-SLO-ACCT-INSUFFICIENT-EXPOSURE-001"),
+    "mutation_incomplete_16_lane_accounting_refused": ("refused", "ERR-SLO-ACCT-INCOMPLETE-LANES-001"),
+    "nominal_observed_wall_modeled_separation_and_replay_parity": ("admitted", "OK"),
+    "fsac_v1_v2_disk_migration_and_rollback": ("migrated_and_verified", "OK"),
+}
 secret_canaries = [
     "RC_T39_SECRET_CANARY_NEVER_LEAK_7739",
 ]
 
-raw_lines = [ln for ln in jsonl_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-if not raw_lines:
-    print("FAIL: empty JSONL output", file=sys.stderr)
-    sys.exit(1)
-
-rows = []
-seen = set()
-total_leaked = 0
-for idx, ln in enumerate(raw_lines, start=1):
-    for canary in secret_canaries:
-        if canary in ln:
-            print(f"FAIL: secret canary leaked in JSONL line {idx}", file=sys.stderr)
-            sys.exit(1)
-    if "\xff\xd8\xff" in ln or "JFIF" in ln:
-        print(f"FAIL: raw JPEG payload detected in JSONL line {idx}", file=sys.stderr)
-        sys.exit(1)
-    row = json.loads(ln)
-    for k in required_keys:
-        if k not in row:
-            print(f"FAIL: line {idx} missing key '{k}'", file=sys.stderr)
-            sys.exit(1)
-    if not isinstance(row["case"], str) or not row["case"] or row["case"] in seen:
-        sys.exit(f"FAIL: invalid or duplicate case at line {idx}")
-    if not isinstance(row["expected_disposition"], str) or not row["expected_disposition"].strip():
-        sys.exit(f"FAIL: missing disposition at line {idx}")
-    if row["expected_disposition"] != row["observed_disposition"]:
-        print(
-            f"FAIL: case '{row['case']}' expected={row['expected_disposition']} observed={row['observed_disposition']}",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-    if type(row["leaked_obligations"]) is not int or row["leaked_obligations"] != 0:
-        print(f"FAIL: case '{row['case']}' leaked_obligations={row['leaked_obligations']}", file=sys.stderr)
-        sys.exit(1)
-    total_leaked += row["leaked_obligations"]
-    seen.add(row["case"])
-    rows.append(row)
-
-missing = [c for c in required_cases if c not in seen]
-if missing:
-    print(f"FAIL: missing required RC-T39 JSONL cases: {missing}", file=sys.stderr)
-    sys.exit(1)
-
 log_text = log_path.read_text(encoding="utf-8", errors="replace")
-for canary in secret_canaries:
-    if canary in log_text:
-        print(f"FAIL: secret canary leaked in runner log {log_path}", file=sys.stderr)
-        sys.exit(1)
+try:
+    with jsonl_path.open(encoding="utf-8", newline="") as stages:
+        rows = read_campaign_stages(
+            stages, log_text, required_cases, 39039, secret_canaries,
+            steps=[
+                ("fss-qual-sim", ["lib"], "slo_accounting_001::tests::", ()),
+                ("fss-qual-sim", ["test:slo_query_001_qualification_contract",
+                                  "test:slo_cost_001_qualification_contract",
+                                  "test:slo_cost_002_qualification_contract"], "", ()),
+                ("fss-projection-store", ["test:agent_store_index_scale_tests"], "", ()),
+                ("fss-qual-sim", ["test:slo_accounting_001_qualification_contract"], "", required_cases),
+            ],
+        )
+except UnicodeDecodeError:
+    sys.exit("FAIL: invalid campaign encoding")
+except ValueError as error:
+    sys.exit(f"FAIL: {error}")
 
 summary = {
     "bead_ids": ["fss-rc-bridge-epic-tzu2o.72", "fss-rc-bridge-epic-tzu2o.73"],
@@ -226,7 +187,8 @@ summary = {
     "seed": 39039,
     "cases_verified": len(rows),
     "required_cases_verified": len(required_cases),
-    "leaked_obligations_total": total_leaked,
+    "cost_scope": "reported_fields_only_no_peak_memory_or_slo_claim",
+    "leaked_obligations_total": sum(row["leaked_obligations"] for row in rows),
     "secret_canaries_detected": 0,
     "jsonl_path": str(jsonl_path),
     "status": "PASS",

@@ -122,6 +122,7 @@ run_bounded_cargo() {
     cd "${RUN_ROOT}"
     CARGO_TARGET_DIR="${TARGET_DIR}" \
     FSS_RC_T36_JSONL="${JSONL_PATH}" \
+    FSS_CAMPAIGN_STAGES="${JSONL_PATH}" \
     timeout "${TIMEOUT_SECS}" python3 -B scripts/check_cargo_tests.py "$@"
   ) >> "${LOG_PATH}" 2>&1
 }
@@ -162,94 +163,52 @@ mode = sys.argv[4]
 source_digest = sys.argv[5]
 root = Path(sys.argv[6])
 sys.path.insert(0, str(root / "scripts"))
+from check_cargo_tests import read_campaign_stages
 from rc_t36_evidence import harness, hash_file, validate
 from qualification_receipt import write_json_atomic
 binding = json.loads(Path(sys.argv[8]).read_bytes())
 if binding["basis"] != source_digest or binding["anchor"] != sys.argv[9]:
     sys.exit("ERR-RC53-SOURCE-CHANGED")
 
-required_cases = [
-    "rehearsal_cannot_authorize_publication",
-    "no_controlled_hosts_leaves_unqualified",
-    "stale_but_correctly_signed_receipt_refused",
-    "duplicated_receipt_refused",
-    "missing_target_partial_matrix_refused",
-    "dirty_sibling_closure_refused",
-    "missing_child_artifact_refused",
-    "changed_signature_refused",
-    "mixed_source_commit_refused",
-    "interrupted_publish_zero_visible_root",
-    "complete_but_cross_platform_swapped_refused",
-    "missing_release_authority_refused",
-    "complete_16_lane_matrix_root_last_stage_and_cold_child_retrieval",
-    "fsrl_v1_v2_disk_migration_and_rollback",
-]
-required_keys = [
-    "case",
-    "seed",
-    "source_digest",
-    "fixture_digest",
-    "generations",
-    "expected_disposition",
-    "observed_disposition",
-    "wall_time_ms",
-    "peak_bytes",
-    "leaked_obligations",
-    "exit_identity",
-    "replay_command",
-]
+required_cases = {
+    "rehearsal_cannot_authorize_publication": ("refused", "ERR-SLO-RELEASE-AUTHORITY-001"),
+    "no_controlled_hosts_leaves_unqualified": ("unqualified", "ERR-SLO-RELEASE-NO-CONTROLLED-HOSTS-001"),
+    "stale_but_correctly_signed_receipt_refused": ("refused", "ERR-SLO-RELEASE-STALE-RECEIPT-001"),
+    "duplicated_receipt_refused": ("refused", "ERR-REPLAY-DIVERGED-001"),
+    "missing_target_partial_matrix_refused": ("refused", "ERR-SLO-RELEASE-PARTIAL-MATRIX-001"),
+    "dirty_sibling_closure_refused": ("refused", "ERR-CLAIM-PROOF-MODEL-GENERATION-MISMATCH-001"),
+    "missing_child_artifact_refused": ("refused", "ERR-SLO-RELEASE-MISSING-CHILD-001"),
+    "changed_signature_refused": ("refused", "ERR-SLO-RELEASE-SIGNATURE-MISMATCH-001"),
+    "mixed_source_commit_refused": ("refused", "ERR-CLAIM-PROOF-MODEL-GENERATION-MISMATCH-001"),
+    "interrupted_publish_zero_visible_root": ("refused", "ERR-SLO-RELEASE-INTERRUPTED-PUBLISH-001"),
+    "complete_but_cross_platform_swapped_refused": ("refused", "ERR-SLO-RELEASE-PLATFORM-SWAP-001"),
+    "missing_release_authority_refused": ("refused", "ERR-SLO-RELEASE-AUTHORITY-001"),
+    "complete_16_lane_matrix_root_last_stage_and_cold_child_retrieval": ("admitted", "OK"),
+    "fsrl_v1_v2_disk_migration_and_rollback": ("migrated_and_verified", "OK"),
+}
 secret_canaries = [
     "RC_T36_SECRET_CANARY_NEVER_LEAK_7736",
 ]
 
-raw_lines = [ln for ln in jsonl_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-if not raw_lines:
-    print("FAIL: empty JSONL output", file=sys.stderr)
-    sys.exit(1)
-
-rows = []
-seen = set()
-total_leaked = 0
-for idx, ln in enumerate(raw_lines, start=1):
-    for canary in secret_canaries:
-        if canary in ln:
-            print(f"FAIL: secret canary leaked in JSONL line {idx}", file=sys.stderr)
-            sys.exit(1)
-    if "\xff\xd8\xff" in ln or "JFIF" in ln:
-        print(f"FAIL: raw JPEG payload detected in JSONL line {idx}", file=sys.stderr)
-        sys.exit(1)
-    row = json.loads(ln)
-    for k in required_keys:
-        if k not in row:
-            print(f"FAIL: line {idx} missing key '{k}'", file=sys.stderr)
-            sys.exit(1)
-    if not isinstance(row["case"], str) or not row["case"] or row["case"] in seen:
-        sys.exit(f"FAIL: invalid or duplicate case at line {idx}")
-    if not isinstance(row["expected_disposition"], str) or not row["expected_disposition"].strip():
-        sys.exit(f"FAIL: missing disposition at line {idx}")
-    if row["expected_disposition"] != row["observed_disposition"]:
-        print(
-            f"FAIL: case '{row['case']}' expected={row['expected_disposition']} observed={row['observed_disposition']}",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-    if type(row["leaked_obligations"]) is not int or row["leaked_obligations"] != 0:
-        print(f"FAIL: case '{row['case']}' leaked_obligations={row['leaked_obligations']}", file=sys.stderr)
-        sys.exit(1)
-    total_leaked += row["leaked_obligations"]
-    seen.add(row["case"])
-    rows.append(row)
-
-missing = [c for c in required_cases if c not in seen]
-if missing or len(rows) != len(required_cases):
-    print(f"FAIL: missing required RC-T36 JSONL cases: {missing}", file=sys.stderr)
-    sys.exit(1)
-
 log_text = log_path.read_text(encoding="utf-8", errors="replace")
-for canary in secret_canaries:
-    if canary in log_text:
-        print(f"FAIL: secret canary leaked in runner log {log_path}", file=sys.stderr)
-        sys.exit(1)
+try:
+    with jsonl_path.open(encoding="utf-8", newline="") as stages:
+        rows = read_campaign_stages(
+            stages, log_text, required_cases, 36036, secret_canaries,
+            steps=[
+                ("fss-qual-sim", ["lib"], "slo_release_001::tests::", ()),
+                ("fss-core", ["test:schema_release_qualification_receipt_v1_contract",
+                              "test:schema_release_build_receipt_v1_contract",
+                              "test:schema_release_stage_verification_v1_contract"], "", ()),
+                ("fss-publication", ["test:replay_bundle_contract"], "", ()),
+                ("fss-qual-sim", ["test:slo_release_001_qualification_contract"], "", required_cases),
+            ],
+            selection="--working-tree" if mode == "working-tree" else binding["anchor"].removeprefix("git:"),
+        )
+except UnicodeDecodeError:
+    sys.exit("FAIL: invalid campaign encoding")
+except ValueError as error:
+    sys.exit(f"FAIL: {error}")
 
 binary = harness(root, Path(sys.argv[7]), log_text)
 executable = validate(root, binding, rows, binary)
@@ -273,7 +232,8 @@ summary = {
     "seed": 36036,
     "cases_verified": len(rows),
     "required_cases_verified": len(required_cases),
-    "leaked_obligations_total": total_leaked,
+    "cost_scope": "reported_fields_only_no_peak_memory_or_slo_claim",
+    "leaked_obligations_total": sum(row["leaked_obligations"] for row in rows),
     "secret_canaries_detected": 0,
     "jsonl_path": jsonl_path.name,
     "status": "PASS",
