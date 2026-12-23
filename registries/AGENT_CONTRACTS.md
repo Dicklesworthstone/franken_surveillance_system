@@ -202,6 +202,12 @@ section 2) renders as `fss.evidence_anchor.v1` with `deploymentId`=`site_lineage
 graph, and search generations are `null` unless consumed; `privacy_epoch` is carried as the
 privacy projection's `policyGenerationId` (`privacy-epoch:<n>`).
 
+`evidence_anchor` passes `None` to `evidence_anchor_with_search`. When an answer uses
+the search index, `response_envelope_with_search` forwards the supplied generation
+to `inputAnchor.searchGeneration`. The output anchor still uses the ordinary renderer.
+The generation describes the index used for that read. It does not establish that
+the index was current or complete.
+
 ## Consequence severity and attention scales
 
 Mirrors `consequenceSeverityScale`, `attentionScales`, and `worldPlausibilityRule`.

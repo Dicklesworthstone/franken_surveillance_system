@@ -1226,6 +1226,57 @@ impl StructuralCausalModel {
         visited
     }
 
+    /// Deterministic canonical SHA-256 fingerprint of this validated causal DAG structure
+    /// (sorted node IDs, unmeasured flags, parent sets, and parent thresholds).
+    #[must_use]
+    pub fn graph_fingerprint(&self) -> ContentDigest {
+        let mut enc = CanonicalEncoder::new();
+        enc.text("fss.scm_graph_fingerprint.v1");
+        enc.u64(self.nodes.len() as u64);
+        for (id, node) in &self.nodes {
+            enc.text(id);
+            enc.bool(node.unmeasured);
+            enc.u64(node.threshold_parents as u64);
+            enc.u64(node.parents.len() as u64);
+            for p in &node.parents {
+                enc.text(p);
+            }
+        }
+        ContentDigest::sha256(&enc.finish())
+    }
+
+    /// Verifies whether a candidate adjustment set `candidate_z` satisfies Pearl's Backdoor
+    /// Criterion for `(treatment, outcome)`:
+    /// - every node in `candidate_z` exists in the DAG, is observed (`!unmeasured`), is neither
+    ///   `treatment` nor `outcome`, and is NOT a descendant of `treatment`; and
+    /// - `candidate_z` d-separates `treatment` and `outcome` in $G_{\underline{X}}$.
+    pub fn verify_backdoor_separator(
+        &self,
+        treatment: &str,
+        outcome: &str,
+        candidate_z: &BTreeSet<String>,
+    ) -> Result<bool, ScmError> {
+        if !self.nodes.contains_key(treatment) {
+            return Err(ScmError::UnknownVariable(treatment.to_owned()));
+        }
+        if !self.nodes.contains_key(outcome) {
+            return Err(ScmError::UnknownVariable(outcome.to_owned()));
+        }
+        let desc_x = self.descendants(treatment);
+        for z in candidate_z {
+            let node = self
+                .nodes
+                .get(z)
+                .ok_or_else(|| ScmError::UnknownVariable(z.clone()))?;
+            if node.unmeasured || z == treatment || z == outcome || desc_x.contains(z) {
+                return Ok(false);
+            }
+        }
+        Ok(self
+            .bayes_ball_backdoor_dsep(treatment, outcome, candidate_z)
+            .0)
+    }
+
     /// Evaluates a deterministic unit-level counterfactual `Y_{do(treatment = intervened_value)}(u)`
     /// via Pearl's **Abduction -> Action (graph surgery) -> Prediction** procedure.
     pub fn evaluate_counterfactual(
@@ -1249,13 +1300,39 @@ impl StructuralCausalModel {
         let e_value_milli = compute_e_value_milli(observed_risk_ratio_milli);
 
         let mut enc = CanonicalEncoder::new();
-        enc.text("fss.causal_counterfactual_receipt.v1");
+        enc.text("fss.causal_counterfactual_receipt.v2");
+        enc.digest(self.graph_fingerprint());
+        enc.u64(exogenous_u.len() as u64);
+        for (k, &v) in exogenous_u {
+            enc.text(k);
+            enc.bool(v);
+        }
         enc.text(treatment_var);
         enc.bool(intervened_value);
         enc.text(outcome_var);
         enc.bool(factual_outcome);
         enc.bool(counterfactual_outcome);
         enc.u64(e_value_milli);
+        match &identifiability {
+            BackdoorIdentifiability::Identifiable { adjustment_set } => {
+                enc.bool(true);
+                enc.u64(adjustment_set.len() as u64);
+                for z in adjustment_set {
+                    enc.text(z);
+                }
+            }
+            BackdoorIdentifiability::NonIdentifiableConfounder {
+                unmeasured_confounders,
+                witness_code,
+            } => {
+                enc.bool(false);
+                enc.text(witness_code);
+                enc.u64(unmeasured_confounders.len() as u64);
+                for u in unmeasured_confounders {
+                    enc.text(u);
+                }
+            }
+        }
         let receipt_digest = ContentDigest::sha256(&enc.finish());
 
         Ok(CausalCounterfactualReceipt {

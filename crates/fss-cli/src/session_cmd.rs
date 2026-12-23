@@ -460,6 +460,7 @@ fn open_response(
     proof_pointers.push(opened.mission_root.to_text());
     proof_pointers.push(opened.revision.digest().to_text());
     proof_pointers.push(opened.journal_root.to_text());
+    proof_pointers.push(orientation.dro_guard.proof_pointer());
     let (_, affordance_context) = contexts(orientation);
     let affordance_objects = agent_json::affordance_objects(
         &capsule.frame.next,
@@ -615,6 +616,7 @@ fn handoff_payload(
         record.anchor_token.clone(),
     ];
     proof_pointers.extend(orientation.objective.terminal_proof.iter().cloned());
+    proof_pointers.push(orientation.dro_guard.proof_pointer());
     agent_json::object(&[
         ("schema", agent_json::string(schema)),
         ("handoffId", agent_json::string(capsule.handoff_id.as_str())),
@@ -831,6 +833,7 @@ fn handoff_response(
             .iter()
             .map(|child| ContentDigest::sha256(child).to_text()),
     );
+    proof_pointers.push(orientation.dro_guard.proof_pointer());
     let (_, affordance_context) = contexts(orientation);
     let affordance_objects = agent_json::affordance_objects(
         &record.recommended_affordances,
@@ -962,6 +965,7 @@ fn resume_response(resumed: &ResumedSession) -> Result<String, Box<dyn std::erro
     proof_pointers.push(resumed.journal_root.to_text());
     proof_pointers.push(handoff.anchor_token.clone());
     proof_pointers.push(result.anchor_token.clone());
+    proof_pointers.push(result.dro_guard.proof_pointer());
     proof_pointers.dedup();
     let (_, affordance_context) = contexts(result);
     let affordance_objects = agent_json::affordance_objects(

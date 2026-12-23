@@ -52,6 +52,7 @@ from architecture_registry_consistency import (
     ERR_MISSING_IDENTIFIER,
     ERR_TOMBSTONE_IN_USE,
     ERR_UNREGISTERED_RUST_IDENTIFIER,
+    anchor_projection_errors,
     parse_markdown_table_rows,
     validate_consistency,
 )
@@ -1002,6 +1003,58 @@ class TestAgentContractDriftRecords(unittest.TestCase):
             is_valid, findings, _ = validate_consistency(repo)
             self.assertFalse(is_valid)
             self.assertTrue(any(f.code == ERR_CONTRADICTED_METADATA and f.location.startswith("#/evidenceAnchorProjection/fields/") for f in findings))
+
+    def test_anchor_projection_checks_each_tuple_and_the_actual_search_route(self) -> None:
+        renderer = (ROOT / "crates/fss-cli/src/agent_json.rs").read_text(encoding="utf-8")
+        contracts = json.loads((ROOT / "architecture/agent_contracts.json").read_text(encoding="utf-8"))
+        fields = contracts["evidenceAnchorProjection"]["fields"]
+        self.assertEqual(anchor_projection_errors(renderer, fields), [])
+        cases = [
+            ("observationEpoch", '("observationEpoch", value.ledger_epoch.to_string()),', ""),
+            ("observationEpoch", '("observationEpoch", value.ledger_epoch', '("observationEpoch", value.policy_epoch'),
+            ("adapterEpoch", '("adapterEpoch", value.adapter_registry_epoch', '("adapterEpoch", value.schema_epoch'),
+            ("authorityRoot", '("authorityRoot", digest(value.state_root)),',
+             '("authorityRoot", digest(value.state_root)), ("authorityRoot", "null".to_owned()),'),
+            ("streamGeneration", '"streamGeneration",\n                DEPLOYMENT_SCOPE_ANCHOR',
+             '"deviceGeneration",\n                DEPLOYMENT_SCOPE_ANCHOR'),
+            ("calibrationGeneration", '("calibrationGeneration", "null".to_owned())',
+             '("calibrationGeneration", optional_string(search_generation))'),
+            ("searchGeneration", "evidence_anchor_with_search(value, None)", 'evidence_anchor_with_search(value, Some("forced"))'),
+            ("searchGeneration", "evidence_anchor_with_search(value, None)", "other_anchor(value)"),
+            ("searchGeneration", "optional_string(search_generation)", '"null".to_owned()'),
+            ("searchGeneration", "evidence_anchor_with_search(&value.input_anchor, search_generation)",
+             "evidence_anchor(&value.input_anchor)"),
+            ("searchGeneration", "response_envelope_with_search(value, affordances, None)",
+             'response_envelope_with_search(value, affordances, Some("forced"))'),
+            ("searchGeneration", 'map_or_else(|| "null".to_owned(), evidence_anchor)',
+             'map_or_else(|| "null".to_owned(), |a| evidence_anchor_with_search(a, search_generation))'),
+        ]
+        for key, original, replacement in cases:
+            with self.subTest(field=key, replacement=replacement):
+                self.assertEqual(renderer.count(original), 1)
+                # A matching expression outside the renderer cannot repair the broken one.
+                altered = renderer.replace(original, replacement, 1)
+                altered += f"\nfn unrelated() {{\n    {original}\n}}\n"
+                errors = anchor_projection_errors(altered, fields)
+                self.assertIn(key, {fields[i]["schemaField"] for i, _ in errors}, errors)
+
+    def test_consumed_generation_cannot_be_declared_as_output(self) -> None:
+        def mutate(raw) -> None:
+            fields = raw["evidenceAnchorProjection"]["fields"]
+            search = next(f for f in fields if f["schemaField"] == "searchGeneration")
+            search["whenConsumed"]["carrier"] = "response_envelope_with_search.outputAnchor"
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = create_mock_repo(Path(td))
+            self._write_agent_contracts(repo, mutate)
+            is_valid, findings, _ = validate_consistency(repo)
+            self.assertFalse(is_valid)
+            self.assertTrue(any(
+                f.code == ERR_CONTRADICTED_METADATA
+                and f.location.startswith("#/evidenceAnchorProjection/fields/")
+                and "searchGeneration" in f.message
+                for f in findings
+            ))
 
     def test_view_carriers_missing_a_required_section_fails_closed(self) -> None:
         def mutate(raw) -> None:

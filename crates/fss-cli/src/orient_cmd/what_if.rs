@@ -279,6 +279,21 @@ impl Plan {
         let mut warnings = read.orientation.warnings.clone();
         warnings.extend(current.warnings.iter().cloned());
         warnings.extend(support.warnings.iter().cloned());
+        if let Some(scm) = read.report.causal_scm()
+            && let fss_reference::dro_scm_guard::BackdoorIdentifiability::NonIdentifiableConfounder {
+                unmeasured_confounders,
+                witness_code,
+            } = &scm.receipt.identifiability
+        {
+            let names: Vec<&str> = unmeasured_confounders.iter().map(String::as_str).collect();
+            warnings.push(format!(
+                "Pearl SCM intervention do({}={}) -> {} is non-identifiable ({witness_code}): unmeasured confounder(s) [{}] block all observed backdoor adjustment sets; no causal probability or effect authority is claimed.",
+                scm.receipt.treatment_var,
+                scm.receipt.intervened_value,
+                scm.receipt.outcome_var,
+                names.join(", "),
+            ));
+        }
         warnings.push("The complete numerical baseline, projected query, results and caller assumptions are present alongside the original event. Current metadata custody is verified; original source and model payloads are not read. Every derived scenario is hypothetical and supplies no new physical claim or authority.".to_owned());
         let mut proofs = support.proof_pointers.clone();
         proofs.extend(
@@ -292,7 +307,11 @@ impl Plan {
             read.report.digest().to_text(),
             read.report.receipt().receipt_digest().to_text(),
             support.receipt.receipt_digest().to_text(),
+            read.orientation.dro_guard.proof_pointer(),
         ]);
+        if let Some(scm) = read.report.causal_scm() {
+            proofs.push(format!("scm:do-calculus:{}", scm.receipt.receipt_digest));
+        }
         proofs.sort();
         proofs.dedup();
         let frame_digest = capsule.frame.frame_digest()?;

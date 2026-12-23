@@ -1576,6 +1576,7 @@ fn plan_answer(
             topology.graph().digest().to_text(),
             components.witness.digest().to_text(),
             dominators.witness.digest().to_text(),
+            orientation.dro_guard.proof_pointer(),
         ];
         if let Some(dispatch) = dispatch {
             proof_pointers.push(dispatch.to_text());

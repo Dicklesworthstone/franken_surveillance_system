@@ -656,7 +656,12 @@
       },
       {
         "schemaField": "searchGeneration",
-        "source": "null"
+        "source": "null",
+        "whenConsumed": {
+          "renderer": "evidence_anchor_with_search",
+          "source": "search_generation",
+          "carrier": "response_envelope_with_search.inputAnchor"
+        }
       }
     ],
     "notApplicableSentinel": "fss-na:<lowercase hex sha256 of '<schema>/sentinel/<field>/<reason>'>; it matches the schema's generation grammar, never parses as a content digest, and states that a deployment-scope anchor pins every device and stream generation through its commit but names no single one.",

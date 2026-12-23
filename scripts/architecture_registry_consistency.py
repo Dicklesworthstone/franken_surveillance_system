@@ -73,6 +73,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import schema_validate
 import stable_id_audit
 import seed_requirement_checker
+from semantic_plane_checker import split_top_level
 
 # Stable diagnostic error codes
 ERR_MISSING_IDENTIFIER = "ERR-CONSISTENCY-MISSING-IDENTIFIER-001"
@@ -226,6 +227,85 @@ def parse_markdown_table_rows(text: str) -> list[list[str]]:
             if cells and not all(re.match(r"^:?-+:?$", c) for c in cells):
                 rows.append(cells)
     return rows
+
+
+def anchor_projection_errors(renderer: str, fields: list[Any]) -> list[tuple[int, str]]:
+    """Check the actual tuple for each field in the two supported anchor paths."""
+    rust = schema_validate.strip_rust_comments(renderer)
+
+    def body(name: str) -> str:
+        # The renderers are top-level functions. Keep quoted text exact across rustfmt.
+        matches = list(re.finditer(rf"^pub fn {name}\([^{{}}]*\{{", rust, re.MULTILINE))
+        if len(matches) != 1:
+            return ""
+        start = matches[0].end()
+        end = rust.find("\n}", start)
+        if end == -1:
+            return ""
+        return "".join(re.findall(r'"(?:\\.|[^"\\])*"|\S', rust[start:end]))
+
+    def bindings(entries: str) -> dict[str, list[str]]:
+        values: dict[str, list[str]] = {}
+        for pair in split_top_level(entries):
+            if pair.startswith("(") and pair.endswith(")"):
+                parts = split_top_level(pair[1:-1])
+                if len(parts) == 2:
+                    values.setdefault(parts[0], []).append(parts[1])
+        return values
+
+    default = body("evidence_anchor")
+    delegated = body("evidence_anchor_with_search")
+    if default != "evidence_anchor_with_search(value,None)":
+        return [(i, "ordinary anchor must delegate the same ledger anchor with no search generation")
+                for i in range(len(fields))]
+    if not delegated.startswith("object(&[") or not delegated.endswith("])"):
+        return [(i, "missing delegated anchor object") for i in range(len(fields))]
+    anchor = bindings(delegated[len("object(&["):-2])
+    envelope = body("response_envelope_with_search")
+    envelope_fields = bindings(envelope.partition("Some(object(&[")[2].removesuffix("]))"))
+    search_input = "evidence_anchor_with_search(&value.input_anchor,search_generation)"
+    ordinary_output = 'value.output_anchor.as_ref().map_or_else(||"null".to_owned(),evidence_anchor)'
+    errors = []
+    for index, field in enumerate(fields):
+        if not isinstance(field, dict):
+            errors.append((index, "expected an anchor field mapping"))
+            continue
+        name, source = field.get("schemaField"), field.get("source")
+        if name == "searchGeneration":
+            if (
+                source != "null"
+                or field.get("whenConsumed") != {
+                    "renderer": "evidence_anchor_with_search",
+                    "source": "search_generation",
+                    "carrier": "response_envelope_with_search.inputAnchor",
+                }
+                or body("optional_string") != 'value.map_or_else(||"null".to_owned(),string)'
+                or body("response_envelope") != "response_envelope_with_search(value,affordances,None)"
+                or envelope_fields.get('"inputAnchor"') != [search_input]
+                or envelope_fields.get('"outputAnchor"') != [ordinary_output]
+            ):
+                errors.append((index, "searchGeneration must default to null and bind only the consumed input"))
+                continue
+            expected = "optional_string(search_generation)"
+        elif source == "not_applicable_sentinel":
+            if (
+                field.get("reason") != "deployment_scope_anchor"
+                or 'pub const DEPLOYMENT_SCOPE_ANCHOR: &str = "deployment_scope_anchor";' not in rust
+            ):
+                errors.append((index, f"wrong sentinel reason for '{name}'"))
+                continue
+            expected = f'string(&not_applicable_sentinel("fss.evidence_anchor.v1","{name}",DEPLOYMENT_SCOPE_ANCHOR,))'
+        elif source == "null":
+            expected = '"null".to_owned()'
+        elif source == "site_lineage":
+            expected = "string(&value.site_lineage)"
+        elif source == "state_root":
+            expected = "digest(value.state_root)"
+        else:
+            expected = f"value.{source}.to_string()"
+        if anchor.get(f'"{name}"') != [expected]:
+            errors.append((index, f"expected exactly one '{name}' from '{source}'"))
+    return errors
 
 
 def validate_consistency(repo_root: Path = ROOT) -> tuple[bool, list[Finding], dict[str, Any]]:
@@ -1191,33 +1271,26 @@ def validate_consistency(repo_root: Path = ROOT) -> tuple[bool, list[Finding], d
                     emit(ERR_CONTRADICTED_METADATA, ac_file, loc, "meaningful_delta.rs does not implement the v2 affordance frontier comparison")
 
     projection = ac_doc.get("evidenceAnchorProjection")
-    if projection is not None:
+    if not isinstance(projection, dict):
+        emit(ERR_CORRUPT_FILE, ac_file, "#/evidenceAnchorProjection", "missing or malformed anchor projection")
+    else:
+        if (
+            projection.get("renderer") != "crates/fss-cli/src/agent_json.rs evidence_anchor"
+            or projection.get("publicSchema") != "fss.evidence_anchor.v1"
+        ):
+            emit(ERR_CONTRADICTED_METADATA, ac_file, "#/evidenceAnchorProjection", "wrong renderer or public schema")
         anchor_schema = load_schema("schemas/evidence_anchor.v1.json")
-        fields = projection.get("fields") if isinstance(projection, dict) else None
+        fields = projection.get("fields")
         if not isinstance(fields, list):
             emit(ERR_CORRUPT_FILE, ac_file, "#/evidenceAnchorProjection/fields", "fields must be an array")
         elif anchor_schema is not None:
             required = set(anchor_schema.get("required", [])) - {"schema"}
-            named = [f.get("schemaField") for f in fields if isinstance(f, dict)]
-            if sorted(named) != sorted(required) or len(set(named)) != len(named):
+            named = [f["schemaField"] for f in fields if isinstance(f, dict) and isinstance(f.get("schemaField"), str)]
+            if len(named) != len(fields) or sorted(named) != sorted(required):
                 emit(ERR_CONTRADICTED_METADATA, ac_file, "#/evidenceAnchorProjection/fields", f"projection names {sorted(named)}, schema requires {sorted(required)}")
             renderer = read_repo_text("crates/fss-cli/src/agent_json.rs") or ""
-            start = renderer.find("pub fn evidence_anchor(")
-            body = renderer[start : renderer.find("\n}\n", start)] if start >= 0 else ""
-            for f_idx, field in enumerate(fields):
-                if not isinstance(field, dict):
-                    continue
-                schema_field, source = field.get("schemaField"), field.get("source")
-                if f'"{schema_field}"' not in body:
-                    emit(ERR_CONTRADICTED_METADATA, ac_file, f"#/evidenceAnchorProjection/fields/{f_idx}", f"renderer does not emit '{schema_field}'")
-                elif source == "not_applicable_sentinel":
-                    if "not_applicable_sentinel(" not in body:
-                        emit(ERR_CONTRADICTED_METADATA, ac_file, f"#/evidenceAnchorProjection/fields/{f_idx}", f"renderer emits no sentinel for '{schema_field}'")
-                elif source == "null":
-                    if f'("{schema_field}", "null"' not in body:
-                        emit(ERR_CONTRADICTED_METADATA, ac_file, f"#/evidenceAnchorProjection/fields/{f_idx}", f"renderer does not emit null for '{schema_field}'")
-                elif not isinstance(source, str) or f"value.{source}" not in body:
-                    emit(ERR_CONTRADICTED_METADATA, ac_file, f"#/evidenceAnchorProjection/fields/{f_idx}", f"renderer does not project '{schema_field}' from LedgerAnchor.{source}")
+            for f_idx, message in anchor_projection_errors(renderer, fields):
+                emit(ERR_CONTRADICTED_METADATA, ac_file, f"#/evidenceAnchorProjection/fields/{f_idx}", message)
 
     scale = ac_doc.get("consequenceSeverityScale")
     if scale is not None:

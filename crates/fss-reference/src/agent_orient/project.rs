@@ -440,6 +440,7 @@ fn orient_deployment_for_with_advisories(
         supervision_inventory_available: session
             .is_some_and(|binding| binding.supervisions.is_some()),
         voi_plan: compiled.voi_plan,
+        dro_guard: compiled.dro_guard,
         publication,
     })
 }

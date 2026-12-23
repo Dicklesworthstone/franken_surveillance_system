@@ -65,6 +65,7 @@ pub mod cognitive_facet;
 mod constants;
 pub mod coverage;
 mod coverage_cells;
+pub mod dro_guard;
 mod events;
 mod explain;
 mod frontier;

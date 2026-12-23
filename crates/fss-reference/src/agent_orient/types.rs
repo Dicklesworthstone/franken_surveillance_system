@@ -652,6 +652,8 @@ pub struct DeploymentOrientation {
     pub supervision_inventory_available: bool,
     /// Anchor-pinned `RC-101` submodular VOI + Lagrangian primal-dual probe selection plan.
     pub voi_plan: super::voi_plan::OrientationVoiPlan,
+    /// Anchor-pinned `RC-102` Wasserstein-$W_1$ DRO + $\text{CVaR}_\alpha$ `WorldEnvelope` guard.
+    pub dro_guard: super::dro_guard::OrientationDroGuard,
 }
 
 impl DeploymentOrientation {

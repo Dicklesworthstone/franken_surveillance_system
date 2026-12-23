@@ -41,7 +41,7 @@ use super::types::{
     severity_rank, short_identity,
 };
 use super::{
-    historical_health, learning, liveness, mission, supervision, trauma_guard, voi_plan,
+    dro_guard, historical_health, learning, liveness, mission, supervision, trauma_guard, voi_plan,
     world_absence,
 };
 use crate::deployment_session::trauma_guard::AntiPatternWarning;
@@ -82,6 +82,8 @@ pub(super) struct CompiledSituation {
     pub(super) facet_manifest_digest: ContentDigest,
     /// Certified `RC-101` submodular VOI + Lagrangian primal-dual probe plan for this anchor.
     pub(super) voi_plan: voi_plan::OrientationVoiPlan,
+    /// Certified `RC-102` Wasserstein-$W_1$ DRO + $\text{CVaR}_\alpha$ `WorldEnvelope` guard.
+    pub(super) dro_guard: dro_guard::OrientationDroGuard,
 }
 
 pub(super) fn compile_capsule(
@@ -932,7 +934,7 @@ pub(super) fn compile_capsule(
     let deployment_read = read_cost(snapshot.bytes_read, snapshot.files_read)?;
     let anchor_token = crate::agent_follow::snapshot_anchor_token(snapshot);
     let hydration = event_hydration(snapshot, &planned)?;
-    let (affordances, raw_next, heartbeat_degradation) =
+    let (mut affordances, raw_next, heartbeat_degradation) =
         build_capsule_affordances(AffordanceAssembly {
             heartbeat,
             deployment_handle: &deployment_handle,
@@ -1093,6 +1095,12 @@ pub(super) fn compile_capsule(
         ]),
         coverage_boundary_handles: coverage_handles,
     };
+    let dro_guard = dro_guard::apply_world_envelope_dro_guard(
+        &world_envelope,
+        coverage.as_ref(),
+        &planned,
+        &mut affordances,
+    )?;
     let built_world_envelope = world_absence::verify_world_envelope_contract(
         &world_envelope,
         &cells,
@@ -1241,6 +1249,7 @@ pub(super) fn compile_capsule(
         composed_facet_count: composed_facets.facet_digests.len(),
         facet_manifest_digest: composed_facets.manifest_digest,
         voi_plan,
+        dro_guard,
     })
 }
 

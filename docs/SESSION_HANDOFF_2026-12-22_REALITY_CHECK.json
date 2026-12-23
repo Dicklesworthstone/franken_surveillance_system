@@ -4335,7 +4335,8 @@
     "owner": "RC-T129",
     "test": "crates/fss-reference/tests/fss_206_situation_capsule_contract.rs",
     "fixture": "Use the cold and warm contradiction test with its local retained root. No public data, session journal or real device required.",
-    "request": "fss orient --view brief --root <fixture> --full --json --principal principal:fss-206-driver [--budget-tokens N]",
+    "driver": "Use the PrincipalId literal at line 605 of the test above. It consists of principal: followed by the lowercase spelling of FSS-206 and the suffix -driver.",
+    "request": "fss orient --view brief --root <fixture> --full --json --principal <driver> [--budget-tokens N]",
     "limits": "Default (key 0 in the table), 1, integers 800 through 1201 inclusive, 1599 and 1600 in order. 406 separate CLI processes per arm. Rows preserve proposal transitions and selected boundaries.",
     "columns": [
       "request",
@@ -4711,7 +4712,7 @@
       "admission_receipt_sha256": "sha256:1f06a6ca8c5239d6f072a76d57090f6fb608981fbd4b582bc17949e50c63a2fe"
     },
     "control": "Each of the two test executables contained one exact copy of both digests observed in the readers. Reader hashes before and after the identity queries agreed. The integration logs separately record the same admission and both executable hashes.",
-    "fss_235": {
+    "FSS-235": {
       "run": "scripts/e2e/fss_235_transcript_equivalence.sh",
       "log_sha256": "8da4546ff42cf093fc3208543d943e0754d73adb1a77260e7b4b20ee42c01ac6",
       "events": 12,
@@ -4788,7 +4789,7 @@
       "remote_build": "30164166144688295",
       "local_live_sha256": "ff5614da4c40324b6f6b89cc6dcd77d1a1cd0da6d74050528582843fb19fa3a8"
     },
-    "fss_242": {
+    "FSS-242": {
       "run": "scripts/e2e/fss_242_universal_envelope_dispatch.sh",
       "log_sha256": "836be09ed56c97872157371315fdf1e6cd4bf3e0c28f9775df7749c59f4439b1",
       "events": 11,

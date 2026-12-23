@@ -18,6 +18,10 @@ use fss_fusion::{
     Observability, ScoreCalibration, Severity, ablate,
 };
 use fss_reference::agent_orient::EventExplanation;
+use fss_reference::dro_scm_guard::{
+    BackdoorIdentifiability, CausalCounterfactualReceipt, MAX_SCM_NODES, ScmError, ScmNode,
+    StructuralCausalModel,
+};
 
 use crate::fusion_json::fusion_ablation_json;
 use crate::json_input::{Value, parse};
@@ -342,6 +346,243 @@ fn scores_json(scores: &BTreeMap<String, u32>) -> String {
     format!("{{{}}}", rows.join(","))
 }
 
+fn boolean(value: &Value) -> Result<bool> {
+    value
+        .boolean()
+        .ok_or_else(|| invalid("counterfactual field must be a JSON boolean"))
+}
+
+fn valid_scm_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
+}
+
+/// Optional caller-declared Pearl Structural Causal Model intervention (`RC-102`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CausalScmRequest {
+    /// Canonical sorted causal DAG nodes validated acyclic by [`StructuralCausalModel::new`].
+    pub nodes: Vec<ScmNode>,
+    /// Intervened treatment variable $X$.
+    pub treatment: String,
+    /// Intervened boolean value $x$ in `do(X = x)`.
+    pub intervened_value: bool,
+    /// Target outcome variable $Y$.
+    pub outcome: String,
+    /// Observed exogenous assignment $U$ for unit-level Abduction-Action-Prediction.
+    pub exogenous_u: BTreeMap<String, bool>,
+    /// Observed risk ratio in milli-units (`1_000` = 1.000) for VanderWeele-Ding E-value bounds.
+    pub observed_risk_ratio_milli: u64,
+}
+
+/// Verified Pearl SCM do-calculus counterfactual result bound to the retained event revision.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CausalScmOutcome {
+    /// Canonical SHA-256 fingerprint of the validated acyclic DAG.
+    pub graph_fingerprint: ContentDigest,
+    /// Verified Pearl backdoor identifiability, unit counterfactual, and E-value receipt.
+    pub receipt: CausalCounterfactualReceipt,
+}
+
+fn parse_causal_scm(value: &Value) -> Result<CausalScmRequest> {
+    let fields = value
+        .object()
+        .ok_or_else(|| invalid("causal_scm must be an object"))?;
+    only(
+        fields,
+        &[
+            "nodes",
+            "treatment",
+            "intervened_value",
+            "outcome",
+            "exogenous_u",
+            "observed_risk_ratio_milli",
+        ],
+    )?;
+    let raw_nodes = field(fields, "nodes")?
+        .array()
+        .filter(|arr| !arr.is_empty() && arr.len() <= MAX_SCM_NODES)
+        .ok_or_else(|| invalid("causal_scm nodes must be a bounded non-empty array"))?;
+    let mut seen = BTreeSet::new();
+    let mut nodes = Vec::with_capacity(raw_nodes.len());
+    for entry in raw_nodes {
+        let obj = entry
+            .object()
+            .ok_or_else(|| invalid("causal_scm node must be an object"))?;
+        only(obj, &["id", "unmeasured", "parents", "threshold_parents"])?;
+        let id = text(field(obj, "id")?)?;
+        if !valid_scm_id(id) || !seen.insert(id.to_owned()) {
+            return Err(invalid("causal_scm node id is invalid or duplicated"));
+        }
+        let unmeasured = boolean(field(obj, "unmeasured")?)?;
+        let raw_parents = field(obj, "parents")?
+            .array()
+            .filter(|arr| arr.len() <= MAX_SCM_NODES)
+            .ok_or_else(|| invalid("causal_scm parents must be a bounded array"))?;
+        let mut parents = BTreeSet::new();
+        for p in raw_parents {
+            let pid = text(p)?;
+            if !valid_scm_id(pid) || !parents.insert(pid.to_owned()) {
+                return Err(invalid("causal_scm parent id is invalid or duplicated"));
+            }
+        }
+        let threshold_parents = match obj.get("threshold_parents") {
+            Some(v) => {
+                let t = unsigned(v)?;
+                if t == 0 || t > (MAX_SCM_NODES as u64) {
+                    return Err(invalid("causal_scm threshold_parents is outside bounds"));
+                }
+                t as usize
+            }
+            None => 1,
+        };
+        nodes.push(ScmNode {
+            id: id.to_owned(),
+            unmeasured,
+            parents,
+            threshold_parents,
+        });
+    }
+    nodes.sort_by(|a, b| a.id.cmp(&b.id));
+
+    let treatment = text(field(fields, "treatment")?)?.to_owned();
+    let outcome = text(field(fields, "outcome")?)?.to_owned();
+    if !valid_scm_id(&treatment) || !valid_scm_id(&outcome) {
+        return Err(invalid("causal_scm treatment or outcome id is invalid"));
+    }
+    let intervened_value = boolean(field(fields, "intervened_value")?)?;
+    let mut exogenous_u = BTreeMap::new();
+    if let Some(u_val) = fields.get("exogenous_u") {
+        let u_obj = u_val
+            .object()
+            .filter(|m| m.len() <= MAX_SCM_NODES)
+            .ok_or_else(|| invalid("causal_scm exogenous_u must be a bounded object"))?;
+        for (k, v) in u_obj {
+            if !valid_scm_id(k) || !seen.contains(k.as_str()) {
+                return Err(invalid("causal_scm exogenous_u references an unknown node"));
+            }
+            exogenous_u.insert(k.clone(), boolean(v)?);
+        }
+    }
+    let observed_risk_ratio_milli = match fields.get("observed_risk_ratio_milli") {
+        Some(v) => {
+            let rr = unsigned(v)?;
+            if rr == 0 || rr > 1_000_000 {
+                return Err(invalid(
+                    "causal_scm observed_risk_ratio_milli must be in 1..=1000000",
+                ));
+            }
+            rr
+        }
+        None => 1_000,
+    };
+
+    // Fail-closed acyclicity and variable-membership validation before admitting request.
+    let scm = StructuralCausalModel::new(nodes.clone()).map_err(|err| match err {
+        ScmError::CyclicCausalGraph { .. } => {
+            invalid("ERR-SCM-CYCLIC-GRAPH: causal_scm graph contains a cycle")
+        }
+        ScmError::NodeBudgetExceeded { .. } => {
+            invalid("causal_scm graph exceeds maximum node budget")
+        }
+        ScmError::UnknownVariable(_) => invalid("causal_scm references an unknown parent variable"),
+    })?;
+    scm.check_backdoor_identifiability(&treatment, &outcome)
+        .map_err(|_| invalid("causal_scm treatment or outcome is not in the graph"))?;
+
+    Ok(CausalScmRequest {
+        nodes,
+        treatment,
+        intervened_value,
+        outcome,
+        exogenous_u,
+        observed_risk_ratio_milli,
+    })
+}
+
+fn causal_scm_request_json(req: &CausalScmRequest) -> String {
+    let nodes_json: Vec<String> = req
+        .nodes
+        .iter()
+        .map(|node| {
+            let parents: Vec<&str> = node.parents.iter().map(String::as_str).collect();
+            object(&[
+                ("id", string(&node.id)),
+                ("unmeasured", node.unmeasured.to_string()),
+                ("parents", strings(parents)),
+                ("threshold_parents", node.threshold_parents.to_string()),
+            ])
+        })
+        .collect();
+    let u_entries: Vec<String> = req
+        .exogenous_u
+        .iter()
+        .map(|(k, v)| format!("{}:{}", string(k), v))
+        .collect();
+    object(&[
+        ("nodes", array(&nodes_json)),
+        ("treatment", string(&req.treatment)),
+        ("intervened_value", req.intervened_value.to_string()),
+        ("outcome", string(&req.outcome)),
+        ("exogenous_u", format!("{{{}}}", u_entries.join(","))),
+        (
+            "observed_risk_ratio_milli",
+            req.observed_risk_ratio_milli.to_string(),
+        ),
+    ])
+}
+
+fn causal_scm_outcome_json(outcome: &CausalScmOutcome) -> String {
+    let r = &outcome.receipt;
+    let (
+        identifiable,
+        adjustment_set_json,
+        unmeasured_json,
+        witness_code_json,
+        cf_outcome_json,
+        flipped_json,
+    ) = match &r.identifiability {
+        BackdoorIdentifiability::Identifiable { adjustment_set } => (
+            true,
+            strings(adjustment_set.iter().map(String::as_str)),
+            "[]".to_owned(),
+            "null".to_owned(),
+            r.counterfactual_outcome.to_string(),
+            r.flipped_outcome.to_string(),
+        ),
+        BackdoorIdentifiability::NonIdentifiableConfounder {
+            unmeasured_confounders,
+            witness_code,
+        } => (
+            false,
+            "null".to_owned(),
+            strings(unmeasured_confounders.iter().map(String::as_str)),
+            string(witness_code),
+            "null".to_owned(),
+            "null".to_owned(),
+        ),
+    };
+    object(&[
+        ("schema", string("fss.causal_counterfactual.v1")),
+        (
+            "graph_fingerprint",
+            string(&outcome.graph_fingerprint.to_text()),
+        ),
+        ("treatment", string(&r.treatment_var)),
+        ("intervened_value", r.intervened_value.to_string()),
+        ("outcome", string(&r.outcome_var)),
+        ("factual_outcome", r.factual_outcome.to_string()),
+        ("identified_counterfactual_outcome", cf_outcome_json),
+        ("flipped_outcome", flipped_json),
+        ("identifiable", identifiable.to_string()),
+        ("adjustment_set", adjustment_set_json),
+        ("unmeasured_confounders", unmeasured_json),
+        ("witness_code", witness_code_json),
+        ("e_value_milli", r.e_value_milli.to_string()),
+        ("receipt_digest", string(&r.receipt_digest.to_text())),
+        ("grants_effect_authority", "false".to_owned()),
+        ("rewrites_observation", "false".to_owned()),
+    ])
+}
+
 /// Immutable inline assumptions. Construction performs no I/O or authority discovery.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EventCounterfactualRequest {
@@ -350,6 +591,7 @@ pub struct EventCounterfactualRequest {
     calibration: ScoreCalibration,
     scores: BTreeMap<String, u32>,
     policy: FusionPolicy,
+    causal_scm: Option<CausalScmRequest>,
     digest: ContentDigest,
 }
 
@@ -374,6 +616,7 @@ impl EventCounterfactualRequest {
                 "score_calibration",
                 "domain_scores_ppm",
                 "fusion_policy",
+                "causal_scm",
             ],
         )?;
         if text(field(fields, "schema")?)? != EVENT_COUNTERFACTUAL_REQUEST_SCHEMA {
@@ -420,6 +663,7 @@ impl EventCounterfactualRequest {
                 ));
             }
         }
+        let causal_scm = fields.get("causal_scm").map(parse_causal_scm).transpose()?;
         let without_domains: Vec<_> = unique.into_iter().collect();
         let mut encoder = CanonicalEncoder::new();
         encoder.text(EVENT_COUNTERFACTUAL_REQUEST_DOMAIN);
@@ -435,6 +679,10 @@ impl EventCounterfactualRequest {
             encoder.text(domain);
             encoder.u32(*score);
         }
+        if let Some(scm_req) = &causal_scm {
+            encoder.text("causal_scm.v1");
+            encoder.text(&causal_scm_request_json(scm_req));
+        }
         let digest = ContentDigest::sha256(
             &encoder
                 .finish_checked()
@@ -446,6 +694,7 @@ impl EventCounterfactualRequest {
             calibration,
             scores,
             policy,
+            causal_scm,
             digest,
         };
         // Transport adapters retain this spelling. Canonical expansion must obey the same cap.
@@ -471,7 +720,7 @@ impl EventCounterfactualRequest {
     /// This is an input projection, not a canonical durable format.
     #[must_use]
     pub fn canonical_request_json(&self) -> String {
-        object(&[
+        let mut fields = vec![
             ("schema", string(EVENT_COUNTERFACTUAL_REQUEST_SCHEMA)),
             (
                 "event_revision_digest",
@@ -481,7 +730,11 @@ impl EventCounterfactualRequest {
             ("score_calibration", calibration_json(&self.calibration)),
             ("domain_scores_ppm", scores_json(&self.scores)),
             ("fusion_policy", string(&policy_text(&self.policy))),
-        ])
+        ];
+        if let Some(scm_req) = &self.causal_scm {
+            fields.push(("causal_scm", causal_scm_request_json(scm_req)));
+        }
+        object(&fields)
     }
 
     /// Recompute against the exact source revision supplied by the verified explanation owner.
@@ -595,10 +848,35 @@ impl EventCounterfactualRequest {
             .map(AblationTarget::FailureDomain)
             .collect();
         let ablation = ablate(&query, &targets).map_err(|_| EventCounterfactualError::Fusion)?;
+        let causal_scm = if let Some(scm_req) = &self.causal_scm {
+            let scm = StructuralCausalModel::new(scm_req.nodes.clone())
+                .map_err(|_| invalid("ERR-SCM-CYCLIC-GRAPH: causal_scm graph invalid"))?;
+            let graph_fingerprint = scm.graph_fingerprint();
+            let scm_receipt = scm
+                .evaluate_counterfactual(
+                    &scm_req.exogenous_u,
+                    &scm_req.treatment,
+                    scm_req.intervened_value,
+                    &scm_req.outcome,
+                    scm_req.observed_risk_ratio_milli,
+                )
+                .map_err(|_| invalid("causal_scm evaluation refused"))?;
+            Some(CausalScmOutcome {
+                graph_fingerprint,
+                receipt: scm_receipt,
+            })
+        } else {
+            None
+        };
+        let mut evidence_subgraph = vec![source_root, self.digest, ablation.digest()];
+        if let Some(scm) = &causal_scm {
+            evidence_subgraph.push(scm.graph_fingerprint);
+            evidence_subgraph.push(scm.receipt.receipt_digest);
+        }
         let receipt = ExplainReceipt::compile(
             ExplainQuestion::WhatIf,
             self.expected_revision,
-            vec![source_root, self.digest, ablation.digest()],
+            evidence_subgraph,
             Vec::new(),
             0,
         )
@@ -610,6 +888,10 @@ impl EventCounterfactualRequest {
         encoder.digest(self.digest);
         encoder.digest(ablation.digest());
         encoder.digest(receipt.receipt_digest());
+        if let Some(scm) = &causal_scm {
+            encoder.digest(scm.graph_fingerprint);
+            encoder.digest(scm.receipt.receipt_digest);
+        }
         let digest = ContentDigest::sha256(
             &encoder
                 .finish_checked()
@@ -620,6 +902,7 @@ impl EventCounterfactualRequest {
             source: event.clone(),
             source_root,
             ablation,
+            causal_scm,
             receipt,
             digest,
         };
@@ -635,11 +918,17 @@ pub struct EventCounterfactual {
     source: EventHypothesis,
     source_root: ContentDigest,
     ablation: FusionAblation,
+    causal_scm: Option<CausalScmOutcome>,
     receipt: ExplainReceipt,
     digest: ContentDigest,
 }
 
 impl EventCounterfactual {
+    /// Optional Pearl SCM do-calculus counterfactual outcome bound to this event revision.
+    #[must_use]
+    pub const fn causal_scm(&self) -> Option<&CausalScmOutcome> {
+        self.causal_scm.as_ref()
+    }
     /// Exact normalized assumptions, including raw scores and the caller's event pin.
     #[must_use]
     pub const fn request_digest(&self) -> ContentDigest {
@@ -668,7 +957,7 @@ impl EventCounterfactual {
     pub fn to_json(&self) -> Result<String> {
         let ablation =
             fusion_ablation_json(&self.ablation).ok_or(EventCounterfactualError::Limit)?;
-        let result = object(&[
+        let mut fields = vec![
             ("schema", string(EVENT_COUNTERFACTUAL_SCHEMA)),
             ("question", string("what_if")),
             ("scope", string("hypothetical_declared_failure_domain_loss")),
@@ -684,6 +973,11 @@ impl EventCounterfactual {
             ("request", self.request.canonical_request_json()),
             ("request_digest", string(&self.request.digest.to_text())),
             ("ablation", ablation),
+        ];
+        if let Some(scm) = &self.causal_scm {
+            fields.push(("causal_scm", causal_scm_outcome_json(scm)));
+        }
+        fields.extend([
             (
                 "explain_receipt_digest",
                 string(&self.receipt.receipt_digest().to_text()),
@@ -708,6 +1002,7 @@ impl EventCounterfactual {
             ("published", "false".to_owned()),
             ("effect_authority", "false".to_owned()),
         ]);
+        let result = object(&fields);
         if result.len().saturating_add(1) > MAX_COUNTERFACTUAL_BYTES {
             return Err(EventCounterfactualError::Limit);
         }
