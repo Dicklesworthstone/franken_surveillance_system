@@ -65,7 +65,7 @@ class TestSemanticPlanesPositiveControls(unittest.TestCase):
         self.assertGreater(summary["ambiguous_types"], 0)
 
     def test_search_and_probe_ranking_are_separate_from_budget_authority(self) -> None:
-        """Neither a persisted search result nor a suggested probe can grant credit."""
+        """Search results, suggested probes and risk estimates cannot grant credit or authorize effects."""
         registry, findings = load_semantic_plane_registry(
             ROOT / "architecture/semantic_plane_registry.json", ROOT
         )
@@ -79,6 +79,8 @@ class TestSemanticPlanesPositiveControls(unittest.TestCase):
             with self.subTest(owner=owner):
                 self.assertEqual(modules.get(owner), "authority")
         for derived in (
+            "crates/fss-reference/src/dro_scm_guard.rs",
+            "crates/fss-reference/src/agent_orient/dro_guard.rs",
             "crates/fss-reference/src/voi_submodular.rs",
             "crates/fss-reference/src/agent_orient/voi_plan.rs",
             "crates/fss-search/src/dbsp_provenance.rs",

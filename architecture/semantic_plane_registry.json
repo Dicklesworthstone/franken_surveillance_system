@@ -1625,6 +1625,7 @@
     "crates/fss-reference/src/agent_orient/coverage.rs": "cognition",
     "crates/fss-reference/src/agent_orient/coverage/health.rs": "cognition",
     "crates/fss-reference/src/agent_orient/coverage_cells.rs": "support",
+    "crates/fss-reference/src/agent_orient/dro_guard.rs": "cognition",
     "crates/fss-reference/src/agent_orient/events.rs": "ambiguous",
     "crates/fss-reference/src/agent_orient/explain.rs": "ambiguous",
     "crates/fss-reference/src/agent_orient/frontier.rs": "ambiguous",
