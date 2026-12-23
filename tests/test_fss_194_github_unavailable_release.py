@@ -5,12 +5,15 @@ and sealed-offline drill tests for FSS-194 (bead fss-x4a.26.14).
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "scripts" / "offline_github_unavailable_drill.py"
@@ -48,6 +51,12 @@ class TestFss194GithubUnavailableRelease(unittest.TestCase):
                 "workflow_yaml_supplementary_only_audit",
                 "local_entrypoints_offline_seal_audit",
                 "github_cli_outage_trap_verified",
+                "offline_policy",
+                "offline_manifest_audit",
+                "offline_stable_id_audit",
+                "offline_architecture_registry_consistency",
+                "offline_dependency_dag_checker",
+                "offline_unsafe_prohibition_checker",
                 "offline_local_qualification_receipt",
                 "offline_sbom_license_lock_receipt_crosscheck",
                 "offline_root_last_release_publish",
@@ -61,6 +70,44 @@ class TestFss194GithubUnavailableRelease(unittest.TestCase):
                     "passed",
                     f"expected {must_pass} to pass; got {check_ids}",
                 )
+
+    def test_policy_timeout_retains_failed_drill_and_stops_before_release(self) -> None:
+        run = drill._run_cmd
+        calls: list[list[str]] = []
+
+        def expire_policy(argv, cwd, env, timeout=60):
+            calls.append(argv)
+            if argv[1:] == ["scripts/check-policy.py", "--skip-manifest"]:
+                # Let subprocess enforce a real expired deadline on the actual command.
+                return run(argv, cwd, env, timeout=0)
+            return run(argv, cwd, env, timeout)
+
+        with tempfile.TemporaryDirectory(prefix="fss194-timeout-") as tmp:
+            out_path = Path(tmp) / "drill-receipt.json"
+            stdout = io.StringIO()
+            with patch.object(drill, "_run_cmd", expire_policy), redirect_stdout(stdout):
+                rc = drill.main(["--output", str(out_path)])
+            self.assertEqual(rc, 1)
+            report = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(json.loads(stdout.getvalue()), report)
+
+        self.assertEqual(calls[-1], [sys.executable, "scripts/check-policy.py", "--skip-manifest"])
+        self.assertFalse(any("scripts/release_qualify.sh" in argv for argv in calls))
+        self.assertEqual(report["state"], "failed")
+        self.assertIsNone(report["ghInvocationCount"])
+        self.assertEqual(report["checks"][-2]["id"], "github_cli_outage_trap_verified")
+        self.assertEqual(
+            report["checks"][-1],
+            {
+                "id": "offline_command_timeout",
+                "command": "check-policy.py",
+                "timeoutSeconds": 0,
+                "status": "failed",
+            },
+        )
+        self.assertEqual(report["failures"], ["check-policy.py timed out after 0 seconds"])
+        digest = report.pop("drillDigest")
+        self.assertEqual(digest, drill._sha256_bytes(drill._canonical_json(report).encode()))
 
     def test_hosted_authority_request_fails_closed_with_remediation(self) -> None:
         proc = subprocess.run(

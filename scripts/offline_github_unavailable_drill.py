@@ -220,6 +220,42 @@ def run_drill(
 
     checks: list[dict[str, Any]] = []
     failures: list[str] = []
+    try:
+        gh_count = _run_checks(repo_root, checks, failures)
+    except subprocess.TimeoutExpired as exc:
+        # The invocation log is read only at the end of a complete drill. Never
+        # imply zero calls on interruption or serialize temporary paths/arguments.
+        gh_count = None
+        argv = exc.cmd
+        command = Path(argv[1] if argv[0] in (sys.executable, "bash") else argv[0]).name
+        checks.append(
+            {
+                "id": "offline_command_timeout",
+                "command": command,
+                "timeoutSeconds": exc.timeout,
+                "status": "failed",
+            }
+        )
+        failures.append(f"{command} timed out after {exc.timeout} seconds")
+
+    state = "passed" if not failures else "failed"
+    report: dict[str, Any] = {
+        "schema": SCHEMA,
+        "requirementId": "FSS-194",
+        "beadId": "fss-x4a.26.14",
+        "state": state,
+        "githubHostedRequired": False,
+        "ghInvocationCount": gh_count,
+        "checks": checks,
+        "failures": failures,
+    }
+    report["drillDigest"] = _sha256_bytes(_canonical_json(report).encode("utf-8"))
+    return (0 if state == "passed" else 1, report)
+
+
+def _run_checks(
+    repo_root: Path, checks: list[dict[str, Any]], failures: list[str]
+) -> int:
 
     cfg_errs = audit_local_qualification_config(repo_root)
     checks.append(
@@ -252,7 +288,6 @@ def run_drill(
     )
     failures.extend(entry_errs)
 
-    gh_calls: list[str] = []
     with tempfile.TemporaryDirectory(prefix="fss194-offline-drill-") as tmp:
         td = Path(tmp)
         shadow_bin = td / "shadow-bin"
@@ -677,10 +712,9 @@ def run_drill(
             )
 
         # 4. Assert ZERO calls reached the shadow `gh` binary across the entire drill!
-        gh_lines = [
+        gh_calls = [
             line for line in gh_log.read_text(encoding="utf-8").splitlines() if line.strip()
         ]
-        gh_calls.extend(gh_lines)
         checks.append(
             {
                 "id": "zero_github_cli_invocations",
@@ -691,19 +725,7 @@ def run_drill(
         if gh_calls:
             failures.append(f"unexpected gh invocations during offline drill: {gh_calls}")
 
-    state = "passed" if not failures else "failed"
-    report: dict[str, Any] = {
-        "schema": SCHEMA,
-        "requirementId": "FSS-194",
-        "beadId": "fss-x4a.26.14",
-        "state": state,
-        "githubHostedRequired": False,
-        "ghInvocationCount": len(gh_calls),
-        "checks": checks,
-        "failures": failures,
-    }
-    report["drillDigest"] = _sha256_bytes(_canonical_json(report).encode("utf-8"))
-    return (0 if state == "passed" else 1, report)
+    return len(gh_calls)
 
 
 def main(argv: list[str] | None = None) -> int:
