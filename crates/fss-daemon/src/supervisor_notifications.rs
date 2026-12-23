@@ -7,7 +7,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fss_core::{
     CanonicalEncoder, ContentDigest, DeltaPriority, EventHypothesis, EventId, EventKind,
@@ -31,7 +31,7 @@ use crate::notification_outbox::{
     NotificationCandidate, NotificationOutboxReport, StandingReview, StandingReviewCounts,
 };
 use crate::perception::PerceptionTickOutcome;
-use crate::sensor::CameraFrame;
+use crate::sensor::{CameraFrame, SensorState};
 use crate::standing_alerts::{
     AlertPolicyBasis, StandingAlertDecision, StandingAlertDispatchReport, StandingAlertDispatcher,
     StandingAlertIntent, StandingDeliveryOutcome,
@@ -668,6 +668,41 @@ impl DaemonSupervisor {
         }
     }
 
+    /// Project the initial camera admissions onto the live clock once. Storage,
+    /// model and vault startup can take longer than a camera's stall timeout.
+    /// Waiting for a later camera after connecting an earlier one still counts.
+    pub(crate) fn bind_live_start(&mut self, wall_ns: i128, sample: Instant) {
+        let origin = self.last_now_ns;
+        self.last_now_ns = origin.max(wall_ns);
+        if self.tick_count != 0 {
+            return;
+        }
+        let connected_ns = |start| {
+            i128::try_from(sample.saturating_duration_since(start).as_nanos()).unwrap_or(i128::MAX)
+        };
+        // A backwards wall adjustment cannot erase elapsed connection time.
+        if let Some(first) = self
+            .sensors
+            .values()
+            .filter_map(|slot| slot.initial_connection_at)
+            .min()
+        {
+            self.last_now_ns = self
+                .last_now_ns
+                .max(origin.saturating_add(connected_ns(first)));
+        }
+        for slot in self.sensors.values_mut() {
+            if let Some(start) = slot.initial_connection_at.take()
+                && slot.state == SensorState::Connecting
+            {
+                slot.session_progress_ns = self
+                    .last_now_ns
+                    .saturating_sub(connected_ns(start))
+                    .max(origin);
+            }
+        }
+    }
+
     /// Runs the supervision loop on an owned `asupersync 0.7.0` runtime while also dispatching
     /// standing bounded alert intents (`site.json` `alert_rules`) with durable effect-journal
     /// crash safety and zero `std::thread::sleep`.
@@ -679,12 +714,12 @@ impl DaemonSupervisor {
         vault_dir: Option<&Path>,
         passphrase_file: Option<&Path>,
     ) -> Result<DaemonShutdownReport, DaemonError> {
-        self.last_now_ns = self.last_now_ns.max(current_wall_ns());
         let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
             .build()
             .map_err(|err| DaemonError::InvalidConfig {
                 detail: format!("failed initializing asupersync daemon runtime: {err}"),
             })?;
+        self.bind_live_start(current_wall_ns(), Instant::now());
         runtime.block_on(async move {
             let cx = asupersync::Cx::current().ok_or_else(|| DaemonError::InvalidConfig {
                 detail: "asupersync runtime missing active Cx".to_owned(),

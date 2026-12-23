@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use fss_core::{CanonicalEncoder, ContentDigest, OperationId, ResourcePressure, SensorId};
 use fss_ipc::{CameraLiveStatus, RingWatermarkStatus};
@@ -423,6 +423,9 @@ pub(crate) struct CameraSlot {
     pub(crate) health: Option<CameraHealth>,
     pub(crate) regime_monitor: crate::health::SensorRegimeMonitor,
     pub(crate) sender_clock: crate::source_clock::SenderClock,
+    // Only the transition to the host clock consumes this sample. Explicit
+    // virtual-clock ticks retain the caller's deterministic session origin.
+    pub(crate) initial_connection_at: Option<Instant>,
     // Starts at session admission to bound idle acquisition and reject older frames.
     pub(crate) session_progress_ns: i128,
     // Actual receive time survives reconnects. None defers to durable liveness on restart.

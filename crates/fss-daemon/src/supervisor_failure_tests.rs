@@ -177,6 +177,107 @@ fn start_supervisor(
 }
 
 #[test]
+fn first_idle_counts_only_each_cameras_connected_time() -> TestResult {
+    use crate::{SensorState, SyntheticFrameSpec};
+
+    const LIMIT: u64 = 5_000_000_000;
+    let earlier = SensorId::parse("sensor:a")?;
+    let later = SensorId::parse("sensor:b")?;
+    for age in [0, LIMIT - 1, LIMIT, LIMIT + 1] {
+        let dir = TempDir::new()?;
+        let (mut supervisor, controls) = start_supervisor(&dir, 4)?;
+        let sample = std::time::Instant::now() + Duration::from_secs(10);
+        let now_ns = START_NS + 10_000_000_000;
+        for (sid, connected) in [(&earlier, LIMIT + 1), (&later, age)] {
+            let slot = supervisor.sensors.get_mut(sid).ok_or("missing camera")?;
+            assert!(slot.initial_connection_at.is_some());
+            assert_eq!(slot.entry.stall_timeout_ms, 5_000);
+            slot.initial_connection_at = Some(sample - Duration::from_nanos(connected));
+        }
+        let generation = supervisor.sensors[&later].stream_generation;
+        for control in &controls {
+            control.push_spec(SyntheticFrameSpec::Stall);
+        }
+        supervisor.bind_live_start(now_ns, sample);
+        assert_eq!(supervisor.last_now_ns, now_ns);
+        let report = supervisor.step_tick(now_ns)?;
+        assert_eq!(report.frames_received, 0);
+        assert_eq!(supervisor.sensors[&earlier].state, SensorState::GapBackoff);
+        assert_eq!(controls[0].active_session_count(), 0);
+        let slot = &supervisor.sensors[&later];
+        let expired = age > LIMIT;
+        assert_eq!(slot.state == SensorState::GapBackoff, expired, "age={age}");
+        assert_eq!(slot.state == SensorState::Connecting, !expired);
+        assert_eq!(slot.reconnects, u64::from(expired));
+        assert_eq!(slot.stream_generation, generation);
+        assert_eq!(slot.frames_ingested, 0);
+        assert!(slot.last_observation.is_none());
+        assert!(slot.active_gaps > 0);
+        assert_eq!(slot.session_progress_ns, now_ns - i128::from(age));
+        assert!(slot.initial_connection_at.is_none());
+        if !expired {
+            controls[1].push_spec(SyntheticFrameSpec::Stall);
+            let past = now_ns + i128::from(LIMIT + 1 - age);
+            supervisor.step_tick(past)?;
+            assert_eq!(supervisor.sensors[&later].state, SensorState::GapBackoff);
+        }
+        assert_eq!(controls[1].active_session_count(), 0);
+        assert_eq!(supervisor.shutdown_graceful()?.leaked_obligations, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn host_rebase_does_not_reset_elapsed_silence_or_observed_progress() -> TestResult {
+    use crate::{SensorDisconnectReason, SensorState, SyntheticFrameSpec};
+
+    let dir = TempDir::new()?;
+    let (mut supervisor, controls) = start_supervisor(&dir, 4)?;
+    let a = SensorId::parse("sensor:a")?;
+    let b = SensorId::parse("sensor:b")?;
+    let sample = std::time::Instant::now() + Duration::from_secs(7);
+    for slot in supervisor.sensors.values_mut() {
+        slot.initial_connection_at = Some(sample - Duration::from_secs(6));
+    }
+    // After wall-clock rollback a real six seconds of idle time is still late.
+    supervisor.bind_live_start(i128::MIN, sample);
+    let now = START_NS + 6_000_000_000;
+    assert_eq!(supervisor.last_now_ns, now);
+    controls[0].push_spec(SyntheticFrameSpec::Stall);
+    assert_eq!(supervisor.step_tick(now)?.frames_received, 1);
+    assert_eq!(supervisor.sensors[&a].state, SensorState::GapBackoff);
+    // B's first frame advances progress. Only a contiguous second frame
+    // permits the supervisor to report streaming coverage again.
+    assert_eq!(
+        supervisor.sensors[&b].last_observation,
+        Some(TimestampNs(now))
+    );
+    assert_eq!(supervisor.sensors[&b].state, SensorState::Connecting);
+    assert_eq!(supervisor.step_tick(now + 100_000_000)?.frames_received, 1);
+    assert_eq!(supervisor.sensors[&b].state, SensorState::Streaming);
+    assert_eq!(supervisor.sensors[&a].state, SensorState::GapBackoff);
+    assert_eq!(supervisor.shutdown_graceful()?.leaked_obligations, 0);
+
+    let dir = TempDir::new()?;
+    let (mut supervisor, controls) = start_supervisor(&dir, 4)?;
+    controls[0].kill_camera(SensorDisconnectReason::NetworkDrop);
+    supervisor.step_tick(START_NS + 1)?;
+    assert_eq!(supervisor.sensors[&a].state, SensorState::GapBackoff);
+    let retry = supervisor.sensors[&a].next_reconnect_ns;
+    let observed = supervisor.sensors[&b].last_observation;
+    assert_eq!(observed, Some(TimestampNs(START_NS + 1)));
+    supervisor.bind_live_start(now, sample);
+    assert_eq!(supervisor.sensors[&a].next_reconnect_ns, retry);
+    assert_eq!(supervisor.sensors[&b].last_observation, observed);
+    assert_eq!(supervisor.sensors[&b].session_progress_ns, START_NS + 1);
+    controls[1].push_spec(SyntheticFrameSpec::Stall);
+    supervisor.step_tick(now)?;
+    assert_eq!(supervisor.sensors[&b].state, SensorState::GapBackoff);
+    assert_eq!(supervisor.shutdown_graceful()?.leaked_obligations, 0);
+    Ok(())
+}
+
+#[test]
 fn stale_descriptor_cannot_label_live_status_or_target_a_restarted_daemon() -> TestResult {
     let dir = TempDir::new()?;
     let (supervisor, _) = start_supervisor(&dir, 4)?;

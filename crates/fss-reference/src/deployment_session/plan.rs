@@ -283,6 +283,7 @@ pub fn hold_planning_context(
         &limits,
         super::SessionBriefs {
             session_ledger: Some(journal.store.token_ledger_for_projection(&session, now)?),
+            capabilities: Some(session.capabilities.clone()),
             ..super::SessionBriefs::default()
         },
         &super::mission_for_workspace(root, &session, &position.workspace)?,

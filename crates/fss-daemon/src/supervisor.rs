@@ -297,6 +297,7 @@ impl DaemonSupervisor {
                     }
                 };
 
+            let initial_connection_at = (state == SensorState::Connecting).then(Instant::now);
             sensors.insert(
                 entry.sensor_id.clone(),
                 CameraSlot {
@@ -317,6 +318,7 @@ impl DaemonSupervisor {
                         .sensor_health_policy
                         .map(|policy| crate::health::CameraHealth::new(policy, entry.dimensions)),
                     regime_monitor: crate::health::SensorRegimeMonitor::new(&entry.sensor_id)?,
+                    initial_connection_at,
                     session_progress_ns: now_ns,
                     last_observation: None,
                     next_reconnect_ns,

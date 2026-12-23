@@ -7,9 +7,12 @@ use crate::json_output::{object, render_canonical_json_value, string};
 use fss_core::json_input::{MAX_MCP_TOOL_OUTPUT_BYTES, Value, parse};
 use fss_core::{AgentView, ContentDigest};
 
+const REPLAY_ARGUMENTS: &str = "--hydrate-compact --max-hydration-bytes";
+const REPLAY_WITH_CONTEXT: &str = "--root --principal --hydrate-compact --max-hydration-bytes";
+
 /// Price the exact native JSON envelope, excluding transport framing. The full
 /// envelope contains both /contractBasis and /payload in one admission.
-fn offer(full: &str, tokens: Option<u64>, durable: bool) -> String {
+fn offer(full: &str, tokens: Option<u64>, durable: bool, requires: &str) -> String {
     if durable {
         // A live session read can persist a clock watermark. Neither a second
         // open nor a current workspace projection recovers an immutable opening.
@@ -22,10 +25,7 @@ fn offer(full: &str, tokens: Option<u64>, durable: bool) -> String {
     // default negotiation by omitting budgetTokens unless supplied explicitly.
     let mut fields = vec![
         ("v", "2".into()),
-        (
-            "requires",
-            string("--root --principal --hydrate-compact --max-hydration-bytes"),
-        ),
+        ("requires", string(requires)),
         ("fullBytes", full.len().to_string()),
         ("estimatedTokens", full.len().div_ceil(4).to_string()),
         (
@@ -82,8 +82,23 @@ pub(crate) fn projection(
             ("hydrationHandles", object(&handles))
         }
     };
-    fields.push(describe(offer(full, tokens, durable)));
+    fields.push(describe(offer(full, tokens, durable, REPLAY_WITH_CONTEXT)));
     let wire = object(&fields);
+    // A deployment-only reader already supplied the root and principal. When
+    // repeating those two flag names would force a Pulse refusal, list just the
+    // additional replay options. The same caller context is still mandatory.
+    let excess = wire
+        .len()
+        .saturating_sub(crate::compact_envelope::COMPACT_PULSE_MAX_BYTES);
+    if profile == Profile::Pulse
+        && !durable
+        && full.len() <= MAX_MCP_TOOL_OUTPUT_BYTES
+        && (1..=REPLAY_WITH_CONTEXT.len() - REPLAY_ARGUMENTS.len()).contains(&excess)
+    {
+        fields.pop();
+        fields.push(describe(offer(full, tokens, durable, REPLAY_ARGUMENTS)));
+        return object(&fields);
+    }
     if wire.len() <= crate::MAX_ARG_TOKEN_BYTES || durable {
         return wire;
     }
@@ -223,7 +238,10 @@ mod tests {
             ("op", string("AOP-003")),
             ("view", string("AVIEW-001")),
             ("protectedWorlds", r#"["must-keep"]"#.into()),
-            ("hydration", offer(answer, Some(120), durable)),
+            (
+                "hydration",
+                offer(answer, Some(120), durable, REPLAY_WITH_CONTEXT),
+            ),
         ])
     }
 
@@ -275,6 +293,36 @@ mod tests {
         assert!(Replay::parse(&valid.replace("120", "99999"), 100).is_none());
         assert!(Replay::parse(&valid.replace(r#""v":2"#, r#""v":2,"v":2"#), 100).is_none());
         Ok(())
+    }
+
+    #[test]
+    fn pulse_preserves_the_price_and_authority_at_the_exact_wire_limit() {
+        use crate::compact_envelope::COMPACT_PULSE_MAX_BYTES;
+
+        let answer = "an immutable full answer";
+        let project = |principal: &str, durable| {
+            projection(
+                vec![("principalId", string(principal))],
+                answer,
+                Some(300),
+                durable,
+                Profile::Pulse,
+            )
+        };
+        let ordinary = project("α", false);
+        assert!(ordinary.contains(REPLAY_WITH_CONTEXT));
+        let room = COMPACT_PULSE_MAX_BYTES - ordinary.len();
+        let exact = format!("α{}", "p".repeat(room));
+        assert_eq!(project(&exact, false).len(), COMPACT_PULSE_MAX_BYTES);
+        assert!(project(&exact, false).contains(REPLAY_WITH_CONTEXT));
+        let savings = REPLAY_WITH_CONTEXT.len() - REPLAY_ARGUMENTS.len();
+        let tight = format!("{exact}{}", "q".repeat(savings));
+        let wire = project(&tight, false);
+        assert_eq!(wire.len(), COMPACT_PULSE_MAX_BYTES);
+        assert!(wire.contains(&tight));
+        assert!(wire.contains(&offer(answer, Some(300), false, REPLAY_ARGUMENTS)));
+        assert!(project(&format!("{tight}x"), false).len() > COMPACT_PULSE_MAX_BYTES);
+        assert!(project(&tight, true).contains("session_clock_admission"));
     }
 
     #[test]

@@ -361,7 +361,8 @@ def pictures(square):
     return units
 
 
-def play(peer, url, units):
+def play(peer, url, units, *, refuse_setup=False):
+    """A rejected SDP must close after DESCRIBE, before any SETUP bytes."""
     sps, pps = [base64.b64encode(unit).decode() for unit in units[:2]]
     sdp = (
         "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=fixture\r\nt=0 0\r\na=control:*\r\n"
@@ -384,6 +385,7 @@ def play(peer, url, units):
             require(part and len(data) + len(part) <= 16384, "invalid RTSP request")
             data += part
         require(data.startswith(method.encode() + b" "), "unexpected RTSP method")
+        require(data.index(b"\r\n\r\n") + 4 == len(data), "trailing RTSP request bytes")
         seq = re.search(rb"(?i)cseq: *([0-9]+)", data)[1].decode()
         peer.sendall(
             (
@@ -391,6 +393,10 @@ def play(peer, url, units):
                 f"Content-Length: {len(body)}\r\n\r\n{body}"
             ).encode()
         )
+        if refuse_setup:
+            require(peer.recv(1) == b"", "camera attempted SETUP after mismatched SDP")
+            return False
+    return True
 
 
 def disconnected(bins, site, sensor, extra=()):
@@ -459,6 +465,38 @@ def check_gap(page, state, pulse=False):
                 for item in items), "bounded view lost historical gap")
 
 
+def verify_pending_wire(observation, debt):
+    """Rebuild the synthetic T22 Pulse independently, without logging caller text."""
+    p = observation["pulse"]
+    evidence = p["compact_commitment"]
+    require(set(evidence) == {"basis", "decision", "payload", "sorted_json"}
+            and all(re.fullmatch(r"sha256:[a-f0-9]{64}", d) for d in evidence.values()),
+            "missing compact answer commitment")
+    price = p["maximum"]
+    size = price["document_bytes"]
+    expected = dict(
+        schema="fss.agent_response_compact_envelope.v1", wireProfile="compact_pulse",
+        op="AOP-003", outcome="ok", principalId="principal:commission", view="AVIEW-001",
+        contractBasisDigest=evidence["basis"], decisionFingerprint=evidence["decision"],
+        payloadDigest=evidence["payload"], epistemicState="indeterminate", completeness="partial",
+        anchor=dict(site="site:t32", epoch=0, seq=observation["sequence"], root=observation["state_root"]),
+        coverageStatus="not_observable", absenceCertified=False,
+        coverageGaps=["sensor:fixed zone:entry not_observable. Current activity unknown. "
+                      + observation["coverage_digest"]],
+        protectedWorlds=["world:site:unobserved-activity"], obligations=[debt],
+        contradictions=[], indeterminate=[], warnings=[], affordances=["affordance:orient:reorient"],
+        compressionReceipt=dict(digest=price["pack"], stop="target_budget", fullBytes=size,
+                                protectedWorlds=1, contradictions=0, coverageGaps=1,
+                                obligations=1, warnings=0, omittedClasses=4),
+        hydration=dict(v=2, requires="--hydrate-compact --max-hydration-bytes", fullBytes=size,
+                       estimatedTokens=(size + 3) // 4, answer=price["answer"], budgetTokens=300),
+    )
+    canonical = json.dumps(expected, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    require(len(canonical) == p["compact_document_bytes"] <= 1536
+            and "sha256:" + hashlib.sha256(canonical).hexdigest() == evidence["sorted_json"],
+            "compact facts, quote or byte price changed")
+
+
 def verify_pulse_evidence(site, floors, verified):
     """Validate the retained RC-T104 observations independently of the camera process."""
     programs = site["binaries"]
@@ -519,11 +557,14 @@ def verify_pulse_evidence(site, floors, verified):
             rows[k]["cli_exit"] == code and rows[k]["mcp_bytes"] > 0
             and (rows[k]["cli_bytes"] > 0) == (code != 2) for k, code in exits.items()),
             "missing or mislabelled CLI/MCP read")
-        require(p["compact_document_bytes"] + 1 == rows["compact"]["cli_bytes"]
-                and p["within_1536"] == (p["compact_document_bytes"] <= 1536)
+        require(type(p["compact_document_bytes"]) is int
+                and 0 < p["compact_document_bytes"] <= 1536
+                and p["compact_document_bytes"] + 1 == rows["compact"]["cli_bytes"]
+                and p["within_1536"] is True
                 and min(p["read_bytes"], p["read_files"]) > 0
                 and rows["max"]["cli_bytes"] == rows["replay"]["cli_bytes"],
                 "unaccounted wire bytes")
+        verify_pending_wire(observation, debt)
         require(all(p["maximum"][k] == p["exact"][k] for k in ("tokens", "components", "pack_bytes"))
                 and all(p["maximum"][k] != p["exact"][k] for k in ("pack", "receipt", "answer")),
                 "changed mandatory facts or replayed the wrong token budget")
@@ -795,12 +836,13 @@ def geometry(bins, site, dimensions, model, sensor="sensor:fixed", square=False,
             peer, _ = server.accept()
             with peer:
                 peer.settimeout(5)
-                play(peer, url, units)
                 server.close()
+                played = play(peer, url, units, refuse_setup=not admitted)
+                require(played == admitted, "wrong geometry decision at DESCRIBE")
                 packets = 0
-                for i, unit in enumerate([units[0]] + units):
+                first = 3 if square else 4
+                for i, unit in enumerate([units[0]] + units if played else []):
                     picture = unit[0] & 31 in (1, 5)
-                    first = 3 if square else 4
                     packet = (
                         struct.pack(
                             "!BBHII",
@@ -818,12 +860,14 @@ def geometry(bins, site, dimensions, model, sensor="sensor:fixed", square=False,
                         break
                     packets += 1
                     time.sleep(0.04)
-                require(packets >= first + 1, "no picture delivered after PLAY")
+                require(packets >= first + 1 if played else packets == 0,
+                        "picture count differs from geometry disposition")
                 deadline = time.monotonic() + 6
                 while True:
                     live = cli(bins, "site", "status", "--root", site)
                     (camera,) = live["cameras"]
-                    require(camera["camera_id"] == sensor, "misrouted stream")
+                    require(live["pid"] == proc.pid and camera["camera_id"] == sensor,
+                            "misrouted stream")
                     frames = camera["frames_ingested"]
                     if (
                         frames
@@ -861,6 +905,14 @@ def geometry(bins, site, dimensions, model, sensor="sensor:fixed", square=False,
         finally:
             stop_child(proc)
     require(stop["coverage_gaps"] > 0, "missing disconnect gap")
+    if not admitted:
+        offline = cli(bins, "status", "--root", site)
+        sample, = offline["native_coverage"]
+        require(sample["sensor_id"] == sensor and sample["historical_status"] == "not_observable"
+                and sample["current_activity"] == "unknown" and sample["active_gaps"] > 0
+                and offline["events"]["count"] == offline["effects"]["operations"] == 0
+                and stop["corroborated_events"] == 0, "SDP refusal lost gap or produced activity")
+        proof.update(refusal_after="DESCRIBE", gap_digest=sample["payload_digest"])
     if commission:
         final = commission_snapshot(bins, site, stop)
         review(final)
@@ -873,7 +925,8 @@ def geometry(bins, site, dimensions, model, sensor="sensor:fixed", square=False,
         stream_generation=health["stream_generation"],
         stale_selector_error=stale["error_id"],
         dimensions=dimensions,
-        play=True,
+        play=played,
+        reconnects=camera["reconnect_count"],
         frames=frames,
         admission_expected=admitted,
         packets=packets,

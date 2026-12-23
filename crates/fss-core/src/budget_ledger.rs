@@ -372,8 +372,9 @@ pub enum BudgetLedgerError {
     },
     /// Algebraic conservation equation `granted + added == available + reserved + settled + indeterminate` failed.
     ConservationViolation {
-        /// Non-zero residual across the 9 dimensions.
-        residual: [i128; BUDGET_DIMENSION_COUNT],
+        /// Exact residuals in dimension order. Allocate this diagnostic only
+        /// when conservation fails, keeping ordinary ledger results small.
+        residual: Box<[i128; BUDGET_DIMENSION_COUNT]>,
     },
     /// Checked addition/subtraction overflowed.
     ArithmeticOverflow,
@@ -603,7 +604,9 @@ impl BudgetAccountSnapshot {
     pub fn verify_conservation(&self) -> Result<(), BudgetLedgerError> {
         let residual = self.conservation_residual();
         if residual != [0_i128; BUDGET_DIMENSION_COUNT] {
-            return Err(BudgetLedgerError::ConservationViolation { residual });
+            return Err(BudgetLedgerError::ConservationViolation {
+                residual: Box::new(residual),
+            });
         }
         Ok(())
     }
@@ -2253,6 +2256,39 @@ mod tests {
 
     fn sid(label: &str) -> Result<SessionId, ContractError> {
         SessionId::parse(label)
+    }
+
+    #[test]
+    fn conservation_error_retains_full_signed_residual_without_inflating_every_result()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut ledger = DoubleEntryBudgetLedger::new();
+        let session = sid("sess:conservation")?;
+        let grant = BudgetDimensions9::from_array([u64::MAX, 0, 3, 0, 5, 0, 7, 0, 9]);
+        ledger.open_grant(session.clone(), grant, TimestampNs(100))?;
+        let mut snapshot = ledger.snapshot(&session)?;
+        snapshot.verify_conservation()?;
+
+        // Damage only the copy. The first residual exceeds even an unsigned u64.
+        snapshot.added.latency_ms = u64::MAX;
+        snapshot.available = BudgetDimensions9::from_array([0, 2, 0, 4, 0, 6, 0, 8, 0]);
+        let expected = [2 * i128::from(u64::MAX), -2, 3, -4, 5, -6, 7, -8, 9];
+        let Err(error) = snapshot.verify_conservation() else {
+            return Err("accepted an unbalanced snapshot".into());
+        };
+        let BudgetLedgerError::ConservationViolation { residual } = &error else {
+            return Err("expected conservation failure".into());
+        };
+        assert_eq!(residual.as_slice(), expected.as_slice());
+        assert_eq!(error.error_id(), ERR_AGENT_BUDGET_CONSERVATION_001);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{ERR_AGENT_BUDGET_CONSERVATION_001}: conservation residual nonzero: {expected:?}"
+            )
+        );
+        assert!(std::mem::size_of_val(&error) < std::mem::size_of_val(&expected));
+        ledger.snapshot(&session)?.verify_conservation()?;
+        Ok(())
     }
 
     #[test]

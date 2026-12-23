@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -101,6 +102,34 @@ def _init_temp_repo(td: Path) -> tuple[Path, str, str]:
 
 
 class TestCommissioningResults(unittest.TestCase):
+    def test_t32_requires_describe_then_eof_before_setup_for_wrong_geometry(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts/e2e"))
+        try:
+            from rc_site import pictures, play
+        finally:
+            sys.path.pop(0)
+
+        url = "rtsp://127.0.0.1/fixture"
+        describe = f"DESCRIBE {url} RTSP/1.0\r\nCSeq: 1\r\n\r\n".encode()
+        setup = f"SETUP {url}/trackID=0 RTSP/1.0\r\nCSeq: 2\r\n\r\n".encode()
+        for requests, mismatch in [
+            (describe, True), (describe, False), (b"", True),
+            (describe[:-1], True), (setup, True), (describe + setup, True),
+        ]:
+            with self.subTest(requests=requests, mismatch=mismatch):
+                client, peer = socket.socketpair()
+                with client, peer:
+                    client.settimeout(1)
+                    peer.settimeout(1)
+                    client.sendall(requests)
+                    client.shutdown(socket.SHUT_WR)
+                    if requests == describe and mismatch:
+                        self.assertIs(play(peer, url, pictures(True), refuse_setup=True), False)
+                        self.assertIn(b"sprop-parameter-sets=", client.recv(4096))
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            play(peer, url, pictures(True), refuse_setup=mismatch)
+
     def test_t22_requires_every_receiver_case_before_captured_output(self) -> None:
         sys.path.insert(0, str(ROOT / "scripts/e2e"))
         try:

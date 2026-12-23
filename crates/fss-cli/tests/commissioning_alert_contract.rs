@@ -251,6 +251,71 @@ fn status_never_certifies_a_torn_or_replaced_standing_journal() -> TestResult {
     Ok(())
 }
 
+/// A cold reader must see the same duty before paying for the full reply.
+fn verify_cold_pulse(
+    root: &Path,
+    snapshot: &DeploymentSnapshot,
+    principal: &PrincipalId,
+    pending: Option<&ObligationId>,
+) -> TestResult {
+    use fss_cli::compact_wire_client::{
+        CompactWireError, ParsedAgentWireReply, WireClientPolicy, classify_and_validate_agent_reply,
+    };
+
+    let read = |options: &[&str]| -> TestResult<String> {
+        let response = Command::new(env!("CARGO_BIN_EXE_fss"))
+            .args(["orient", "--json", "--root"])
+            .arg(root)
+            .args(["--principal", principal.as_str()])
+            .args(options)
+            .output()?;
+        assert!(response.status.success(), "commissioned Pulse refused");
+        let mut result = String::from_utf8(response.stdout)?;
+        assert_eq!(result.pop(), Some('\n'));
+        Ok(result)
+    };
+    let wire = read(&["--view", "pulse", "--compact", "--budget-tokens", "300"])?;
+    let policy = WireClientPolicy {
+        expected_principal: Some(principal.as_str().to_owned()),
+        expected_basis_digest: None,
+        allow_legacy_v1_compact_fallback: false,
+    };
+    let ParsedAgentWireReply::CompactPulse(reply) =
+        classify_and_validate_agent_reply(&wire, &policy)?
+    else {
+        return Err("expected a compact Pulse".into());
+    };
+    assert_eq!(reply.outcome, "ok");
+    assert_eq!(reply.cost.wire_bytes, wire.len());
+    assert!(wire.len() <= 1_536);
+    assert_eq!(reply.anchor_site, snapshot.site_lineage);
+    assert_eq!(reply.anchor_seq, snapshot.position.commit_sequence);
+    assert_eq!(reply.anchor_root, snapshot.anchor.state_root);
+    assert_eq!(
+        reply.protected_world_ids,
+        ["world:site:unobserved-activity"]
+    );
+    assert_eq!(reply.coverage_gaps.len(), 1);
+    let duties: Vec<_> = pending.into_iter().map(ObligationId::as_str).collect();
+    assert_eq!(reply.obligation_ids, duties);
+    let price = reply.receipt_full_bytes;
+    assert!(price > 0);
+    assert!(matches!(
+        reply.check_hydration_budget(price - 1),
+        Err(CompactWireError::HydrationOverBudget { .. })
+    ));
+    assert_eq!(reply.check_hydration_budget(price)?, price);
+    let full = read(&[
+        "--hydrate-compact",
+        &wire,
+        "--max-hydration-bytes",
+        &price.to_string(),
+    ])?;
+    assert_eq!(full.len(), price);
+    reply.verify_hydrated_full_reply(&full)?;
+    Ok(())
+}
+
 /// Price the same read with known-empty and unavailable advisory history.
 /// The exact fit is measured separately after the terminal journal append.
 fn verify_pulse_floors(
@@ -274,6 +339,7 @@ fn verify_pulse_floors(
     );
     assert_eq!(snapshot.operations, inspected.operations);
     assert_eq!(snapshot.open_obligations(), inspected.open_obligations());
+    verify_cold_pulse(root, &snapshot, &principal, pending)?;
     for loaded in [true, false] {
         let read = |source: &DeploymentSnapshot, tokens| {
             orient_deployment_with_advisories(

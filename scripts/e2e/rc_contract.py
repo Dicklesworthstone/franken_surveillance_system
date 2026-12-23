@@ -1050,6 +1050,14 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
         stage("lifecycle", lambda: rc_site.lifecycle(bins, root))
         sys.exit(0)
     if suite == "t32":
+        for key, path, selected in (
+            ("runner_sha256", __file__, "scripts/e2e/rc_contract.py"),
+            ("fixture_driver_sha256", rc_site.__file__, "scripts/e2e/rc_site.py"),
+        ):
+            recorded = digest(pathlib.Path(selected).read_bytes())
+            require(recorded == digest(pathlib.Path(path).read_bytes()),
+                    "replay T32 with the runner and camera peer from the selected tree")
+            basis[key] = recorded
         names = ["fss", "fss-daemon"]
         stage("build", build)
 
@@ -1084,6 +1092,8 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
                 ["--lib"],
                 [
                     "geometry_mismatch_is_a_local_gap_before_ring_and_inference",
+                    "video_only_reconnect_rechecks_sdp_before_setup_and_recovers",
+                    "video_only_inband_rechecks_geometry_before_decode_and_recovers",
                     "daemon_drains_delayed_eof_frames_and_disconnects_on_incomplete_native_picture",
                 ],
             ),

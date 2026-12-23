@@ -16,11 +16,19 @@ Require the successor to find that duty from the surviving copy alone. Keep exte
 dispatch disabled until it can distinguish an accepted send from one independently verified.
 The [handoff test](#one-acceptance-test-for-the-first-operator-handoff) gives the stop rules.
 
-**Latest checks.** Compare the [second clean build](#which-findings-survived-a-second-clean-build)
-with the [fixed-head dashboard test](#what-a-second-operator-sees-at-a-fixed-ledger-head).
-A reader can show the right ledger sequence and still tell the next operator that no
-delivery is pending. A healthy status can also coexist with a copy whose two daemon
-journals cannot be read. These are separate failure modes. Check both before taking over.
+**Use the [dated handoff](SESSION_HANDOFF_2026-12-22_REALITY_CHECK.json) to reproduce the checks.**
+It identifies the source, program, inputs and negative controls for each stage.
+The measurements span multiple revisions. Read the result for the revision
+being evaluated before using an older failure as a current diagnosis.
+
+| Question for the next operator | What the experiment established | Remaining decision |
+|---|---|---|
+| Can I review existing evidence? | [Replay](#installation-and-incident-replay) works on bounded recordings. [The edited films](#does-the-new-page-reproduce-the-incident) reproduce the decision. Their evidence identifiers depend on the model generation. | Preserve the original model and evidence chain. Require a matching replay before joining generations. |
+| Will this installation supervise the listed camera? | The [installed parser](#which-problems-from-the-interrupted-review-still-reproduce) recognizes six adapter names. It rejects two other advertised names. | Require a supported configuration, continuous evidence, loss and shutdown for the exact tuple. |
+| Is a duty still open? | [Stopping the journal partway through a record](#what-a-second-operator-sees-at-a-fixed-ledger-head) makes the live view withdraw its previous answer. Completing verification changes the result without a new ledger entry. | Prove the same transition after restore. Require an independent receiver observation before treating an uncertain send as resolved. |
+| Can I recover after losing the original host? | The [commissioned backup](#what-changes-after-the-first-daemon-run) has stricter requirements than a core-only restore. | Run the [two-source handoff](#one-acceptance-test-for-the-first-operator-handoff) without producer state. Keep dispatch off on a partial copy. |
+| Does a search result belong to this site? | [Two sites at sequence 3](#can-the-next-operator-trust-the-search-results) produced the same result after a mismatched index was introduced. Compact responses also lost search warnings. | Confirm the original event and authority root. Require independent verification of the restored index before relying on it. |
+| Does a pass qualify this build? | The [source readers](#do-all-three-readers-admit-the-same-source) distinguish an archive from a checkout. The [workspace](#which-findings-survived-a-second-clean-build) still misses gates. | Keep the Linux, macOS and Windows proof obligations separate. Require one release built from the admitted closure. |
 
 **Would completing the queue as it stood suffice? No.** At
 `4d11620898466b25b7616969e4e5badb795891f1` the [issue export](../.beads/issues.jsonl) had
@@ -494,6 +502,58 @@ routes and 1,440, 768, 390 and 320 pixel widths. This establishes that a visitor
 that local export. Only a fresh native replay can establish that the current programs
 generated its numbers. No site was published.
 
+### Does the new page reproduce the incident?
+
+At `1fe88ff5e` the local [website](../website/README.md) had changed. It
+served four watch directories. Sixteen earlier exhibits remained in the
+repository. The 38 groups above belong to the earlier page. The new export
+passed 76 script tests, seven hero tests and 24 browser checks at 1,440, 768,
+390 and 320 pixels. The home page, inventory and a sampled script and style
+sheet matched the built bytes. A missing static script returned 404 with an
+hour of caching. The public home and inventory both returned 403 from the
+review host at 15:49 UTC. Those responses identify no deployed revision.
+
+**The browser and the recorder answer different questions.** I followed the
+[documented experiment](../website/README.md#reproduce-the-edited-two-camera-fusion-excerpt)
+twice with the `b05dd4e36` optimized installation. The same two edited camera
+clips gave the same scores, one supporting group, and a recommendation to
+request operator confirmation. Removing the group changed that decision to
+silent retention. Neither answer granted permission to notify.
+
+| Check | Result |
+|---|---|
+| Compare two fresh summaries and their full reports | Both pairs byte-identical. |
+| Compare a fresh summary with the recording | Seven fields differed, including the two evidence identifiers and the report digest. |
+| Run the [relay comparison](../scripts/check_residential_relay.py) against the recording | Stopped on the held event before starting the listener. |
+| Feed the same checker a separate, freshly reproduced pair | Held branch refused with no request. Acceptance and lost acknowledgement each produced one POST. Neither retry produced another. |
+
+The [RGB model](../crates/fss-reference/src/ingest/rgb_inference.rs) includes
+implementation bytes in its identity. Those bytes changed even though the
+YOLOX package hash, fixture bytes and decision were unchanged. The fresh
+comparison used an isolated fixture. The historical files stayed intact and
+the original mismatch remains visible. I reopened all 20 referenced objects
+in each result, compared step by step with the listener and matched body bytes
+and idempotency keys. The two sent branches ended in `adapter_accepted` and
+`indeterminate`. Neither outcome is a verified human delivery.
+
+**Control with the original generation.** I built the five release tools at
+`5b9df94c0a429ddca283350df3d8478066303075` using its pinned August 31
+nightly. The two checker scripts and recorded summaries still matched their
+counterparts at `b45f65860`. With those tools `cmp` and a recursive directory
+comparison both passed. The fusion summary again hashed to
+`26ccb9d4ecf0f711a1d68e3134084a8a162107b35b5601d55d1764983e4833d7`.
+The `b05dd4e36` experiment produced `325643a2…` on both runs.
+
+The historical relay checker also exited zero. All 20 linked objects verified.
+An additional byte comparison of the two relay indexes **failed**. Only
+three of the twenty objects matched across runs. The indexes differed in
+16 object references and two request body hashes. Each listener captures
+fresh timings and the plan uses the loopback endpoint assigned for that run.
+Within each run the two POST bodies and idempotency keys matched, the held
+event stayed held and neither outcome caused a second send. Preserve each
+relay transcript with its own observations. The fusion digest is a valid
+cross-run comparison for this pinned generation.
+
 ### What an installed command costs
 
 I also exported `4d1162089` with `git archive` and used the release profile of
@@ -827,6 +887,24 @@ A shared-checkout trial passed ten tests in 13.78, 2.47 and 15.88 seconds by sui
 explicitly `diagnostic_only`. A fresh archive accepted matching readers and refused a
 Git/archive mix for this comparison even when both named the same manifest.
 
+Both full scripts subsequently passed against archive tree `10449fa35`.
+I independently admitted that source, checked the installed CLI, two
+aliases and MCP from each run, and found both the admission and manifest
+digests in each live Rust test program. Each remote worker built its
+own companions. The [handoff](SESSION_HANDOFF_2026-12-22_REALITY_CHECK.json)
+records the hashes and the worker comparisons under `transcript_equivalence`.
+
+| Script | Worker comparisons | Local suites, cases run | Skips | Elapsed |
+|---|---:|---|---:|---:|
+| [FSS-235](../scripts/e2e/fss_235_transcript_equivalence.sh) | 4 | 8 unit, 3 live, 30 crosswalk | 0 | 18,249.296 s |
+| [FSS-242](../scripts/e2e/fss_242_universal_envelope_dispatch.sh) | 3 | 8 unit, 5 + 2 + 4 core, 4 live | 0 | 17,524.077 s |
+
+These times include building the readers and waiting for workers. Each
+live suite required its own fourteen-operation lifecycle and detected
+deliberately changed responses. The worker checks observed no duplicate
+commit after a lost acknowledgement. The source was a clean archive.
+The earlier stateful byte counts belong to the earlier program.
+
 ### One acceptance test for the first operator handoff
 
 Keep the three recordings as the reproducible control. Then use a **separate** authorized
@@ -968,6 +1046,47 @@ profile, including the separate 100-camera, million-commit scale trial. LINUX, M
 WINDOWS need native asset evidence for linux-x86_64, darwin-arm64 and windows-x86_64.
 RELEASE must bind them all. Extra diagnostic lane names in scripts cannot replace a registry row.
 
+### Which problems from the interrupted review still reproduce?
+
+The earlier review started from `5a757d248`. The first complete test run here
+used `4d1162089`. I matched eight named results in each of three workspace logs
+by full test name. The two laboratory scenarios, the published watch preview,
+dynamic orientation, full agent handoff, the 14-operation MCP rehearsal and
+HEVC configuration refusal all passed on all three revisions. The zone dwell
+case failed on the first at the catalog-load and assessment-work assertion in
+[its fixture](../crates/fss-cli/tests/fixtures/package_zones_cli.py). It passed
+on `b97cb7055` and `b05dd4e36`. Those logs contain no `reference contract error: evidence_required`. That narrows the investigation to the failures
+below. It gives no assurance about an untested camera or the release gate.
+
+**The adapter discrepancy survives installation.** Take the archived release
+at `b05dd4e36` and the debug installer input for `c990d400a`. Compare `fss capabilities --json` with the installed daemon. This preview uses
+the [same parser](../crates/fss-daemon/src/manifest_parse.rs) as the supervisor.
+In a fresh directory, use this incomplete document as `camera.json`.
+
+```json
+{"schema":"fss.site_manifest.v2","site_id":"site:lab","generation":1,"cameras":[{"sensor_id":"sensor:front","adapter":"synthetic"}]}
+```
+
+From that directory run
+
+```sh
+fss-daemon event-holds preview --manifest camera.json --root never-open --event-id event:lab --json
+```
+
+Change only `adapter`. All calls must exit 1
+with `ERR-DAEMON-MANIFEST-INVALID-001` and leave the directory unchanged.
+The reason identifies which field the parser reached.
+
+| Spelling | First refusal on both builds |
+|---|---|
+| `synthetic`, `rtsp`, `rtsp_hevc`, `tutk`, `unifi_protect`, `onvif_http` | Missing `endpoint`. The adapter name was recognized. |
+| `uvc`, `tuya` | Unsupported camera adapter. Each still has an implemented entry in the catalog. |
+
+An endpoint was deliberately absent in every case. This tests the path to
+configuration. It measures no streaming, decoder behavior or device support.
+RC-93 and RC-96 need a supervised capture and shutdown with evidence before
+the corresponding operator workflow can be advertised.
+
 ### Which findings survived a second clean build?
 
 The December 22 measurements above describe successive experiments. This table uses
@@ -1012,6 +1131,50 @@ cases. Keep the separate 107-byte acceptance and 108-byte refusal at commissioni
 All 15 status cases must reach their assertions in a deep target. Keep the archive
 result separate from the Git-only release test.
 
+### How much headroom does the operator have?
+
+I compared the final million-commit row from each complete set of five
+milestones. Each used 201 waves. Times below are ms on the shared Linux
+host in the unoptimized test profile. Warm and concurrent reads each have a
+strict p99 target. Each reopen component has a separate p95 target.
+
+| Source | Warm <10 | Concurrent <15 | MVCC <15 | Merkle <15 | Total reopen p95 | Total maximum |
+|---|---:|---:|---:|---:|---:|---:|
+| `4d1162089` | 20.611 | 51.121 | 131.880 | 109.059 | 239.461 | 242.501 |
+| `b97cb7055` | 53.183 | 98.796 | 133.201 | 115.648 | 246.704 | 258.949 |
+| `b05dd4e36` | 42.376 | 56.044 | 126.863 | 103.911 | 230.536 | 230.999 |
+| Tree `a6747f275` | 34.048 | 86.915 | 208.050 | 163.240 | 376.142 | 377.577 |
+| Tree `fc40406cf` | 60.858 | 84.095 | 181.504 | 146.404 | 330.475 | 330.931 |
+| Tree `52a75ba3f` | 57.031 | 89.130 | 184.099 | 149.203 | 337.957 | 366.068 |
+| Tree `783d5508b` | 60.510 | 75.369 | 181.184 | 153.299 | 335.354 | 353.969 |
+| Tree `10449fa35` | 58.018 | 190.613 | 190.539 | 152.721 | 343.147 | 354.133 |
+| Tree `1e7e0934f` | 48.444 | 73.087 | 190.281 | 154.798 | 345.083 | 350.547 |
+
+Each reopen figure comes from five samples. The [estimator](../crates/fss-projection-store/tests/scale_million_commit_benchmark.rs)
+takes index `floor((n - 1) * q)`. For five samples both p95 and p99 select the
+fourth value in ascending order. Compare the maximum as well. Use the observed
+total for each sample. Adding component percentiles would give a different
+answer. No row in this table measures time to the first authorized action.
+
+The [10,000-session test](../crates/fss-projection-store/tests/agent_scale_contract.rs)
+also changed outcome. It checks a cold open below 10 ms and orientation below
+5 ms with 50 duties still open, 25 of them indeterminate. At `4d1162089` the
+times were 9.653 and 5.097 ms. The case passed on the next two builds. At
+tree `a6747f275` it took 11.595 and 6.398 ms in the workspace. Nine of ten
+repeats of that debug executable passed. The fifth took 9.632 and 5.085 ms.
+The data stayed at 10,050 effects in ten epochs and 500 learning entries.
+Neither one pass nor a failed run on a shared host predicts isolated latency.
+Keep both observations with RC-T98.
+
+**Full transport retest.** On the `b05dd4e36` export the FSS-242 replay
+completed all eleven log entries. Its fault matrix exercised eleven cases
+and all fourteen registered operations. The companion FSS-235 run on that
+export stopped at a remote admission error. The three local comparisons
+completed. I checked the four program names and their actual bytes across
+runs. Both used the same local readers. A later change to the admission
+rules rejected those historical programs as stale. Keep the result with
+the policies and source that produced it.
+
 ### What a second operator sees at a fixed ledger head
 
 **A false zero was reproducible.** With both installations above, I compared six
@@ -1042,10 +1205,31 @@ stream and append known bytes from the previously recorded receipt sequence.
 | Twelve bytes of the fourth record | Clear every pane, publish `resnapshot_required`, return 503 on the snapshot route. |
 | All five records | On the same subscription show the same operation verified, a new digest and zero remaining duties. Check with fresh status and Brief reads. |
 
-The two complete prefixes used 14,584 and 15,668 canonical metadata bytes in 48
-attempts apiece. The projection added 8,080 bytes in 59 attempts to each read.
-These are debits against one grant, not reconstruction or CPU estimates. A
-separate control changed only the presented frame. Ten examples, including a
+The first live implementation reported 14,584 bytes for the pending site and
+15,668 after verification. Both were short by **594 bytes**. I compared a
+read-only snapshot with bytes returned by `read` and `pread64` on files
+inside each synthetic root. The install came from the same source inventory as
+`c990d400a`. No write opens occurred. The error was in the shared native
+reader. It scanned the catalog, then reread eleven complete records. It counted
+only the 86-byte payload each time. The extra 50-byte header and four-byte
+trailer cost 54 bytes on every reread, including repeated digests.
+
+| Charge at the same sequence and head | One pending | Verified |
+|---|---:|---:|
+| Layout and epoch | 248 + 9,954 | 248 + 9,954 |
+| Primary journal and two reads of the standing journal | 0 + 2 × 1,018 | 0 + 2 × 1,560 |
+| Pack scans and rereads | 28 × 50 + 11 × 140 | 28 × 50 + 11 × 140 |
+| Total canonical file bytes, 48 budgeted attempts | 15,178 | 16,262 |
+| Projection file bytes, 59 budgeted attempts | 8,080 | 8,080 |
+| Combined | 23,258 | 24,342 |
+
+One budgeted attempt can issue several system calls. The
+[independent browser check](../tests/test_dashboard_browser.py) derives these
+costs from the fixture, including the projection. A separate observer recheck
+added an already counted ledger prefix. Test that path independently so an
+overcharge cannot conceal the missing record bytes.
+
+A separate control changed only the presented frame. Ten examples, including a
 contradictory zero, a missing receipt, a relabelled scope and negative work,
 reached the old display. The revised browser retires the frame and requires a
 fresh read. Consistency checks on a frame cannot authenticate the source.
@@ -1059,6 +1243,16 @@ snapshot and WAL attempts. Skip media payloads. Repeat at the exact limit and
 one byte below it and cancel during traversal. A refused read cannot be priced
 as an empty ledger.
 
+On tree `2ff50d8c5` all 66 cases across six epoch and backup suites
+passed. The separate 100,000-object run opened sequence 120 in 1,304 ms
+with a 23,230,319-byte checkpoint. The two-epoch test denied the final
+byte, record or epoch in separate runs. It also interrupted the first
+header. The ledger head, history root and both files stayed unchanged.
+The native library passed 3,016 tests with two ignored. A separate ten-target
+run passed 41. On tree `52a75ba3f` the installed dashboard then charged
+exactly the 23,258 and 24,342 bytes above. I excluded the earlier run
+that [reused the wrong program](#how-a-green-test-can-belong-to-another-checkout).
+
 **Follow the suggested action unchanged.** The old offline hint lacked a
 manifest. A review suggestion named an unsupported acknowledgement, and a
 manifest digest could be mistaken for the import identity that a hold requires.
@@ -1068,6 +1262,31 @@ quoted destination, actual event and real import receipt. A substituted manifest
 digest yielded `ERR-HOLD-STORAGE-001`. Keep that negative control. Show a
 read-only diagnostic and the prerequisites for each action, with distinct
 preparation and dispatch approval. The page grants no authority.
+
+**Recheck on two installations.** The debug and optimized builds used
+tree `c9c1e8835`, which differed from commit `c990d400a` only in the issue
+export. Neither binary claims Git provenance. On 17 stopped synthetic
+sites the two installations agreed on all 51 dashboard reads apiece. Damaged
+epochs or packs, missing versus empty standing coverage, damage
+to the projection and a torn primary journal exercise different causes of
+failure. See the [handoff](SESSION_HANDOFF_2026-12-22_REALITY_CHECK.json)
+for each response. The offline reader can still use the canonical journal
+when the live projection cannot open. On a single browser subscription the
+incomplete fourth record cleared the previous answer in 180 and 285 ms.
+The completed journal recovered in 201 and 200 ms. The head stayed at 13.
+Those installations still undercounted bytes.
+
+I then ran the words offered to the operator at both installations. Each of
+the 23 invocations per site had the expected outcome. One deployment name
+contained an apostrophe, space, comma and Greek letter. I kept the shell out
+of execution and compared the displayed text with the supplied argument
+array. An offline diagnosis, a read of the current revision, a proposed
+review and a proposed hold all left the inventory unchanged. Opening an
+agent session took each site from 144 to 154 files. The plan and stale
+approval exercise ended at 161. The effect journals and media were unchanged.
+There was no listener contact. A subsequent status read found no outstanding
+obligation and changed no file. These measurements distinguish previewing a
+hold from opening a session to plan an alert.
 
 ### Can an operator tell whether the first command writes?
 
@@ -1096,6 +1315,16 @@ separately. Keep an unavailable approval unavailable. Compare `-h` with `--help`
 for the root, 15 domains and 69 selectors on each installed build. A match tests
 the published instructions. It cannot confirm every device, optional flag or
 remote action. Keep `fss-x4a.31.5.4` and RC-104/T97 open for that wider claim.
+
+The two installations from tree `c9c1e8835` passed **340 comparisons with the expected help**
+across 85 pages, two spellings and two builds. Each exited zero with no
+stderr and left the temporary directory empty. The root help kept the
+25,099 bytes before the index. Both parsers rejected the old migration
+selector with `ERR-CLI-TRAILING-ARGUMENT-001` and no effect. The same
+direct import produced 36 files in both runs, and both backup plans
+preserved the input bytes. I also changed the displayed index in memory.
+Deleting, duplicating or substituting a selector and inserting a positional
+migration token each failed the check. Two identical binaries can give the same incorrect advice.
 
 ### Did the qualifier use the disk it checked?
 
@@ -1229,6 +1458,503 @@ two histories using independent durable evidence and preserve the failing schedu
 before asserting success. Revisit `fss-x4a.31.1.2` and `.8` with both the byte test
 and the real writer campaign. The earlier Apple Silicon measurements remain evidence
 about that host.
+
+### What changed when recovery acquired a durable boundary?
+
+At `0f9f1fe91` the pack writer started recording the last acknowledged
+prefix and the intended extent in `objects/index/pack-boundary.fssb`.
+I retested the resulting [pack contract](../crates/fss-pack/tests/rc_t118_pack_boundary_recovery.rs)
+in tree `a981241d4`. All 119 pack tests passed. The four new cases
+included the 4,096-byte cut, both durability modes and an invalid boundary
+with good later data. An ambiguous open must leave the media intact. An
+independent read-only inspection must not repair it. The examples cover 17
+offsets in the append case and seven in the seal case. They do not establish
+every possible prefix.
+
+On the same tree the debug campaign reported ten real process kills for
+each phase. All 50 rows recorded a positive acknowledgement count and a
+recovered count at least that high. The JSONL SHA-256 was
+`b15a2bd68c85106cc2885a8cae9a14685135a68f9a5887cb21e4f7f7c0a74c65`.
+Ten ledger-only cuts verified the chain. The other 40 rows reported pack
+scrubs. No row reported loss. This result cannot identify the bytes of
+the failed cut on `b97cb7055`.
+
+**The original report reader reached the opposite conclusion.** I isolated
+the [reader](../scripts/lanes/scale_benchmark.sh) and held the load and
+migration inputs fixed. I reran all three producers from tree `a981241d4`,
+with separate output directories, and fed the same four files to both
+readers. The migration test covered all six stages. The million-commit
+test failed its first reopen assertion. This is a comparison of the readers
+against identical debug measurements, with no release authority.
+
+| Input to the reader | Before RC-134 | After RC-134 |
+|---|---|---|
+| All 50 storage cuts and six migration stages | Rejected the ten ledger rows because their pack-scrub field was null | Accepted the crash roster. Kept the three observed timing failures. |
+| Remove the first storage cut and change the ten nulls to true | Accepted the crash roster at 55 rows | Refused the roster. |
+| Repeat the second change in a parser fixture where the time checks pass | Reported an overall pass | Refused the roster. |
+
+The reader now checks the required phases, stages, signal results and
+summary against the records. It compares the five time-series rows with
+the report and recomputes the eight gates. Each invocation keeps a fresh
+directory inside the chosen bundle. A failed producer precludes success.
+The [tests](../tests/test_qualify_lane_wiring.py) also cover duplicates,
+wrong types, a mismatched refusal, a missing measurement and a report that
+contradicts its own timings.
+
+After one million commits, MVCC reopened in **189.366 ms** at p95 and
+the Merkle ledger in **158.139 ms** at p95, each against a strict 15 ms
+limit. At 10 Hz per camera the real-time factor was 0.627023 against a
+limit of 0.30. The workload accounted for 109,597,163,520 logical catalog
+bytes with 104,953,792 physical bytes written. The orientation and query
+checks here are in-memory reads. They cannot establish the separate
+live four-client budget.
+
+**Two optimized runs of the same programs.** I ran the full lane on
+tree `f57ef60f0` and repeated it in a fresh directory. Both stopped
+with exit 101 after recording all three producer results. Each published
+104,520 roots and 5,000 events, checked 24 held chunks, evicted 5,632
+unheld chunks and reported a clean scrub. I checked the ordered milestones
+and the eight workload gates against the four raw files from each run.
+
+| Measurement | First run | Repeat | Requirement |
+|---|---:|---:|---:|
+| MVCC reopen p95 | 28.709 ms | 55.627 ms | <15 ms |
+| Merkle reopen p95 | 21.300 ms | 49.829 ms | <15 ms |
+| Total reopen p95 | 49.615 ms | 106.014 ms | Report separately |
+| Workload time divided by simulated time at 10 Hz | 0.057751 | 0.100087 | <0.30 |
+| Peak RSS | 143.738 MiB | 143.770 MiB | <512 MiB |
+| Storage and migration cases | 50 + 6 | 50 + 6 | All required |
+
+The [benchmark](../crates/fss-projection-store/tests/scale_million_commit_benchmark.rs)
+selects the fourth of five sorted reopen samples for both p95 and p99.
+The sample is small and the host was shared. Both components missed the
+limit in both runs even with that convention. Neither run produced a
+passing aggregate. Replaying the first optimized run separately reproduced
+the reader error with the old code and the two independent timing refusals
+with the new code. Removing a storage row and converting the ten ledger
+nulls to true fooled the old recovery check again.
+
+**The shorter workload failed earlier.** With `--fast` the same optimized
+test printed all five points and then failed at the required eviction.
+The last retention pass occurs at wave 20. Fifteen physical chunks at
+8 KiB and one half-size proxy per wave total 2,539,520 bytes. All are
+younger than the 60-second window and fit in the 4 MiB ring. Additional
+names for the same content do not add physical bytes. Both scale files
+were absent. The independent storage and migration producers still ran
+in that invocation's private directory. RC-T130 uses the full profile's
+16 KiB chunks for the smoke run. This raises pressure at the last
+retention check to 5,079,040 bytes with the same root count, ring limit,
+hold schedule and timing checks.
+
+**RC-T118 remains open.** Some [writer paths](../crates/fss-projection-store/tests/scale_sigkill_e2e.rs)
+return on error before recording the cut. The migration test buffers its
+rows until the end. The ledger-only success record supplies constants for
+orphan count and projection equivalence. A reader cannot turn those fields
+into observations. Bind all producer generations, keep progress before a
+fallible open, retain a failed outcome and independently verify each claimed
+property. A summary alone cannot prove the one recovery the operator needs.
+
+### How a green test can belong to another checkout
+
+I invalidated a library run myself. I put a failing test snapshot and the
+repair in one Cargo output directory. The second invocation waited for the
+first, compiled nothing and repeated three failures. The requested source
+was tree `2ff50d8c5`. Its test executable still contained six references
+to the previous export, `8cb20c84c`, and none to the repair. The compiler's
+`.d` file also named the earlier `CARGO_MANIFEST_DIR`. Exit codes alone
+could not distinguish a faulty repair from the wrong executable.
+
+**The reverse error is more serious.** In a new output directory I alternated
+two clean archives. The only new ledger test checks that a rare conservation
+error can retain nine full signed residuals without making every ledger result
+carry a 144-byte array. It needed no changes to the journal format. All 273
+core library tests and strict library Clippy passed on tree `783d5508b`.
+
+| Archive selected for the ledger tests | Source identity supplied to Cargo | Expected | Observed |
+|---|---|---:|---:|
+| `10449fa35` | No | 3 | 3 |
+| `b85ea394f`, which lacks the new test | No | 2 | **3, including the nonexistent test** |
+| `b85ea394f` | Yes | 2 | 2 |
+| `10449fa35` | Yes | 3 | 3 |
+| `b85ea394f` | Yes | 2 | 2 |
+
+Both unbound commands exited zero. They executed identical bytes. The
+second took 115 ms. I then passed only the output of the existing
+[source admission command](../scripts/tree_admission_check.py)
+to the same Cargo invocation for each archive. All three changes in input
+forced compilation. This is evidence for the tested crate. Other crates
+need a demonstrable dependency on admission or their own isolated output.
+
+For an ordinary diagnostic use a fresh absolute output path per tree and
+set both `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` to it. Keep prior
+logs. On a repeated run compare the test roster and the executable hash,
+then verify the program's source report independently. For qualification
+use [the unchanged entrypoint](../scripts/qualify.sh) with the selected
+directory. A passing stand-alone test carries no release authority.
+RC-110/T103 own this control across runners.
+
+### When does the camera's stall clock start?
+
+The first handshake can fail even though no camera was late. I ran the same
+scripted loopback scene with two debug installations, `b05dd4e36` from Git
+and `5fc118749` from an archive. Both receivers saw a connection close before
+the second control request. One observed trace connected 5.35 seconds after
+launch and closed within 8 milliseconds. A separate run allowed the daemon to
+drain and saw a zero exit and one gap. The optimized `b05dd4e36` installation
+completed the scene. All these runs kept the 5,000 ms camera timeout.
+
+The [supervisor](../crates/fss-daemon/src/supervisor.rs) used the configured
+start timestamp for every new connection. The
+[live runner](../crates/fss-daemon/src/supervisor_notifications.rs) advanced
+the authoritative clock after expensive startup work. An idle first poll could
+therefore expire a new connection. The protocol did not have five seconds to
+respond.
+
+RC-133/T126 measure time from the initial admission of each camera. A second
+camera opening slowly can legitimately leave the first one waiting. The
+[paired test](../crates/fss-daemon/src/supervisor_failure_tests.rs) holds the
+first tick fixed and changes connected time alone. With a 5 s threshold the connection
+survives at 5 s. One nanosecond later an idle poll reports a gap. The
+supervisor keeps the source clock, earlier observations, absolute lease
+deadlines and any existing retry. A connection never supplies a frame or certifies absence.
+
+**Controlled replay.** I ran two copies of the [standing receiver](../scripts/e2e/rc_standing.py)
+side by side on one CPU. Each had its own private synthetic site, receiver and
+identity. I repeated the experiment in reverse launch order, using two trees that differ only in supervisor source for the second pair. The clock below
+starts when the test requests a daemon process. I sampled it again at the
+start of the accepted connection's handshake. It includes process startup
+and scheduling. It does not measure a packet round trip.
+
+| Run | Before the correction | With the correction, tree `52a75ba3f` |
+|---|---|---|
+| Ordinary scheduling, consecutive | Tree `2ff50d8c5` opened after 3.854 s and completed | 3.888 s, completed |
+| One CPU, older build first | `5fc118749` opened after 7.520 s. EOF before PLAY, 11 ms later | 7.370 s, completed in 75.528 s |
+| One CPU, newer build first | Tree `2ff50d8c5` opened after 10.320 s. The peer lost the pipe sending picture data 62 ms later | 6.744 s, completed in 75.760 s |
+
+Each successful run delivered once to the local receiver and resumed with
+one unverified duty. Both loaded runs admitted 282 tokens and returned 1,532
+bytes before restart and 1,533 afterward. The two old errors occurred at
+different protocol steps. The deterministic clock test separates this
+mechanism from a malformed peer or missing acknowledgement. The timings
+describe a scheduling experiment, with no inference about real cameras.
+
+**Optimized installation.** I checked all three programs against the
+admission for `52a75ba3f`. A fresh receiver began the handshake in
+531 ms and finished the incident and restart in 15.768 s. Two more
+receivers sharing one CPU began at 885 and 1,037 ms and finished in
+18.992 and 19.063 s. All three retained one unresolved duty. The six
+short reads cost 282 tokens each. The compact answer occupied 1,532
+or 1,533 bytes, including a case where the first read was already at
+sequence ten. The longest of these reads charged 13,688 metadata bytes.
+
+Next I let the peer complete the handshake and withhold the stream.
+The debug and optimized readers observed closure at 5,026.986 and
+5,010.602 ms. Each advanced from connecting to backoff with one
+reconnect, one gap and the original generation. No frames, events,
+operations, active tasks or leaks appeared in the drained result.
+Changing only the declared width yielded zero frames against three
+in the matched control. The debug and optimized dashboards also agreed
+on all 17 retained input variants. In one live browser subscription
+the optimized build cleared the prior count in 187 ms and recovered
+the verified zero in 200 ms with the ledger still at sequence 13.
+
+The first new rollback test expected streaming after one frame.
+The supervisor requires two contiguous observations. I corrected the
+test to require both transitions. Two separate daemon library runs
+on tree `a17ac1f5b` then passed all 548 cases. The supervisor clock
+code was unchanged between these trials.
+
+### Does an input refusal reach the operator?
+
+At tree `52a75ba3f` I paired the [camera peer](../scripts/e2e/rc_site.py)
+with an installed daemon. Giving the 160×128 recording a 192×128 declaration
+broke RC-T32 before it could check the result. The peer insisted on PLAY.
+The [daemon](../crates/fss-daemon/src/sensor_network.rs) already checks
+dimensions in the session description and closes the connection before SETUP
+on a mismatch. An independent 32×32 input declared as 160×128 failed in the
+same part of the test.
+
+The revised peer requires a complete DESCRIBE exchange for this refusal.
+An earlier disconnect, a partial request or one more byte of SETUP fails.
+An independent camera status read has to identify the right child, sensor
+and retry. After shutdown the operator must see a historical gap, unknown
+current activity, zero events and zero effects. The positive cases still
+require PLAY, packet delivery and actual frames. The [runner](../scripts/e2e/rc_contract.py)
+also runs the two native receiver tests for an early mismatch and a change
+in the media stream itself. They check the disconnect reason and recovery.
+
+| Fixed media, varied declaration | Model off | Model on |
+|---|---:|---:|
+| 160×128, declared 160×128 | 3 frames | 3 frames |
+| 160×128, declared 192×128 | 0, closed after DESCRIBE | 0, closed after DESCRIBE |
+| 160×128, dimensions omitted | 0, closed after DESCRIBE | 0, closed after DESCRIBE |
+
+These are sample counts from the debug installation. Changing only the
+sensor ID gave three frames. A 32×32 input with no dimensions supplied gave
+five. All eight runs kept a final gap, refused the stale selector and drained
+without a task or obligation left behind. The 32×32 result shows why one
+positive example with omitted dimensions is insufficient to claim automatic
+size discovery. The runner now compares the selected tree with both Python
+drivers before recording an answer.
+
+### Can the smallest real alert fit both budgets?
+
+**Yes, for one specific incident.** At the 300-token request the installed
+debug binaries from tree `52a75ba3f` kept the unknown activity, its native
+evidence digest, the exposed alternative, the one open duty, the operator's
+next read and the price of the full answer. I reconstructed both compact
+documents independently in three fresh runs. The old 1,681-byte answer and
+a new bounded refusal would both have failed this check.
+
+| What the reader counted | After acceptance, seq 8 | After restart, seq 11 |
+|---|---:|---:|
+| Context fields priced by the public estimator | 1,126 B, 282 tokens | 1,126 B, 282 tokens |
+| Serialized pack at 282 | 2,581 B | 2,581 B |
+| Compression receipt at 282 | 4,616 B | 4,618 B |
+| Full answer at 300, also the exact replay price | 38,542 B | 38,581 B |
+| Compact JSON subject to the 1,536-byte limit | **1,532 B** | **1,533 B** |
+| CLI with newline | 1,533 B | 1,534 B |
+| MCP with transport wrapping | 1,750 B | 1,751 B |
+| Metadata charged on the short read | 9,370 B in 12 attempts | 12,169 B in 15 attempts |
+
+In bytes, the seven prices were 173 for the next read, 159 for the threatened input,
+184 for coverage, 246 for the local effect, 123 for the summary, 143 for
+the duty and 98 for the alternative. Sum first, then round up once per
+four bytes. At 281 the response was `ERR-AGENT-CONTEXT-INCOMPLETE-001`.
+Both transports rejected 301. With the same caller and root, the full replay
+matched every byte. One byte less failed. Changing the caller failed.
+The [receiver](../scripts/e2e/rc_standing.py) and [separate verifier](../scripts/e2e/rc_site.py)
+bind these observations to the exact head and accepted receipt.
+
+The [compact renderer](../crates/fss-cli/src/compact_envelope.rs) tries the
+detailed form first. For an oversized, replayable, stateless answer with
+one unobservable native gap, it can refer to the sample by full digest and
+state what remains unknown. It preserves warnings, obligations and world
+identities. Multiple gaps, a health conflict, calibration loss or an
+exclusion rule out this substitution. The caller must still supply the same
+root and principal even if [the replay quote](../crates/fss-cli/src/compact_replay.rs)
+only lists the extra flags. The restarted response has three bytes of spare
+space. A different site name or second risk can still require a priced refusal.
+The public limit applies to the JSON document. An MCP client budgeting the
+whole frame needs the larger transport count.
+
+### Can the next operator trust the search results?
+
+**Keep search advisory and check the source of each result.** The implementation
+changed during this review. The installed reader for tree `1f1c123e7` uses
+the durable search code at `b45f65860`. It replays the indexed event in the
+[producer fixture](../crates/fss-cli/tests/rc_t85_live_search_memory.rs).
+The ordinary standing-alert trial also finished, including one POST and no
+resend. Its compact prices were unchanged. Its full Pulse cost 38,625 bytes
+before restart and 38,664 after. That site had no live index. The notification
+witness in the standing journal and a searchable event revision are different
+records.
+
+I stopped the test producer at `READY_PRE_CHECKPOINT`. The checkpoint and
+remaining log contained 630 and 2,169 bytes. The read-only command
+`fss search --root "$site" --query event --json` reported 2,799 bytes read
+and found one event at sequence 3. I compared four private synthetic inputs
+with independent copies containing that exact derived state. Within each pair
+I verified the authority files before and after, the complete input anchor
+apart from `searchGeneration` and the generation change itself. The positive
+control had the same generation. These are consistency checks on isolated
+fixtures. The deliberately stopped producer is separate from the complete
+crash test.
+
+| Canonical source | Sequence | Original result | With producer index | Verdict from search |
+|---|---:|---|---|---|
+| Producer, root `945fd476…` | 3 | Producer event | Producer event | `aligned` |
+| Disconnected site, root `28b9b5d2…` | 3 | Empty | Producer event | `aligned` |
+| Contradicted event, root `673ed1ff…` | 1 | Own event | Producer event | `aligned` |
+| Restarted site, root `ffde32bd…` | 11 | Empty | Producer event | `lagging` |
+
+None certified absence or authorized an effect. The sequence-3 answers
+were identical as JSON even though the two roots differed. A check for
+sequence equality alone would still admit the second row. The
+[reader](../crates/fss-reference/src/live_search_memory.rs) compares a
+watermark to a sequence. It needs to prove which prefix the derived rows
+describe. Recheck this on [daemon open](../crates/fss-daemon/src/storage.rs)
+as well as during a query. Otherwise later commits can extend a mismatched
+copy. Withhold results on a missing proof. Retain an explicit lag diagnosis
+when earlier history genuinely belongs to the site.
+
+**Can a compact caller see the same warning?** At sequence 11 I compared
+the ordinary site, a fresh copy with an empty search directory and another
+with a partial checkpoint. I requested Pulse at 300 tokens and Brief at
+1,024 through both the installed CLI and MCP. I replayed each compact result
+with its exact quoted byte grant. Both transports returned matching documents.
+All six replays recovered the full answer. In the latter four cases each
+full answer had one search warning. Every compact answer had zero.
+
+| Search state | Full Pulse | Full Brief | Compact Pulse / Brief | Orientation debit |
+|---|---:|---:|---:|---|
+| Absent | 38,664 | 57,104 | 1,533 / 2,766 | 12,169 bytes, 15 attempts |
+| Lagging | 38,887 | 57,327 | 1,533 / 2,766 | 12,169 bytes, 15 attempts |
+| Incomplete, classified corrupt | 38,992 | 57,432 | 1,533 / 2,766 | 12,169 bytes, 15 attempts |
+
+The standalone search read charged 193 bytes on the last copy. The
+[full renderer](../crates/fss-cli/src/orient_cmd/response.rs) reads the
+index after [orientation](../crates/fss-cli/src/orient_cmd/orient_exec.rs)
+copies the warnings used for the compact form. Price that work before
+opening the files. Use the same verified inspection for both projections.
+If the notice cannot fit, preserve the warning in a bounded refusal and
+price the recovery. RC-92/T85 are open again. The existing restart records
+also encode zero peak RSS and empty gaps as constants. Measure these
+independently on the next run.
+
+### Can a smaller Brief preserve the evidence?
+
+**It depends on which allowance changed.** The old FSS-206 test took
+the cost of a decision with two proposed checks, subtracted one token
+and required a refusal. The [planner](../crates/fss-reference/src/agent_orient/voi_plan.rs)
+can now choose less expensive checks on stateless reads. A smaller
+request can buy a different decision. In a session with a fixed probe
+allowance the same change to the context limit must still fail at one
+below that decision's minimum.
+
+I took the 17 files from the failing contradiction fixture, hashed them,
+and asked two CLI builds for the same principal's full Brief. I checked
+the default, 1, every integer from 800 through 1,201, 1,599 and 1,600 tokens
+on each build. Here the price of a check is the estimated cost of
+doing it. The bytes are the cost of *describing* the decision.
+
+| Selected probes | Price to perform | Required context | Requests selecting this set on tree `783d5508b` |
+|---|---:|---:|---|
+| Explain and doctor | 900 + 120 tokens | 3,658 B, 915 tokens | 1,020 through 1,201, 1,599, 1,600 and the default |
+| Explain | 900 tokens | 3,469 B, 868 tokens | 900 through 1,019 |
+| Doctor | 120 tokens | 3,409 B, 853 tokens | 853 through 899 |
+
+Follow and reorient remained available. The new reader refused 852
+and every smaller limit tested with
+`ERR-AGENT-CONTEXT-INCOMPLETE-001`. The old reader (`52a75ba3f`) refused
+914 and accepted 915. At 914 the new plan shed the 189-byte doctor
+item. At 867 the 249-byte explanation gave way to doctor. I recomputed
+each successful pack price from its fields and compared the complete
+world envelope, contradiction and at-risk evidence. The critical items
+apart from the proposed actions matched at the minima. All 17 files
+retained their digests.
+
+The [revised test](../crates/fss-reference/tests/fss_206_situation_capsule_contract.rs)
+requires the precise probe identities, rights, protected items and
+failure below the new floor. It also holds the session allowance constant,
+then verifies exact admission and refusal one below. Each surviving
+critical item must cause verification to fail when removed. Changing
+a suggestion never licenses dropping evidence.
+
+**A higher limit can still fail.** I initially transferred the CLI's
+probe transitions to the direct Rust test. That test failed at 904.
+I isolated the two input differences and tried every integer from 800
+to 1,201 in each of three library configurations on tree `0199cfbd6`.
+The 17-file inventory matched the CLI fixture. Each of the 1,206 reads
+either preserved its entire non-action critical set, world envelope,
+contradiction and anchor or refused that exact limit.
+
+| Inputs at a fixed deployment | Successful Brief requests within that range | Refused |
+|---|---|---|
+| Full doctor, advisory history unavailable | 890–899 and 905–1,201 | 800–889 and **900–904** |
+| Full doctor, completed empty advisory scan | 844–1,201 | 800–843 |
+| Fixed 1,600-token session grant with case and plan | 1,129–1,201 | 800–1,128 |
+
+The first case retains a 182-byte warning about
+[unavailable memory](../crates/fss-reference/src/agent_orient/trauma_guard.rs).
+At 899 the planner suggests doctor. At 900 it selects the explanation
+whose critical context costs 905. Until 905 the reader refuses to omit
+the warning. With a completed empty advisory scan the corresponding
+explanation needs 859. The CLI also uses a
+[metadata-only custody check](../crates/fss-reference/src/agent_orient/reader.rs).
+Its specific unverified-custody warning takes 197 bytes where the full
+doctor's attention item takes 163. This accounts for the remaining
+difference in the CLI prices. A client should use the price of the
+specific reply and preserve the scope of both reads. Binary search over
+different plans can miss an admissible answer.
+
+### Why did the first resume advance an unchanged workspace?
+
+The failure also surfaced in the mission and handoff tests. I
+commissioned a new synthetic site for each view, opened a session,
+wrote a handoff and resumed it twice in fresh processes. I compared
+all eleven files outside the agent workspace before and after. Those
+files and the public decision fingerprint agreed even when a resume
+advanced the workspace revision.
+
+| Build | Brief at 800 and 1,600 | Pulse at 300 |
+|---|---|---|
+| Before probe ranking, `52a75ba3f` | 0 → 0 → 0 → 0 | 0 → 0 → 0 → 0 |
+| With ranking, `783d5508b` | **0 → 0 → 1 → 1** | 0 → 0 → 0 → 0 |
+| With the actual session grant, `59882f785` | 0 → 0 → 0 → 0 | 0 → 0 → 0 → 0 |
+
+[Opening](../crates/fss-reference/src/deployment_session.rs) used a
+default capability set with doctor, then persisted a grant of thirteen
+capabilities that excluded it. The first projection used the actual
+grant. [Planning](../crates/fss-reference/src/deployment_session/plan.rs)
+could repeat the mismatch. Both now price the checks against the
+session's own grant. The store test compares the public decision, the
+acknowledged fingerprint, the revision's situation digest and the
+capabilities used to construct the plan. A genuine new ledger head
+must still trigger a rebase. RC-135 and RC-T128 track both controls.
+
+The first repaired build ran 3,850 tests across the two libraries,
+the CLI session suite, both rehearsals and the probe planner. Two other
+library cases were ignored. The same Cargo-built CLI reproduced all
+three unchanged decisions in 511, 530 and 478 ms for Brief at 1,600,
+Brief at 800 and Pulse at 300 respectively. Its version query marked
+the build `unbound_diagnostic_only`. These tests exercise the behavior.
+Packaging and source admission require separate checks.
+
+### What changed across the later workspace runs?
+
+All eight checks selected from the interrupted session passed on each of
+these five source trees. All five workspace commands still exited 101.
+The count of test failures alone conceals a change in the causes.
+
+| Source tree | Test targets | Passed | Failed | Ignored | What the next run must distinguish |
+|---|---:|---:|---:|---:|---|
+| `fc40406cf` | 1,415 | 20,714 | 4 | 72 | Two latency checks, Git-only build receipt and the million-commit threshold |
+| `52a75ba3f` | 1,415 | 20,718 | 5 | 72 | Same four plus my premature streaming assertion |
+| `783d5508b` | 1,415 | 20,715 | 13 | 72 | Session rebase, GATE-115 and Brief, plus a fixture that ended before its route check |
+| `10449fa35` | 1,416 | 20,719 | 13 | 72 | The route check passed. Opening 10,000 sessions took 25.136 ms against 10 ms |
+| `1e7e0934f` | 1,416 | 20,720 | 13 | 72 | The session-scale case passed. A separate daemon scheduling test failed |
+
+The [handoff](SESSION_HANDOFF_2026-12-22_REALITY_CHECK.json) names the
+failed targets, the measured worker and reader experiments, and every
+input revision. Do not sum these trials. The tests overlap. The check
+and strict lint passes have different requirements. For example, on
+`a17ac1f5b` all-target compilation succeeded. Clippy with warnings
+denied reported 293 located errors, including two in
+`fss-daemon/src/live_search.rs`. That library failure prevented some
+dependants from running. The decrease from 331 reported diagnostics
+on the earlier tree therefore cannot be credited as lint repairs.
+
+### How to pick the next task
+
+The first tracker snapshot after these retests has 67 review tasks under
+`fss-rc-bridge-epic-tzu2o`, from suffix .203 through .269. The
+[handoff](SESSION_HANDOFF_2026-12-22_REALITY_CHECK.json) includes the
+export hash, 24 implementation and verification pairs, 18 separate
+repairs and tests, and the review itself. New tests also attach to
+previously existing work. There are 93 new blocking edges. The original
+checklist, adverse evidence and earlier closure reasons matter when
+repeating a closed case.
+
+* For an operator, start with [one recoverable incident](#one-acceptance-test-for-the-first-operator-handoff).
+  Keep the journal, protected alternatives and recording gap together.
+* For an implementer, start with RC-104, RC-105, RC-106, RC-110 or RC-119
+  if still available. Each had a ready, unassigned row in both views.
+  These cover installed capability checks, compilation and lint,
+  shutdown, test selection and live-reader latency.
+* For verification, keep the independent tasks blocked on the actual
+  repairs. In particular RC-T98 must retain the session, Brief, scale,
+  source and installed-reader controls as well as the baseline failures.
+
+At that snapshot `bv` proposed 260 items. Of those, 39 were in progress
+and 31 were open epics outside the 190-item ready list. Nine of the 190
+already had assignees. An independent topological sort of all 2,240
+rows and 6,547 blocking edges found no cycle. `br` also reported zero
+cycles including closed items. `bv` skipped its cycle calculation because
+of graph size. Including informational links produces three older groups
+with mutual paths, of sizes 2, 2 and 124. Membership was unchanged and
+none of the review tasks joined them. Recheck the live owner and blockers
+before pickup.
 
 ## December 18 · End-to-end workspace reality check and bridge plan
 

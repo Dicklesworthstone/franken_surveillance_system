@@ -327,6 +327,10 @@ def pulse_boundaries(bins, root, state, operation, proof):
     read("over", "--view", "pulse", "--full", "--budget-tokens", "301", code=2)
     compact = read("compact", "--view", "pulse", "--compact", "--budget-tokens", "300")
     small = checked(compact)
+    require(small.get("outcome") == "ok" and 0 < len(compact) <= 1536,
+            "one pending delivery needs a successful Pulse within 1536 UTF-8 bytes")
+    require(len(small["coverageGaps"]) == 1 and small["coverageStatus"] == "not_observable",
+            "compact Pulse lost the native coverage boundary")
     offer = small["hydration"]
     (gap,) = small["coverageGaps"]
     require(state["coverage_digest"] in gap and "sensor:fixed" in gap
@@ -334,10 +338,23 @@ def pulse_boundaries(bins, root, state, operation, proof):
             "compact lost the exact gap")
     require(small["wireProfile"] == "compact_pulse" and small["obligations"] == [price["obligation"]]
             and small["protectedWorlds"] == ["world:site:unobserved-activity"]
+            and small["compressionReceipt"]["coverageGaps"] == 1
+            and small["compressionReceipt"]["obligations"] == 1
+            and small["compressionReceipt"]["protectedWorlds"] == 1
             and not small["absenceCertified"] and small["compressionReceipt"]["digest"] == price["pack"]
+            and offer["requires"].split()[-2:] == ["--hydrate-compact", "--max-hydration-bytes"]
             and offer["answer"] == "sha256:" + sha(maximum) and offer["fullBytes"] == len(maximum)
             and offer["budgetTokens"] == 300 and offer["estimatedTokens"] == (len(maximum) + 3) // 4,
             "misleading compact quote")
+    require(small["decisionFingerprint"] == page["decisionFingerprint"]
+            and small["payloadDigest"] == page["payloadDigest"]
+            and re.fullmatch(r"sha256:[a-f0-9]{64}", small["contractBasisDigest"]),
+            "compact and full answers disagree")
+    canonical = json.dumps(small, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    commitment = dict(basis=small["contractBasisDigest"], decision=page["decisionFingerprint"],
+                      payload=page["payloadDigest"], sorted_json="sha256:" + sha(canonical))
+    require(all(re.fullmatch(r"sha256:[a-f0-9]{64}", d) for d in commitment.values()),
+            "unrecognized compact receipt digest")
     replay = ("--hydrate-compact", compact.decode(), "--max-hydration-bytes")
     length = str(len(maximum))
     require(read("replay", *replay, length) == maximum, "replay changed a fact")
@@ -375,7 +392,8 @@ def pulse_boundaries(bins, root, state, operation, proof):
                 over_cli="ERR-CLI-MALFORMED-VALUE-001", over_mcp=-32602, changed_inputs_refused=4,
                 unresolved=1, historical_gap=state["coverage_digest"],
                 read_bytes=counters["consumed"]["bytes"], read_files=counters["consumed"]["storageOperations"],
-                compact_document_bytes=len(compact), within_1536=len(compact) <= 1536,
+                compact_commitment=commitment, compact_document_bytes=len(compact),
+                within_1536=len(compact) <= 1536,
                 elapsed_ns=time.monotonic_ns() - start_ns,
                 peak_child_bytes_so_far=resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
                 * (1 if sys.platform == "darwin" else 1024))

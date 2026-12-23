@@ -112,7 +112,9 @@ impl ScaleProfile {
                 pack_target_bytes: 512 * 1024,
                 ring_cap_bytes: 4 * 1024 * 1024,
                 gop_chunks_per_wave: 16,
-                gop_physical_bytes: 8_192,
+                // At the last retention check, 20 waves of 15 GOPs and one
+                // half-size proxy must exceed 4 MiB without counting aliases.
+                gop_physical_bytes: 16_384,
             }
         } else {
             Self {

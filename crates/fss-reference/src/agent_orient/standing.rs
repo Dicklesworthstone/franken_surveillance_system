@@ -330,6 +330,144 @@ mod tests {
     }
 
     #[test]
+    fn standing_and_native_pack_reads_share_the_full_framed_byte_grant() -> TestResult {
+        use super::super::reader::ReadonlyPackCatalog;
+        use fss_pack::{PACK_KIND_METADATA, encode_record_into};
+        use std::io::Write;
+
+        let site = scratch("pack-budget")?;
+        let path = site.0.join("effects/standing_alerts.fssj");
+        append(&path, &prepare(KEY, NOTIFY_TERMINAL_PREDICATE)?)?;
+        let journal_bytes = fs::read(&path)?.len();
+        let objects = site.0.join("objects");
+        let packs = objects.join("packs");
+        fs::create_dir_all(&packs)?;
+        let payload = [b'x'; 86];
+        let digest = ContentDigest::sha256(&payload);
+        let mut raw = Vec::new();
+        encode_record_into(0, PACK_KIND_METADATA, digest.bytes(), &payload, &mut raw);
+        let file = packs.join("test.fssp");
+        fs::File::create_new(&file)?.write_all(&raw)?;
+        let framed = fs::read(&file)?.len();
+        assert_eq!(framed, 50 + payload.len() + 4);
+
+        // The scan reads the header once. Verification rereads it and the trailer.
+        let prior = 2 * journal_bytes + 50;
+        let exact = prior + framed;
+        for (bytes, attempts) in [(exact, 5), (exact - 1, 5), (exact, 4)] {
+            let budget = MetadataReadBudget::new(bytes, attempts);
+            let mut initial = reader_with(Some(budget.clone()));
+            let standing = Standing::read(&site.0, &mut initial, LIMIT)?;
+            let catalog = ReadonlyPackCatalog::scan(&objects, &mut initial)?;
+            let mut snapshot = Reader {
+                pack_catalog: Some(&catalog),
+                ..reader_with(Some(budget.clone()))
+            };
+            standing.recheck(&site.0, &mut snapshot, LIMIT)?;
+            assert_eq!(budget.consumed(), (prior as u64, 4));
+            let result = snapshot.read_object(&objects, digest, payload.len());
+            if bytes == exact && attempts == 5 {
+                assert_eq!(result?, payload);
+                assert_eq!(budget.consumed(), (exact as u64, 5));
+                assert_eq!(snapshot.bytes_read, (exact - 50) as u64);
+            } else {
+                let error = result.err().ok_or("read escaped its grant")?;
+                assert!(error.reason().contains("metadata read budget"));
+                assert!(budget.exhausted());
+                assert!(budget.reserve_read(0).is_err());
+                assert_eq!(budget.consumed(), (prior as u64, attempts as u64));
+            }
+        }
+
+        // A bad trailer must cost the complete read. A short grant must stop
+        // before verification and cannot be misreported as a damaged record.
+        let damaged = site.0.join("damaged");
+        fs::create_dir_all(damaged.join("packs"))?;
+        *raw.last_mut().ok_or("framed record")? ^= 1;
+        fs::File::create_new(damaged.join("packs/bad.fssp"))?.write_all(&raw)?;
+        let catalog = ReadonlyPackCatalog::scan(&damaged, &mut reader_with(None))?;
+        for limit in [framed - 1, framed] {
+            let budget = MetadataReadBudget::new(limit, 2);
+            let mut reader = Reader {
+                pack_catalog: Some(&catalog),
+                ..reader_with(Some(budget.clone()))
+            };
+            let outcome = reader.read_object(&damaged, digest, payload.len());
+            let error = outcome.err().ok_or("accepted damaged record")?;
+            assert_eq!(
+                error.reason().contains("metadata read budget"),
+                limit < framed
+            );
+            assert_eq!(budget.exhausted(), limit < framed);
+            assert_eq!(
+                budget.consumed(),
+                (if limit < framed { 0 } else { framed as u64 }, 1)
+            );
+            assert!(budget.reserve_read(0).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn observer_recheck_of_a_native_prefix_counts_each_epoch_only_once() -> TestResult {
+        use crate::agent_orient::{DeploymentHistory, OrientLimits};
+        use crate::migration::DeploymentLayoutV2;
+        use crate::reference_deployment::DeploymentLimits;
+        use fss_core::BatchId;
+        use fss_ledger::{EpochLedgerConfig, MerkleEpochLedger, epoch_file_path};
+
+        let root = scratch("observer-cost")?;
+        let site = "site:observer-cost";
+        let layout =
+            DeploymentLayoutV2::new(site, DeploymentLimits::standard().canonical_digest()?);
+        let descriptor = layout.to_canonical_text();
+        fs::write(root.0.join("LAYOUT"), &descriptor)?;
+        let ledger = root.0.join(&layout.ledger_relpath);
+        let mut writer = MerkleEpochLedger::open(
+            &ledger,
+            site,
+            EpochLedgerConfig::default(),
+            IncompleteTailPolicy::Reject,
+        )?;
+        let batch = writer.prepare_batch(BatchId::parse("batch:observer-cost")?, vec![], [])?;
+        writer.append_batch(batch)?;
+        let epoch = epoch_file_path(&ledger.join("epochs"), 0);
+        let expected = descriptor.len() + fs::read(epoch)?.len();
+        let history = DeploymentHistory::read_metadata(
+            &root.0,
+            &OrientLimits::default(),
+            &MetadataReadBudget::default(),
+        )?;
+        assert_eq!(history.head().commit_sequence, 1);
+        let grant = MetadataReadBudget::new(expected, 16);
+        let mut reader = reader_with(Some(grant.clone()));
+        history.revalidate_observer_outcomes(&mut reader)?;
+        assert_eq!(grant.consumed().0, expected as u64);
+        assert_eq!(reader.bytes_read, expected as u64);
+        assert_eq!(reader.files_read, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_after_admission_keeps_the_standing_journal_debit() -> TestResult {
+        let site = scratch("cancel-read")?;
+        let path = site.0.join("effects/standing_alerts.fssj");
+        append(&path, &prepare(KEY, NOTIFY_TERMINAL_PREDICATE)?)?;
+        let length = fs::read(&path)?.len();
+        let grant = MetadataReadBudget::new(length, 2);
+        let cancel = || grant.consumed().0 != 0;
+        let mut reader = Reader {
+            cancelled: Some(&cancel),
+            ..reader_with(Some(grant.clone()))
+        };
+        assert!(reader.read_file(&path, LIMIT).is_err());
+        assert!(grant.was_cancelled());
+        assert_eq!(grant.consumed(), (length as u64, 1));
+        assert!(grant.reserve_read(0).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn reopened_standing_journal_requires_an_independent_observation() -> TestResult {
         use EffectJournalTransition::{ReconcileVerified, Transition};
         use EffectState::{

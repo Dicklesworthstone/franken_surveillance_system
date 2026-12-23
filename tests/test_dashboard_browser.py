@@ -110,13 +110,21 @@ def run(chromium, artifacts):
         browser.close()
     print('PASS: offline Chromium DOM, exact timestamps, filters, graph, keyboard navigation, themes, mobile layout, failed-read clearing, recovery and text-injection checks.')
 
-def expected_projection_cost(site):
-    """Independently price the small, stopped native fixture. Skip media by length."""
+def expected_read_costs(site, sequence):
+    """Price both passes over this stopped T22 fixture. Skip media by length."""
+    # Layout, one migration probe, primary effects and two standing reads.
+    assert not (site / 'migration_receipt.json').exists() and not (site / 'state').exists()
+    inventory = ((site / 'LAYOUT').stat().st_size
+                 + (site / 'effects/journal.fssj').stat().st_size
+                 + 2 * (site / 'effects/standing_alerts.fssj').stat().st_size)
+    reads = 5
+    coverage = {}
     projection = site / 'projections' / 'mvcc'
     size = sum((projection / name).stat().st_size for name in ('mvcc.snap', 'mvcc.wal'))
     attempts = 2
     for path in (site / 'objects' / 'packs').iterdir():
         attempts += 1
+        reads += 1
         if path.suffix != '.fssp':
             continue
         end = path.stat().st_size
@@ -129,6 +137,8 @@ def expected_projection_cost(site):
                 assert len(header) == 50
                 attempts += 1
                 size += 50
+                reads += 1
+                inventory += 50
                 if header[:4] != b'FSSP':
                     break
                 kind = int.from_bytes(header[8:10], 'big')
@@ -138,8 +148,45 @@ def expected_projection_cost(site):
                     assert length <= 1024 * 1024
                     attempts += 1
                     size += length + 4
-                pack.seek(length + 4, 1)
-    return size, attempts
+                    payload = pack.read(length)
+                    assert len(payload) == length and hashlib.sha256(payload).digest() == header[18:50]
+                    if payload.startswith(b'FSPP\x00\x01\x03'):
+                        coverage[header[18:50]] = 50 + length + 4
+                    pack.seek(4, 1)
+                else:
+                    pack.seek(length + 4, 1)
+
+    # Count committed occurrences, including identical observations in different
+    # batches. Counting distinct pack locations loses repeated verifications.
+    committed = 0
+    assert coverage
+    for epoch in sorted((site / 'ledger/epochs').glob('*.fssj')):
+        assert epoch.stat().st_size <= 8 * 1024 * 1024
+        raw = epoch.read_bytes()
+        assert len(raw) >= 90 and raw[:4] == b'FSSE'
+        inventory += len(raw)
+        reads += 1
+        offset = 90
+        while offset < len(raw):
+            header = raw[offset:offset + 58]
+            committed += 1
+            assert header[:4] == b'FSSR' and int.from_bytes(header[6:14], 'big') == committed
+            offset += 58
+            length = int.from_bytes(header[14:18], 'big')
+            batch = raw[offset:offset + length]
+            assert hashlib.sha256(batch).digest() == header[22:54]
+            offset += length
+            assert raw[offset:offset + 4] == b'FSST'
+            offset += 40
+            # One coverage delta per sample. Its object and evidence references
+            # point to the same immutable record in this fixture.
+            references = [cost for digest, cost in coverage.items() if digest in batch]
+            assert len(references) == batch.count(b'obj:coverage:') <= 1
+            reads += len(references)
+            inventory += sum(references)
+        assert offset == len(raw)
+    assert committed == sequence
+    return inventory, reads, size, attempts
 
 
 def check_live(chromium, prefix, site, expected):
@@ -202,10 +249,13 @@ def check_live(chromium, prefix, site, expected):
     assert frame['situation']['authority_root'] == anchor['state_root']
     assert frame['situation']['anchor_commit_sequence'] == anchor['commit_sequence']
     pane = frame['obligations_and_holds']
-    projected, probes = expected_projection_cost(site)
+    charged, attempts, projected, probes = expected_read_costs(site, anchor['commit_sequence'])
+    assert pane['metadata_bytes_debited'] == charged
+    assert pane['metadata_read_attempts'] == attempts
     assert pane['projection_bytes_debited'] == projected
     assert pane['projection_read_attempts'] == probes
     projection_text = f'Display projection used {projected} more bytes in {probes} read attempts.'
+    inventory_text = f'Metadata inventory used {charged} bytes in {attempts} read attempts.'
     count = f'open_obligations={pending}'
     tui = read('--live', '--tui')
 
@@ -232,7 +282,7 @@ def check_live(chromium, prefix, site, expected):
                 assert count in visible, f'wrong obligation count in browser at {width}px'
                 assert digest in visible and 'standing_coverage=verified' in visible
                 assert f"{pane['metadata_bytes_debited']} bytes in {pane['metadata_read_attempts']} read attempts." in visible
-                assert projection_text in visible
+                assert inventory_text in visible and projection_text in visible
                 if pending:
                     assert 'do not resend' in visible
                 actions = page.locator('#agent-body').inner_text()
@@ -242,10 +292,9 @@ def check_live(chromium, prefix, site, expected):
         finally:
             browser.close()
     assert count in tui and digest in tui
-    assert projection_text in tui
+    assert inventory_text in tui and projection_text in tui
     assert pane['standing_coverage'] == 'verified' and pane['standing_digest'] == digest
-    assert pane['open_obligations'] == pending and pane['metadata_bytes_debited'] > 0
-    assert pane['metadata_read_attempts'] > 0
+    assert pane['open_obligations'] == pending
     workflows = frame['agent_log']['operator_workflows']
     assert [w['action'] for w in workflows] == ['review', 'hold', 'alert']
     for item in workflows:

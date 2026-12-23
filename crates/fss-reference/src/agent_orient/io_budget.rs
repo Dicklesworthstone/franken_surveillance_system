@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use fss_core::ContentDigest;
 use fss_pack::{
-    PACK_RECORD_HEADER_LEN, PACK_RECORD_MAGIC, PACK_RECORD_TRAILER_LEN, PackId,
-    decode_record_header, verify_record_slice,
+    PACK_RECORD_HEADER_LEN, PACK_RECORD_MAGIC, PACK_RECORD_OVERHEAD_LEN, PACK_RECORD_TRAILER_LEN,
+    PackId, decode_record_header, verify_record_slice,
 };
 
 use super::types::{DeploymentReadError, corrupt};
@@ -94,35 +94,50 @@ impl ReadonlyPackCatalog {
         Ok(Self { locations })
     }
 
-    pub(super) fn read_verified(
-        &self,
-        digest: ContentDigest,
-        max_bytes: usize,
-    ) -> Result<Option<Vec<u8>>, DeploymentReadError> {
-        Ok(self
-            .read_verified_record(digest, max_bytes)?
-            .map(|(_, bytes)| bytes))
-    }
-
-    pub(super) fn record_length(&self, digest: ContentDigest) -> Option<u64> {
-        self.locations.get(&digest).map(|(_, _, length)| *length)
-    }
-
+    /// A location costs one complete record, even after the catalog has read
+    /// its header. The caller's per-object limit applies to the payload only.
     pub(super) fn read_verified_record(
         &self,
         digest: ContentDigest,
         max_bytes: usize,
+        budget: Option<&MetadataReadBudget>,
     ) -> Result<Option<(u16, Vec<u8>)>, DeploymentReadError> {
         let Some((path, offset, record_len)) = self.locations.get(&digest) else {
             return Ok(None);
         };
-        let payload_bound =
-            record_len.saturating_sub((PACK_RECORD_HEADER_LEN + PACK_RECORD_TRAILER_LEN) as u64);
-        if payload_bound > max_bytes as u64 {
+        let length = usize::try_from(*record_len)
+            .map_err(|_| corrupt("native pack record exceeds addressable length"))?;
+        let payload = length
+            .checked_sub(PACK_RECORD_OVERHEAD_LEN)
+            .ok_or_else(|| corrupt("native pack record has incomplete framing"))?;
+        if payload > max_bytes {
+            if let Some(budget) = budget {
+                budget.exhaust();
+            }
             return Err(corrupt(format!(
                 "pack object {digest} exceeds max read bound {max_bytes}"
             )));
         }
+        if let Some(budget) = budget {
+            budget
+                .reserve_read(length)
+                .map_err(|_| corrupt("metadata read budget exhausted"))?;
+        }
+        Self::read_record_at(path, *offset, length, digest)
+            .map(Some)
+            .inspect_err(|_| {
+                if let Some(budget) = budget {
+                    budget.fail();
+                }
+            })
+    }
+
+    fn read_record_at(
+        path: &Path,
+        offset: u64,
+        length: usize,
+        digest: ContentDigest,
+    ) -> Result<(u16, Vec<u8>), DeploymentReadError> {
         let metadata = fs::symlink_metadata(path)
             .map_err(|err| corrupt(format!("packfile for {digest} unavailable: {err}")))?;
         let directory_is_regular = path.parent().is_some_and(|parent| {
@@ -131,7 +146,7 @@ impl ReadonlyPackCatalog {
         if !metadata.file_type().is_file()
             || !directory_is_regular
             || offset
-                .checked_add(*record_len)
+                .checked_add(length as u64)
                 .is_none_or(|end| end > metadata.len())
         {
             return Err(corrupt(
@@ -140,17 +155,17 @@ impl ReadonlyPackCatalog {
         }
         let mut file = File::open(path)
             .map_err(|err| corrupt(format!("packfile for {digest} unreadable: {err}")))?;
-        file.seek(SeekFrom::Start(*offset))
+        file.seek(SeekFrom::Start(offset))
             .map_err(|err| corrupt(format!("packfile seek for {digest} failed: {err}")))?;
-        let mut rec = vec![0_u8; usize::try_from(*record_len).unwrap_or(0)];
+        let mut rec = vec![0_u8; length];
         file.read_exact(&mut rec)
             .map_err(|err| corrupt(format!("packfile read for {digest} failed: {err}")))?;
-        let (hdr, payload) = verify_record_slice(PackId::new(0, 0), *offset, &rec, None)
+        let (hdr, payload) = verify_record_slice(PackId::new(0, 0), offset, &rec, None)
             .map_err(|err| corrupt(format!("pack object {digest} verification failed: {err}")))?;
         if hdr.digest() != digest {
             return Err(corrupt(format!("pack object digest mismatch for {digest}")));
         }
-        Ok(Some((hdr.object_kind, payload.to_vec())))
+        Ok((hdr.object_kind, payload.to_vec()))
     }
 }
 
@@ -416,23 +431,28 @@ impl Reader<'_> {
             return Err(io::Error::other("file exceeds its read bound"));
         }
         self.admit()?;
-        let opened = File::open(path);
+        let mut file = File::open(path)?;
         self.admit()?;
-        let mut bytes = Vec::new();
-        let read = opened?.take(max as u64 + 1).read_to_end(&mut bytes);
-        self.admit()?;
-        read?;
-        if bytes.len() > max {
-            if let Some(budget) = &self.budget
-                && max < requested
-            {
-                budget.exhaust();
-            }
-            return Err(io::Error::other("file exceeds its read bound"));
+        let length = meta.len() as usize;
+        if file.metadata()?.len() != meta.len() {
+            return Err(io::Error::other("file size changed during admission"));
         }
         if let Some(budget) = &self.budget {
-            budget.charge(bytes.len())?;
+            // allowance() already charged this attempt. Admit the payload
+            // before allocating it and retain that debit on cancellation.
+            budget.charge(length)?;
+            budget.ensure_valid()?;
         }
+        self.admit()?;
+        let mut bytes = vec![0; length];
+        for chunk in bytes.chunks_mut(64 * 1024) {
+            file.read_exact(chunk)?;
+            self.admit()?;
+        }
+        if file.metadata()?.len() != meta.len() {
+            return Err(io::Error::other("file size changed during read"));
+        }
+        self.admit()?;
         self.files_read += 1;
         self.bytes_read += bytes.len() as u64;
         Ok(Some(bytes))
@@ -446,6 +466,16 @@ impl Reader<'_> {
     ) -> Result<Vec<u8>, DeploymentReadError> {
         self.admit()
             .map_err(|_| corrupt("retained read authority cancelled"))?;
+        if let Some(catalog) = self.pack_catalog
+            && let Some((_, bytes)) =
+                catalog.read_verified_record(digest, max, self.budget.as_ref())?
+        {
+            self.admit()
+                .map_err(|_| corrupt("retained read authority cancelled"))?;
+            self.files_read += 1;
+            self.bytes_read += (bytes.len() + PACK_RECORD_OVERHEAD_LEN) as u64;
+            return Ok(bytes);
+        }
         let requested_max = max;
         let max = match &self.budget {
             Some(budget) => budget
@@ -453,36 +483,17 @@ impl Reader<'_> {
                 .map_err(|_| corrupt("metadata read budget exhausted"))?,
             None => max,
         };
-        let bytes = if let Some(catalog) = self.pack_catalog
-            && let Some(pack_bytes) = catalog.read_verified(digest, max).map_err(|error| {
-                let over_limit = catalog.record_length(digest).is_some_and(|length| {
-                    length.saturating_sub((PACK_RECORD_HEADER_LEN + PACK_RECORD_TRAILER_LEN) as u64) > max as u64
-                });
-                if let Some(budget) = &self.budget {
-                    if over_limit { budget.exhaust(); } else { budget.fail(); }
-                }
-                if max < requested_max && over_limit {
-                    DeploymentReadError::Corrupt {
-                        reason: format!(
-                            "pack object {digest} exceeds metadata read budget ({max} bytes remaining): {}",
-                            error.reason()
-                        ),
-                    }
-                } else {
-                    error
-                }
-            })?
-        {
-            self.admit()
-                .map_err(|_| corrupt("retained read authority cancelled"))?;
-            pack_bytes
-        } else {
+        let bytes = {
             let result = fss_publication::read_verified(objects, digest, max);
             self.admit()
                 .map_err(|_| corrupt("retained read authority cancelled"))?;
             result.map_err(|error| {
                 if let Some(budget) = &self.budget {
-                    if is_spool_size_limit(&error) { budget.exhaust(); } else { budget.fail(); }
+                    if is_spool_size_limit(&error) {
+                        budget.exhaust();
+                    } else {
+                        budget.fail();
+                    }
                 }
                 if max < requested_max && is_spool_size_limit(&error) {
                     DeploymentReadError::Corrupt {

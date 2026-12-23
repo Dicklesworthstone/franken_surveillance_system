@@ -112,14 +112,10 @@ impl DeploymentHistory {
                     .to_owned(),
             });
         }
-        // Epoch replay runs inside the native inspector. Its logical committed
-        // prefix is separate from the payload files charged by Reader.
+        // The metadata reader already counted the native epoch files and all
+        // their bytes. A logical committed prefix is not another physical read.
         reader.bytes_read += current.metadata_bytes_read;
         reader.files_read += current.metadata_files_read;
-        if self.has_native_packs() {
-            reader.files_read += 1;
-            reader.bytes_read += self.ledger_positions.last().map_or(0, |p| p.prefix_len);
-        }
         Ok(())
     }
 
@@ -794,22 +790,8 @@ impl DeploymentHistory {
             .pack_catalog
             .as_ref()
             .ok_or_else(|| corrupt("native pack custody absent"))?;
-        let length = catalog
-            .record_length(digest)
-            .and_then(|length| usize::try_from(length).ok())
-            .ok_or_else(|| corrupt("native pack object is absent"))?;
-        let allowance = budget
-            .allowance(length)
-            .map_err(|_| corrupt("native pack read bound exhausted"))?;
-        if allowance < length {
-            budget.exhaust();
-            return Err(corrupt("native pack read bound exhausted"));
-        }
-        budget
-            .charge(length)
-            .map_err(|_| corrupt("native pack read bound exhausted"))?;
         let result = catalog
-            .read_verified_record(digest, maximum)?
+            .read_verified_record(digest, maximum, Some(budget))?
             .ok_or_else(|| corrupt("native pack object is absent"))?;
         if cancelled() {
             return Err(corrupt("native pack read cancelled"));

@@ -30,12 +30,19 @@ done
 export RCH_SHIM_LOCAL_IDE="${RCH_SHIM_LOCAL_IDE:-1}"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${FSS_QUALIFY_TARGET_DIR:-$ROOT/target}}"
-export FSS_SCALE_LOG_DIR="${FSS_SCALE_LOG_DIR:-$ROOT/target/test-logs/scale-benchmark}"
+# Keep each invocation's four inputs together. An early exit must leave no
+# previous campaign in the directory the reader is about to consume.
+scale_root="${FSS_SCALE_BENCHMARK_BUNDLE_DIR:-${FSS_SCALE_LOG_DIR:-$ROOT/target/test-logs/scale-benchmark}}"
+mkdir -p "$scale_root"
+FSS_SCALE_LOG_DIR="$(mktemp -d "$scale_root/run.XXXXXXXX")"
+export FSS_SCALE_LOG_DIR
 
 if [[ "$FAST_MODE" -eq 1 ]]; then
   export FSS_SCALE_FAST=1
+  commits=100000
 else
   unset FSS_SCALE_FAST || true
+  commits=1000000
 fi
 
 TOOLCHAIN="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml 2>/dev/null || true)"
@@ -45,34 +52,47 @@ else
   RUN=()
 fi
 
-mkdir -p "$FSS_SCALE_LOG_DIR"
-
 CMD1="${RUN[*]} cargo test --locked --release --offline -p fss-projection-store --test scale_million_commit_benchmark -- --nocapture"
 CMD2="${RUN[*]} cargo test --locked --release --offline -p fss-projection-store --test scale_sigkill_e2e -- --nocapture"
 CMD3="${RUN[*]} cargo test --locked --release --offline -p fss-reference --test scale_migration_sigkill_e2e -- --nocapture"
 
 echo "[QL-SCALE-001] Mode: $([[ "$FAST_MODE" -eq 1 ]] && echo fast || echo full)"
 echo "[QL-SCALE-001] Artifacts dir: $FSS_SCALE_LOG_DIR"
-echo "[QL-SCALE-001] Step 1/3: 100-camera / 1M-commit scale benchmark..."
+# The three tests own independent evidence. Retain all three results after a
+# timing miss, but never publish a passing report if any producer failed.
+producer_status=0
+record_failure() {
+  printf '[QL-SCALE-001] %s failed with exit %s\n' "$1" "$2" >&2
+  producer_status="$2"
+}
+echo "[QL-SCALE-001] Step 1/3: 100 cameras, $commits commits..."
 "${RUN[@]}" cargo test --locked --release --offline -p fss-projection-store \
-  --test scale_million_commit_benchmark -- --nocapture
+  --test scale_million_commit_benchmark -- --nocapture || record_failure scale "$?"
 
 echo "[QL-SCALE-001] Step 2/3: 50-cut real OS SIGKILL crash-recovery campaign..."
 "${RUN[@]}" cargo test --locked --release --offline -p fss-projection-store \
-  --test scale_sigkill_e2e -- --nocapture
+  --test scale_sigkill_e2e -- --nocapture || record_failure storage "$?"
 
 echo "[QL-SCALE-001] Step 3/3: v1->v2 migration SIGKILL recovery & orient speedup..."
 "${RUN[@]}" cargo test --locked --release --offline -p fss-reference \
-  --test scale_migration_sigkill_e2e -- --nocapture
+  --test scale_migration_sigkill_e2e -- --nocapture || record_failure migration "$?"
+
+if ((producer_status)); then
+  exit "$producer_status"
+fi
 
 echo "[QL-SCALE-001] Aggregating consolidated proof bundle..."
-python3 - "$FSS_SCALE_LOG_DIR" "$FAST_MODE" "$CMD1" "$CMD2" "$CMD3" <<'PYEOF'
+python3 -B - "$FSS_SCALE_LOG_DIR" "$FAST_MODE" "$CMD1" "$CMD2" "$CMD3" <<'PYEOF'
+import hashlib
 import json
+import math
 import os
 import platform
 import subprocess
 import sys
 from pathlib import Path
+
+from scripts.json_instance_validate import JsonInstanceValidationError, parse_strict_json
 
 log_dir = Path(sys.argv[1])
 fast_mode = sys.argv[2] == "1"
@@ -85,54 +105,163 @@ def read_cmd(args):
     except Exception:
         return "unknown"
 
-scale_report = json.loads((log_dir / "scale_million_report.json").read_text(encoding="utf-8"))
-
-sigkill_lines = [
-    json.loads(line)
-    for line in (log_dir / "sigkill_campaign.jsonl").read_text(encoding="utf-8").splitlines()
-    if line.strip()
-]
-sigkill_cuts = [r for r in sigkill_lines if r.get("record_type") == "cut"]
-sigkill_summary = next((r for r in sigkill_lines if r.get("record_type") == "summary"), {})
-
-mig_lines = [
-    json.loads(line)
-    for line in (log_dir / "migration_speedup.jsonl").read_text(encoding="utf-8").splitlines()
-    if line.strip()
-]
-mig_cuts = [r for r in mig_lines if r.get("record_type") == "sigkill_cut"]
-mig_summary = next((r for r in mig_lines if r.get("record_type") == "speedup_summary"), {})
-
-total_sigkill_cuts = len(sigkill_cuts) + len(mig_cuts)
-sigkill_all_passed = (
-    total_sigkill_cuts >= 55
-    and all(
-        c.get("killed_by_sigkill")
-        and c.get("data_loss_count") == 0
-        and c.get("partial_roots_count") == 0
-        and c.get("orphan_files_after_recovery") == 0
-        and c.get("scrubber_clean")
-        and c.get("projection_equivalent")
-        for c in sigkill_cuts
-    )
-    and all(
-        c.get("killed_by_sigkill")
-        and c.get("sentinel_present")
-        and c.get("source_v1_untouched")
-        for c in mig_cuts
-    )
+PHASES = (
+    "pack_append_rotation", "post_pack_pre_root_publish", "ledger_epoch_checkpoint",
+    "pack_compaction_unlink", "mvcc_wal_snapshot",
 )
+MIGRATION = (
+    "reserve_destination", "stream_ledger", "pack_objects", "publish_virtual_roots",
+    "materialize_projections", "copy_effects_and_agent",
+)
+input_sha256 = {}
 
-by_category = {}
-for c in sigkill_cuts:
-    cat = c["category"]
-    by_category[cat] = by_category.get(cat, 0) + 1
-by_category["migration_v1_to_v2"] = len(mig_cuts)
+def require(condition, label):
+    if not condition:
+        sys.exit(f"[QL-SCALE-001] Invalid evidence at {label}")
 
-slo_gates = dict(scale_report.get("slo_gates", {}))
-slo_gates["sigkill_campaign_ge_55_cuts_zero_loss"] = sigkill_all_passed
-slo_gates["migration_equivalence_verified"] = bool(mig_summary.get("equivalence_verified"))
-all_slos_pass = all(bool(v) for v in slo_gates.values())
+def load(name):
+    path = log_dir / name
+    require(path.is_file() and not path.is_symlink(), name)
+    raw = path.read_bytes()
+    input_sha256[name] = hashlib.sha256(raw).hexdigest()
+    text = raw.decode("utf-8")
+    if name.endswith(".jsonl"):
+        return [parse_strict_json(s) for s in text.splitlines()]
+    return parse_strict_json(text)
+
+def fields(row, label, **expected):
+    # Python's ordinary equality lets 1 stand in for true and 0.0 for 0.
+    require(isinstance(row, dict), label)
+    for key, value in expected.items():
+        require(key in row and type(row[key]) is type(value) and row[key] == value, f"{label}.{key}")
+
+def count(row, key, minimum=0):
+    v = row[key]
+    require(type(v) is int and minimum <= v < 2**64, key)
+    return v
+
+def number(row, key):
+    v = row[key]
+    require(type(v) in (int, float) and math.isfinite(v) and v >= 0, key)
+    return v
+
+def storage_evidence(rows):
+    require(len(rows) == 51, "storage roster")
+    cuts = rows[:-1]
+    categories = {}
+    scrubs = 0
+    for i, row in enumerate(cuts):
+        phase = PHASES[i // 10]
+        fields(row, f"storage[{i+1}]", schema="fss.sigkill_campaign.v1", record_type="cut",
+               cut_index=i+1, category=phase, status="pass", failure_disposition=None,
+               killed_by_sigkill=True, projection_equivalent=True, data_loss_count=0,
+               partial_roots_count=0, orphan_files_after_recovery=0)
+        count(row, "delay_us", 1)
+        count(row, "elapsed_ms", 1)
+        count(row, "recovered_count", count(row, "pre_kill_acks", 1))
+        if phase == "ledger_epoch_checkpoint":
+            # This cut opens only the epoch ledger and verifies the complete
+            # chain. It has no pack scrub or pack truncation measurement.
+            fields(row, phase, scrubber_clean=None, truncated_tail_bytes=None)
+        else:
+            fields(row, phase, scrubber_clean=True)
+            count(row, "truncated_tail_bytes")
+            scrubs += 1
+        categories[phase] = categories.get(phase, 0) + 1
+    totals = dict(
+        total_cuts=len(cuts), categories=len(categories), cuts_per_category=10,
+        data_loss_total=sum(c["data_loss_count"] for c in cuts),
+        partial_roots_total=sum(c["partial_roots_count"] for c in cuts),
+        orphans_total=sum(c["orphan_files_after_recovery"] for c in cuts),
+        all_scrubber_clean=all(c["scrubber_clean"] for c in cuts if c["scrubber_clean"] is not None),
+        all_projection_equivalent=all(c["projection_equivalent"] for c in cuts),
+    )
+    fields(rows[-1], "storage summary", schema="fss.sigkill_campaign.v1",
+           record_type="summary", **totals)
+    return totals, categories, scrubs
+
+def migration_evidence(rows):
+    require(len(rows) == len(MIGRATION) + 1, "migration roster")
+    for i, stage in enumerate(MIGRATION, 1):
+        fields(rows[i-1], f"migration[{i}]", schema="fss.migration_scale.v1",
+               record_type="sigkill_cut", stage=stage, cut_index=i, killed_by_sigkill=True,
+               sentinel_present=True, source_v1_untouched=True,
+               error_id="ERR-DEPLOYMENT-MIGRATE-INCOMPLETE-001")
+    summary = rows[-1]
+    fields(summary, "migration summary", schema="fss.migration_scale.v1",
+           record_type="speedup_summary", sigkill_cuts_passed=len(MIGRATION),
+           equivalence_verified=True, events_migrated=24, holds_migrated=4, masks_migrated=8)
+    for key in ("batches_migrated", "objects_migrated", "roots_migrated", "tombstones_migrated"):
+        count(summary, key, 1)
+    require(number(summary, "migration_wall_ms") > 0, "migration duration")
+    baseline = number(summary["v1_full_orient"], "mean_us")
+    require(baseline > 0, "v1 latency")
+    for measure, key, floor in (
+        ("v2_mvcc_orient", "speedup_v2_mvcc_vs_v1", 0.001),
+        ("v2_cold_open_orient", "speedup_v2_cold_vs_v1", 0.1),
+        ("v1_decoupled_orient", "speedup_decoupled_vs_v1", 0.1),
+    ):
+        # Both means and the ratio are independently rounded to two decimals.
+        # Check their compatible range using the same floor as the Rust writer.
+        mean = number(summary[measure], "mean_us")
+        low = (baseline - 0.005) / max(mean + 0.005, floor)
+        high = (baseline + 0.005) / max(mean - 0.005, floor)
+        require(low - 0.005 <= number(summary, key) <= high + 0.005, key)
+    return summary
+
+def scale_evidence(report, series):
+    milestones = ([1000, 10000, 25000, 50000, 100000] if fast_mode
+                  else [1000, 10000, 100000, 500000, 1000000])
+    fields(report, "workload", schema="fss.scale_million_report.v1",
+           mode="fast" if fast_mode else "full", cameras=100,
+           total_commits=milestones[-1], total_waves=milestones[-1] // 5000 + 1,
+           commits_per_wave=5000, full_scrub_verdict="clean")
+    count(report, "full_scrub_passes", 1)
+    require(len(series) == len(milestones), "milestone count")
+    for row, commits in zip(series, milestones):
+        fields(row, "milestone", schema="fss.scale_timeseries.v1",
+               commits=commits, waves=commits // 5000 + 1)
+        for key in ("orient", "query", "cold_open_merkle", "cold_open_mvcc"):
+            timings = row[key]
+            fields(timings, key, samples=5 if key.startswith("cold_open") else 200)
+            times = [count(timings, k) for k in ("p50_us", "p95_us", "p99_us", "max_us")]
+            require(times == sorted(times), key)
+    last = series[-1]
+    def canonical(value):
+        return json.dumps(value, sort_keys=True, allow_nan=False)
+    require(canonical(report["milestones"]) == canonical(series)
+            and canonical(report["final_milestone"]) == canonical(last), "series replay")
+    roots = count(report, "total_roots_published")
+    events = count(report, "total_events_created")
+    fields(last, "final totals", total_roots_published=roots, total_events_created=events)
+    gates = {
+        "orient_p99_lt_10ms": last["orient"]["p99_us"] < 10000,
+        "query_p99_lt_5ms": last["query"]["p99_us"] < 5000,
+        "cold_open_mvcc_lt_15ms": last["cold_open_mvcc"]["p95_us"] < 15000,
+        "cold_open_merkle_lt_15ms": last["cold_open_merkle"]["p95_us"] < 15000,
+        "realtime_factor_lt_0_3x": number(report, "real_time_factor_10hz_per_cam") < 0.30,
+        "peak_rss_lt_512_mib": number(report, "peak_rss_mib") < 512,
+        "roots_target_met": roots >= (10000 if fast_mode else 100000),
+        "events_target_met": events >= (1000 if fast_mode else 5000),
+    }
+    require(set(report["slo_gates"]) == set(gates), "scale gate roster")
+    fields(report["slo_gates"], "scale gates", **gates)
+    return gates
+
+try:
+    sigkill_summary, by_category, scrub_count = storage_evidence(load("sigkill_campaign.jsonl"))
+    mig_summary = migration_evidence(load("migration_speedup.jsonl"))
+    scale_report = load("scale_million_report.json")
+    slo_gates = scale_evidence(scale_report, load("scale_timeseries.jsonl"))
+except (JsonInstanceValidationError, KeyError, TypeError, ValueError, OSError,
+        OverflowError, RecursionError) as exc:
+    sys.exit(f"[QL-SCALE-001] Malformed evidence ({type(exc).__name__})")
+
+by_category["migration_v1_to_v2"] = mig_summary["sigkill_cuts_passed"]
+total_sigkill_cuts = sum(by_category.values())
+slo_gates["sigkill_campaign_56_cuts_zero_loss"] = total_sigkill_cuts == 56
+slo_gates["migration_equivalence_verified"] = mig_summary["equivalence_verified"]
+all_slos_pass = all(slo_gates.values())
 
 platform_info = {
     "system": platform.system(),
@@ -151,17 +280,19 @@ consolidated = {
     "status": "PASS" if all_slos_pass else "FAIL",
     "platform": platform_info,
     "commands": [cmd1, cmd2, cmd3],
+    "input_sha256": input_sha256,
     "scale_benchmark": scale_report,
     "sigkill_campaign": {
         "total_sigkill_cuts": total_sigkill_cuts,
-        "core_storage_cuts": len(sigkill_cuts),
-        "migration_cuts": len(mig_cuts),
+        "core_storage_cuts": sigkill_summary["total_cuts"],
+        "migration_cuts": mig_summary["sigkill_cuts_passed"],
+        "applicable_pack_scrubs": scrub_count,
         "cuts_by_category": by_category,
-        "data_loss_total": sigkill_summary.get("data_loss_total", 0),
-        "partial_roots_total": sigkill_summary.get("partial_roots_total", 0),
-        "orphans_total": sigkill_summary.get("orphans_total", 0),
-        "all_scrubber_clean": sigkill_summary.get("all_scrubber_clean", False),
-        "all_projection_equivalent": sigkill_summary.get("all_projection_equivalent", False),
+        "data_loss_total": sigkill_summary["data_loss_total"],
+        "partial_roots_total": sigkill_summary["partial_roots_total"],
+        "orphans_total": sigkill_summary["orphans_total"],
+        "all_scrubber_clean": sigkill_summary["all_scrubber_clean"],
+        "all_projection_equivalent": sigkill_summary["all_projection_equivalent"],
     },
     "migration_benchmark": mig_summary,
     "slo_gates": slo_gates,
@@ -175,7 +306,12 @@ consolidated = {
 }
 
 out_path = log_dir / "scale_benchmark_report.json"
-out_path.write_text(json.dumps(consolidated, indent=2) + "\n", encoding="utf-8")
+try:
+    content = json.dumps(consolidated, indent=2, allow_nan=False) + "\n"
+    with out_path.open("x", encoding="utf-8") as output:
+        output.write(content)
+except (OSError, ValueError, RecursionError) as exc:
+    sys.exit(f"[QL-SCALE-001] Cannot publish report ({type(exc).__name__})")
 print(f"[QL-SCALE-001] Wrote consolidated report: {out_path} (status={consolidated['status']}, sigkill_cuts={total_sigkill_cuts})")
 
 if not all_slos_pass:

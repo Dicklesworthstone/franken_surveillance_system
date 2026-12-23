@@ -64,6 +64,29 @@ class TestSemanticPlanesPositiveControls(unittest.TestCase):
         self.assertGreater(summary["effect_types"], 0)
         self.assertGreater(summary["ambiguous_types"], 0)
 
+    def test_search_and_probe_ranking_are_separate_from_budget_authority(self) -> None:
+        """Neither a persisted search result nor a suggested probe can grant credit."""
+        registry, findings = load_semantic_plane_registry(
+            ROOT / "architecture/semantic_plane_registry.json", ROOT
+        )
+        if registry is None:
+            self.fail(f"Missing semantic plane registry: {findings}")
+        modules = registry["module_declarations"]
+        for owner in (
+            "crates/fss-core/src/budget_ledger.rs",
+            "crates/fss-reference/src/budget_journal.rs",
+        ):
+            with self.subTest(owner=owner):
+                self.assertEqual(modules.get(owner), "authority")
+        for derived in (
+            "crates/fss-reference/src/voi_submodular.rs",
+            "crates/fss-reference/src/agent_orient/voi_plan.rs",
+            "crates/fss-search/src/dbsp_provenance.rs",
+            "crates/fss-search/src/dbsp_provenance/durable.rs",
+        ):
+            with self.subTest(derived=derived):
+                self.assertEqual(modules.get(derived), "cognition")
+
     def test_cli_real_repo_passes(self) -> None:
         """CLI invocation on the real repository exits with code 0."""
         cmd = [sys.executable, str(ROOT / "scripts/semantic_plane_checker.py")]

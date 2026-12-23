@@ -35,16 +35,17 @@ use fss_core::{
     reference_contract_basis,
 };
 use fss_reference::agent_orient::{
-    CAPABILITY_SITUATION_READ, CognitiveFacet, CognitiveFacetComposer, FacetCompositionError,
-    FacetCoverageHealth, FacetSemanticOwner, OrientCaseBrief, OrientError, OrientLimits,
-    OrientPlanBrief, OrientRequest, OrientSessionBinding, orient_deployment, orient_deployment_for,
-    read_deployment, verify_omission_counterfactual,
+    AFFORDANCE_DOCTOR, AFFORDANCE_EXPLAIN_PREFIX, CAPABILITY_SITUATION_READ, CognitiveFacet,
+    CognitiveFacetComposer, DeploymentOrientation, FacetCompositionError, FacetCoverageHealth,
+    FacetSemanticOwner, OrientCaseBrief, OrientError, OrientLimits, OrientPlanBrief, OrientRequest,
+    OrientSessionBinding, orient_deployment, orient_deployment_for,
+    orient_deployment_with_advisories, read_deployment, verify_omission_counterfactual,
 };
 use fss_reference::deployment_session::orient::{OrientSessionRequest, orient_session};
 use fss_reference::deployment_session::{OpenSessionRequest, open_session};
 use fss_reference::{
     ADP_REPLAY_ROW_ID, ReferenceDeployment, ReferencePolicyAction, ReferencePolicyDecision,
-    ReplayCx, ReplayIoAuthority,
+    ReferenceSituationPublication, ReplayCx, ReplayIoAuthority,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -276,16 +277,10 @@ fn fss_206_cognitive_facet_composition_compatibility_and_non_laundering() -> Tes
     );
 
     // 1. Permutation invariance across orderings.
-    let composed_abc = CognitiveFacetComposer::compose(&[
-        f_ledger.clone(),
-        f_cov.clone(),
-        f_events.clone(),
-    ])?;
-    let composed_cba = CognitiveFacetComposer::compose(&[
-        f_events.clone(),
-        f_cov.clone(),
-        f_ledger.clone(),
-    ])?;
+    let composed_abc =
+        CognitiveFacetComposer::compose(&[f_ledger.clone(), f_cov.clone(), f_events.clone()])?;
+    let composed_cba =
+        CognitiveFacetComposer::compose(&[f_events.clone(), f_cov.clone(), f_ledger.clone()])?;
     assert_eq!(composed_abc.manifest_digest, composed_cba.manifest_digest);
     assert_eq!(composed_abc.facet_digests, composed_cba.facet_digests);
     assert_eq!(composed_abc.knowledge_cells.len(), 3);
@@ -489,6 +484,63 @@ fn fss_206_cognitive_facet_composition_compatibility_and_non_laundering() -> Tes
     Ok(())
 }
 
+fn check_critical_items(
+    original: &DeploymentOrientation,
+    reply: &DeploymentOrientation,
+    omitted_probe: Option<&str>,
+) -> TestResult {
+    let before = original.capsule();
+    let after = reply.capsule();
+    assert_eq!(before.frame.anchor, after.frame.anchor);
+    assert_eq!(before.frame.world_envelope, after.frame.world_envelope);
+    assert_eq!(before.affordances, after.affordances);
+    assert_eq!(original.contradictions, reply.contradictions);
+    let mut expected =
+        ReferenceSituationPublication::required_context_item_ids(&original.publication.situation)?;
+    if let Some(id) = omitted_probe {
+        let probe = before.affordances.iter().find(|a| a.affordance_id == id);
+        assert_eq!(probe.map(|a| a.class), Some(AffordanceClass::Probe));
+        let funded = original.voi_plan.metadata_for(id).ok_or("unpriced probe")?;
+        let limited = reply.voi_plan.metadata_for(id).ok_or("missing probe")?;
+        assert!(funded.selected && !limited.selected);
+        assert!(expected.remove(&format!("context:affordance:{id}")));
+    } else {
+        assert_eq!(before.frame.next, after.frame.next);
+    }
+    let actual =
+        ReferenceSituationPublication::required_context_item_ids(&reply.publication.situation)?;
+    assert_eq!(actual, expected);
+    let items = &reply.publication.context_pack.items;
+    for item in &original.publication.context_pack.items {
+        if expected.contains(&item.item_id) {
+            assert!(items.contains(item), "changed item {}", item.item_id);
+        }
+    }
+    let proof = verify_omission_counterfactual(&reply.publication)?;
+    assert_eq!(proof.critical_item_count, expected.len());
+    assert_eq!(proof.mutants_rejected, expected.len());
+    Ok(())
+}
+
+fn check_brief_floor(
+    plan: &DeploymentOrientation,
+    read: impl Fn(u64) -> Result<DeploymentOrientation, OrientError>,
+) -> TestResult {
+    let floor = plan.publication.required_context_tokens()?;
+    assert!(floor > 1);
+    let exact = read(floor)?;
+    assert_eq!(exact.publication.context_pack.token_count, floor);
+    check_critical_items(plan, &exact, None)?;
+    assert!(matches!(
+        read(floor - 1),
+        Err(OrientError::ContextBudgetExceeded {
+            view: AgentView::Brief,
+            budget_tokens,
+        }) if budget_tokens == floor - 1
+    ));
+    Ok(())
+}
+
 #[test]
 fn fss_206_cold_and_warm_reference_deployment_capsule_and_omission_counterfactual() -> TestResult {
     let started = Instant::now();
@@ -631,19 +683,51 @@ fn fss_206_cold_and_warm_reference_deployment_capsule_and_omission_counterfactua
     assert_eq!(brief_cf.mutants_tested, brief_cf.critical_item_count);
     assert_eq!(brief_cf.mutants_rejected, brief_cf.critical_item_count);
 
-    // 3. Budget exhaustion refuses fail-closed rather than dropping critical context.
-    let required_tokens = brief_1.publication.required_context_tokens()?;
-    assert!(required_tokens > 1);
-    let tight = orient_deployment(
-        &snapshot,
-        &OrientRequest {
-            view: AgentView::Brief,
-            principal: principal.clone(),
-            budget_tokens: Some(required_tokens - 1),
-        },
-        &limits,
-    );
-    assert!(matches!(tight, Err(OrientError::ContextBudgetExceeded { .. })));
+    // 3. A stateless limit prices both running probes and describing the
+    // chosen plan. The two prices have different boundaries.
+    let at_budget = |tokens| OrientRequest {
+        budget_tokens: Some(tokens),
+        ..brief_req.clone()
+    };
+    let read = |tokens| orient_deployment(&snapshot, &at_budget(tokens), &limits);
+    let explain = format!("{AFFORDANCE_EXPLAIN_PREFIX}{}", event_id.as_str());
+    let probe_price = brief_1
+        .voi_plan
+        .metadata_for(&explain)
+        .ok_or("unpriced explanation")?
+        .probe_cost_tokens;
+    let full_cost = brief_1.publication.required_context_tokens()?;
+    assert!(full_cost > probe_price && probe_price > 1);
+    let explain_only = read(full_cost - 1)?;
+    check_critical_items(&brief_1, &explain_only, Some(AFFORDANCE_DOCTOR))?;
+
+    // Without an advisory read the memory warning is mandatory. The
+    // explanation can be affordable to run but too expensive to describe.
+    let explain_cost = explain_only.publication.required_context_tokens()?;
+    assert!(probe_price < explain_cost && explain_cost < full_cost);
+    check_brief_floor(&explain_only, read)?;
+    let doctor_only = read(probe_price - 1)?;
+    check_critical_items(&brief_1, &doctor_only, Some(&explain))?;
+    check_brief_floor(&doctor_only, read)?;
+
+    // A completed, empty advisory read removes that uncertainty. The same
+    // one-short request now fits with the explanation still selected.
+    let scanned = |request: &OrientRequest| {
+        orient_deployment_with_advisories(&snapshot, request, &limits, Some(&[]))
+    };
+    let known = scanned(&brief_req)?;
+    let fits = scanned(&at_budget(explain_cost - 1))?;
+    check_critical_items(&known, &fits, Some(AFFORDANCE_DOCTOR))?;
+    let memory_unknown = |reply: &DeploymentOrientation| {
+        reply
+            .publication
+            .context_pack
+            .items
+            .iter()
+            .any(|item| item.content == "Memory unavailable: no absence of harmful history.")
+    };
+    assert!(memory_unknown(&explain_only) && memory_unknown(&doctor_only));
+    assert!(!memory_unknown(&fits));
 
     // 4. Session-bound orientation propagates active_hypotheses, active_investigations, active_plans
     //    and sets real mission_id/session_id before capsule.validate().
@@ -688,6 +772,16 @@ fn fss_206_cold_and_warm_reference_deployment_capsule_and_omission_counterfactua
     let bound_cf = verify_omission_counterfactual(&bound.publication)?;
     assert_eq!(bound_cf.mutants_rejected, bound_cf.critical_item_count);
 
+    // With a fixed session allowance only the context limit changes.
+    let fixed = OrientSessionBinding {
+        available_tokens: Some(u64::from(AgentView::Brief.maximum_tokens())),
+        ..session_binding.clone()
+    };
+    let funded = orient_deployment_for(&snapshot, &brief_req, &limits, Some(&fixed))?;
+    check_brief_floor(&funded, |tokens| {
+        orient_deployment_for(&snapshot, &at_budget(tokens), &limits, Some(&fixed))
+    })?;
+
     // 5. Warm durable open_session -> orient_session + unauthorized principal refusal + anchor drift.
     let opened = open_session(
         root.as_path(),
@@ -718,9 +812,18 @@ fn fss_206_cold_and_warm_reference_deployment_capsule_and_omission_counterfactua
         },
     )?;
     assert!(!warm.anchor_moved);
-    assert_eq!(warm.orientation.capsule().mission_id, opened.session.mission_id);
-    assert_eq!(warm.orientation.capsule().session_id, opened.session.session_id);
-    assert_eq!(warm.orientation.capsule().anchor, opened.orientation.capsule().anchor);
+    assert_eq!(
+        warm.orientation.capsule().mission_id,
+        opened.session.mission_id
+    );
+    assert_eq!(
+        warm.orientation.capsule().session_id,
+        opened.session.session_id
+    );
+    assert_eq!(
+        warm.orientation.capsule().anchor,
+        opened.orientation.capsule().anchor
+    );
     assert_eq!(
         warm.orientation.capsule().decision_fingerprint()?,
         warm_2.orientation.capsule().decision_fingerprint()?

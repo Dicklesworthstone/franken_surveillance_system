@@ -675,6 +675,10 @@ claim_lane() {
     export "$env_var=$lane_bundle_dir"
   fi
   case "$LANE" in
+    scale-benchmark)
+      export FSS_SCALE_BENCHMARK_BUNDLE_DIR="$lane_bundle_dir"
+      run "$LANE" "$script"
+      ;;
     native|linux-native|macos-native|windows-native)
       # Always retain the exact bundle verified by this run, even if the
       # parent environment names another direct-invocation output directory.

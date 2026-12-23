@@ -2179,6 +2179,13 @@ pub fn open_session(
     }
     let mission_digest = mission.digest();
     ensure_agent_writable(root)?;
+    // Revision zero commits the probes chosen here. Rank with the grant we
+    // will persist, so the first live read cannot change the decision merely
+    // by replacing default capabilities with the actual session inventory.
+    let capabilities: BTreeSet<_> = SESSION_CAPABILITIES
+        .iter()
+        .map(|cap| (*cap).to_owned())
+        .collect();
     let orientation = orient_bound(
         Some((root, &snapshot)),
         &snapshot,
@@ -2187,7 +2194,10 @@ pub fn open_session(
         &mission_id,
         &session_id,
         &limits,
-        SessionBriefs::default(),
+        SessionBriefs {
+            capabilities: Some(capabilities.clone()),
+            ..SessionBriefs::default()
+        },
         &mission,
     )?;
     // Validate existing agent/publications health before creating agent/sessions or staging
@@ -2211,10 +2221,7 @@ pub fn open_session(
             session_id: session_id.clone(),
             mission_id,
             principal_id: request.principal.clone(),
-            capabilities: SESSION_CAPABILITIES
-                .iter()
-                .map(|cap| (*cap).to_owned())
-                .collect(),
+            capabilities,
             privacy_scope: BTreeSet::from([SESSION_PRIVACY_SCOPE.to_owned()]),
             current_anchor: capsule.anchor.clone(),
             view_id: request.view.id().to_owned(),

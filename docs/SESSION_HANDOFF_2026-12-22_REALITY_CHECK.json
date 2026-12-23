@@ -1,0 +1,5098 @@
+{
+  "record_type": "engineering_session_handoff",
+  "schema_version": 1,
+  "as_of": "2026-12-22",
+  "timezone": "America/New_York",
+  "mission": "Compare the advertised system, the implementation and the remaining issue graph. Find the smallest incident a second operator could depend on, keep counterexamples reproducible and assign the missing work.",
+  "authority": "Local builds, isolated synthetic and public fixtures, loopback peers, read-only public observations, repository work and issue tracking. No authorization to use devices, personal media or third-party accounts, to operate a real site or effect, or to publish a release.",
+  "decision": "Keep reference_implementation_unqualified. Preserve the local incident review. Withhold any always-on, field accuracy, survivable dispatch or native matrix claim.",
+  "plan": "docs/REALITY_CHECK_BRIDGE_PLAN.md",
+  "source_anchor": {
+    "inherited_transcript": "5a757d248",
+    "local_main_on_first_read": "c42828b49b3436192145d69c038c80335fe5bf97",
+    "baseline_commit": "4d11620898466b25b7616969e4e5badb795891f1",
+    "baseline_tree": "4551657baf7f3427da9a19fa6e9db8b82611b751",
+    "baseline_manifest_sha256": "930469038aef3fcccf843126f4fdb88add7ab2da9fe125eeef4f39e819e0e2a0",
+    "baseline_beads_sha256": "96dc4733d7a9dd6f18b5e434f203c11a38144b63b9ba6c14cebf7b48831872d6",
+    "guidance_sha256": {
+      "AGENTS": "efb651b5c3599edc8b29893c2d1f86a0f74496e5595cfa887521a97c1d92ad9a",
+      "README": "608ab6ce40584978f52e50ffb4838459d3ec989cb141a92a6ba0562381911b50",
+      "comprehensive_plan": "7ce31d5f121ea7b7ce5ffd884cb3b8c6ffd75a4307d8bc47c91bec19b8e95183"
+    },
+    "initial_repair_commit": "b97cb7055dbf81c9c88cb79fcf7fd70b2e069758",
+    "initial_repair_tree": "c3fe8c6cc6e7d61cfbc78676635e638f2efa82be",
+    "initial_repair_manifest_sha256": "20b0ab6b89db7df62e1e258059546bd7da4dca5ffe4d311e1c787f208d1fc4b3",
+    "integration_commit": "b05dd4e36aa25647f1ab7a6eb8fe3562599cad2d",
+    "integration_tree": "77f9b861393ff422f255dee056008d109323e601",
+    "integration_manifest_sha256": "5f70a32a05ce0469f946f8e94c43c449eb49092cd390398b19a6e9f0a1382b79",
+    "integration_beads_sha256": "8a7e052cf777a39266bc902c3e7d8ca124b953047373ff4747bac7b950bb4f68",
+    "operator_commit": "c990d400a52c2829ca03d81cc572cb2b4c350c9b",
+    "operator_tree": "8d784af2e28eed3eeb58a16a074abfa4542dd561",
+    "operator_beads_sha256": "6e7ce27547f3bcfff5c232014994cff2e478fbb193c11880d6c86925b31455c4",
+    "source_check_commit": "5fc118749390133cc755860851260c34f107e51f",
+    "source_check_tree": "f0a6b366d5edbc433f0a65aef8917a4a78d55913",
+    "source_check_beads_sha256": "f963b5efa3fbb91ac78cad7a3ec2ec720a857126fecd8b43b39ac0594fc45e8b",
+    "operator_and_source_check_base_sha256": "b2c9b7a782acdbb375fd958ce59d06be96469cca79438b4e2681ab1ac53be8c1",
+    "source_check_delta_sha256": "086223e35d7946676fc11b6ba2208add0dc6dd7d2c0a4b5aeaedb7b93fed5f4b",
+    "source_check_effective_root": "sha256:f6255230ffffbc8a0435e1adc3488465600f168d2537c43a5545194b05b48eac",
+    "source_check_binary_manifest_root": "sha256:86cfdb79da90ccc2d6dbcb301e7ca3b0393f43a7ad9ec70f3888756190b64daa"
+  },
+  "status": "reference_implementation_unqualified",
+  "scope": "All 25 canonical goals, 15 scenarios, 14 gates, 28 active SLO targets, 16 named qualification lanes, the December closures, the public offer and selected installed paths. The report distinguishes static reachability, bounded local proof, controlled field evidence and release authority.",
+  "situation": {
+    "goals": 25,
+    "scenarios": 15,
+    "gates": 14,
+    "active_slos": 28,
+    "achieved_slos": 0,
+    "registered_lanes": 16,
+    "baseline_issues": {
+      "total_with_tombstone": 2173,
+      "closed": 1554,
+      "open": 574,
+      "in_progress": 31,
+      "blocked": 13,
+      "tombstone": 1
+    },
+    "readiness": "No entire goal lacks an owner. Closing the baseline queue literally would still leave incorrect answers, substitutes and nominated but unreachable experiences.",
+    "proof": "Prefer a reader able to reconstruct the evidence and authorized next step independently. Keep the input identity, receipts and refusal controls attached to each observation. Never transfer a pass to a different source, fixture or profile.",
+    "sibling_and_effect_boundary": "No independent certification of a pinned sibling closure, external delivery, device rights, license grant, native release or installed field behavior. The proof here is local and diagnostic."
+  },
+  "release_authority": false,
+  "work": {
+    "implementation_order": "Take one incident through bounded observation, rights, review, interruption, backup and an isolated restore. Next prove one additional supervised input and compare consented field data. Require independent native receipts before increasing any claim.",
+    "method": "The report maps the canonical goals, scenarios, release gates, service targets and advertised capabilities to code, evidence owners and falsifiable experiments. The graph assigns missing acceptance cases under fss-rc-bridge-epic-tzu2o.",
+    "snapshot_rule": "An issue closure is local to its stated contract. A reported peer run is attributed until independently reproduced. Updated source, deployment and build observations invalidate earlier inferences about the new revision."
+  },
+  "unknowns": [
+    "Can a successor recover both daemon histories, the missing interval and a pending delivery without the producer installation, caches, credentials or conversation?",
+    "Which named capabilities change an installed answer when the corresponding feature is disabled on an otherwise identical site?",
+    "Do a rights-approved property and independently labelled footage support the precision, recall, calibration, latency and resource claims for each named device and model tuple?",
+    "Can the controlled hosts reproduce all required lanes with matching sibling, compiler and package identities after an interruption?",
+    "Which version was publicly served? The local export is identifiable. The public HTTP refusals supplied no version."
+  ],
+  "effect_obligations": [
+    "The accepted and uncertain duties in the retained experiments belong to disposable synthetic sites. Do not retry or transfer them into a live installation. The fault arms retain their unresolved states deliberately.",
+    "All observed deliveries went to local test receivers. No authorization to operate actual cameras, spend money, send a real notification, delete footage, activate models or publish a release was used or granted."
+  ],
+  "invalidators": [
+    "Any new source tree, sibling revision, issue or inventory digest, toolchain, profile, archive content or executable selection.",
+    "A different camera, tuple, fixture, calibration, model implementation, timing regime or authority grant, even if the numerical output looks the same.",
+    "Changes to any journal or snapshot extent, policy, coverage interval, identity, lease, head or high-loss alternative. A standing receipt change can leave the main ledger head unchanged.",
+    "A missing control, absent or substituted test, partial run, elapsed deadline, cached binary from another archive, unreadable log or mismatched output hash.",
+    "An unobserved receiver, damaged copy, lost acknowledgement or unreadable writer status. Treat incomplete evidence as unknown and continue through reconciliation only."
+  ],
+  "budget": {
+    "used": "Measured tests, commands, timings, reads, attempts and peak memory are scoped to the experiments below. Test counts repeat across revisions and must not be summed as distinct product features. Shared-host latency is diagnostic.",
+    "remaining": "No inherited session credit or active effect authority. Obtain new bounded read and storage grants for the next experiment. There is no estimate of remaining operator funds, media retention or site capacity.",
+    "drain": "Finish the named processes and close fixture sessions. Preserve failed examples, their logs, previous exports and independent reader digests. Never infer a production quiescence result from a local process exit."
+  },
+  "continuation": [
+    {
+      "priority": 0,
+      "owners": [
+        "RC-73",
+        "RC-T66",
+        "RC-72",
+        "RC-T65"
+      ],
+      "action": "Run the report's two-source recovery experiment using a fresh authorized fixture. Start with a fully stopped site. Reopen the original and the independent copy, compare both private histories, authority, gap and outcome, and leave dispatch disabled.",
+      "stop": "Stop on a missing identity, partial prefix, unbound pin, unknown lease or inability to account for a send. Keep the original intact."
+    },
+    {
+      "priority": 0,
+      "owners": [
+        "RC-92",
+        "RC-T85"
+      ],
+      "action": "Use the installed reader on the matched prefix and the three misaligned synthetic copies. Require source and generation verification before using any search result. Reopen after a controlled restart, verify that the derived rows agree with the canonical retained fold and check each authorized compact and full view with exact and insufficient grants.",
+      "stop": "If there is no proof connecting the derived rows to the selected source, withhold them. Surface missing or damaged evidence, the paid cost and the next read. Keep observer and effect authority separate."
+    },
+    {
+      "priority": 0,
+      "owners": [
+        "RC-104",
+        "RC-T97",
+        "RC-110",
+        "RC-T103",
+        "RC-105",
+        "RC-T98"
+      ],
+      "action": "Admit a clean, pinned source and its exact sibling closure. Use a fresh target per source and record binary and command identities. Run the whole policy and Rust lanes and the matched mission, including negative controls. Read the receipts independently.",
+      "stop": "Withhold every broader conclusion on any stale binary, skipped test, failed stage, absent receipt, unexpected effect or source drift."
+    },
+    {
+      "priority": 1,
+      "owners": [
+        "RC-119",
+        "RC-T107",
+        "fss-h0r1h"
+      ],
+      "action": "Repeat the full four-agent and scale loads on a controlled host. Preserve every sample and both cold reopen counters, compare full answer quality and record time to the first authorized read.",
+      "stop": "Reject a faster wrong answer, lower load or isolated passing retry."
+    },
+    {
+      "priority": 1,
+      "owners": [
+        "RC-93",
+        "RC-96",
+        "RC-61"
+      ],
+      "action": "Select a supported, explicitly approved tuple for supervised capture and exact replay. Compare against consented, disjoint labels only after confirming access, retention, model and evaluation rights.",
+      "stop": "Use synthetic controls until permission and field prerequisites are independently established."
+    }
+  ],
+  "reading_guide": {
+    "documents": [
+      "docs/REALITY_CHECK_BRIDGE_PLAN.md",
+      "README.md",
+      "ROADMAP.md",
+      "IMPLEMENTATION_STATUS.md",
+      "docs/dashboard.md",
+      "website/README.md"
+    ],
+    "evidence": "These are observations of bounded experiments on a shared Linux x86-64 host. The material below summarizes local logs and preserves selected digests. The digests identify runs. They are insufficient to recover, authenticate or qualify the raw logs. Do not assume that a private log, unpublished tree object, installation or derived fixture is available on another host.",
+    "source_identity": "The source_anchor entries name Git commits and their trees. A tree in a diagnostic result identifies a local source candidate, sometimes differing from a subsequent commit. Use a published revision to repeat the experiment. A checked Git archive has no Git identity in a build receipt. An empty or unknown source field disqualifies a release claim.",
+    "reproduction": "Choose a committed revision, record its tree and verify the two-layer manifest using the checker in that revision. Use a different private Cargo target and build directory per source, toolchain and profile. Match the observed test roster, build inputs and executable bytes before comparing a retry. Provide explicit installation paths. Never send the fixture operations to a real receiver.",
+    "inputs": "Only the documented synthetic, generated, repository and public specimens were used for local operator workflows. The handoff omits paths to private temporary sites, generated credentials, raw requests, media and live authority.",
+    "cost_units": "Unless a field says otherwise, bytes are octets and elapsed times are wall clock observations. Scope peak child bytes to the stage reporting them. The CLI newline and MCP wrapper are separate from canonical compact JSON. A file budget counts attempted reads under a specific owner and does not measure system call count.",
+    "qualification": "A suite identified by its source and name can pass independently. Only the corresponding full qualified lane executed in its declared environment can authorize that lane. Zero commercial, field or native release claims follow from these experiments."
+  },
+  "investigations": [
+    {
+      "owner": "RC-73 / T66 with RC-T113 as the negative control",
+      "observation": "A stopped site with a gap and no alerts refused backup after a healthy start. A raw copy passed ledger status but both physical histories refused inspection. The original stayed readable.",
+      "alternatives": [
+        "A fresh-site plan covers only a still empty profile.",
+        "A new profile can preserve verified historical heads without granting live authority.",
+        "A copied manifest can still name its producing root."
+      ],
+      "falsifier": "Prove a fenced cold restore to an independent root after both a gap and unresolved delivery. Demand the original control and outbox receipts, exact gaps, custody pins and no automatic dispatch. Compare with the wrong-root copy.",
+      "stop": "No omitting journals, changing the minimum, opening a copied manifest against the producer or restarting a writer for diagnosis."
+    },
+    {
+      "owner": "RC-72 / T65, RC-73 / T66, RC-128 / T121",
+      "observation": "At the same core sequence and authority root a pending journal, an absent journal, a damaged suffix and an empty regular file lead to four different results. A journal verified from its own bytes cannot by itself rule out the loss of all of its later records.",
+      "alternatives": [
+        "A legitimate empty journal is all that has ever existed.",
+        "The copy is internally valid but omits a later transition.",
+        "An authoritative checkpoint or an independent receiver preserves a later accepted obligation."
+      ],
+      "falsifier": "Compare a real empty control, missing file, damaged suffix and a prior valid prefix with an independent retained checkpoint from a pending receiver. Require receipt and operation continuity before any restored service can send. Challenge stale handoff, replay and approval independently.",
+      "stop": "The operator must treat conflicting evidence as unresolved, even if the local count is zero. Never resend on that basis."
+    },
+    {
+      "owner": "RC-112 / T104 and RC-80 / T73",
+      "observation": "An accepted loopback delivery raised the smallest faithful Pulse above the old ceiling. The repaired context admitted 282 tokens with advisory memory loaded. The corresponding compact document still occupied 1,681 bytes. Enforcing a size limit by returning a refusal does not complete this positive task.",
+      "alternatives": [
+        "The protected context itself cannot fit.",
+        "Repeated detail can be recovered under an exact paid full replay while preserving current uncertainty, witness identity, the duty and all alternatives.",
+        "A second obligation or an additional warning could require a real refusal."
+      ],
+      "falsifier": "Compare the first readable budget, one less, 300 and 301. Independently count UTF-8 bytes in the context and serialized document. Require one known pending operation and one exact native gap both before and after restart. Check token floor, CLI newline, MCP wrapper, strict client, exact replay, one-byte-short and principal drift separately.",
+      "stop": "Do not claim a smaller count by discarding fields or by using a refusal with empty lists. Refuse an actual overflow and offer the priced recovery."
+    },
+    {
+      "owner": "RC-129 / T122, RC-131 / T124",
+      "observation": "An emitted example could omit the startup manifest, name an unsupported acknowledgement, or use a valid digest for a different kind of object. Some direct actions write data without an approval switch. A plan can persist local records before dispatch.",
+      "alternatives": [
+        "The correct input is available but the hint cannot be parsed.",
+        "The command needs an independent authority or a specific revision.",
+        "The preview reaches an owner that persists local state."
+      ],
+      "falsifier": "Use the installed executable from another working directory. Keep the same parsed command words, change only the selected event, revision, import identity, reason or approval. Compare the complete site inventory, canonical and effect journals and a silent loopback listener.",
+      "stop": "Keep unavailable actions explicit. Do not convert acknowledgement into review or a plan digest into dispatch authority."
+    },
+    {
+      "owner": "RC-126 / T118, fss-x4a.31.1.2 and fss-x4a.31.1.8",
+      "observation": "One b97cb7055 workspace SIGKILL test refused a pack at offset 2102. The same executable subsequently reported 600 successful cuts in 12 runs. A separate diagnostic reproduced the same class of refusal on both opens of four incomplete records.",
+      "alternatives": [
+        "An interrupted final append produced a complete header and incomplete body.",
+        "An earlier invalid length concealed good data.",
+        "Some other timing or storage fault caused the original refusal."
+      ],
+      "falsifier": "Save the independent acknowledgement inventory, exact schedule, physical files and first reopening result even on failure. Compare the same apparent tail with an interrupted append and a wrong length followed by good acknowledged data. Require an independently established boundary before mutation.",
+      "stop": "Never infer the failed prefix from successful runs. Retain ambiguities for explicit recovery. There is no evidence of acknowledged data loss in these observations."
+    },
+    {
+      "owner": "RC-89 / T82 and RC-132 / T125",
+      "observation": "A completed Cargo build of three unbound programs passed the earlier clean installer and its smoke check. Reading the identities separately rejected all three. Seven malformed archives passed standalone admission. A valid UTF-8 Git path failed it.",
+      "alternatives": [
+        "The intended source is intact but another program was installed.",
+        "The source inventory can be represented in more than one valid way.",
+        "A reader accepted an invalid overlay or lost a tracked name."
+      ],
+      "falsifier": "Keep the source and Cargo file fixed while changing only the installer. Independently re-read all installed identities. Compare flat, layered, malformed and stale inventories, repeat with the same bytes in Git and an archive, then inject a redundant row while the private executable reports its identity.",
+      "stop": "No destination on a mismatch, missing binding, changed inputs or incomplete read. Preserve the build and audit encodings separately. A self-report cannot certify the host."
+    },
+    {
+      "owner": "RC-130 / T123",
+      "observation": "A read-only native epoch header containing 90 bytes passed a journal allowance of 89. A call to another reader with an earlier size check could conceal this defect.",
+      "alternatives": [
+        "The consumer measured only the logical payload.",
+        "A complete shared grant can be enforced while preserving the same head and history.",
+        "Cancellation, a second epoch or pack catalog scans could still exhaust a grant."
+      ],
+      "falsifier": "Compare exact, minus-one and exhausted budgets. Replay multiple native epochs with the original writer head and the ordinary verifier as independent oracles. Include record and directory admission, headers, malformed tails, partial reads, cancelled reads, missing projections and a real dashboard refusal.",
+      "stop": "No writer open, repair or media hydration for a metadata read. Keep v1, ordinary proof and bounded inspection results separate."
+    },
+    {
+      "owner": "RC-130 / T123 feeding RC-T121",
+      "observation": "The two complete synthetic T22 journal prefixes each cost 594 bytes more to read than the installed dashboard charged. A separate observer recheck added an already counted native ledger prefix.",
+      "alternatives": [
+        "The projection could charge its snapshots or directory entries incorrectly.",
+        "The catalog counted payload and omitted the second read of full pack record framing.",
+        "Logical prefix positions were being added to physical file volume."
+      ],
+      "falsifier": "Independently sum the projection files and probes, directly opened journal and ledger bytes, header scans and every verified full record, including repeated uses of one digest. Hold the ledger fixed while advancing only the standing journal. Compare against successful reads traced inside just that fixture, the budget counters and the physical totals of the observer recheck.",
+      "stop": "Stop on any unexpected write, missing epoch, changed head or ambiguous journal extent. Count attempted reads separately from file system calls. Do not subtract an overcharge from a different path to cancel this discrepancy."
+    },
+    {
+      "owner": "RC-133 / T126 feeding RC-T22 and RC-T98",
+      "observation": "In two debug installations the first camera handshake ended between DESCRIBE and SETUP. The b05 release installation passed the same synthetic scene. In one 5fc debug trace the connection opened after 5.35 seconds and ended within 8 milliseconds. The unmodified stall threshold was 5 seconds. A separate drain reported zero exit and one gap.",
+      "alternatives": [
+        "The peer sent an invalid control response.",
+        "The worker died before acknowledging the request.",
+        "The live time projection consumed earlier site startup as apparent packet silence.",
+        "One camera really was silent while a second one was starting."
+      ],
+      "falsifier": "Hold the authoritative tick and stall threshold fixed. Compare first Idle at 0, 4999999999, 5000000000 and 5000000001 connected nanoseconds, plus a second camera waiting longer. Then run the installed debug and optimized paths on a loopback receiver. Do not erase earlier camera silence, suppress genuine expiration or update a lease from a frame timestamp.",
+      "stop": "Keep the coverage gap open. No higher timeout, fictional frame, synthesized verification, real camera or external recipient. Report separately any build timeout, withheld reader, missing source, authentication refusal or unrelated admission failure."
+    },
+    {
+      "owner": "RC-61 / T54",
+      "observation": "An exported page passes its browser checks. Two independent replays on b05dd4e36 produce identical new summaries and reports with unchanged package, camera scores and numeric decision, yet different evidence identities from the retained summary. The relay owner refuses comparison before starting its listener.",
+      "alternatives": [
+        "A changed camera clip or calibration changes the sampled interval.",
+        "An implementation change changes the executable model identity even if the output scores agree.",
+        "A different relay response affects downstream settlement but cannot explain a refusal before opening the listener."
+      ],
+      "falsifier": "Build the original source and rerun both unmodified checkers. Separately stage two matched fresh reports without overwriting the recording. Compare bytes, event roots, calls, POST counts and outcomes. Replacing the fresh held report with the recorded one must fail before any receive.",
+      "stop": "Do not combine different model generations, relabel a recording as live, discard a failing golden comparison or interpret the staged relay as a field study."
+    },
+    {
+      "owner": "RC-110 / T103",
+      "observation": "Two unbound archives use the same Cargo target. One has a third ledger test. An invocation selecting the two-test source runs all three and exits zero. The opposite direction also hid a repair.",
+      "alternatives": [
+        "A filter or package choice selects the wrong tests.",
+        "Cargo reuses a binary from an older export after comparing source timestamps.",
+        "Both sets of sources contain the same test but differ in test features."
+      ],
+      "falsifier": "Compare the two input hashes, test list, executable bytes, compiler dependency file and manifest directory. Alternate the same inputs with admission values as the only difference. Then repeat in separate private targets.",
+      "stop": "Discard evidence on a wrong test count or binary, including a passing run. Keep the raw failure with its actual owner."
+    },
+    {
+      "owner": "RC-134 / T127 with RC-T118",
+      "observation": "The former aggregate reader refuses a real set of 56 crash rows but accepts a forged 55-row input as complete. The ten ledger-only cuts have no pack to scrub.",
+      "alternatives": [
+        "A migration record was lost.",
+        "The writer falsely reports a failed pack scrub as a success.",
+        "The reader treats an inapplicable field as false, trusts aggregate counts and ignores a missing cut."
+      ],
+      "falsifier": "Read genuine measurement bytes twice with both readers and then change only the roster or nullability. Compare phase, index, status, recovery and progress with each producer. Keep observed timings fixed. A synthetically passing speed report must still fail on the short roster.",
+      "stop": "Reject the campaign on producer error, unknown or repeated cut, incorrect exit identity, zero progress, missing evidence or a false speed gate. Keep producer reliability separate."
+    },
+    {
+      "owner": "RC-135 / T128",
+      "observation": "In Brief, a first resume can publish a new workspace on an unchanged site even though every displayed decision fingerprint agrees. Pulse and the prior code do not do this.",
+      "alternatives": [
+        "New evidence changes the workspace after opening.",
+        "A charge or retry invalidates previous grants.",
+        "Opening ranks probes using permissions the session will never receive. The initial stored fingerprint and the displayed decision then describe different questions."
+      ],
+      "falsifier": "Use independent fresh sites and compare all non-agent file digests across open, handoff and two resumes. At opening compare the stored revision and acknowledged fingerprint with the actual projection. Compare planning against the durable capability set. Rebase only on a real change.",
+      "stop": "Do not suppress the commit counter, substitute a silent rebase, replenish a budget or relax an access check just to make printed decisions agree."
+    },
+    {
+      "owner": "RC-92 / T85",
+      "observation": "On an installed build, two roots at sequence 3 get the same aligned result after an index and authority from different fixtures are combined. A lag warning and a corrupt checkpoint notice visible in full form can disappear from compact replies. Exact hydration can recover them.",
+      "alternatives": [
+        "A source-data change in a live writer created an honest second result.",
+        "The reader used sequence agreement without requiring the matching source prefix.",
+        "The renderer added a genuine warning after the compact path copied its inputs."
+      ],
+      "falsifier": "Verify the full anchor and immutable file inventory. Vary only the derived generation in disposable synthetic copies. A valid same-site index must agree with an independent fold. A different site, future or unproved prefix must withhold unbound results. Make compact CLI and MCP preserve notices or explicitly price a refusal. Reconcile the metadata counters.",
+      "stop": "Do not infer authority, absence or delivery from a search hit. Keep the mismatched fixtures isolated. No repair or reuse of derived state on an actual deployment."
+    },
+    {
+      "owner": "RC-T129 with FSS-206",
+      "observation": "The stateless Brief ceiling changes two quantities. The probe selector uses the caller's allowance, then compression prices the selected probes. One token under the original plan can legally fund a different plan.",
+      "alternatives": [
+        "A smaller reply silently dropped a required contradiction.",
+        "A less costly but still evidence-preserving suggestion was selected."
+      ],
+      "falsifier": "Compare the complete required item set including the probe identities. Change only the context limit for a fixed session grant. Check exact fit and one lower for the fixed decision and the smallest stateless response and remove each protected item in turn.",
+      "stop": "Keep the refusal and the contradiction. Do not treat a lower token count as evidence of equivalent decisions."
+    }
+  ],
+  "capability_review": {
+    "scope": "All names from the installed b05 pair and the site source inventory at b2518ea01. Each family names a test that could disprove the advertised outcome. Membership is an audit index. It is not per-name end-to-end evidence.",
+    "ordering": "One-based. Concatenate qualified, implemented, partial, not_implemented in emitted order. Hash the names in UTF-8 with one line feed after each including the last.",
+    "catalog_entries": 86,
+    "counts": {
+      "qualified": 0,
+      "implemented": 79,
+      "partial": 2,
+      "not_implemented": 5
+    },
+    "arrays_sha256": "7bb20f827806156a3a0b5c1f566080a229b9290bd2aa2b8773a66fb2ecbc0cac",
+    "tracked_inventory_sha256": "3c57257d313c9f81cfa8bcb8a79095101ddc8498f513b32b18f90266d9a367b7",
+    "ordinals_sha256": "f3e97f41a98e7323cc7a325877d46d82160af4cae63270789e5bc4372d3d9533",
+    "installed": {
+      "git": {
+        "bin_sha256": "6acd43c4f4f3eb59a46edd950665abefcbcc1dfe235d02dc68e14dd4e6763dd4",
+        "output_sha256": "217ede69ee2a873b1cf8ed88b59bc742de68d0c56b7cbb5e2598483770572ada",
+        "admission": {
+          "schema": "fss.build_provenance.v1",
+          "package_version": "0.0.1",
+          "toolchain_channel": "nightly-2026-12-07",
+          "source_mode": "git_checkout",
+          "binding_status": "clean_git",
+          "clean_tree": true,
+          "git_commit_sha": "b05dd4e36aa25647f1ab7a6eb8fe3562599cad2d",
+          "git_tree_sha256": "77f9b861393ff422f255dee056008d109323e601",
+          "manifest_root_sha256": "sha256:76a43a1b7e05415f75be8f0d102ed666b7144eb29ee86f3e224af8a5b56efb0c",
+          "admission_receipt_sha256": "sha256:5abc10c32a9739abc3c52088a5b1add7b059e63793423240165f07ca00f7c0c9"
+        }
+      },
+      "archive": {
+        "bin_sha256": "89427fd61fe36331ef6b57ed03889fa9d82a2563c1708d7796acce722c47f4d1",
+        "output_sha256": "c8950eb602928397b4942822479ce58f223d2e1ef8c5bc293a79851e7ffaeede",
+        "admission": {
+          "schema": "fss.build_provenance.v1",
+          "package_version": "0.0.1",
+          "toolchain_channel": "nightly-2026-12-07",
+          "source_mode": "archive_snapshot",
+          "binding_status": "clean_archive",
+          "clean_tree": true,
+          "git_commit_sha": null,
+          "git_tree_sha256": null,
+          "manifest_root_sha256": "sha256:76a43a1b7e05415f75be8f0d102ed666b7144eb29ee86f3e224af8a5b56efb0c",
+          "admission_receipt_sha256": "sha256:99faf9f77da1f717b6a64919dbb39d1f26df3095890222e5d520b47d1f6138db"
+        }
+      }
+    },
+    "names": [
+      "affine_budget_conservation_monoid:9d_double_entry_escrow",
+      "agent_event_hydration_cli_mcp:durable_exact_h0_h3_redacted_visual",
+      "agent_follow_durable_local:explicit_ack_adjacent_journal_prefixes",
+      "agent_operations_cli:all_14_registered_fss1_operations",
+      "agent_orient_explain_follow_cli",
+      "agent_protocol_transport:tls13_mtls_ocap_session_typed",
+      "agent_query_cli_mcp:bounded_committed_event_records",
+      "agent_report_catalog_cli_mcp:native_model_invocation_metadata",
+      "agent_report_catalog_cli_mcp:retained_detector_zone_metadata",
+      "agent_session_cli:open_handoff_resume",
+      "agent_session_mcp:open_handoff_resume",
+      "agent_tracks_query_cli_mcp:source_verified_matched_observations",
+      "asupersync_runtime_crate:unqualified",
+      "atp_raptorq_por_replication_and_deletion_closure:tls13_wired_unqualified",
+      "calibrated_evidence_fusion:milliban_llr_common_cause_hulls_wilson_calibration",
+      "cloud_archive:chacha20_poly1305_aead_packfile_s3_sigv4_multipart_restore",
+      "coverage_single_points:alg_bridge_dom_gh_dbsp_wired_unqualified",
+      "daemon_asupersync_regions:structured_regions_and_cancellation_wired",
+      "daemon_live_search_dbsp_provenance:zset_polynomial_invalidation",
+      "daemon_supervisor_and_ipc:asupersync_supervisor_and_ipc_unqualified",
+      "deployment_doctor",
+      "detector_cascade:watch_corroborate_gate_selected_frames",
+      "dro_cvar_and_causal_scm_alert_guard",
+      "durable_ledger_root_last_publication",
+      "event_evaluation_harness",
+      "file_import_custody:annexb,hevc,mjpeg,rtpplay",
+      "fmp4_remux_avc_hevc",
+      "foreground_and_learned_detection_reference",
+      "graph_algorithms_implemented_unqualified:36_of_36",
+      "h264_baseline_main_high_decode",
+      "h264_h265_chroma_rgb:bt709_hd_bt601_sd",
+      "h265_ingest_wiring",
+      "h265_main10_420_decode:vui_hdr_provenance_guarded",
+      "h265_main_profile_decode_library:tiles_supported",
+      "http_mjpeg_capture",
+      "jpeg_baseline_and_progressive_decode",
+      "kalman_iou_tracking_reference",
+      "live_operator_view:fss_dashboard_live_uds_sse_tui_mvcc_fallback",
+      "live_twin_handoff_and_obj_glb_bridge",
+      "local_capture_archive_verify_export",
+      "local_encrypted_secret_vault:argon2id_chacha20_zeroize",
+      "local_qualification_runner:fss_qualify_cli",
+      "mcp_reference_stdio:all_14_registered_fss1_operations_and_doctor",
+      "mcp_remote_authenticated_transport:tls13_mtls_ocap_crl",
+      "model_free_watch_pipeline",
+      "mvcc_projection_store_and_chunked_packfiles",
+      "negative_evidence_ledger",
+      "onvif_soap_and_pullpoint",
+      "os_keychain_secret_vault:os_keychain_and_secret_service_wired",
+      "package_detection_event_publication",
+      "privacy_masking:retained_live_and_replay_decode_owner_rectangles",
+      "privacy_raw_export_refusal:file_extract_and_rtsp_archive_export",
+      "pure_rust_tls13_webhook_and_relay_alerts:rfc8446_hmac_ntfy_pushover_smtps",
+      "quickstart_v2_layout_onboarding_and_standing_alerts",
+      "recorded_event_publication",
+      "rtp_h264_h265_depacketize",
+      "rtsp_interleaved_tcp_capture",
+      "scalar_model_execution_safetensors",
+      "second_verifier_model_package:squeezenet11_fmpk_uncalibrated",
+      "service_lifecycle_cli:cross_platform_hardened_descriptors_and_svlc_v1_checkpoints",
+      "site_capture_planning:exact_native_rtsp_nvr_avc_hevc_jpeg_and_protected_unifi",
+      "site_clock_witness_admission:node_ntp_bounds_and_vendor_disagreement",
+      "site_manifest_validation",
+      "site_payment_zone_admission:six_surface_source_mask_floor",
+      "site_probe_measurement:recorded_describe_and_rtpdump",
+      "site_probe_native_rtsp_nvr:approved_avc_hevc_jpeg_teardown_ack",
+      "site_recorder_retrieval_admission:readonly_onvif_profile_g_and_vendor_export",
+      "site_rights_lease_admission:ed25519_fldt_verdicts",
+      "slab_spsc_zero_alloc_frame_ring",
+      "streaming_semantic_observer_drivers:live_daemon_dispatch_wired",
+      "submodular_voi_lazy_greedy_planner",
+      "trained_detector_package:yolox_nano_verified_fmpk_uncalibrated",
+      "tutk_newprotocol_live_capture:wyzecamv4_hl_cam4_lab_tuple",
+      "tuya_lan_daemon_supervision:v34_v35_vault_zeroize",
+      "two_sensor_corroborated_webhook_alert",
+      "unified_camera_discovery:census_beacons_mdns_ssdp_wsdiscovery_fingerprint_dispatch",
+      "unified_fss_backends:36_in_process_32_delegated_2_hybrid",
+      "unified_fss_cli_grammar:15_domains_70_verbs_canonical_handles",
+      "uvc_acquisition:linux_v4l2_safe_ioctl_hindsight_replay",
+      "camera_pose_and_localization:site_calibration_cli_from_owner_correspondences_or_loose_jpeg_frames",
+      "cross_camera_association:caller_supplied_ground_plane",
+      "h264_interlaced_or_non_420",
+      "h265_rext_422_444",
+      "property_reconstruction",
+      "real_footage_quality_evaluation",
+      "rtp_over_udp"
+    ],
+    "groups": [
+      {
+        "area": "Agent operations and local readers",
+        "ordinals": [
+          2,
+          3,
+          4,
+          5,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          43
+        ],
+        "observed": "Stateful CLI, Rust and stdio MCP exercises. The complete protocol has 14 operations.",
+        "falsifier": "Remove the event or change the rights on just the second site. Require the exact gap, denial or different bounded answer. Keep all 14 operations and the actual byte and call debits.",
+        "owners": [
+          "RC-55",
+          "RC-80",
+          "RC-120"
+        ]
+      },
+      {
+        "area": "Remote agent service",
+        "ordinals": [
+          6,
+          44
+        ],
+        "observed": "A typed transport and test peers. No independent installed remote mission was established.",
+        "falsifier": "Repeat the same authorized mission through an independently installed peer. Withdraw one right midstream. Check the worker drains, stale continuations fail and critical facts survive.",
+        "owners": [
+          "RC-96",
+          "RC-104"
+        ]
+      },
+      {
+        "area": "Budget, scheduling and policy decisions",
+        "ordinals": [
+          1,
+          15,
+          23,
+          71
+        ],
+        "observed": "Mathematical, simulator and bounded policy tests. Correct helper output alone cannot establish a better deployed decision.",
+        "falsifier": "Construct a known optimum and a shared-failure counterexample. Change one contributing camera domain. Compare the installed decision and debit after cancellation and restart.",
+        "owners": [
+          "RC-90",
+          "RC-101",
+          "RC-102",
+          "RC-115"
+        ]
+      },
+      {
+        "area": "Runtime, lifecycle and IPC",
+        "ordinals": [
+          13,
+          18,
+          20,
+          60,
+          69
+        ],
+        "observed": "Foreground daemon, socket and restart evidence on Linux. Descriptor rendering and ring counters alone cannot witness native installation or allocation cost.",
+        "falsifier": "Commission a new site under a distinct working directory. Drain under active load, count remaining descriptors and actual allocations and open the same site after restart on each supported host.",
+        "owners": [
+          "RC-77",
+          "RC-103",
+          "RC-106",
+          "RC-124"
+        ]
+      },
+      {
+        "area": "Replicas and archive",
+        "ordinals": [
+          14,
+          16,
+          40
+        ],
+        "observed": "Local archive and bounded replica work. Independent off-site recovery and held-descendant deletion remain separate requirements.",
+        "falsifier": "Withhold the producer, stop publication at the last root and vary one held descendant. Reopen from permitted external custody and retain every unresolved obligation.",
+        "owners": [
+          "RC-66",
+          "RC-69",
+          "RC-88"
+        ]
+      },
+      {
+        "area": "Graph answers, search and twin",
+        "ordinals": [
+          17,
+          19,
+          29,
+          39
+        ],
+        "observed": "Graph recipes and search and geometry components. The graph count does not measure live subscription or commissioned geometry.",
+        "falsifier": "Move one calibrated source, change a route and restart at the last committed delta. Compare the fresh graph, search and overlay with an independent recomputation.",
+        "owners": [
+          "RC-17",
+          "RC-92",
+          "RC-97",
+          "RC-100"
+        ]
+      },
+      {
+        "area": "Local command and operator experience",
+        "ordinals": [
+          21,
+          38,
+          42,
+          77,
+          78
+        ],
+        "observed": "Installed command paths, live page and local qualification entry point exercised. A healthy site can still withhold a pending send.",
+        "falsifier": "Reopen the same ledger at four journal states. Demand a visible invalidation and a safe, executable next step. Check each command against the owner and each lane against the actual host.",
+        "owners": [
+          "RC-60",
+          "RC-104",
+          "RC-127",
+          "RC-128",
+          "RC-129",
+          "RC-131"
+        ]
+      },
+      {
+        "area": "Detector and event decisions",
+        "ordinals": [
+          22,
+          25,
+          28,
+          37,
+          45,
+          50,
+          55,
+          58,
+          59,
+          72
+        ],
+        "observed": "Recorded inference, event control and trained package tests. A second classifier run on generated crops does not establish a calibrated independent verification.",
+        "falsifier": "Remove the second producer on a held-out, labelled incident and its benign sibling. Compare proposals, independent errors, abstentions, rate of false alerts and paid work.",
+        "owners": [
+          "RC-50",
+          "RC-95",
+          "RC-104"
+        ]
+      },
+      {
+        "area": "Local durability and origin",
+        "ordinals": [
+          24,
+          26,
+          46,
+          47
+        ],
+        "observed": "Original import, replay and metadata reads. A readable head cannot by itself settle a damaged tail or price a full scan.",
+        "falsifier": "Cut a real writer between publication steps, substitute an unrelated prefix and retry with one byte too little. Demand the last committed objects or explicit refusal with charged work.",
+        "owners": [
+          "RC-73",
+          "RC-126",
+          "RC-130"
+        ]
+      },
+      {
+        "area": "Media and transport",
+        "ordinals": [
+          27,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          56,
+          57
+        ],
+        "observed": "Bounded file, decoder and local transport controls. Each tuple needs a proof of continuous retained coverage.",
+        "falsifier": "Change the codec generation or lose the final fragment. Read the first subsequent evidence and exact gap in another process. Keep unsupported profiles explicitly unavailable.",
+        "owners": [
+          "RC-64",
+          "RC-75",
+          "RC-98",
+          "RC-122"
+        ]
+      },
+      {
+        "area": "Authority and privacy",
+        "ordinals": [
+          41,
+          49,
+          51,
+          52,
+          64,
+          68
+        ],
+        "observed": "Selected refusal and projection paths. No blanket host keychain or cross-copy rights result.",
+        "falsifier": "Revoke a previously valid grant before replay and compare visible and withheld descendants across local readers. Require explicit failure on an unavailable host service.",
+        "owners": [
+          "RC-54",
+          "RC-70",
+          "RC-86"
+        ]
+      },
+      {
+        "area": "Installed alerts and handoff",
+        "ordinals": [
+          53,
+          54,
+          75
+        ],
+        "observed": "Commissioning, loopback acceptance, recovery and no-resend cases. Only independent evidence settles delivery.",
+        "falsifier": "Lose the acknowledgement after durable acceptance. Recover using only an authorized copy and independent receiver evidence. Withhold the evidence and require an unresolved outcome without a resend.",
+        "owners": [
+          "RC-55",
+          "RC-72",
+          "RC-112",
+          "RC-128"
+        ]
+      },
+      {
+        "area": "Site admission and measurement",
+        "ordinals": [
+          61,
+          62,
+          63,
+          65,
+          66,
+          67
+        ],
+        "observed": "Site planning, recorded input and bounded probe paths. An admitted manifest cannot certify physical accuracy or stable acquisition.",
+        "falsifier": "Change the clock interval, rights, source profile and restart boundary one at a time. Require precise gaps and a revalidated generation before readiness.",
+        "owners": [
+          "RC-64",
+          "RC-70",
+          "RC-104",
+          "RC-124"
+        ]
+      },
+      {
+        "area": "Devices and observer",
+        "ordinals": [
+          48,
+          70,
+          73,
+          74,
+          76,
+          79
+        ],
+        "observed": "Selected parser, supervisor and replay paths. The installed manifest has a smaller selectable set. No owner hardware or field claim.",
+        "falsifier": "For each claimed mode require an authorized exact tuple, recorded negotiation, retained source and measured interruption through the actual installed owner. Keep fixture-only modes labelled.",
+        "owners": [
+          "RC-70",
+          "RC-76",
+          "RC-93",
+          "RC-104"
+        ]
+      },
+      {
+        "area": "Partial geometry",
+        "ordinals": [
+          80,
+          81
+        ],
+        "observed": "Both entries are partial and depend on supplied calibration or ground-plane data.",
+        "falsifier": "Vary one surveyed landmark and use an occluded pair. Check uncertainty, disagreement and refusal to join ambiguous tracks.",
+        "owners": [
+          "RC-44",
+          "RC-56",
+          "RC-97",
+          "RC-104"
+        ]
+      },
+      {
+        "area": "Unavailable modes",
+        "ordinals": [
+          82,
+          83,
+          84,
+          85,
+          86
+        ],
+        "observed": "Interlaced or non-4:2:0 H.264, H.265 range extensions, property reconstruction, real-footage quality evaluation and UDP RTP remain outside the catalog of implemented modes.",
+        "falsifier": "Preserve explicit non-support. Reclassify a mode only with its own installed positive, refusal and independent reconstruction.",
+        "owners": [
+          "RC-104",
+          "RC-T97"
+        ]
+      }
+    ]
+  },
+  "workspace": {
+    "profile": "Unoptimized archive tests. No incremental compilation or debuginfo. Use six test threads for the intake, four for the b05dd4e36 run. Doctests are separate. No failure or ignored case counts as a pass. A Git checkout and an archive can differ on tests requiring Git.",
+    "test_roster": [
+      "legacy_bins::fss_lab::tests::four_mock_scenarios_are_byte_identical_to_main_and_only_quiet_and_sneaky_change",
+      "legacy_bins::fss_lab::tests::public_commands_are_deterministic",
+      "legacy_bins::fss_watch_rtsp_campaign::tests::shared_campaign_admission_preserves_published_watch_preview_bytes",
+      "dynamic_orient_plan_affordance_tracks_real_deployment_corroboration",
+      "orient_investigate_plan_commit_verify_learn_handoff_rehearsal",
+      "full_14_operation_mcp_rehearsal_and_explain_parity",
+      "sensor_network::hevc_decode::tests::hevc_refuses_changed_configuration_truncated_picture_and_unsupported_profile",
+      "native_class_zone_dwell_approval_and_cold_read_are_source_exact_across_processes"
+    ],
+    "interpretation": "Each inherited_checks entry corresponds by index to test_roster. Other targets can fail even if the named cases all pass. A passing MCP rehearsal is separate from the latency suite.",
+    "trials": [
+      {
+        "name": "tests4d",
+        "summaries": 1413,
+        "targets_failed": 30,
+        "passed": 20606,
+        "failed": 66,
+        "ignored": 72,
+        "sha256": "a573df85545e63474c23b62d14988cd144688d98de8735c74ce91cc30b608cd7",
+        "source": "4d11620898466b25b7616969e4e5badb795891f1",
+        "failed_targets": [
+          "fss-cli/doctor_cli_contract",
+          "fss-cli/doctor_real_root",
+          "fss-cli/mcp_14_ops_adversarial_e2e",
+          "fss-cli/native_capture_plan_api",
+          "fss-cli/package_zones_cli_contract",
+          "fss-cli/rc_t19_cli_mcp_observer_readback_contract",
+          "fss-cli/watch_stream_entry_cli",
+          "fss-core/schema_release_build_receipt_v1_bridge_contract",
+          "fss-core/schema_release_stage_verification_v1_bridge_contract",
+          "fss-daemon/migrated_native_deployment_contract",
+          "fss-daemon/rc_t18_supervisor_observer_routing_contract",
+          "fss-daemon/rc_t19_daemon_observer_outcomes_contract",
+          "fss-daemon/rc_t89_remote_tls_and_tuya",
+          "fss-pack/core_and_faults",
+          "fss-pack/pack_property_and_fault_contract",
+          "fss-pack/publication_integrity_contract",
+          "fss-projection-store/agent_scale_contract",
+          "fss-projection-store/scale_million_commit_benchmark",
+          "fss-qual-sim/fss_235_transcript_equivalence_harness",
+          "fss-qual-sim/fss_242_universal_envelope_dispatch",
+          "fss-qual-sim/fss_242_universal_envelope_dispatch_contract",
+          "fss-reference/lib",
+          "fss-reference/decode_receipt_contract",
+          "fss-reference/doctor_deployment_contract",
+          "fss-reference/incremental_video_recovery_contract",
+          "fss-reference/mpeg_ts_import_contract",
+          "fss-reference/onvif_metadata_tracks_custody",
+          "fss-reference/retained_movie_selection_contract",
+          "fss-reference/rtp_continuity_contract",
+          "fss-reference/unifi_direct_http_stream_dispatch_contract"
+        ],
+        "inherited_checks": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "FAILED"
+        ],
+        "evidence_required_in_log": 0
+      },
+      {
+        "name": "all-b97",
+        "summaries": 1415,
+        "targets_failed": 7,
+        "passed": 20670,
+        "failed": 24,
+        "ignored": 72,
+        "sha256": "cfe8f820373586d09e145da18a03f651b9db85ae8b9011b1a897f0f1c2b0f418",
+        "source": "b97cb7055dbf81c9c88cb79fcf7fd70b2e069758",
+        "failed_targets": [
+          "fss-cli/lib",
+          "fss-cli/mcp_14_ops_adversarial_e2e",
+          "fss-core/schema_release_build_receipt_v1_bridge_contract",
+          "fss-daemon/rc_t19_daemon_observer_outcomes_contract",
+          "fss-projection-store/scale_million_commit_benchmark",
+          "fss-projection-store/scale_sigkill_e2e",
+          "fss-reference/http_wire_replay"
+        ],
+        "inherited_checks": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "evidence_required_in_log": 0
+      },
+      {
+        "name": "all-r2",
+        "summaries": 1415,
+        "targets_failed": 4,
+        "passed": 20693,
+        "failed": 6,
+        "ignored": 72,
+        "sha256": "88f50d2afeb539e01797af08557b11a68b0561e8fe153b56205ccd767e74992b",
+        "source": "b05dd4e36aa25647f1ab7a6eb8fe3562599cad2d",
+        "failed_targets": [
+          "fss-cli/mcp_14_ops_adversarial_e2e",
+          "fss-cli/status_real_root",
+          "fss-core/schema_release_build_receipt_v1_bridge_contract",
+          "fss-projection-store/scale_million_commit_benchmark"
+        ],
+        "inherited_checks": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "evidence_required_in_log": 0
+      },
+      {
+        "name": "all-audit3",
+        "summaries": 1415,
+        "targets_failed": 5,
+        "passed": 20703,
+        "failed": 6,
+        "ignored": 72,
+        "sha256": "8a3ae96bafd5cea13bf2c7b7a3258a7b0585c4bdcf4e0d1f45e7727a8c47e90f",
+        "source": "a6747f275bef7ece077d1bc6520f0713e779aa6c",
+        "failed_targets": [
+          "fss-cli/mcp_14_ops_adversarial_e2e",
+          "fss-core/schema_release_build_receipt_v1_bridge_contract",
+          "fss-daemon/rc_t89_remote_tls_and_tuya",
+          "fss-projection-store/agent_scale_contract",
+          "fss-projection-store/scale_million_commit_benchmark"
+        ],
+        "inherited_checks": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "evidence_required_in_log": 0
+      },
+      {
+        "name": "all-candidate5b",
+        "summaries": 1415,
+        "targets_failed": 3,
+        "passed": 20714,
+        "failed": 4,
+        "ignored": 72,
+        "sha256": "1645fe83238f9b8eb6cad4112060cfc609a431f0efd7cab9d9730f5062d7e150",
+        "source": "fc40406cf449a9cc0adc80c2b0e4af0d3d154363",
+        "failed_targets": [
+          "fss-cli/mcp_14_ops_adversarial_e2e",
+          "fss-core/schema_release_build_receipt_v1_bridge_contract",
+          "fss-projection-store/scale_million_commit_benchmark"
+        ],
+        "inherited_checks": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "evidence_required_in_log": 0
+      },
+      {
+        "name": "all-stall7",
+        "summaries": 1415,
+        "targets_failed": 4,
+        "passed": 20718,
+        "failed": 5,
+        "ignored": 72,
+        "sha256": "7c4cb1a87c4589cb4ad4f52d1a41d89913d304a57400f968648c8eed6872fd80",
+        "source": "52a75ba3f964ef2f947a836cf8834a9cab0fc2ec",
+        "failed_targets": [
+          "fss-cli/mcp_14_ops_adversarial_e2e",
+          "fss-core/schema_release_build_receipt_v1_bridge_contract",
+          "fss-daemon/lib",
+          "fss-projection-store/scale_million_commit_benchmark"
+        ],
+        "inherited_checks": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "evidence_required_in_log": 0
+      },
+      {
+        "name": "all-ledger8",
+        "summaries": 1415,
+        "targets_failed": 10,
+        "passed": 20715,
+        "failed": 13,
+        "ignored": 72,
+        "sha256": "bf4bda6a56df067a39092bb62161dd4c2007c688755be4c1cff6d1c808c45018",
+        "source": "783d5508be0eb0dc866b1f08123c2ba224e7579a",
+        "failed_targets": [
+          "fss-cli/mcp_14_ops_adversarial_e2e",
+          "fss-cli/session_cli_contract",
+          "fss-core/schema_release_build_receipt_v1_bridge_contract",
+          "fss-daemon/lib",
+          "fss-projection-store/scale_million_commit_benchmark",
+          "fss-qual-sim/slo_agent_handoff_001_qualification_contract",
+          "fss-reference/lib",
+          "fss-reference/deployment_mission_objective_contract",
+          "fss-reference/fss_206_situation_capsule_contract",
+          "fss-reference/unifi_direct_discovery_contract"
+        ],
+        "inherited_checks": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "evidence_required_in_log": 0
+      },
+      {
+        "name": "all-joined8",
+        "summaries": 1416,
+        "targets_failed": 10,
+        "passed": 20719,
+        "failed": 13,
+        "ignored": 72,
+        "sha256": "04bb87f1bc78533783ba4ec6b38072a9c903ac113938293ec94c5e9f6af60fbd",
+        "source": "10449fa35507534d7c938c19fc7bcc8bf1d892bc",
+        "failed_targets": [
+          "fss-cli/mcp_14_ops_adversarial_e2e",
+          "fss-cli/session_cli_contract",
+          "fss-core/schema_release_build_receipt_v1_bridge_contract",
+          "fss-daemon/lib",
+          "fss-projection-store/agent_scale_contract",
+          "fss-projection-store/scale_million_commit_benchmark",
+          "fss-qual-sim/slo_agent_handoff_001_qualification_contract",
+          "fss-reference/lib",
+          "fss-reference/deployment_mission_objective_contract",
+          "fss-reference/fss_206_situation_capsule_contract"
+        ],
+        "inherited_checks": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "evidence_required_in_log": 0
+      },
+      {
+        "name": "all-priced9",
+        "summaries": 1416,
+        "targets_failed": 10,
+        "passed": 20720,
+        "failed": 13,
+        "ignored": 72,
+        "sha256": "616fa9ca3b93b0322d504e2b7b1fd7b14a4e307979663730a6fc4bfe71784b60",
+        "source": "1e7e0934f7934bc24fe56b82f0c6c5773d51a57a",
+        "failed_targets": [
+          "fss-cli/mcp_14_ops_adversarial_e2e",
+          "fss-cli/session_cli_contract",
+          "fss-core/schema_release_build_receipt_v1_bridge_contract",
+          "fss-daemon/lib",
+          "fss-daemon/rc_t89_remote_tls_and_tuya",
+          "fss-projection-store/scale_million_commit_benchmark",
+          "fss-qual-sim/slo_agent_handoff_001_qualification_contract",
+          "fss-reference/lib",
+          "fss-reference/deployment_mission_objective_contract",
+          "fss-reference/fss_206_situation_capsule_contract"
+        ],
+        "inherited_checks": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "evidence_required_in_log": 0
+      }
+    ],
+    "operator_tests": [
+      {
+        "name": "epoch-red3",
+        "sha256": "47f9c2fdc6a712bcd7114212be6f7bb315f5823d57144d7649a4f4f3e82472d7",
+        "bytes": 3284,
+        "summaries": 1,
+        "passed": 0,
+        "failed": 1,
+        "ignored": 0
+      },
+      {
+        "name": "epoch-green3",
+        "sha256": "9ba930ee398effad3c89e1cfe3f3ba83b94b8a4719dde1b6e6b5f04e98f70945",
+        "bytes": 1105,
+        "summaries": 1,
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "name": "live-joint-trial3",
+        "sha256": "ae260aa546c00e8f3c774b49507ff2c837e33b7ed8c9a52335e6686d2be52670",
+        "bytes": 48842,
+        "summaries": 6,
+        "passed": 34,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "name": "more-trial3-01",
+        "sha256": "3a24c5999196ea7245828a184472efafba087f653d2602a4f6add9b56b9f4712",
+        "bytes": 5477,
+        "summaries": 3,
+        "passed": 38,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "name": "meter-ledger-green",
+        "sha256": "435d864c2d15f42cb5f0b104c8528838398a0a2edcf263f54578d52275aa96f6",
+        "bytes": 3264,
+        "summaries": 2,
+        "passed": 26,
+        "failed": 0,
+        "ignored": 1
+      },
+      {
+        "name": "mixed-ob-trial3-02",
+        "sha256": "c7aec101c0ac976accb25ddbcf2374c4b54b0e752e4854b993b70524acec6843",
+        "bytes": 1059,
+        "summaries": 1,
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "name": "lib-trial3-01",
+        "sha256": "661efd8ee2d87c51fa1c0b47fdb0f140c32637e37bb2aa557ef64f190afa4799",
+        "bytes": 329602,
+        "summaries": 1,
+        "passed": 3011,
+        "failed": 0,
+        "ignored": 2
+      },
+      {
+        "name": "hints-rev3",
+        "sha256": "15633507d1f7c535fbd5edf7271411cffd9c521aca37d65d72466c427bfd8ee2",
+        "bytes": 2914
+      },
+      {
+        "name": "direct-import-r2a",
+        "sha256": "c644be6c7a0e4582e3a1f56b95bd781199e3e5841b66f1cf2915b9aa9cfce3c4",
+        "bytes": 1055
+      },
+      {
+        "name": "check-audit3",
+        "sha256": "3b66b3975b51f6c7f50dc39a4b2c624aaf78077a3e40158efddeb9442e4c4419",
+        "bytes": 10691
+      },
+      {
+        "name": "clippy-audit3",
+        "sha256": "3bcb1424e0ce142cafe0347063cf37e2ccfc2111fd7399bfbebccedbe7b03dc5",
+        "bytes": 3150
+      },
+      {
+        "name": "clippy-audit3all",
+        "sha256": "67361eadfeff27a65d71d4ddb29407f53be8610c6fb6fb57fc5a59e736556182",
+        "bytes": 194124
+      },
+      {
+        "name": "fmt-audit3b",
+        "sha256": "51352a32345f87d8f00619b291e2b0df33c6885dd3d11308a950d2c4b0299645",
+        "bytes": 3351571
+      }
+    ],
+    "strict_diagnostics": {
+      "reference": "b05dd4e36aa25647f1ab7a6eb8fe3562599cad2d",
+      "snapshot": "a6747f275bef7ece077d1bc6520f0713e779aa6c",
+      "previous": 332,
+      "actual": 331,
+      "files": 86,
+      "unlocated": 2,
+      "added": 0,
+      "removed": "dashboard_live_contract.rs needless_range_loop",
+      "fmt_changed_from": [
+        4208,
+        598
+      ],
+      "fmt_now": [
+        4197,
+        594
+      ],
+      "reviewed_rust_files": 25,
+      "reviewed_residuals": 0
+    },
+    "priced_tree": {
+      "tree": "1e7e0934f7934bc24fe56b82f0c6c5773d51a57a",
+      "check": 0,
+      "strict_lint": 101,
+      "located_errors": 329,
+      "unlocated_errors": 2,
+      "matched_to_operator_snapshot": true,
+      "log": {
+        "sha256": "a1ded4ccd667cd134e5c82bba98785da53606804bcd5a826928c78af175fac53",
+        "bytes": 209121
+      }
+    },
+    "reproduction_command": "cargo test --workspace --all-targets --locked --offline --no-fail-fast -- --test-threads=4"
+  },
+  "source_selection": {
+    "earlier_qualification": [
+      {
+        "attempt": "qual-agent-r3archive",
+        "lane": "QL-AGENT-001",
+        "source": "git:unknown00000000",
+        "logs": 10,
+        "errors": [
+          "dependency-audit"
+        ],
+        "sha": "sha256:31293957339985c63a96ea6a4ca94a57f89d89d4b5bc6ba019f2445dbf1c6d1d",
+        "seal": "degraded:",
+        "freePct": 37.04,
+        "manifest": "sha256:b2c9b7a782acdbb375fd958ce59d06be96469cca79438b4e2681ab1ac53be8c1"
+      },
+      {
+        "attempt": "qual-agent-r3direct",
+        "lane": "QL-AGENT-001",
+        "source": "git:unknown00000000",
+        "logs": 8,
+        "errors": [
+          "stable-id-audit"
+        ],
+        "sha": "sha256:e391cd2b4d8f905c8d250ad12d26f19376802c6fd2a956c7e342fd0836a12439",
+        "seal": "degraded:",
+        "freePct": 37.01,
+        "manifest": "sha256:b2c9b7a782acdbb375fd958ce59d06be96469cca79438b4e2681ab1ac53be8c1"
+      },
+      {
+        "attempt": "qual-rust-r3archive",
+        "lane": "QL-RUST-001",
+        "source": "git:unknown00000000",
+        "logs": 51,
+        "errors": [
+          "release-artifact-tests"
+        ],
+        "sha": "sha256:946841698bf6e83c169638429f620b253a2a838545adda9f537baea8044efc31",
+        "seal": "degraded:",
+        "freePct": 37.03,
+        "manifest": "sha256:b2c9b7a782acdbb375fd958ce59d06be96469cca79438b4e2681ab1ac53be8c1"
+      },
+      {
+        "attempt": "qual-docs-pub4",
+        "lane": "QL-POLICY-001",
+        "source": "git:unknown00000000",
+        "logs": 8,
+        "errors": [],
+        "sha": "sha256:107f75565121078fca0e83687470c163aceeced3350f888b72d03fb3d85aeb8f",
+        "seal": "degraded:",
+        "freePct": 36.95,
+        "manifest": "sha256:b2c9b7a782acdbb375fd958ce59d06be96469cca79438b4e2681ab1ac53be8c1"
+      }
+    ],
+    "three_readers": {
+      "revision": "5fc118749390133cc755860851260c34f107e51f",
+      "tree": "f0a6b366d5edbc433f0a65aef8917a4a78d55913",
+      "changed_rows": 14,
+      "total_rows": 9959,
+      "admission_digest": "sha256:cbf5bb9d88f40b8ada01c58ba9f870331dd60db8b8bb0cdd7cb764d332856f55",
+      "git_read_s": 6.669,
+      "combined_git_and_archive_read_s": 18.745,
+      "combined_maximum_rss_kib": 136608,
+      "measurement_log_sha256": "bbe1f7aa7900aed21e7f464f0698d3ba2ad3900f5062a9978e682be8399fca1a",
+      "archive": {
+        "sha256": "b5dfa0a66bb1cb1aa65a9fcab7768d4118fe826988daa07809e4ff7f8d508377",
+        "bytes": 13303,
+        "suites": 9,
+        "tests": 235,
+        "ok": 9,
+        "rosters": [
+          13,
+          4,
+          21,
+          10,
+          12,
+          18,
+          8,
+          8,
+          141
+        ],
+        "suites_in_order": [
+          "test_manifest_audit",
+          "test_generate_manifest",
+          "test_rc_t82_tree_provenance",
+          "test_rc_runner_guard",
+          "test_qualify_lane_wiring",
+          "test_cli_packaging",
+          "test_rc_t92_sheaf_and_interference",
+          "test_reg_repository_manifest_001",
+          "test_robot_docs"
+        ]
+      },
+      "guard": {
+        "anchor": "5fc118749390133cc755860851260c34f107e51f",
+        "bead_id": "fss-rc-bridge-epic-tzu2o.261",
+        "bytes": 12861,
+        "cancelled": false,
+        "case": "committed_source_layers",
+        "elapsed_ms": 59913,
+        "error_code": "",
+        "expected_manifest_root": "sha256:86cfdb79da90ccc2d6dbcb301e7ca3b0393f43a7ad9ec70f3888756190b64daa",
+        "expected_status": "pass",
+        "observed_status": "pass",
+        "peak_memory_kib": 131084,
+        "proof_digest": "sha256:7115716a6bd01145d843ff5e57d00bc9324c1bcda3296d3fffe709ea93bfd0d8",
+        "runner": "scripts/e2e/rc_runner_guard.py",
+        "runner_sha256": "sha256:2d5e4bb3e48bf8d7d7d98df37434d551391e01ba6dff4b5033644a1cf584f524",
+        "source_digest": "git:5fc118749390133cc755860851260c34f107e51f",
+        "source_tree": "git-tree:f0a6b366d5edbc433f0a65aef8917a4a78d55913",
+        "steps": [
+          {
+            "elapsed_ms": 134,
+            "kind": "py_unittest",
+            "label": "tests/test_manifest_audit.py",
+            "ok": true,
+            "rc": 0,
+            "tests": 13
+          },
+          {
+            "elapsed_ms": 15239,
+            "kind": "py_unittest",
+            "label": "tests/test_rc_t82_tree_provenance.py",
+            "ok": true,
+            "rc": 0,
+            "tests": 21
+          },
+          {
+            "elapsed_ms": 7070,
+            "kind": "py_unittest",
+            "label": "tests/test_rc_runner_guard.py",
+            "ok": true,
+            "rc": 0,
+            "tests": 10
+          },
+          {
+            "elapsed_ms": 8178,
+            "kind": "py_unittest",
+            "label": "tests/test_reg_repository_manifest_001.py",
+            "ok": true,
+            "rc": 0,
+            "tests": 8
+          },
+          {
+            "elapsed_ms": 29288,
+            "kind": "py_unittest",
+            "label": "tests/test_qualify_lane_wiring.py",
+            "ok": true,
+            "rc": 0,
+            "tests": 12
+          }
+        ],
+        "unresolved_obligations": 0,
+        "receipt": "sha256:ba88832cc75c8295d75cefff34cc32caa48120a2604772a5a4690392ef8087a9"
+      },
+      "corpus": {
+        "normative": 75,
+        "mirrors": 8,
+        "markdown_files": 767,
+        "errors": 0,
+        "drifts": 0,
+        "summary_sha256": "463195f8e24d178e8eebf8345aee693b748ab4fe75403a87c0275f3001d12706",
+        "offline_verifier": "passed"
+      },
+      "archive_docs": {
+        "commands": 8,
+        "status": "passed",
+        "source": "git:unknown00000000",
+        "seal": "degraded",
+        "receipt": "sha256:107f75565121078fca0e83687470c163aceeced3350f888b72d03fb3d85aeb8f"
+      },
+      "scan": {
+        "parent": "c990d400a52c2829ca03d81cc572cb2b4c350c9b",
+        "critical_before_and_after": 4,
+        "warnings_before_and_after": 76,
+        "scope": "Ten reviewed Python and shell files. One error code, one redaction fixture and two local executable selections account for the critical flags. Trusted local inputs remain a precondition. The scanner exited 1 for both snapshots."
+      },
+      "negative_installations": [
+        {
+          "source": "unbound",
+          "observed": "fail",
+          "programs": 3,
+          "first_error": "ERR-RC-BINARY-PROVENANCE-UNVERIFIED",
+          "steps": 0,
+          "receipt": "sha256:5d06976db5f34ae5e0295d8d46398c79acf79cb1325bee15265e06458584685b"
+        },
+        {
+          "source": "oldgit",
+          "observed": "fail",
+          "programs": 3,
+          "first_error": "ERR-RC-BINARY-REF-MISMATCH",
+          "steps": 0,
+          "receipt": "sha256:fede20766d0c5e5dc582aaa5cd43c598b3c62ce195e1f38a925d92422e1bc579"
+        },
+        {
+          "source": "oldarchive",
+          "observed": "fail",
+          "programs": 3,
+          "first_error": "ERR-RC-BINARY-MANIFEST-MISMATCH",
+          "steps": 0,
+          "receipt": "sha256:addd2a130482e1922e86434498d7d727b9112bbfdbaacb9f029479431d584196"
+        }
+      ]
+    },
+    "reused_failing_program": {
+      "old_tree": "8cb20c84cd749d92d89f7d83fb191d379b884a0f",
+      "requested_tree": "2ff50d8c56522250eb86edf5ffc9933b0efb6ef6",
+      "compilations": [
+        1,
+        0
+      ],
+      "failures": [
+        3,
+        3
+      ],
+      "depinfo_old_root": 28,
+      "depinfo_new_root": 0,
+      "old_markers": 6,
+      "new_markers": 0,
+      "executable_sha256": "3ce2caa6bde6fff3ecebfaec77e823c91271ca9f7e07a9219e1bbefc677e03be",
+      "depinfo_sha256": "fbe42e09eca51e89753d712a8c72cc915b48746cda7a84ec5b5e99e0326ec628"
+    },
+    "passing_wrong_program": {
+      "owner": "RC-110 / T103",
+      "old": "b85ea394fa8b89dc8f73b2a3185ba1b51d203419",
+      "new": "10449fa35507534d7c938c19fc7bcc8bf1d892bc",
+      "checks": [
+        {
+          "source": "new",
+          "bound": false,
+          "sha256": "528754da311db2a248919a2825aeb22782934a5be012f6cf64af7d96cf0c7207",
+          "ledger_sha256": "ada242a156313c7ac78ef491759df64a93c507ba1da2041d3561af63490cf9f0",
+          "input_admission": "sha256:1f06a6ca8c5239d6f072a76d57090f6fb608981fbd4b582bc17949e50c63a2fe",
+          "expected": 3,
+          "observed": 3,
+          "identity_matched": true,
+          "underlying_exit": 0,
+          "compiled": true,
+          "stdout_sha": "a17a7c8661e70071c88c3f95cd04c329455d284299b6629a7ff4394006cbe86e",
+          "elapsed_s": 341.638
+        },
+        {
+          "source": "old",
+          "bound": false,
+          "sha256": "528754da311db2a248919a2825aeb22782934a5be012f6cf64af7d96cf0c7207",
+          "ledger_sha256": "829773c33158ef8cb4391670d2e8738bf5af60a1ee698b45f78baecf78f8ed9a",
+          "input_admission": "sha256:afc9839b257ba036c9446991e13662fd976132caeffab106fbef522871f71ee1",
+          "expected": 2,
+          "observed": 3,
+          "identity_matched": false,
+          "underlying_exit": 0,
+          "compiled": false,
+          "stdout_sha": "a17a7c8661e70071c88c3f95cd04c329455d284299b6629a7ff4394006cbe86e",
+          "elapsed_s": 0.115
+        },
+        {
+          "source": "old",
+          "bound": true,
+          "sha256": "5066576cd919a642ae6762c1be49ac19c78fa1ad1ee98ecb102014299f448389",
+          "ledger_sha256": "829773c33158ef8cb4391670d2e8738bf5af60a1ee698b45f78baecf78f8ed9a",
+          "input_admission": "sha256:afc9839b257ba036c9446991e13662fd976132caeffab106fbef522871f71ee1",
+          "expected": 2,
+          "observed": 2,
+          "identity_matched": true,
+          "underlying_exit": 0,
+          "compiled": true,
+          "stdout_sha": "b71540d2e491a785df32f3f6c89a0928dfc2ccd41252fffd48da95d283d003e8",
+          "elapsed_s": 338.574
+        },
+        {
+          "source": "new",
+          "bound": true,
+          "sha256": "e5132fd2bad70652aa5274372e7df48e6ea89d686ec5976d4c8d4acb011fdcdf",
+          "ledger_sha256": "ada242a156313c7ac78ef491759df64a93c507ba1da2041d3561af63490cf9f0",
+          "input_admission": "sha256:1f06a6ca8c5239d6f072a76d57090f6fb608981fbd4b582bc17949e50c63a2fe",
+          "expected": 3,
+          "observed": 3,
+          "identity_matched": true,
+          "underlying_exit": 0,
+          "compiled": true,
+          "stdout_sha": "a17a7c8661e70071c88c3f95cd04c329455d284299b6629a7ff4394006cbe86e",
+          "elapsed_s": 313.847
+        },
+        {
+          "source": "old",
+          "bound": true,
+          "sha256": "5066576cd919a642ae6762c1be49ac19c78fa1ad1ee98ecb102014299f448389",
+          "ledger_sha256": "829773c33158ef8cb4391670d2e8738bf5af60a1ee698b45f78baecf78f8ed9a",
+          "input_admission": "sha256:afc9839b257ba036c9446991e13662fd976132caeffab106fbef522871f71ee1",
+          "expected": 2,
+          "observed": 2,
+          "identity_matched": true,
+          "underlying_exit": 0,
+          "compiled": true,
+          "stdout_sha": "b71540d2e491a785df32f3f6c89a0928dfc2ccd41252fffd48da95d283d003e8",
+          "elapsed_s": 189.725
+        }
+      ],
+      "decision": "Discard unbound cross-tree runs. The repeated pass on a missing test invalidates that build selection. Supplying the real admission identity restored the expected counts for the tested crate."
+    }
+  },
+  "operator": {
+    "based_on": "c990d400a52c2829ca03d81cc572cb2b4c350c9b",
+    "tested_tree": "c9c1e883512961522d8951fb0bc860753e239915",
+    "delta": "Only .beads/issues.jsonl differs from the commit. Both installs identify as archives.",
+    "help": {
+      "roots": [
+        "ae8f6b8036391f865a383b5d83daa4690bc883c613a137ca75debb9a4d6bda67",
+        "2e968e53ca6fbb3389491a98b0ae0770ae9f59bd4ea620c6bd452d5c5439707e"
+      ],
+      "unchanged_root_prefix_bytes": 25099,
+      "unchanged_prefix": "0244c4bad22f716a8d613dcd9805d138a8d1e20104873eaade18b0e8cb201b8d",
+      "spelling_calls": 340,
+      "refused": [
+        [
+          2,
+          "21293fcc4a29812bebe0549dfe393d75d5783ae26004bcfeca13a562e795b404"
+        ],
+        [
+          2,
+          "21293fcc4a29812bebe0549dfe393d75d5783ae26004bcfeca13a562e795b404"
+        ]
+      ],
+      "domains": 15,
+      "operations": 70,
+      "help_index": "3e26e082c76a1150055a9f1b13b0ef2a4bad5cf641537ccdf1e2f76290581fbe",
+      "cases": {
+        "other": 31,
+        "approval": 21,
+        "direct": 17
+      },
+      "time_us_sum": 1798654,
+      "max_command_us": 9699,
+      "unit_checks": 8,
+      "grammar_cases": 8,
+      "grammar_log": "36c7847412b86f58e6295e1945583ef4b10f426f8bcf255f10dcd0c18d1661be",
+      "fixture_jpeg": "155655331704e0e8a0791f268adb8827465e23b7d6cdddbe1872d571fb522937",
+      "files_created_by_direct_import": 36,
+      "approval_from_backup_preview": "sha256:83046df426b8dbec944b50e973c574634dc9af94bea05bf5b97b624b3d23e1fc",
+      "preview_writes": 0
+    },
+    "operator_workflows": [
+      {
+        "profile": "debug",
+        "path": "Unicode, space, apostrophe and comma",
+        "cli_sha256": "sha256:ae8f6b8036391f865a383b5d83daa4690bc883c613a137ca75debb9a4d6bda67",
+        "matched": 23,
+        "wrong": 0,
+        "elapsed_ms": 2810,
+        "max_child_kib": 82328,
+        "files_before_session": 144,
+        "files_after_session": 154,
+        "files_after_planning": 161,
+        "followup_verified_inventory": "sha256:7bab8c2f7a587b8ef15a006169cbb81e942c907a60415a8336ebeafab876d9eb",
+        "writer": "not_observed",
+        "open": 0,
+        "contacts": 0,
+        "unaltered_media_and_effect_journals": true,
+        "transcript": "bf29fa650857b1209598136e16f4d539a17595d35893b00967c09535f3857d08",
+        "fixed_head_stream": {
+          "connections": 1,
+          "invalidation_ms": 180,
+          "observations": [
+            "unknown",
+            1,
+            "unavailable",
+            0
+          ],
+          "recovery_ms": 201,
+          "sequence": 13
+        },
+        "web_transcript": "1b863bba7fd53dfea3c8616df753a187f740417e5039d424079cb1f4438a4a44"
+      },
+      {
+        "profile": "release",
+        "path": "plain",
+        "cli_sha256": "sha256:2e968e53ca6fbb3389491a98b0ae0770ae9f59bd4ea620c6bd452d5c5439707e",
+        "matched": 23,
+        "wrong": 0,
+        "elapsed_ms": 1167,
+        "max_child_kib": 35204,
+        "files_before_session": 144,
+        "files_after_session": 154,
+        "files_after_planning": 161,
+        "followup_verified_inventory": "sha256:21863ac04b85a4d282b068c5b452db595e1427c0f2c54fdf17621fa87b061dd7",
+        "writer": "not_observed",
+        "open": 0,
+        "contacts": 0,
+        "unaltered_media_and_effect_journals": true,
+        "transcript": "e5911cd7dfab0f635af6e406516b1eb73c0eef8736e5b85dc1ea4e7fac74c828",
+        "fixed_head_stream": {
+          "connections": 1,
+          "invalidation_ms": 285,
+          "observations": [
+            "unknown",
+            1,
+            "unavailable",
+            0
+          ],
+          "recovery_ms": 200,
+          "sequence": 13
+        },
+        "web_transcript": "f64edaf65756a6cd90f452cb362582f492aadcd30095c39ffaf42fdf42cfe945"
+      }
+    ],
+    "dashboard": {
+      "fixture": "8966d4071de83779b6d5352bec458bd1713bc153b4677dbc579417c1302352fd",
+      "root_variants": 17,
+      "reads_each": 51,
+      "answers_equal": true,
+      "scope": "Stopped synthetic site. Compare live snapshots, offline snapshots and live terminal. All prefixes remained unchanged. The initial budget counter was low in both installations.",
+      "rows": [
+        [
+          "control",
+          1,
+          1,
+          "1"
+        ],
+        [
+          "epoch-gap",
+          "refused",
+          "refused",
+          "refused"
+        ],
+        [
+          "epoch-tail",
+          "refused",
+          "refused",
+          "refused"
+        ],
+        [
+          "epoch-damage",
+          "refused",
+          "refused",
+          "refused"
+        ],
+        [
+          "no-standing",
+          "unknown",
+          "unknown",
+          "unknown"
+        ],
+        [
+          "empty-standing",
+          0,
+          0,
+          "0"
+        ],
+        [
+          "torn-standing",
+          "refused",
+          "refused",
+          "refused"
+        ],
+        [
+          "bad-standing",
+          "refused",
+          "refused",
+          "refused"
+        ],
+        [
+          "unreadable-standing",
+          "refused",
+          "refused",
+          "refused"
+        ],
+        [
+          "snap-over",
+          "refused",
+          1,
+          "refused"
+        ],
+        [
+          "wal-over",
+          "refused",
+          1,
+          "refused"
+        ],
+        [
+          "snap-damage",
+          "refused",
+          1,
+          "refused"
+        ],
+        [
+          "snap-missing",
+          "refused",
+          1,
+          "refused"
+        ],
+        [
+          "snap-folder",
+          "refused",
+          1,
+          "refused"
+        ],
+        [
+          "primary-tail",
+          "refused",
+          "unknown",
+          "refused"
+        ],
+        [
+          "unreadable-pack",
+          "refused",
+          "refused",
+          "refused"
+        ],
+        [
+          "first-pack-bad",
+          "refused",
+          "refused",
+          "refused"
+        ]
+      ],
+      "columns": [
+        "variant",
+        "live",
+        "offline",
+        "terminal"
+      ],
+      "standing_controls": [
+        {
+          "case": "control",
+          "status": 0,
+          "coverage": true,
+          "unresolved": 1,
+          "brief": 0,
+          "belief": "indeterminate",
+          "warning": 0,
+          "errorId": null,
+          "digest": "sha256:a0bb1e8c5ec9cc0ef86130f5e25a9689f81fcc4b56673f9ff76fb582c7d1caad",
+          "observed_obligations": 1
+        },
+        {
+          "case": "empty-standing",
+          "status": 0,
+          "coverage": true,
+          "unresolved": 0,
+          "brief": 0,
+          "belief": "not_observable",
+          "warning": 0,
+          "errorId": null,
+          "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "observed_obligations": 0
+        },
+        {
+          "case": "no-standing",
+          "status": 0,
+          "coverage": false,
+          "brief": 0,
+          "belief": "not_observable",
+          "warning": 1,
+          "errorId": null,
+          "observed_obligations": 0
+        },
+        {
+          "case": "torn-standing",
+          "status": 7,
+          "error": "ERR-STATUS-CORRUPT-001",
+          "brief": 1
+        }
+      ]
+    }
+  },
+  "commissioning": {
+    "before_compaction": {
+      "commit": "c990d400a52c2829ca03d81cc572cb2b4c350c9b",
+      "t22": {
+        "receiver_bins": {
+          "fss": "ba0f4384493a3b9d4d5db9aadb64dcf95950c052762ec6b43a3092b490fa0b76",
+          "fss-daemon": "53353e0c21c4e2c3bde6259e7ebfe88a32b3ea97b591f8b5885453101d5db46b",
+          "fss-mcp": "17c70be815875e33cd3fba7f1514d04dd5e36e9524ce15d21ba3518bc417ab5d"
+        },
+        "details": [
+          {
+            "op": "op:standing:26cb069eb22aff0ca66a2aa963d46e3b",
+            "verified": "sha256:33b20b3ef26f4687a1cd22f15b9249394be61a93ca7f1073b6fbb2910096ffda",
+            "seq": 6,
+            "tokens": {
+              "pending_loaded": 282,
+              "pending_unavailable": 297,
+              "verified_loaded": 182,
+              "verified_unavailable": 197
+            },
+            "compact": [
+              1679,
+              1681
+            ]
+          },
+          {
+            "op": "op:standing:807f2f0bbcb1e9d84d6d43d2ebe14a10",
+            "verified": "sha256:48edb5333cd99ac2a4324e24e9de41544d9f6b85180ec8aed962cc1f4f448cc4",
+            "seq": 6,
+            "tokens": {
+              "pending_loaded": 282,
+              "pending_unavailable": 297,
+              "verified_loaded": 182,
+              "verified_unavailable": 197
+            },
+            "compact": [
+              1679,
+              1681
+            ]
+          }
+        ],
+        "binaries": {
+          "fss": "ba0f4384493a3b9d4d5db9aadb64dcf95950c052762ec6b43a3092b490fa0b76",
+          "fss-daemon": "ff07eea3d3ff987666fad8eea40931d93a35456389815902c88700b0f91a618f",
+          "fss-mcp": "17c70be815875e33cd3fba7f1514d04dd5e36e9524ce15d21ba3518bc417ab5d"
+        },
+        "elapsed_ms": [
+          [
+            376093,
+            2107,
+            3386,
+            21943,
+            2938620,
+            4531,
+            59283,
+            396,
+            2849215,
+            70510
+          ],
+          [
+            1379,
+            2175,
+            812,
+            19940,
+            51502,
+            636,
+            391,
+            343,
+            237,
+            50234
+          ]
+        ],
+        "peak": [
+          6767017984,
+          247730176
+        ],
+        "receiver": "464f7c70c5da3e6ff2c46e568c9c0087071725fc8f607a207ab96815fd638851",
+        "fixture": "5518ba68da9220a36d51ca75fdbe7404d285ae4a30bcb3bd40d87f4f40f497c6",
+        "silhouette": "18a2bb632e50ccd2a2a39de358d269313bfa5aafb481e5c931438282526ccdff",
+        "model_pin": "5b6568750faa375de3742e5eb310fbd4e22ff26e1ba727f193b79ab984a68c74",
+        "same_site_alert_chain": [
+          "witness-to-receipt"
+        ]
+      },
+      "t25": {
+        "name": "staged-t25-r3retry",
+        "fileSHA256": "4cbad0da6b8667fab2bae8c04a0b724c52c55f311358242905931442f2fff2ac",
+        "source": "c990d400a52c2829ca03d81cc572cb2b4c350c9b",
+        "tree": "8d784af2e28eed3eeb58a16a074abfa4542dd561",
+        "compiler": "rustc 1.102.0-nightly (d25cb0721 2026-12-06)",
+        "seed": 20261124213,
+        "campaign": "1d4c9c2ad7a13eec9215d09ca3c55a3309d04d871d16108cea958323b6b6965d",
+        "counts": 20,
+        "status": [
+          [
+            "pulse-boundaries",
+            8,
+            0,
+            2270635,
+            false,
+            true
+          ],
+          [
+            "obligations-and-resnapshot",
+            3,
+            0,
+            1777981,
+            false,
+            true
+          ],
+          [
+            "handoff-1",
+            4,
+            0,
+            3237447,
+            false,
+            true
+          ],
+          [
+            "handoff-2",
+            4,
+            0,
+            29998,
+            false,
+            true
+          ],
+          [
+            "mcp-rehearsal",
+            1,
+            0,
+            695067,
+            false,
+            true
+          ]
+        ],
+        "matched": true,
+        "transcripts": [
+          "e3dd18afe43f0763e79a59f793ac7506b76a093d8f379cdc1706ec46d0b42dde",
+          "8fb38ac24ea388d46c404efdf56c775aefe46505017d995bbc8c4821bd6cc3df",
+          "0ccf50ae663348a1d8e210a9e31f5c40f31b8c0afa1199d6584fffe5b9b68081",
+          "cc66388b5dce0b665ed4623bd16445a0af57f0eb28e5748f70837a2bd8ab9402",
+          "2ff81f159b7fabb8ca45198ae15de09af6243ac316e83838ab44afc6936cfc74"
+        ]
+      },
+      "separate_roster_reader": {
+        "transcript_sha": "2085235c40fafa277e16a52538e0fd924546ae07544daa425048b83a7333ac08",
+        "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "matched": 3,
+        "attempted": 16,
+        "admitted_changes": [],
+        "script": "7c495530b6fafea6916d65a1f90ef7f71afbbae5befd1664c742628bac24f02a",
+        "program": "edb76793f375e0e8de2d6eae919053f13112782b838836f7d5a0f07dc4c9a6d0",
+        "elapsed_ms": 49550,
+        "peak_kib": 83508
+      }
+    },
+    "metadata": {
+      "owner": "RC-130 / T123",
+      "tariff_repair_tree": "2ff50d8c56522250eb86edf5ffc9933b0efb6ef6",
+      "program_tree": "52a75ba3f964ef2f947a836cf8834a9cab0fc2ec",
+      "same_commit_sequence": 13,
+      "independent_syscall_counts": [
+        {
+          "status": "pending",
+          "sha256": "ae3f84ea240b09378ad50c92af6cdbed9a5e72f972faa654a280704175f5ea4d",
+          "standing_extent_bytes": 1018,
+          "projection_read": 8080,
+          "projection_charge": 8080,
+          "projection_attempts": 59,
+          "canonical_read": 15178,
+          "canonical_charge": 15178,
+          "metadata_attempts": 48,
+          "summed_read_bytes": 23258,
+          "unparsed": 0,
+          "write_opens": 0
+        },
+        {
+          "status": "verified",
+          "sha256": "ae3f84ea240b09378ad50c92af6cdbed9a5e72f972faa654a280704175f5ea4d",
+          "standing_extent_bytes": 1560,
+          "projection_read": 8080,
+          "projection_charge": 8080,
+          "projection_attempts": 59,
+          "canonical_read": 16262,
+          "canonical_charge": 16262,
+          "metadata_attempts": 48,
+          "summed_read_bytes": 24342,
+          "unparsed": 0,
+          "write_opens": 0
+        }
+      ],
+      "evidence": {
+        "lib-meter6-clean": {
+          "sha256": "70458fc2918daf48fffd7b0e10e9f85ac5ff6434278f60681c550e5524164b84",
+          "bytes": 332788,
+          "summaries": 1,
+          "passed": 3016,
+          "failed": 0,
+          "ignored": 2,
+          "exit": 0
+        },
+        "two-contracts-meter6": {
+          "sha256": "4927da5c09aeb1cf6cfbaa28a81b73d318ff755246a083c3a0c4b57825202e98",
+          "bytes": 14702,
+          "summaries": 10,
+          "passed": 41,
+          "failed": 0,
+          "ignored": 0,
+          "exit": 0
+        },
+        "epochs-meter6": {
+          "sha256": "d86b440698821ddf86c121520d051cf3744324309f7fcbffa16e91305ddf9ac2",
+          "bytes": 8896,
+          "summaries": 6,
+          "passed": 66,
+          "failed": 0,
+          "ignored": 1,
+          "exit": 0
+        },
+        "epoch-scale6": {
+          "sha256": "297acbed9a4845acb392850f66239ef0eda6baf4e4e23072179e1387a5da983d",
+          "bytes": 692,
+          "summaries": 1,
+          "passed": 1,
+          "failed": 0,
+          "ignored": 0,
+          "exit": 0
+        }
+      }
+    },
+    "connection_timing": {
+      "owner": "RC-133 / T126",
+      "pressure": "One CPU for two receivers in both launch orders. Each test uses its own deployment and loopback endpoints. The remaining two debug observations were consecutive.",
+      "trials": {
+        "r4samecpu": {
+          "source": "5fc118749390133cc755860851260c34f107e51f",
+          "binary_selection": "installed debug",
+          "launch_until_accept_ms": 7520,
+          "read_after_accept_ms": [
+            6,
+            11,
+            11
+          ],
+          "chunk_sizes": [
+            83,
+            113,
+            0
+          ],
+          "eof_before_play": true,
+          "timed_failure_after_accept_ms": 11,
+          "stage": "receiver",
+          "log_sha256": "d9abaa45597aa3bd1165afb6a50897ca5fcf3a79e845cf2b227ead43b98d5189",
+          "bin_sha256": {
+            "fss": "f372df7c1b8dad69be9850cac44c3862f4be866b2ceb7c2f687fd00653a52c85",
+            "fss-daemon": "d702b7d482c3c9a7d921ec938e080696d45b1f280c37a3cc74290c2a7b060c8e",
+            "fss-mcp": "74fb190196547689d888eca2e4bc368ec4636f641d4eb7803ca70eded6b0b675"
+          },
+          "harness_exit": 1
+        },
+        "r7samecpu": {
+          "source": "52a75ba3f964ef2f947a836cf8834a9cab0fc2ec",
+          "binary_selection": "installed debug",
+          "launch_until_accept_ms": 7370,
+          "read_after_accept_ms": [
+            9,
+            11,
+            11
+          ],
+          "chunk_sizes": [
+            83,
+            113,
+            71
+          ],
+          "eof_before_play": false,
+          "timed_failure_after_accept_ms": null,
+          "stage": "success",
+          "log_sha256": "fa51ac3bbb4f257b06ea646b8a5f45598d4bc5652b471c2664edec2be31961be",
+          "bin_sha256": {
+            "fss": "ae3f84ea240b09378ad50c92af6cdbed9a5e72f972faa654a280704175f5ea4d",
+            "fss-daemon": "e4348f3d18bd9a34dd6cd4381625aa1efd267b7bfcf0f3ed30ffde14f34d81fe",
+            "fss-mcp": "bb454aed85920858d359fcf98fed174d1bee26a787ff349e2b25aa4549b40d4c"
+          },
+          "elapsed_s": 75.528,
+          "summary_sha256": "e8c8e08186f45e69b9d9b55349d90cfc3fc1d114824f6d7e6c53c2d91fe39064",
+          "harness_exit": 0
+        },
+        "r6samecpu": {
+          "source": "2ff50d8c56522250eb86edf5ffc9933b0efb6ef6",
+          "binary_selection": "debug binaries",
+          "launch_until_accept_ms": 10320,
+          "read_after_accept_ms": [
+            20,
+            21,
+            22
+          ],
+          "chunk_sizes": [
+            83,
+            113,
+            71
+          ],
+          "eof_before_play": false,
+          "timed_failure_after_accept_ms": 62,
+          "stage": "receiver",
+          "log_sha256": "a6083ed0f40d81a02cdd7a334dae1312a3186062ea5d541ebd0ee9682a265031",
+          "bin_sha256": {
+            "fss": "822b0d7ba0f9bc7c4753e1c019c84db7f178520176807ea8fc85dc5c18dcfa50",
+            "fss-daemon": "7d36651b58291b073c7dbca1a7a60c0f6c2d56021b1970a4cf5c6793bedabfa1",
+            "fss-mcp": "5685cf5e849758096a5c2bf235493c356347a011565f0ca83b7557bcaef16a47"
+          },
+          "harness_exit": 1
+        },
+        "r7samecpub": {
+          "source": "52a75ba3f964ef2f947a836cf8834a9cab0fc2ec",
+          "binary_selection": "installed debug",
+          "launch_until_accept_ms": 6744,
+          "read_after_accept_ms": [
+            10,
+            14,
+            14
+          ],
+          "chunk_sizes": [
+            83,
+            113,
+            71
+          ],
+          "eof_before_play": false,
+          "timed_failure_after_accept_ms": null,
+          "stage": "success",
+          "log_sha256": "5af990704dafeb5a21e5cc854ebb313c4daf8013f6065af4e85a16d8584bc5d5",
+          "bin_sha256": {
+            "fss": "ae3f84ea240b09378ad50c92af6cdbed9a5e72f972faa654a280704175f5ea4d",
+            "fss-daemon": "e4348f3d18bd9a34dd6cd4381625aa1efd267b7bfcf0f3ed30ffde14f34d81fe",
+            "fss-mcp": "bb454aed85920858d359fcf98fed174d1bee26a787ff349e2b25aa4549b40d4c"
+          },
+          "elapsed_s": 75.76,
+          "summary_sha256": "f33bc0e15e2dbcc8a6aa92459fd4bc15eff97115da2c788a05683a8a1f73d744",
+          "harness_exit": 0
+        },
+        "r6debug": {
+          "source": "2ff50d8c56522250eb86edf5ffc9933b0efb6ef6",
+          "binary_selection": "debug binaries",
+          "launch_until_accept_ms": 3854,
+          "read_after_accept_ms": [
+            6,
+            38,
+            70
+          ],
+          "chunk_sizes": [
+            82,
+            112,
+            70
+          ],
+          "eof_before_play": false,
+          "timed_failure_after_accept_ms": null,
+          "stage": "success",
+          "log_sha256": "1b233165dbee047c8484b353dabf95dc13da87027fea3a447922020448e61973",
+          "bin_sha256": {
+            "fss": "822b0d7ba0f9bc7c4753e1c019c84db7f178520176807ea8fc85dc5c18dcfa50",
+            "fss-daemon": "7d36651b58291b073c7dbca1a7a60c0f6c2d56021b1970a4cf5c6793bedabfa1",
+            "fss-mcp": "5685cf5e849758096a5c2bf235493c356347a011565f0ca83b7557bcaef16a47"
+          },
+          "elapsed_s": 47.005,
+          "summary_sha256": "7fb8e59242d72bce0f3ba79339e74aa1d0ad6fb2d0d6fa06164cb91f18b09fb7",
+          "harness_exit": 0
+        },
+        "r7debug": {
+          "source": "52a75ba3f964ef2f947a836cf8834a9cab0fc2ec",
+          "binary_selection": "installed debug",
+          "launch_until_accept_ms": 3888,
+          "read_after_accept_ms": [
+            5,
+            38,
+            69
+          ],
+          "chunk_sizes": [
+            83,
+            113,
+            71
+          ],
+          "eof_before_play": false,
+          "timed_failure_after_accept_ms": null,
+          "stage": "success",
+          "log_sha256": "26e65090cd83be7cc38f148567e75519ce2f6ba6f65cbe593947bd92b7447366",
+          "bin_sha256": {
+            "fss": "ae3f84ea240b09378ad50c92af6cdbed9a5e72f972faa654a280704175f5ea4d",
+            "fss-daemon": "e4348f3d18bd9a34dd6cd4381625aa1efd267b7bfcf0f3ed30ffde14f34d81fe",
+            "fss-mcp": "bb454aed85920858d359fcf98fed174d1bee26a787ff349e2b25aa4549b40d4c"
+          },
+          "elapsed_s": 47.004,
+          "summary_sha256": "4534e4b4d6f35070e6766b5c1a87a04faa0d37a967389a214342adf40048d9e9",
+          "harness_exit": 0
+        }
+      },
+      "test_tree": "a17ac1f5bf3391cb2232567a6b88f6dcc6d50df5",
+      "daemon_unit_log": {
+        "daemon-stall7": {
+          "sha256": "db9ca7a8d571d494a78d910223c744ba802c03f860aa4ead36a292d3417427b5",
+          "bytes": 64277,
+          "summaries": 1,
+          "passed": 547,
+          "failed": 1,
+          "ignored": 0,
+          "exit": 101
+        },
+        "daemon-warmtick10": {
+          "sha256": "e7706391c3a4214cc2ca9f2a38c50e044e179cd9ff15a9d7a61e933d228e66f5",
+          "bytes": 66991,
+          "summaries": 1,
+          "passed": 548,
+          "failed": 0,
+          "ignored": 0,
+          "exit": 0
+        },
+        "daemon-tick10": {
+          "sha256": "22e7892e60e6d0550d108568ed56554ff00eb15ad1cadd37e4bf26279d7f5301",
+          "bytes": 70913,
+          "summaries": 1,
+          "passed": 548,
+          "failed": 0,
+          "ignored": 0,
+          "exit": 0
+        }
+      },
+      "idle_negative": {
+        "programs": {
+          "fss": "ae3f84ea240b09378ad50c92af6cdbed9a5e72f972faa654a280704175f5ea4d",
+          "fss-daemon": "e4348f3d18bd9a34dd6cd4381625aa1efd267b7bfcf0f3ed30ffde14f34d81fe"
+        },
+        "idle": {
+          "tick_ms": 30,
+          "ticks": 300,
+          "timeout_ms": 5000,
+          "startup_ms": 41.055,
+          "handshake_ms": 37.321,
+          "eof_ms": 5026.986,
+          "before": {
+            "at_ms": 55.65,
+            "generation": 1,
+            "state": "connecting",
+            "reconnects": 0
+          },
+          "after": {
+            "at_ms": 5045.635,
+            "generation": 1,
+            "state": "gap_backoff",
+            "reconnects": 1
+          },
+          "drained_ms": 9421.152,
+          "frames": 0,
+          "events": 0,
+          "operations": 0,
+          "tasks": 0,
+          "leaks": 0,
+          "gaps": 1
+        },
+        "geometry": {
+          "matched": {
+            "source_sha256": "773ff787ccf940ab35897b51e86c80f9a765661578e41a8e6af554e705cb9a49",
+            "frames": 3,
+            "packets": 7,
+            "coverage_gaps": 1,
+            "stream_generation": 1,
+            "admission_expected": true,
+            "leaked_obligations": 0,
+            "active_tasks": 0,
+            "dimensions": "160x128",
+            "play": true,
+            "elapsed_ms": 3188.184
+          },
+          "wrong": {
+            "source_sha256": "773ff787ccf940ab35897b51e86c80f9a765661578e41a8e6af554e705cb9a49",
+            "frames": 0,
+            "packets": 0,
+            "coverage_gaps": 1,
+            "stream_generation": 1,
+            "admission_expected": false,
+            "leaked_obligations": 0,
+            "active_tasks": 0,
+            "dimensions": "192x128",
+            "play": false,
+            "elapsed_ms": 3163.914
+          }
+        },
+        "peak_child_kib": 66756,
+        "log_sha256": "f1e0ae27fb64b0ebd6df55bb546ccd6fe5c0fdacc655fcbcc570b6f668e95ea2"
+      },
+      "fixture_correction": "The first rollback assertion required Streaming on the first contiguous observation. The corrected test waits for two and also verifies the first observation, the other stream's failure and drained shutdown.",
+      "optimized": {
+        "tree": "52a75ba3f964ef2f947a836cf8834a9cab0fc2ec",
+        "profile": "release",
+        "identity": {
+          "admission_digest": "sha256:c1e47bd9f0bf293d526bbc40a693d314b632e184467b5cf503acb3fff108c329",
+          "binary_digests": {
+            "fss": "sha256:a1aabbdb44ae3415b2ffeb65acf9cba60025a6644e2c583d096fe3da0499d299",
+            "fss-daemon": "sha256:e47f5623f905a30473c80fdfcba8d5dffb9a464db1a8f36475dff0ac5d560e89",
+            "fss-mcp": "sha256:6b2ae47a5dff1038b7b010a711987ea718b2dc79564f659465ef8c977d4542ff"
+          },
+          "commands": [
+            [
+              "fss",
+              "capabilities",
+              "--json"
+            ],
+            [
+              "fss-daemon",
+              "--version",
+              "--json"
+            ],
+            [
+              "fss-mcp",
+              "--version",
+              "--json"
+            ]
+          ],
+          "error_id": null,
+          "git_commit_sha": null,
+          "git_tree_sha256": null,
+          "manifest_root_sha256": "sha256:96967c285eed8e07bae4a457f4431bc3df3c8562baac17f123c1460802ec96bb",
+          "schema": "fss.binary_provenance_audit.v1",
+          "source_kind": "archive_snapshot",
+          "status": "pass"
+        },
+        "case_logs": {
+          "web-t22-r7release": {
+            "sha256": "62ef57d43497405a1448dd73cce9233be965f68948ce6edb14c5fa80d8f6b812",
+            "bytes": 280,
+            "exit": 0
+          },
+          "combined-ui-r7release": {
+            "sha256": "9213666ca66e3f163019db95e8a241dcfa21488027d36b489a69575ddc744740",
+            "bytes": 409,
+            "exit": 0
+          },
+          "chrome-ui-r7release": {
+            "sha256": "c82b9486f0348ef4b4b32e02f565545383fc60191aaf9863c9d98a386c74781e",
+            "bytes": 396,
+            "exit": 0
+          },
+          "native-ui-r7release": {
+            "sha256": "933415f5bc4d3adc5c83a89b4c6aa488305b547fceeb4c435dabf596753d6e7b",
+            "bytes": 370,
+            "exit": 0
+          },
+          "pulse-r7release": {
+            "sha256": "34f7f628ca9e5e88000bc30b4d02558bc0d249228fde2025515db137e19d6f38",
+            "bytes": 3913,
+            "exit": 0
+          },
+          "idle-r7release": {
+            "sha256": "7f06d1f08ac2750fa6bf37d58f8d99875e48f2b568896716ce45003f8f8d6beb",
+            "bytes": 1802,
+            "exit": 0
+          },
+          "matrix-r7release": {
+            "sha256": "aa7f5a2d129c86095738a0f46f43d58d11a01047438eaaab3aaad1c569d6d606",
+            "bytes": 5331,
+            "exit": 0
+          },
+          "lab6-r7release": {
+            "sha256": "aa131094112462d19bd195e4d078dd6abc169557ceb19816a8590cc0956a75a5",
+            "bytes": 531,
+            "exit": 0
+          },
+          "lab6-r7releasea": {
+            "sha256": "a18d85d5c82c57af9f9970f871d13435f033fffb94e44a944e4fcfd86e5451fd",
+            "bytes": 531,
+            "exit": 0
+          },
+          "lab6-r7releaseb": {
+            "sha256": "c0ecff648d4e74bd8f158bab538712a2fba0b56cd690cc113199af1ce2332420",
+            "bytes": 531,
+            "exit": 0
+          }
+        },
+        "browser_connection": {
+          "connections": 1,
+          "invalidation_ms": 187,
+          "observations": [
+            "unknown",
+            1,
+            "unavailable",
+            0
+          ],
+          "recovery_ms": 200,
+          "sequence": 13
+        },
+        "handshakes": {
+          "r7release": {
+            "launch_to_handshake_ms": 531,
+            "read_ms": [
+              4,
+              35,
+              66
+            ]
+          },
+          "r7releasea": {
+            "launch_to_handshake_ms": 885,
+            "read_ms": [
+              7,
+              39,
+              73
+            ]
+          },
+          "r7releaseb": {
+            "launch_to_handshake_ms": 1037,
+            "read_ms": [
+              4,
+              5,
+              7
+            ]
+          }
+        },
+        "admission": [
+          {
+            "case": "r7release",
+            "elapsed_s": 15.768,
+            "frames": 2,
+            "packets": 16,
+            "stream_generation": 4,
+            "summary_sha256": "2c9d98d63d1e6b94caca0dc06cd4e7a8cf17af2dfa21d09ec2825672a401c58a",
+            "streamed": {
+              "compact_document_bytes": 1532,
+              "read_bytes": 9955,
+              "read_files": 12,
+              "changed_inputs_refused": 4,
+              "refused": "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+              "foreign": "ERR-AGENT-SESSION-STALE-001",
+              "over_mcp": -32602,
+              "over_cli": "ERR-CLI-MALFORMED-VALUE-001",
+              "unresolved": 1,
+              "elapsed_ns": 207703170,
+              "peak_child_bytes_so_far": 57843712,
+              "tokens": 282,
+              "components_bytes": 1126,
+              "sequence": 9,
+              "exact_receipt_sha256": "compression:sha256:c9eed4edf40d609fd7361ce475b97115e7bb3ee6ff9c51d84da0e93e0f7eb6aa",
+              "full_at_300": 38542,
+              "transport": {
+                "cli_bytes": 1533,
+                "cli_exit": 0,
+                "mcp_bytes": 1750
+              }
+            },
+            "restarted": {
+              "compact_document_bytes": 1533,
+              "read_bytes": 12757,
+              "read_files": 15,
+              "changed_inputs_refused": 4,
+              "refused": "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+              "foreign": "ERR-AGENT-SESSION-STALE-001",
+              "over_mcp": -32602,
+              "over_cli": "ERR-CLI-MALFORMED-VALUE-001",
+              "unresolved": 1,
+              "elapsed_ns": 189354258,
+              "peak_child_bytes_so_far": 57843712,
+              "tokens": 282,
+              "components_bytes": 1126,
+              "sequence": 12,
+              "exact_receipt_sha256": "compression:sha256:5f54cdbf2ffc9a4f750b39684bd5449c35dbc796c04d7115874c5759ddad9d80",
+              "full_at_300": 38581,
+              "transport": {
+                "cli_bytes": 1534,
+                "cli_exit": 0,
+                "mcp_bytes": 1751
+              }
+            }
+          },
+          {
+            "case": "r7releasea",
+            "elapsed_s": 18.992,
+            "frames": 2,
+            "packets": 16,
+            "stream_generation": 4,
+            "summary_sha256": "c7dfa15e012461b1771a094cd32116c69bf13d9afe1f249dc98168819eb0597a",
+            "streamed": {
+              "compact_document_bytes": 1533,
+              "read_bytes": 10886,
+              "read_files": 13,
+              "changed_inputs_refused": 4,
+              "refused": "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+              "foreign": "ERR-AGENT-SESSION-STALE-001",
+              "over_mcp": -32602,
+              "over_cli": "ERR-CLI-MALFORMED-VALUE-001",
+              "unresolved": 1,
+              "elapsed_ns": 236407800,
+              "peak_child_bytes_so_far": 63475712,
+              "tokens": 282,
+              "components_bytes": 1126,
+              "sequence": 10,
+              "exact_receipt_sha256": "compression:sha256:4cdb84f2da606d0582f80e267ba39f0ae7398b534c689f4fb1261acb763e5a36",
+              "full_at_300": 38579,
+              "transport": {
+                "cli_bytes": 1534,
+                "cli_exit": 0,
+                "mcp_bytes": 1751
+              }
+            },
+            "restarted": {
+              "compact_document_bytes": 1533,
+              "read_bytes": 13688,
+              "read_files": 16,
+              "changed_inputs_refused": 4,
+              "refused": "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+              "foreign": "ERR-AGENT-SESSION-STALE-001",
+              "over_mcp": -32602,
+              "over_cli": "ERR-CLI-MALFORMED-VALUE-001",
+              "unresolved": 1,
+              "elapsed_ns": 334587666,
+              "peak_child_bytes_so_far": 63475712,
+              "tokens": 282,
+              "components_bytes": 1126,
+              "sequence": 13,
+              "exact_receipt_sha256": "compression:sha256:4039fe237e11ccc1529d3147d0abcfda18aea876f7b9da78a0d5a8daeb111649",
+              "full_at_300": 38581,
+              "transport": {
+                "cli_bytes": 1534,
+                "cli_exit": 0,
+                "mcp_bytes": 1751
+              }
+            }
+          },
+          {
+            "case": "r7releaseb",
+            "elapsed_s": 19.063,
+            "frames": 2,
+            "packets": 16,
+            "stream_generation": 4,
+            "summary_sha256": "daa55de006ef6d7021d5965c44079be3f446323f9d7c5879cbb5a00e44608801",
+            "streamed": {
+              "compact_document_bytes": 1532,
+              "read_bytes": 9955,
+              "read_files": 12,
+              "changed_inputs_refused": 4,
+              "refused": "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+              "foreign": "ERR-AGENT-SESSION-STALE-001",
+              "over_mcp": -32602,
+              "over_cli": "ERR-CLI-MALFORMED-VALUE-001",
+              "unresolved": 1,
+              "elapsed_ns": 240007584,
+              "peak_child_bytes_so_far": 63053824,
+              "tokens": 282,
+              "components_bytes": 1126,
+              "sequence": 9,
+              "exact_receipt_sha256": "compression:sha256:a75f9d9b43e375f8a77edd4b1c466c5ec946dcc4c4c40d1dda5c80c76de0b800",
+              "full_at_300": 38542,
+              "transport": {
+                "cli_bytes": 1533,
+                "cli_exit": 0,
+                "mcp_bytes": 1750
+              }
+            },
+            "restarted": {
+              "compact_document_bytes": 1533,
+              "read_bytes": 12757,
+              "read_files": 15,
+              "changed_inputs_refused": 4,
+              "refused": "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+              "foreign": "ERR-AGENT-SESSION-STALE-001",
+              "over_mcp": -32602,
+              "over_cli": "ERR-CLI-MALFORMED-VALUE-001",
+              "unresolved": 1,
+              "elapsed_ns": 259107984,
+              "peak_child_bytes_so_far": 63053824,
+              "tokens": 282,
+              "components_bytes": 1126,
+              "sequence": 12,
+              "exact_receipt_sha256": "compression:sha256:a6afdfdb59a10be05a9ef3af12558a8f67343977102116d8a14966631e472d49",
+              "full_at_300": 38581,
+              "transport": {
+                "cli_bytes": 1534,
+                "cli_exit": 0,
+                "mcp_bytes": 1751
+              }
+            }
+          }
+        ],
+        "idle_and_input": {
+          "programs": {
+            "fss": "a1aabbdb44ae3415b2ffeb65acf9cba60025a6644e2c583d096fe3da0499d299",
+            "fss-daemon": "e47f5623f905a30473c80fdfcba8d5dffb9a464db1a8f36475dff0ac5d560e89"
+          },
+          "idle": {
+            "tick_ms": 30,
+            "ticks": 300,
+            "timeout_ms": 5000,
+            "startup_ms": 11.59,
+            "handshake_ms": 65.7,
+            "eof_ms": 5010.602,
+            "before": {
+              "at_ms": 75.111,
+              "generation": 1,
+              "state": "connecting",
+              "reconnects": 0
+            },
+            "after": {
+              "at_ms": 5024.275,
+              "generation": 1,
+              "state": "gap_backoff",
+              "reconnects": 1
+            },
+            "drained_ms": 9229.294,
+            "frames": 0,
+            "events": 0,
+            "operations": 0,
+            "tasks": 0,
+            "leaks": 0,
+            "gaps": 1
+          },
+          "geometry": {
+            "matched": {
+              "source_sha256": "773ff787ccf940ab35897b51e86c80f9a765661578e41a8e6af554e705cb9a49",
+              "frames": 3,
+              "packets": 7,
+              "coverage_gaps": 1,
+              "stream_generation": 1,
+              "admission_expected": true,
+              "leaked_obligations": 0,
+              "active_tasks": 0,
+              "dimensions": "160x128",
+              "play": true,
+              "elapsed_ms": 3156.137
+            },
+            "wrong": {
+              "source_sha256": "773ff787ccf940ab35897b51e86c80f9a765661578e41a8e6af554e705cb9a49",
+              "frames": 0,
+              "packets": 0,
+              "coverage_gaps": 1,
+              "stream_generation": 1,
+              "admission_expected": false,
+              "leaked_obligations": 0,
+              "active_tasks": 0,
+              "dimensions": "192x128",
+              "play": false,
+              "elapsed_ms": 3130.995
+            }
+          },
+          "peak_child_kib": 21076,
+          "log_sha256": "7f06d1f08ac2750fa6bf37d58f8d99875e48f2b568896716ce45003f8f8d6beb"
+        },
+        "geometry": {
+          "programs": {
+            "fss": "a1aabbdb44ae3415b2ffeb65acf9cba60025a6644e2c583d096fe3da0499d299",
+            "fss-daemon": "e47f5623f905a30473c80fdfcba8d5dffb9a464db1a8f36475dff0ac5d560e89"
+          },
+          "rows": [
+            [
+              "192x128-model-0",
+              0,
+              0,
+              1,
+              1,
+              1,
+              3073
+            ],
+            [
+              "omitted-model-0",
+              0,
+              0,
+              1,
+              1,
+              1,
+              3107
+            ],
+            [
+              "160x128-model-0",
+              3,
+              7,
+              1,
+              0,
+              1,
+              3074
+            ],
+            [
+              "192x128-model-1",
+              0,
+              0,
+              1,
+              1,
+              1,
+              3474
+            ],
+            [
+              "omitted-model-1",
+              0,
+              0,
+              1,
+              1,
+              1,
+              3491
+            ],
+            [
+              "160x128-model-1",
+              3,
+              7,
+              1,
+              0,
+              1,
+              3541
+            ],
+            [
+              "changed-id",
+              3,
+              7,
+              1,
+              0,
+              1,
+              3063
+            ],
+            [
+              "square",
+              5,
+              8,
+              1,
+              0,
+              1,
+              3073
+            ]
+          ],
+          "avc": "773ff787ccf940ab35897b51e86c80f9a765661578e41a8e6af554e705cb9a49",
+          "model": "5b6568750faa375de3742e5eb310fbd4e22ff26e1ba727f193b79ab984a68c74",
+          "log_sha256": "aa7f5a2d129c86095738a0f46f43d58d11a01047438eaaab3aaad1c569d6d606",
+          "driver": "878f7ca09bf47e76e6f22cf40f7ed448b2f4b30ad809d4b430a33e8495ef8578",
+          "peak_bytes": 36159488,
+          "columns": [
+            "case",
+            "frames",
+            "packets",
+            "gaps",
+            "reconnect_count",
+            "stream_generation",
+            "elapsed_ms"
+          ]
+        },
+        "read_cases": {
+          "fixture_sha256": "8966d4071de83779b6d5352bec458bd1713bc153b4677dbc579417c1302352fd",
+          "fss_dashboard_sha256": "a1aabbdb44ae3415b2ffeb65acf9cba60025a6644e2c583d096fe3da0499d299",
+          "cases": 17,
+          "matches_debug": true
+        },
+        "scope": "Unqualified release-profile install from the same archive as the two positive paired debug runs. Cases a and b shared a CPU. Elapsed startup includes work before the handshake and scheduling. The separate idle and geometry controls used the corrected peer from 74f9dc9eaef34ed2a7d9742a115839056a7bfc7a. A pass requires all matching media frames to be observed and all mismatched inputs to be refused prior to PLAY."
+      }
+    },
+    "geometry": {
+      "owner": "RC-T32",
+      "driver_tree": "74f9dc9eaef34ed2a7d9742a115839056a7bfc7a",
+      "binary_tree": "52a75ba3f964ef2f947a836cf8834a9cab0fc2ec",
+      "debug_matrix": {
+        "programs": {
+          "fss": "ae3f84ea240b09378ad50c92af6cdbed9a5e72f972faa654a280704175f5ea4d",
+          "fss-daemon": "e4348f3d18bd9a34dd6cd4381625aa1efd267b7bfcf0f3ed30ffde14f34d81fe"
+        },
+        "rows": [
+          [
+            "192x128-model-0",
+            0,
+            0,
+            1,
+            1,
+            1,
+            3189
+          ],
+          [
+            "omitted-model-0",
+            0,
+            0,
+            1,
+            1,
+            1,
+            3177
+          ],
+          [
+            "160x128-model-0",
+            3,
+            7,
+            1,
+            0,
+            1,
+            3198
+          ],
+          [
+            "192x128-model-1",
+            0,
+            0,
+            1,
+            1,
+            1,
+            5463
+          ],
+          [
+            "omitted-model-1",
+            0,
+            0,
+            1,
+            1,
+            1,
+            5484
+          ],
+          [
+            "160x128-model-1",
+            3,
+            7,
+            1,
+            0,
+            1,
+            5438
+          ],
+          [
+            "changed-id",
+            3,
+            7,
+            1,
+            0,
+            1,
+            3207
+          ],
+          [
+            "square",
+            5,
+            8,
+            1,
+            0,
+            1,
+            3176
+          ]
+        ],
+        "avc": "773ff787ccf940ab35897b51e86c80f9a765661578e41a8e6af554e705cb9a49",
+        "model": "5b6568750faa375de3742e5eb310fbd4e22ff26e1ba727f193b79ab984a68c74",
+        "log_sha256": "c2830b1c75c6bfaf0276ed6d943c87ef70eeae9fd2c21a7c26a1c82d92bae17f",
+        "driver": "878f7ca09bf47e76e6f22cf40f7ed448b2f4b30ad809d4b430a33e8495ef8578",
+        "peak_bytes": 71405568,
+        "columns": [
+          "case",
+          "frames",
+          "packets",
+          "gaps",
+          "reconnect_count",
+          "stream_generation",
+          "elapsed_ms"
+        ]
+      },
+      "runner_checks": {
+        "t32-peer-red": {
+          "sha256": "a632f5894b57de3a31e230b6973e2cdd64381ad79c4ac76c50518c1f3eb8c923",
+          "bytes": 4949,
+          "suites": 1,
+          "tests": 2,
+          "ok": 0
+        },
+        "t32-peer-green": {
+          "sha256": "b172baccd44fb84d91cb4155077e2ca1b59c9a6c28d5b7c960076f2658438079",
+          "bytes": 100,
+          "suites": 1,
+          "tests": 2,
+          "ok": 1
+        },
+        "guard-geom10": {
+          "sha256": "5b53a892532af70ebeea558771a2f1dffcd13e109fc883371cc3b20bc0bb5796",
+          "bytes": 689,
+          "suites": 1,
+          "tests": 11,
+          "ok": 1,
+          "exit": 0
+        }
+      }
+    },
+    "standing": {
+      "owner": "RC-112 / T104",
+      "fixture": "One unverified accepted notification. No resend, no human verification, unknown coverage. Replay requires the same principal and root.",
+      "program_tree": "52a75ba3f964ef2f947a836cf8834a9cab0fc2ec",
+      "debug": {
+        "summary_sha256": "e8c8e08186f45e69b9d9b55349d90cfc3fc1d114824f6d7e6c53c2d91fe39064",
+        "model": "5b6568750faa375de3742e5eb310fbd4e22ff26e1ba727f193b79ab984a68c74",
+        "avc": "d22be087e108ac60588a9e5f995e36d4267ecb38f4fa594350b70c4219279c34",
+        "binaries": {
+          "fss": "ae3f84ea240b09378ad50c92af6cdbed9a5e72f972faa654a280704175f5ea4d",
+          "fss-daemon": "e4348f3d18bd9a34dd6cd4381625aa1efd267b7bfcf0f3ed30ffde14f34d81fe",
+          "fss-mcp": "bb454aed85920858d359fcf98fed174d1bee26a787ff349e2b25aa4549b40d4c"
+        },
+        "streamed": {
+          "compact_document_bytes": 1532,
+          "read_bytes": 9370,
+          "read_files": 12,
+          "changed_inputs_refused": 4,
+          "refused": "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+          "foreign": "ERR-AGENT-SESSION-STALE-001",
+          "over_mcp": -32602,
+          "over_cli": "ERR-CLI-MALFORMED-VALUE-001",
+          "unresolved": 1,
+          "elapsed_ns": 768841798,
+          "peak_child_bytes_so_far": 99487744,
+          "tokens": 282,
+          "components_bytes": 1126
+        },
+        "restarted": {
+          "compact_document_bytes": 1533,
+          "read_bytes": 12169,
+          "read_files": 15,
+          "changed_inputs_refused": 4,
+          "refused": "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+          "foreign": "ERR-AGENT-SESSION-STALE-001",
+          "over_mcp": -32602,
+          "over_cli": "ERR-CLI-MALFORMED-VALUE-001",
+          "unresolved": 1,
+          "elapsed_ns": 1122669306,
+          "peak_child_bytes_so_far": 99487744,
+          "tokens": 282,
+          "components_bytes": 1126
+        },
+        "log_sha256": "fa51ac3bbb4f257b06ea646b8a5f45598d4bc5652b471c2664edec2be31961be",
+        "elapsed_s": 75.528
+      },
+      "independent_reconstruction": {
+        "input_generation": 1,
+        "stream_generation": 4,
+        "frames": 5,
+        "packets": 16,
+        "source_summary_sha256": "e8c8e08186f45e69b9d9b55349d90cfc3fc1d114824f6d7e6c53c2d91fe39064",
+        "streamed": {
+          "sequence": 8,
+          "compact_commitment": {
+            "basis": "sha256:0b7348151f7ce4ba48a08df561920f090060978d2fba00a9e41c23afc872dd5b",
+            "decision": "sha256:d2b26336504f7d95927c854dfe69e0a548193581e3be1b87d961b469144a053d",
+            "payload": "sha256:983b6d53021701b0f6f8fd251b75a0c81fadaa891d1ece604be837ca9b9acc3a",
+            "sorted_json": "sha256:fc47b9594dba5f670bc3529670bea0b58e0e8aaeb9ad0a255de26e978f4165a6"
+          },
+          "tokens": 282,
+          "cost_bytes": {
+            "affordance": 173,
+            "at-risk": 159,
+            "epistemic": 184,
+            "local_state": 246,
+            "frame": 123,
+            "obligation": 143,
+            "world": 98
+          },
+          "exact_pack_bytes": 2581,
+          "exact_receipt_bytes": 4616,
+          "exact_document_bytes": 38541,
+          "full_at_300": 38542,
+          "exact_receipt_sha256": "compression:sha256:46520f4bede4176587c6d5e001dd6feb4e980c6f905b3412557c4e77ce743577",
+          "expected_and_observed_receipt_matched": true,
+          "transport": {
+            "max": {
+              "cli_bytes": 38543,
+              "cli_exit": 0,
+              "mcp_bytes": 41456
+            },
+            "exact": {
+              "cli_bytes": 38542,
+              "cli_exit": 0,
+              "mcp_bytes": 41455
+            },
+            "short": {
+              "cli_bytes": 4113,
+              "cli_exit": 5,
+              "mcp_bytes": 4513
+            },
+            "brief": {
+              "cli_bytes": 55090,
+              "cli_exit": 0,
+              "mcp_bytes": 59171
+            },
+            "over": {
+              "cli_bytes": 0,
+              "cli_exit": 2,
+              "mcp_bytes": 107
+            },
+            "compact": {
+              "cli_bytes": 1533,
+              "cli_exit": 0,
+              "mcp_bytes": 1750
+            },
+            "replay": {
+              "cli_bytes": 38543,
+              "cli_exit": 0,
+              "mcp_bytes": 41456
+            },
+            "under": {
+              "cli_bytes": 3889,
+              "cli_exit": 5,
+              "mcp_bytes": 4287
+            },
+            "foreign": {
+              "cli_bytes": 3990,
+              "cli_exit": 5,
+              "mcp_bytes": 4388
+            }
+          }
+        },
+        "restarted": {
+          "sequence": 11,
+          "compact_commitment": {
+            "basis": "sha256:0b7348151f7ce4ba48a08df561920f090060978d2fba00a9e41c23afc872dd5b",
+            "decision": "sha256:1273a1d7f771e989cd71fb8b15febeb69e2c6660f6e811652b7b2889e68ea991",
+            "payload": "sha256:c1a3bff389158b6c1a03205cb670afb5bb7cc1d9c12bb7c0c0224693b616acc7",
+            "sorted_json": "sha256:530c449786799e0531a9e86ae2db758c8b6c3b808631a6cc06b5715c0566fcd7"
+          },
+          "tokens": 282,
+          "cost_bytes": {
+            "affordance": 173,
+            "at-risk": 159,
+            "epistemic": 184,
+            "local_state": 246,
+            "frame": 123,
+            "obligation": 143,
+            "world": 98
+          },
+          "exact_pack_bytes": 2581,
+          "exact_receipt_bytes": 4618,
+          "exact_document_bytes": 38580,
+          "full_at_300": 38581,
+          "exact_receipt_sha256": "compression:sha256:a85d7c0afdd2bbf69b6d92f6881b7b4cde362ef353e6b9c6e29d4aa9d2086a66",
+          "expected_and_observed_receipt_matched": true,
+          "transport": {
+            "max": {
+              "cli_bytes": 38582,
+              "cli_exit": 0,
+              "mcp_bytes": 41495
+            },
+            "exact": {
+              "cli_bytes": 38581,
+              "cli_exit": 0,
+              "mcp_bytes": 41494
+            },
+            "short": {
+              "cli_bytes": 4116,
+              "cli_exit": 5,
+              "mcp_bytes": 4516
+            },
+            "brief": {
+              "cli_bytes": 55150,
+              "cli_exit": 0,
+              "mcp_bytes": 59231
+            },
+            "over": {
+              "cli_bytes": 0,
+              "cli_exit": 2,
+              "mcp_bytes": 107
+            },
+            "compact": {
+              "cli_bytes": 1534,
+              "cli_exit": 0,
+              "mcp_bytes": 1751
+            },
+            "replay": {
+              "cli_bytes": 38582,
+              "cli_exit": 0,
+              "mcp_bytes": 41495
+            },
+            "under": {
+              "cli_bytes": 3890,
+              "cli_exit": 5,
+              "mcp_bytes": 4288
+            },
+            "foreign": {
+              "cli_bytes": 3992,
+              "cli_exit": 5,
+              "mcp_bytes": 4390
+            }
+          }
+        }
+      }
+    },
+    "uncompleted_stage": {
+      "source": "52a75ba3f964ef2f947a836cf8834a9cab0fc2ec",
+      "case": "build",
+      "timeout_s": 3600,
+      "driver": {
+        "staged-t22-stall7": {
+          "sha256": "cac22ce933666ac4887a89c52a523c4dd2b89d68716af1eaabd86724a764d4f6",
+          "bytes": 3077,
+          "exit": 1
+        },
+        "staged-t32-stall7red": {
+          "sha256": "22ec1e41a13a446b085469f11ea0955b0d27de22f8a988414b70e475ef055a40",
+          "bytes": 2525,
+          "exit": 1
+        }
+      },
+      "result": "Both commands stopped at the 3,600-second build cap on a shared target before reaching a camera. T32 also waited on the build lock. These are failed stages, independent of the earlier direct receiver observations."
+    }
+  },
+  "session_rebase": {
+    "owner": "RC-135 / T128",
+    "order": [
+      "open",
+      "handoff",
+      "resume",
+      "repeat"
+    ],
+    "test": "open_handoff_resume_on_an_unchanged_deployment_invalidates_nothing",
+    "before_planner": {
+      "tree": "52a75ba3f964ef2f947a836cf8834a9cab0fc2ec",
+      "sha256": "ed6b4c16d2d1fef5df26efcecb01756e27059047bce5dfab29f97d211e65a46b",
+      "fss": "ae3f84ea240b09378ad50c92af6cdbed9a5e72f972faa654a280704175f5ea4d",
+      "states": [
+        {
+          "view": "brief",
+          "tokens": 1600,
+          "elapsed_ms": 469,
+          "files_preserved": 11,
+          "rev": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "same_decision": true
+        },
+        {
+          "view": "brief",
+          "tokens": 800,
+          "elapsed_ms": 468,
+          "files_preserved": 11,
+          "rev": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "same_decision": true
+        },
+        {
+          "view": "pulse",
+          "tokens": 300,
+          "elapsed_ms": 437,
+          "files_preserved": 11,
+          "rev": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "same_decision": true
+        }
+      ]
+    },
+    "before_repair": {
+      "tree": "783d5508be0eb0dc866b1f08123c2ba224e7579a",
+      "sha256": "b0e4b2e8a5bac42e797af63b9fa7bd9a820fcef9d9613fa817bec8507775055d",
+      "fss": "0e4132b6d581515e4e273b71e86c359273a0fe3997cf0f2cf558d5908018c2ce",
+      "states": [
+        {
+          "view": "brief",
+          "tokens": 1600,
+          "elapsed_ms": 578,
+          "files_preserved": 11,
+          "rev": [
+            0,
+            0,
+            1,
+            1
+          ],
+          "same_decision": true
+        },
+        {
+          "view": "brief",
+          "tokens": 800,
+          "elapsed_ms": 484,
+          "files_preserved": 11,
+          "rev": [
+            0,
+            0,
+            1,
+            1
+          ],
+          "same_decision": true
+        },
+        {
+          "view": "pulse",
+          "tokens": 300,
+          "elapsed_ms": 434,
+          "files_preserved": 11,
+          "rev": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "same_decision": true
+        }
+      ]
+    },
+    "first_repair": {
+      "tree": "59882f78562c08eda12af7eb06fcb44bf21aa37b",
+      "scope": "Cargo test executable, unbound diagnostic only. The live CLI invoked by absolute path was rehashed after the last case.",
+      "sha256": "56bd93dfded08ba19e9c906908a1e4cef2359892b660f5dcfae584c70399fad6",
+      "fss": "7cb419357471b09ffb94aa698700a5db52a830910bcdc2ae5b2b243a92fedb19",
+      "states": [
+        {
+          "view": "brief",
+          "tokens": 1600,
+          "elapsed_ms": 511,
+          "files_preserved": 11,
+          "rev": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "same_decision": true
+        },
+        {
+          "view": "brief",
+          "tokens": 800,
+          "elapsed_ms": 530,
+          "files_preserved": 11,
+          "rev": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "same_decision": true
+        },
+        {
+          "view": "pulse",
+          "tokens": 300,
+          "elapsed_ms": 478,
+          "files_preserved": 11,
+          "rev": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "same_decision": true
+        }
+      ],
+      "checks": {
+        "grant-fresh11": {
+          "sha256": "bd9217c29f695df4f6a7900784218db6ce051652d72a940d653e756f0f194bd4",
+          "bytes": 428087,
+          "summaries": 6,
+          "passed": 3850,
+          "failed": 0,
+          "ignored": 2,
+          "exit": 0
+        },
+        "guard-grant11": {
+          "sha256": "9b223e15781cbff4fe2809c920c7b6ba43bf501a4743a6dd84a101d733277793",
+          "bytes": 4478,
+          "suites": 2,
+          "tests": 63,
+          "ok": 2,
+          "exit": 0
+        }
+      }
+    }
+  },
+  "recovery": {
+    "owner": "RC-126 / T118, RC-134 / T127",
+    "debug_source": "a981241d4ff4c7add4675a52d004c129e7ca46f8",
+    "reader_source": "f57ef60f0c575b9d7b4ae9859be0b7c30bbe92e2",
+    "probes": {
+      "verify-packed8": {
+        "sha256": "f8d965a37be0d36991007661b4fb67f7c9f35767a9cbb31ebaf95e01cf612e24",
+        "bytes": 18541,
+        "summaries": 14,
+        "passed": 119,
+        "failed": 0,
+        "ignored": 0,
+        "exit": 0
+      },
+      "sig-packed8": {
+        "sha256": "4076534d11a3a9ab59b51292794d750d94ffba9f495505a5f6725bf57403f0a2",
+        "bytes": 1055,
+        "summaries": 1,
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0,
+        "exit": 0
+      },
+      "mig-packed8": {
+        "sha256": "4a24a1082d547eb8f85fc772dbcb7a5e9bc9eb6c96ce3d7fac07468a6261ef57",
+        "bytes": 3108,
+        "summaries": 1,
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0,
+        "exit": 0
+      },
+      "bench-packed8": {
+        "sha256": "b70555bda18dd6ad304e33e092f797b6a30ab9dae7a0c3c523e55f046ae1055c",
+        "bytes": 6506,
+        "summaries": 1,
+        "passed": 0,
+        "failed": 1,
+        "ignored": 0,
+        "exit": 101
+      }
+    },
+    "comparison": "Same debug files from the three producers on one tree. For the missing case remove one storage cut and convert inapplicable ledger scrubs from null to true. No other timing changes. Old reader marks the full roster false and the short one true. New reader accepts the genuine roster and fails the short one. Three independent performance gates remain false.",
+    "full": {
+      "exit": 1,
+      "status": "FAIL",
+      "inputs_sha256": {
+        "scale_timeseries.jsonl": "fcec21153b8d975c04361367e411fcd4fa09359980e27363f775a330c2203e7a",
+        "scale_million_report.json": "640aaecae5f2b88bd90e6737343077d255a14bb515728b3ce8f6becde0bc6998",
+        "migration_speedup.jsonl": "b356c9096a092d62198a6882b357021fee2ec2d622f768a2e74783a050d758af",
+        "sigkill_campaign.jsonl": "b15a2bd68c85106cc2885a8cae9a14685135a68f9a5887cb21e4f7f7c0a74c65"
+      },
+      "reported_hash_match": true,
+      "gate_values": {
+        "orient_p99_lt_10ms": true,
+        "query_p99_lt_5ms": true,
+        "cold_open_mvcc_lt_15ms": false,
+        "cold_open_merkle_lt_15ms": false,
+        "realtime_factor_lt_0_3x": false,
+        "peak_rss_lt_512_mib": true,
+        "roots_target_met": true,
+        "events_target_met": true,
+        "sigkill_campaign_56_cuts_zero_loss": true,
+        "migration_equivalence_verified": true
+      },
+      "producer_count": 56,
+      "message": "[QL-SCALE-001] FAILED SLO gates: ['cold_open_mvcc_lt_15ms', 'cold_open_merkle_lt_15ms', 'realtime_factor_lt_0_3x']"
+    },
+    "short": {
+      "exit": 1,
+      "status": null,
+      "inputs_sha256": {
+        "scale_timeseries.jsonl": "fcec21153b8d975c04361367e411fcd4fa09359980e27363f775a330c2203e7a",
+        "scale_million_report.json": "640aaecae5f2b88bd90e6737343077d255a14bb515728b3ce8f6becde0bc6998",
+        "migration_speedup.jsonl": "b356c9096a092d62198a6882b357021fee2ec2d622f768a2e74783a050d758af",
+        "sigkill_campaign.jsonl": "1cf7d34b0a445166528b82764506f3371e45bdc44a8642ec3820e5d2b6a9463a"
+      },
+      "reported_hash_match": false,
+      "gate_values": {},
+      "producer_count": null,
+      "message": "[QL-SCALE-001] Invalid evidence at storage roster"
+    },
+    "release_boundary": "The debug replay is independent of the full release-profile lane. Writer error paths and the possibility of incomplete publication still require direct measurement.",
+    "optimized": {
+      "profile": "Run bash scripts/lanes/scale_benchmark.sh with the full default and --fast against the locked, offline release profile. Preserve one output directory per invocation. Reverse the ambient mode and provide a conflicting directory in the repeat. Each row of roster gives passed, failed and elapsed seconds, in workload, storage, migration order.",
+      "evidence": "Rehashed executables, inputs and logs. Checked each ordered phase, positive acknowledged progress, recovered count, applicable scrub, status and exact refusal. Recomputed gates from the five printed milestones and compared the series and final report where available. These are consistency checks of producer records. Byte-accurate recovery under arbitrary torn publication remains unproved.",
+      "original": {
+        "mode": "full",
+        "source": "f57ef60f0c575b9d7b4ae9859be0b7c30bbe92e2",
+        "status": 101,
+        "log_sha256": "5c798b6d98d54f5bb6508221bc94d3d2127e60b24db23a8a8f0ab3a72abb7a2d",
+        "executables_sha256": {
+          "scale_million_commit_benchmark": "f18a8457ce7fe6a9c905cfbf39dc42d6095c43d4a9795c16a7996a28a8c817c5",
+          "scale_sigkill_e2e": "5fcc64a095983124e46568c470bd41d5b513616b28c3b43b8aa20742fe403fbd",
+          "scale_migration_sigkill_e2e": "89dfa899b55e5c9e3a8130cf9ceba1545c814c215faf247762c98cc28d4aaac7"
+        },
+        "raw": {
+          "scale_timeseries.jsonl": "1f7dd58e00e06ca7dfa237b40f44106a1d7209636ac9e3f92a2e3cfbbd1f4cf1",
+          "scale_million_report.json": "b87ff7dbffdcfcd5a60db3aeb18af4032f3d32b295a1cd002b9d015b5f29241b",
+          "sigkill_campaign.jsonl": "154ae61e96ffd8539effb133db5c3afccf0860b8a4b785372cc3317dd76b112e",
+          "migration_speedup.jsonl": "c1a0ad437e23ebdb8a28fde044684f57475704e1dface19b53f6826e1eea4f4b"
+        },
+        "roster": [
+          [
+            0,
+            1,
+            64.31
+          ],
+          [
+            2,
+            0,
+            2.47
+          ],
+          [
+            2,
+            0,
+            3.58
+          ]
+        ],
+        "phase_counts": {
+          "pack_append_rotation": 10,
+          "post_pack_pre_root_publish": 10,
+          "ledger_epoch_checkpoint": 10,
+          "pack_compaction_unlink": 10,
+          "mvcc_wal_snapshot": 10
+        },
+        "acks_min": 5,
+        "scrub_passed": 40,
+        "scrub_inapplicable": 10,
+        "cut_ms": [
+          9,
+          114
+        ],
+        "migration_wall_ms": 97.68,
+        "migration_stages": [
+          "reserve_destination",
+          "stream_ledger",
+          "pack_objects",
+          "publish_virtual_roots",
+          "materialize_projections",
+          "copy_effects_and_agent"
+        ],
+        "milestones": [
+          1000,
+          10000,
+          100000,
+          500000,
+          1000000
+        ],
+        "total_roots_published": 104520,
+        "total_events_created": 5000,
+        "pinned_held_gops_verified": 24,
+        "evicted_unheld_gops": 5632,
+        "proxies_shed": 3200,
+        "sources_evicted": 88456,
+        "packs_compacted": 55,
+        "total_bytes_reclaimed": 90696030,
+        "peak_rss_mib": 143.738,
+        "real_time_factor_10hz_per_cam": 0.057751,
+        "observed_us": {
+          "cold_open_mvcc": {
+            "samples": 5,
+            "p50_us": 28314,
+            "p95_us": 28709,
+            "p99_us": 28709,
+            "max_us": 29471
+          },
+          "cold_open_merkle": {
+            "samples": 5,
+            "p50_us": 21035,
+            "p95_us": 21300,
+            "p99_us": 21300,
+            "max_us": 22003
+          },
+          "cold_open_total": {
+            "samples": 5,
+            "p50_us": 49345,
+            "p95_us": 49615,
+            "p99_us": 49615,
+            "max_us": 51475
+          },
+          "orient": {
+            "samples": 200,
+            "p50_us": 0,
+            "p95_us": 0,
+            "p99_us": 0,
+            "max_us": 2
+          },
+          "query": {
+            "samples": 200,
+            "p50_us": 4,
+            "p95_us": 9,
+            "p99_us": 11,
+            "max_us": 30
+          }
+        },
+        "failed_gates": [
+          "cold_open_mvcc_lt_15ms",
+          "cold_open_merkle_lt_15ms"
+        ]
+      },
+      "repeat": {
+        "mode": "full",
+        "source": "f57ef60f0c575b9d7b4ae9859be0b7c30bbe92e2",
+        "status": 101,
+        "log_sha256": "5ccc6dbce9f768945692867b64fbaec63ef6cdce073189403575e0439f3a41c3",
+        "executables_sha256": {
+          "scale_million_commit_benchmark": "f18a8457ce7fe6a9c905cfbf39dc42d6095c43d4a9795c16a7996a28a8c817c5",
+          "scale_sigkill_e2e": "5fcc64a095983124e46568c470bd41d5b513616b28c3b43b8aa20742fe403fbd",
+          "scale_migration_sigkill_e2e": "89dfa899b55e5c9e3a8130cf9ceba1545c814c215faf247762c98cc28d4aaac7"
+        },
+        "raw": {
+          "scale_timeseries.jsonl": "3d57d206c3f155b8940eb9e9c9e3e2fe61c0787c8b914b640799c53b796eed50",
+          "scale_million_report.json": "bc0001fa6e058a3d91ac0ff7c3b509302d5263374abe89e005ae8c846119b10c",
+          "sigkill_campaign.jsonl": "145a8370de7d9c5403a07c9cd2fd4aeb311a11b0115e5c8a290f8283f45b2b88",
+          "migration_speedup.jsonl": "cb46ed26e97ea596ac864af4b81a410a9b349ad913a880aadd1874808b3a1071"
+        },
+        "roster": [
+          [
+            0,
+            1,
+            113.53
+          ],
+          [
+            2,
+            0,
+            2.66
+          ],
+          [
+            2,
+            0,
+            4.13
+          ]
+        ],
+        "phase_counts": {
+          "pack_append_rotation": 10,
+          "post_pack_pre_root_publish": 10,
+          "ledger_epoch_checkpoint": 10,
+          "pack_compaction_unlink": 10,
+          "mvcc_wal_snapshot": 10
+        },
+        "acks_min": 4,
+        "scrub_passed": 40,
+        "scrub_inapplicable": 10,
+        "cut_ms": [
+          11,
+          126
+        ],
+        "migration_wall_ms": 124.222,
+        "migration_stages": [
+          "reserve_destination",
+          "stream_ledger",
+          "pack_objects",
+          "publish_virtual_roots",
+          "materialize_projections",
+          "copy_effects_and_agent"
+        ],
+        "milestones": [
+          1000,
+          10000,
+          100000,
+          500000,
+          1000000
+        ],
+        "total_roots_published": 104520,
+        "total_events_created": 5000,
+        "pinned_held_gops_verified": 24,
+        "evicted_unheld_gops": 5632,
+        "proxies_shed": 3200,
+        "sources_evicted": 88456,
+        "packs_compacted": 55,
+        "total_bytes_reclaimed": 90696030,
+        "peak_rss_mib": 143.77,
+        "real_time_factor_10hz_per_cam": 0.100087,
+        "observed_us": {
+          "cold_open_mvcc": {
+            "samples": 5,
+            "p50_us": 53900,
+            "p95_us": 55627,
+            "p99_us": 55627,
+            "max_us": 65551
+          },
+          "cold_open_merkle": {
+            "samples": 5,
+            "p50_us": 41391,
+            "p95_us": 49829,
+            "p99_us": 49829,
+            "max_us": 56970
+          },
+          "cold_open_total": {
+            "samples": 5,
+            "p50_us": 103083,
+            "p95_us": 106014,
+            "p99_us": 106014,
+            "max_us": 109285
+          },
+          "orient": {
+            "samples": 200,
+            "p50_us": 0,
+            "p95_us": 0,
+            "p99_us": 0,
+            "max_us": 7
+          },
+          "query": {
+            "samples": 200,
+            "p50_us": 6,
+            "p95_us": 14,
+            "p99_us": 20,
+            "max_us": 85
+          }
+        },
+        "failed_gates": [
+          "cold_open_mvcc_lt_15ms",
+          "cold_open_merkle_lt_15ms"
+        ]
+      },
+      "smoke_refusal": {
+        "mode": "fast",
+        "source": "f57ef60f0c575b9d7b4ae9859be0b7c30bbe92e2",
+        "status": 101,
+        "log_sha256": "ae264a9c1f7f9458739731b782f7dd7f2cacf482de668944e589adfec266043b",
+        "executables_sha256": {
+          "scale_million_commit_benchmark": "f18a8457ce7fe6a9c905cfbf39dc42d6095c43d4a9795c16a7996a28a8c817c5",
+          "scale_sigkill_e2e": "5fcc64a095983124e46568c470bd41d5b513616b28c3b43b8aa20742fe403fbd",
+          "scale_migration_sigkill_e2e": "89dfa899b55e5c9e3a8130cf9ceba1545c814c215faf247762c98cc28d4aaac7"
+        },
+        "raw": {
+          "sigkill_campaign.jsonl": "1190f88618be445b06cb2e6a4beeeffe7215ab15b47e1b36f64c4b025ee565a0",
+          "migration_speedup.jsonl": "557a65f10cf51e650dbc4bfb770a457ecaee92b843ecb45613491e744049adfb"
+        },
+        "roster": [
+          [
+            0,
+            1,
+            9.35
+          ],
+          [
+            2,
+            0,
+            2.66
+          ],
+          [
+            2,
+            0,
+            3.65
+          ]
+        ],
+        "phase_counts": {
+          "pack_append_rotation": 10,
+          "post_pack_pre_root_publish": 10,
+          "ledger_epoch_checkpoint": 10,
+          "pack_compaction_unlink": 10,
+          "mvcc_wal_snapshot": 10
+        },
+        "acks_min": 5,
+        "scrub_passed": 40,
+        "scrub_inapplicable": 10,
+        "cut_ms": [
+          13,
+          113
+        ],
+        "migration_wall_ms": 105.45,
+        "migration_stages": [
+          "reserve_destination",
+          "stream_ledger",
+          "pack_objects",
+          "publish_virtual_roots",
+          "materialize_projections",
+          "copy_effects_and_agent"
+        ],
+        "milestones": [
+          1000,
+          10000,
+          25000,
+          50000,
+          100000
+        ],
+        "missing": "The old smoke input never triggered a single eviction. The benchmark refused after the last printed point, before publishing either scale file."
+      },
+      "independent_reader": {
+        "before": {
+          "raw": {
+            "exit": 1,
+            "status": "FAIL",
+            "inputs_sha256": {
+              "scale_timeseries.jsonl": "1f7dd58e00e06ca7dfa237b40f44106a1d7209636ac9e3f92a2e3cfbbd1f4cf1",
+              "scale_million_report.json": "b87ff7dbffdcfcd5a60db3aeb18af4032f3d32b295a1cd002b9d015b5f29241b",
+              "migration_speedup.jsonl": "c1a0ad437e23ebdb8a28fde044684f57475704e1dface19b53f6826e1eea4f4b",
+              "sigkill_campaign.jsonl": "154ae61e96ffd8539effb133db5c3afccf0860b8a4b785372cc3317dd76b112e"
+            },
+            "reported_hash_match": false,
+            "gate_values": {
+              "orient_p99_lt_10ms": true,
+              "query_p99_lt_5ms": true,
+              "cold_open_mvcc_lt_15ms": false,
+              "cold_open_merkle_lt_15ms": false,
+              "realtime_factor_lt_0_3x": true,
+              "peak_rss_lt_512_mib": true,
+              "roots_target_met": true,
+              "events_target_met": true,
+              "sigkill_campaign_ge_55_cuts_zero_loss": false,
+              "migration_equivalence_verified": true
+            },
+            "producer_count": 56,
+            "message": "[QL-SCALE-001] FAILED SLO gates: ['cold_open_mvcc_lt_15ms', 'cold_open_merkle_lt_15ms', 'sigkill_campaign_ge_55_cuts_zero_loss']"
+          },
+          "missing": {
+            "exit": 1,
+            "status": "FAIL",
+            "inputs_sha256": {
+              "scale_timeseries.jsonl": "1f7dd58e00e06ca7dfa237b40f44106a1d7209636ac9e3f92a2e3cfbbd1f4cf1",
+              "scale_million_report.json": "b87ff7dbffdcfcd5a60db3aeb18af4032f3d32b295a1cd002b9d015b5f29241b",
+              "migration_speedup.jsonl": "c1a0ad437e23ebdb8a28fde044684f57475704e1dface19b53f6826e1eea4f4b",
+              "sigkill_campaign.jsonl": "a71f34443e79a8f2c11f9a3d2c897f62805e8f35041c178fb24c35675efecfd0"
+            },
+            "reported_hash_match": false,
+            "gate_values": {
+              "orient_p99_lt_10ms": true,
+              "query_p99_lt_5ms": true,
+              "cold_open_mvcc_lt_15ms": false,
+              "cold_open_merkle_lt_15ms": false,
+              "realtime_factor_lt_0_3x": true,
+              "peak_rss_lt_512_mib": true,
+              "roots_target_met": true,
+              "events_target_met": true,
+              "sigkill_campaign_ge_55_cuts_zero_loss": true,
+              "migration_equivalence_verified": true
+            },
+            "producer_count": 55,
+            "message": "[QL-SCALE-001] FAILED SLO gates: ['cold_open_mvcc_lt_15ms', 'cold_open_merkle_lt_15ms']"
+          }
+        },
+        "after": {
+          "raw": {
+            "exit": 1,
+            "status": "FAIL",
+            "inputs_sha256": {
+              "scale_timeseries.jsonl": "1f7dd58e00e06ca7dfa237b40f44106a1d7209636ac9e3f92a2e3cfbbd1f4cf1",
+              "scale_million_report.json": "b87ff7dbffdcfcd5a60db3aeb18af4032f3d32b295a1cd002b9d015b5f29241b",
+              "migration_speedup.jsonl": "c1a0ad437e23ebdb8a28fde044684f57475704e1dface19b53f6826e1eea4f4b",
+              "sigkill_campaign.jsonl": "154ae61e96ffd8539effb133db5c3afccf0860b8a4b785372cc3317dd76b112e"
+            },
+            "reported_hash_match": true,
+            "gate_values": {
+              "orient_p99_lt_10ms": true,
+              "query_p99_lt_5ms": true,
+              "cold_open_mvcc_lt_15ms": false,
+              "cold_open_merkle_lt_15ms": false,
+              "realtime_factor_lt_0_3x": true,
+              "peak_rss_lt_512_mib": true,
+              "roots_target_met": true,
+              "events_target_met": true,
+              "sigkill_campaign_56_cuts_zero_loss": true,
+              "migration_equivalence_verified": true
+            },
+            "producer_count": 56,
+            "message": "[QL-SCALE-001] FAILED SLO gates: ['cold_open_mvcc_lt_15ms', 'cold_open_merkle_lt_15ms']"
+          },
+          "missing": {
+            "exit": 1,
+            "status": null,
+            "inputs_sha256": {
+              "scale_timeseries.jsonl": "1f7dd58e00e06ca7dfa237b40f44106a1d7209636ac9e3f92a2e3cfbbd1f4cf1",
+              "scale_million_report.json": "b87ff7dbffdcfcd5a60db3aeb18af4032f3d32b295a1cd002b9d015b5f29241b",
+              "migration_speedup.jsonl": "c1a0ad437e23ebdb8a28fde044684f57475704e1dface19b53f6826e1eea4f4b",
+              "sigkill_campaign.jsonl": "a71f34443e79a8f2c11f9a3d2c897f62805e8f35041c178fb24c35675efecfd0"
+            },
+            "reported_hash_match": false,
+            "gate_values": {},
+            "producer_count": null,
+            "message": "[QL-SCALE-001] Invalid evidence at storage roster"
+          }
+        }
+      }
+    }
+  },
+  "qualification_diagnostics": {
+    "policy_archive": {
+      "tree_id": "f57ef60f0c575b9d7b4ae9859be0b7c30bbe92e2",
+      "lane": "QL-POLICY-001",
+      "source": "git:unknown00000000",
+      "tree": "git-tree:unknown00000000",
+      "toolchain": "nightly-2026-12-07",
+      "root": "sha256:17c9537ba6f19b85feb1e5bcf9521b4421de8bd9d8bd1b69f8728f820f8e703c",
+      "entries": null,
+      "seal": "degraded",
+      "capacity": "sufficient",
+      "freePct": 34.37,
+      "state": "failed",
+      "logs": 51,
+      "errors": [
+        "release-artifact-tests"
+      ],
+      "used_selected_directory": null,
+      "duration_s": 1365.055,
+      "sha": "sha256:65bea87d5c715ca117528f2180705e183cb4cb56e00e62a4a9241a6b0373f14b"
+    },
+    "docs_archive": {
+      "tree_id": "a17ac1f5bf3391cb2232567a6b88f6dcc6d50df5",
+      "lane": "QL-POLICY-001",
+      "source": "git:unknown00000000",
+      "tree": "git-tree:unknown00000000",
+      "toolchain": "nightly-2026-12-07",
+      "root": "sha256:8c74abe1ab410c45c24a5c7ba813daba2124461d4d34a6c2f80eeef5a2ac2c4c",
+      "entries": 9974,
+      "seal": "degraded",
+      "capacity": "sufficient",
+      "freePct": 33,
+      "state": "passed",
+      "logs": 8,
+      "errors": [],
+      "used_selected_directory": null,
+      "duration_s": 137.432,
+      "sha": "sha256:adb296868ff1e1e11b6c53aebf7fdd849677408a98a83625b2c6cb48df97d390"
+    }
+  },
+  "film_reproduction": {
+    "owner": "RC-61 / T54",
+    "site_revision": "1fe88ff5effe854137d3eb4d2feb183189e2de36",
+    "local": {
+      "script_tests": 76,
+      "hero_tests": 7,
+      "browser_checks": 24,
+      "widths": [
+        1440,
+        768,
+        390,
+        320
+      ]
+    },
+    "public_home_and_inventory": {
+      "response": [
+        403,
+        403
+      ],
+      "interpretation": "No identifiable deployed generation from these requests."
+    },
+    "original_toolchain": "nightly-2026-08-31",
+    "original_build": {
+      "elapsed_s": 17499,
+      "peak_kib": 8199708
+    },
+    "historical": {
+      "source": "5b9df94c0a429ddca283350df3d8478066303075",
+      "fusion": "sha256:26ccb9d4ecf0f711a1d68e3134084a8a162107b35b5601d55d1764983e4833d7",
+      "report": "sha256:5c4c32929cda68c467b4b91a3949da5a7517a4d06df2908b0e0dd05bbc200e02",
+      "relay": "sha256:886f2d102c32a150e2cce3d069794e74facea8483196f2bc536593599e30e48f",
+      "objects": 20,
+      "matching_payload_and_idempotency": true,
+      "branches": [
+        {
+          "arm": "held",
+          "event": "event:long-corroborated:db4419388262a101f9444149d63691624e078075725fc141746444fda84d3df2",
+          "event_state": "witnessed",
+          "action": "hold",
+          "sent": 0,
+          "observed": null,
+          "last_state": null,
+          "exit": [
+            0,
+            5
+          ],
+          "errors": [
+            "ERR-ALERT-NOT-ELIGIBLE-001"
+          ],
+          "elapsed_us": 1318438,
+          "listener": "sha256:4ff8a6a7eaa89cb8fa88dd7197a0177f6c794cb5bae15bc24b75b7a89a0a4877"
+        },
+        {
+          "arm": "accepted",
+          "event": "event:long-corroborated:dbe479875a9ca706668fc17c48362e028ac7a82444c44f042ce601279e7ed34b",
+          "event_state": "corroborated",
+          "action": "prepare_alert",
+          "sent": 1,
+          "observed": "http_200_sent",
+          "last_state": "adapter_accepted",
+          "exit": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "errors": [
+            "ERR-OP-TIMEOUT-001"
+          ],
+          "elapsed_us": 4853798,
+          "listener": "sha256:37e3d2288f6cf53bf19da06216b968ac50dadfb70daa4f078790dc24a110f0c7"
+        },
+        {
+          "arm": "lost-ack",
+          "event": "event:long-corroborated:dbe479875a9ca706668fc17c48362e028ac7a82444c44f042ce601279e7ed34b",
+          "event_state": "corroborated",
+          "action": "prepare_alert",
+          "sent": 1,
+          "observed": "connection_closed_without_response",
+          "last_state": "indeterminate",
+          "exit": [
+            0,
+            0,
+            0,
+            1,
+            1,
+            0
+          ],
+          "errors": [
+            "ERR-EFFECT-INDETERMINATE-001",
+            "ERR-EFFECT-INDETERMINATE-001",
+            "ERR-OP-TIMEOUT-001"
+          ],
+          "elapsed_us": 5171084,
+          "listener": "sha256:64d70a98e87f871af38b72931b852feea2e2b258789cb0358a039a7ba865debb"
+        }
+      ]
+    },
+    "rebuilt": {
+      "source": "5b9df94c0a429ddca283350df3d8478066303075",
+      "fusion": "sha256:26ccb9d4ecf0f711a1d68e3134084a8a162107b35b5601d55d1764983e4833d7",
+      "report": "sha256:5c4c32929cda68c467b4b91a3949da5a7517a4d06df2908b0e0dd05bbc200e02",
+      "relay": "sha256:07a4e1dd5e31303fe3818dc0fc7a93be627e108af64322112861820891034b01",
+      "objects": 20,
+      "matching_payload_and_idempotency": true,
+      "branches": [
+        {
+          "arm": "held",
+          "event": "event:long-corroborated:db4419388262a101f9444149d63691624e078075725fc141746444fda84d3df2",
+          "event_state": "witnessed",
+          "action": "hold",
+          "sent": 0,
+          "observed": null,
+          "last_state": null,
+          "exit": [
+            0,
+            5
+          ],
+          "errors": [
+            "ERR-ALERT-NOT-ELIGIBLE-001"
+          ],
+          "elapsed_us": 180127,
+          "listener": "sha256:ec9d5597c64a1a47146159e7a2270610327cc4575ed33fa73ae4f4fe761d1cc6"
+        },
+        {
+          "arm": "accepted",
+          "event": "event:long-corroborated:dbe479875a9ca706668fc17c48362e028ac7a82444c44f042ce601279e7ed34b",
+          "event_state": "corroborated",
+          "action": "prepare_alert",
+          "sent": 1,
+          "observed": "http_200_sent",
+          "last_state": "adapter_accepted",
+          "exit": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "errors": [
+            "ERR-OP-TIMEOUT-001"
+          ],
+          "elapsed_us": 1097236,
+          "listener": "sha256:af9a0af2e07b500cadee3adb7be94a72d7ad8fdaa40bf96b2a15a02c8745d561"
+        },
+        {
+          "arm": "lost-ack",
+          "event": "event:long-corroborated:dbe479875a9ca706668fc17c48362e028ac7a82444c44f042ce601279e7ed34b",
+          "event_state": "corroborated",
+          "action": "prepare_alert",
+          "sent": 1,
+          "observed": "connection_closed_without_response",
+          "last_state": "indeterminate",
+          "exit": [
+            0,
+            0,
+            0,
+            1,
+            1,
+            0
+          ],
+          "errors": [
+            "ERR-EFFECT-INDETERMINATE-001",
+            "ERR-EFFECT-INDETERMINATE-001",
+            "ERR-OP-TIMEOUT-001"
+          ],
+          "elapsed_us": 769927,
+          "listener": "sha256:cb671325873279feb3e03aafb70d003a6a427a996f2cce4c432a8b6a78d2a7e3"
+        }
+      ]
+    },
+    "fresh": {
+      "source": "b05dd4e36aa25647f1ab7a6eb8fe3562599cad2d",
+      "fusion": "sha256:325643a2c5101f6c98b05615bda2254b1d253d3e8afc3a3d6345f93f236f46d8",
+      "report": "sha256:578768286d53450aff7cf969c1f48153ce0cf4e21b02282281e7e9b58db5b397",
+      "relay": "sha256:87318a2e8305c2ccdf8df1c464466df6581cc590be88459c84d93aaa0ad637ba",
+      "objects": 20,
+      "matching_payload_and_idempotency": true,
+      "branches": [
+        {
+          "arm": "held",
+          "event": "event:long-corroborated:686172e60f10f2c13421c9f8e15a100b0060616abe85a66c6bb1e49cf64f135c",
+          "event_state": "witnessed",
+          "action": "hold",
+          "sent": 0,
+          "observed": null,
+          "last_state": null,
+          "exit": [
+            0,
+            5
+          ],
+          "errors": [
+            "ERR-ALERT-NOT-ELIGIBLE-001"
+          ],
+          "elapsed_us": 286292,
+          "listener": "sha256:785dc226e186076f23b39ba24421e430d616a343f18a03e20fef07be12514a12"
+        },
+        {
+          "arm": "accepted",
+          "event": "event:long-corroborated:4d839d6d1802b9a379c2ead99b77a7ce69deb3813e211724cd3021748c2368b1",
+          "event_state": "corroborated",
+          "action": "prepare_alert",
+          "sent": 1,
+          "observed": "http_200_sent",
+          "last_state": "adapter_accepted",
+          "exit": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "errors": [
+            "ERR-OP-TIMEOUT-001"
+          ],
+          "elapsed_us": 1072345,
+          "listener": "sha256:2327fdaaadccc6c7ecdd708f895a6a7febc04ea43d61508925e95298eef6dd43"
+        },
+        {
+          "arm": "lost-ack",
+          "event": "event:long-corroborated:4d839d6d1802b9a379c2ead99b77a7ce69deb3813e211724cd3021748c2368b1",
+          "event_state": "corroborated",
+          "action": "prepare_alert",
+          "sent": 1,
+          "observed": "connection_closed_without_response",
+          "last_state": "indeterminate",
+          "exit": [
+            0,
+            0,
+            0,
+            1,
+            1,
+            0
+          ],
+          "errors": [
+            "ERR-EFFECT-INDETERMINATE-001",
+            "ERR-EFFECT-INDETERMINATE-001",
+            "ERR-OP-TIMEOUT-001"
+          ],
+          "elapsed_us": 1011859,
+          "listener": "sha256:a8114f266b8102876af69ebde062a87c0bcd828fce378b254624d0034d1c9bbc"
+        }
+      ]
+    },
+    "compared": {
+      "edited": {
+        "sha256": 16,
+        "path": 16,
+        "body_sha256": 2
+      },
+      "examples": [
+        [
+          "branches",
+          0,
+          "steps",
+          0,
+          "native",
+          "sha256"
+        ],
+        [
+          "branches",
+          0,
+          "steps",
+          0,
+          "native",
+          "path"
+        ],
+        [
+          "branches",
+          0,
+          "listener",
+          "sha256"
+        ],
+        [
+          "branches",
+          0,
+          "listener",
+          "path"
+        ]
+      ],
+      "old": 20,
+      "new": 20,
+      "matched": 3,
+      "retained": 3
+    },
+    "interpretation": "The original summary and fusion report match byte for byte. The relay command exited 0. The separate byte comparison on its index exited 1. Each relay transcript verifies independently, including all 20 referenced files, zero resends and equal POST bodies and keys within the recording. The fresh staging exercise used the b05dd4e36 archive binaries and identical demo inputs exported from b45f65860. It repeated the earlier fresh fusion report. No delivered outcome is verified.",
+    "logs": {
+      "legacy-film-build": {
+        "sha256": "ec459404225f08f3c77c725eec1a83959f7bd85dc36caa2fd25c2b526f8e6d5e",
+        "bytes": 34941,
+        "exit": 0
+      },
+      "film-legacy-fusion": {
+        "sha256": "5a43eeef852d35c228bfe33ec37e243d4aa400524546baa87b4baa62960ee6bc",
+        "bytes": 2469,
+        "exit": 0
+      },
+      "film-legacy-relay": {
+        "sha256": "69b3f24a622a671a2dee828aa3bb51eed79413677e63b46780ee3c8d223c0689",
+        "bytes": 3307,
+        "exit": 1
+      },
+      "site-doc12": {
+        "sha256": "1ef3e2d46d0d58deb4897dd6143045898a023ea48180aa70ce2b50dcdb6219ed",
+        "bytes": 1653,
+        "exit": 0
+      }
+    },
+    "previous_inventory": "b2518ea01bc34b7c5debe7009853696f6aa3e270"
+  },
+  "stage_names": "Names such as all-r2 refer to diagnostic runs. The command owner, selected source, evidence digest and actual outcomes take precedence over the label. Tool exits may include a subsequent negative comparison.",
+  "advisory_search": {
+    "owner": "RC-92 / T85",
+    "source_tree": "1f1c123e7e036909287352164bed5bcd1f253559",
+    "parent": "b45f6586013d56e34a30f94a4c168fc9f0e1c168",
+    "classifier": "The same command and authorities were used for each controlled pair. AuthorityRoot and all input anchor fields except searchGeneration were fixed within a pair. The positive control also kept searchGeneration. The response to a search is hashed after parsing and sorting JSON keys. dbspHit denotes matching the known producer event. No search result claimed authority or certified absence.",
+    "inputs": {
+      "reader": "ecbc240554a0f34114a440d9432f80f1e42d48027c0b07f4efe753c8c131864f",
+      "checkpoint": "a5e02484a8b499f4de76869d46de137081a67c9ad4dbc5295cd091ec787062c8",
+      "deltas": "1e2e6f0e9ab4091ca4b905b1345364c84748b071c65ccfe5c4120cf66f8888a6"
+    },
+    "programs": {
+      "fss": "ecbc240554a0f34114a440d9432f80f1e42d48027c0b07f4efe753c8c131864f",
+      "fss-mcp": "7dac517635827ee25cdb03f3ae57bff6179af6e2b10462f73d17f2b1c97d1d43"
+    },
+    "order": [
+      "name",
+      "anchor",
+      "authorityRoot",
+      "high",
+      "count",
+      "dbspHit",
+      "fresh",
+      "warning",
+      "orientCost",
+      "charged",
+      "output"
+    ],
+    "readings": [
+      [
+        "same-original",
+        3,
+        "sha256:945fd4763c01946eae5052bf43220b51493c32725949e73d1b09aeb4060394b8",
+        3,
+        1,
+        true,
+        "aligned",
+        false,
+        4260,
+        2799,
+        "be57f35ac6196860c950d9db5f07b4e9e532fb4767b2a8af1846250fe8b377de"
+      ],
+      [
+        "same-paired",
+        3,
+        "sha256:945fd4763c01946eae5052bf43220b51493c32725949e73d1b09aeb4060394b8",
+        3,
+        1,
+        true,
+        "aligned",
+        false,
+        4260,
+        2799,
+        "be57f35ac6196860c950d9db5f07b4e9e532fb4767b2a8af1846250fe8b377de"
+      ],
+      [
+        "equal-original",
+        3,
+        "sha256:28b9b5d22b72491cebcc3b8f96a82ca4bec3a2e479df090af7431e77a212a1cd",
+        null,
+        0,
+        false,
+        "absent",
+        false,
+        3025,
+        null,
+        "1b4f36f904781029f68c18f1fc8fe21d7ada920a8a67bbd4f35621876972bb32"
+      ],
+      [
+        "equal-paired",
+        3,
+        "sha256:28b9b5d22b72491cebcc3b8f96a82ca4bec3a2e479df090af7431e77a212a1cd",
+        3,
+        1,
+        true,
+        "aligned",
+        false,
+        3025,
+        2799,
+        "be57f35ac6196860c950d9db5f07b4e9e532fb4767b2a8af1846250fe8b377de"
+      ],
+      [
+        "ahead-original",
+        1,
+        "sha256:673ed1ffd02609b8a09f2066fb8d0b14cf14cdfa3e72e41932759b0784c03e06",
+        null,
+        1,
+        false,
+        "absent",
+        false,
+        1730,
+        null,
+        "8f610f2770f2a057c9556cac8269fb2e0cf8f4f63d4eb8ea6bdfae5409962269"
+      ],
+      [
+        "ahead-paired",
+        1,
+        "sha256:673ed1ffd02609b8a09f2066fb8d0b14cf14cdfa3e72e41932759b0784c03e06",
+        3,
+        1,
+        true,
+        "aligned",
+        false,
+        1730,
+        2799,
+        "19e86906fdb427562d1b58f68831d4c4e812c5357154056996b956210f718e8d"
+      ],
+      [
+        "behind-original",
+        11,
+        "sha256:ffde32bd0a9f8889fe2aedb5d2ec8fc6a7bf1062982260e6658e5b1f589b4efd",
+        null,
+        0,
+        false,
+        "absent",
+        false,
+        12169,
+        null,
+        "809ac15fc496a767da9960620321236c8ed99e16709cd8369b515e3432d1babc"
+      ],
+      [
+        "behind-paired",
+        11,
+        "sha256:ffde32bd0a9f8889fe2aedb5d2ec8fc6a7bf1062982260e6658e5b1f589b4efd",
+        3,
+        1,
+        true,
+        "lagging",
+        true,
+        12169,
+        2799,
+        "be0e54d7913ef940c46703667b64e63bdff3d290136d15e0a9d6efe34a02e3fc"
+      ]
+    ],
+    "log": "9a04c47daf081a4e91d335b1a5aac9cba4810b8f328fb738d38a51b9e9bd1870",
+    "views": [
+      {
+        "view": "pulse",
+        "search": "absent",
+        "anchor": 11,
+        "charged_search": null,
+        "full_bytes": 38664,
+        "compact_bytes": 1533,
+        "full_digest": "b93d62dbf28079128e9e3a55c6e87d9a626bfd1274ed9c22ae51bc419347bba5",
+        "compact_digest": "81955a1dc02f9254c293f4c5f09cc81d1d1e2d77e89a4edaeeced3e5d7fbdaa1",
+        "charged_read": 12169,
+        "charged_ops": 15,
+        "charged_tokens": 282,
+        "replay_ok": true,
+        "mcp_lengths": [
+          41580,
+          1751,
+          41580
+        ],
+        "elapsed_s": 0.3782
+      },
+      {
+        "view": "brief",
+        "search": "absent",
+        "anchor": 11,
+        "charged_search": null,
+        "full_bytes": 57104,
+        "compact_bytes": 2766,
+        "full_digest": "e3c00c89c0a6552b8b04eb60fef34ecd60fbcbcb43afb4c8aae475721efaef6f",
+        "compact_digest": "723aa7a91d5b52b88369b02c361a1fe4beefe15e67199d48dc8eb8b4322dfb7a",
+        "charged_read": 12169,
+        "charged_ops": 15,
+        "charged_tokens": 1013,
+        "replay_ok": true,
+        "mcp_lengths": [
+          61280,
+          3086,
+          61280
+        ],
+        "elapsed_s": 0.3293
+      },
+      {
+        "view": "pulse",
+        "search": "lagging",
+        "anchor": 11,
+        "charged_search": 0,
+        "full_bytes": 38887,
+        "compact_bytes": 1533,
+        "full_digest": "e66c3376953e758a5ef91d725b2bd094e507921516362d0874021fcecadd52df",
+        "compact_digest": "eb7795a2c8bf558d35de14c052157cdf0c9ca6e425a85ffae878f0f6cc492407",
+        "charged_read": 12169,
+        "charged_ops": 15,
+        "charged_tokens": 282,
+        "replay_ok": true,
+        "mcp_lengths": [
+          41809,
+          1751,
+          41809
+        ],
+        "elapsed_s": 0.2863
+      },
+      {
+        "view": "brief",
+        "search": "lagging",
+        "anchor": 11,
+        "charged_search": 0,
+        "full_bytes": 57327,
+        "compact_bytes": 2766,
+        "full_digest": "21dfc874f8476baf44700b9d473f37c4af99e433c9657085682b46c1b5ebcfcd",
+        "compact_digest": "11affff0f34361d034a16f5ec9518d64e0a3ffe9d0c18fbaeb31558c49926832",
+        "charged_read": 12169,
+        "charged_ops": 15,
+        "charged_tokens": 1013,
+        "replay_ok": true,
+        "mcp_lengths": [
+          61509,
+          3086,
+          61509
+        ],
+        "elapsed_s": 0.3687
+      },
+      {
+        "view": "pulse",
+        "search": "corrupt_checkpoint",
+        "anchor": 11,
+        "charged_search": 193,
+        "full_bytes": 38992,
+        "compact_bytes": 1533,
+        "full_digest": "85663d5b681da67b638cf632113b6839f0353bad305629e9d91618880ee09814",
+        "compact_digest": "8c7d290aa80306fb9f04fffcaefc396b76f9ffdcb822540130669ea8f7299af9",
+        "charged_read": 12169,
+        "charged_ops": 15,
+        "charged_tokens": 282,
+        "replay_ok": true,
+        "mcp_lengths": [
+          41918,
+          1751,
+          41918
+        ],
+        "elapsed_s": 0.3822
+      },
+      {
+        "view": "brief",
+        "search": "corrupt_checkpoint",
+        "anchor": 11,
+        "charged_search": 193,
+        "full_bytes": 57432,
+        "compact_bytes": 2766,
+        "full_digest": "319cb30621d280bb48423425c906f42f82987426ab94f96577d8454a37fa9b63",
+        "compact_digest": "345abff04bf06632dde55ee8237136445cfed80f8162f451acb9730909121c91",
+        "charged_read": 12169,
+        "charged_ops": 15,
+        "charged_tokens": 1013,
+        "replay_ok": true,
+        "mcp_lengths": [
+          61618,
+          3086,
+          61618
+        ],
+        "elapsed_s": 0.4789
+      }
+    ],
+    "view_log": "09ff6273f9967368e9a80135b9f986f98a7b33737b2578d1eab085ba6f2b1c7f",
+    "warning_check": "Independent reads at the restarted authority. The four full answers with lag or corruption carried one search warning apiece. The six compact answers all had empty warning lists. Every priced hydration returned the full CLI answer. MCP agreed byte for byte on all 18 payloads.",
+    "commissioned": {
+      "summary_sha256": "8d6dfd0fbde7e06d84ab156f35c238d81fedbf7fedc070332d27d346792ea27c",
+      "model": "5b6568750faa375de3742e5eb310fbd4e22ff26e1ba727f193b79ab984a68c74",
+      "avc": "d22be087e108ac60588a9e5f995e36d4267ecb38f4fa594350b70c4219279c34",
+      "binaries": {
+        "fss": "ecbc240554a0f34114a440d9432f80f1e42d48027c0b07f4efe753c8c131864f",
+        "fss-daemon": "091e553706342be6b55046985cbb0bd2b8aeb4b2209ee2143dfb1a429de0790f",
+        "fss-mcp": "7dac517635827ee25cdb03f3ae57bff6179af6e2b10462f73d17f2b1c97d1d43"
+      },
+      "streamed": {
+        "compact_document_bytes": 1532,
+        "read_bytes": 9370,
+        "read_files": 12,
+        "changed_inputs_refused": 4,
+        "refused": "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+        "foreign": "ERR-AGENT-SESSION-STALE-001",
+        "over_mcp": -32602,
+        "over_cli": "ERR-CLI-MALFORMED-VALUE-001",
+        "unresolved": 1,
+        "elapsed_ns": 781931709,
+        "peak_child_bytes_so_far": 88821760,
+        "tokens": 282,
+        "components_bytes": 1126
+      },
+      "restarted": {
+        "compact_document_bytes": 1533,
+        "read_bytes": 12169,
+        "read_files": 15,
+        "changed_inputs_refused": 4,
+        "refused": "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+        "foreign": "ERR-AGENT-SESSION-STALE-001",
+        "over_mcp": -32602,
+        "over_cli": "ERR-CLI-MALFORMED-VALUE-001",
+        "unresolved": 1,
+        "elapsed_ns": 895814182,
+        "peak_child_bytes_so_far": 88821760,
+        "tokens": 282,
+        "components_bytes": 1126
+      },
+      "log_sha256": "52746ee8c06277b82221d69e49ade847c25b3ac2fe0a9449ad9a4896b5295e6c",
+      "elapsed_s": 47.477
+    },
+    "producer_note": "The existing T85 test child emitted READY_PRE_CHECKPOINT. I ended the waiting phase at the 12 s test deadline, exit 124. Peak RSS 12628 KiB. This produces an input to an independent experiment. It is not a crash qualification."
+  },
+  "brief_admission": {
+    "owner": "RC-T129",
+    "test": "crates/fss-reference/tests/fss_206_situation_capsule_contract.rs",
+    "fixture": "Use the cold and warm contradiction test with its local retained root. No public data, session journal or real device required.",
+    "request": "fss orient --view brief --root <fixture> --full --json --principal principal:fss-206-driver [--budget-tokens N]",
+    "limits": "Default (key 0 in the table), 1, integers 800 through 1201 inclusive, 1599 and 1600 in order. 406 separate CLI processes per arm. Rows preserve proposal transitions and selected boundaries.",
+    "columns": [
+      "request",
+      "critical_items",
+      "actual_context_tokens",
+      "all_items",
+      "additional_selected_probes"
+    ],
+    "controls": "All accepted reads preserved the same hashes for world envelope, at-risk items and contradictions. Compared each pair of critical-only responses after removing next_affordance items. Repriced every accepted pack by adding UTF-8 lengths of itemId, kind, content, basis and expansionHandles and rounding the total up once per four bytes. Every refusal in the sweep returned exit 5 and ERR-AGENT-CONTEXT-INCOMPLETE-001. The retained inventory and fss digest had to remain unchanged.",
+    "canonicalization": "SHA-256 of Python json.dumps with sort_keys=True, default separators and escaping for structured values. Inventory maps relative paths to lowercase hexadecimal file SHA-256. protected_sha256 lists worldEnvelope, at_risk and contradictions in that order.",
+    "before": {
+      "tree": "52a75ba3f964ef2f947a836cf8834a9cab0fc2ec",
+      "binary": "ae3f84ea240b09378ad50c92af6cdbed9a5e72f972faa654a280704175f5ea4d",
+      "log_sha256": "c3d61c6d3486422d495ac63ef9e5881c096a3de4d389a7eeb966878f311914dc",
+      "inventory": "2ec1a404d20fd54d91dafb3afbaa8d8d30403620b2c48538908060b0fdac03d8",
+      "file_count": 17,
+      "elapsed_seconds": 13.3597,
+      "protected_sha256": [
+        "cc668eda2dd73cd6205108e6fa43b84c45991f818f3fd37b6cbc7cace06cfa59",
+        "ffe75524a3ed1c95d1b37e8d068fdf820a7cdc436088368fbd13b4f2c8f9785c",
+        "1b8089db131bc50d962c8fafd1e6357711672a1361b2baf801fd1d43b383fde6"
+      ],
+      "critical_without_probes_sha256": "e22cf7d6b841d0742dc7e7f1a34a4d3bacdd218e4e6e0ed958a0c20bb5aa5590",
+      "changes": [
+        [
+          0,
+          15,
+          1600,
+          24,
+          "explain+doctor"
+        ],
+        [
+          1,
+          null,
+          null,
+          null,
+          "refused"
+        ],
+        [
+          852,
+          null,
+          null,
+          null,
+          "refused"
+        ],
+        [
+          853,
+          null,
+          null,
+          null,
+          "refused"
+        ],
+        [
+          867,
+          null,
+          null,
+          null,
+          "refused"
+        ],
+        [
+          868,
+          null,
+          null,
+          null,
+          "refused"
+        ],
+        [
+          914,
+          null,
+          null,
+          null,
+          "refused"
+        ],
+        [
+          915,
+          15,
+          915,
+          15,
+          "explain+doctor"
+        ],
+        [
+          1600,
+          15,
+          1600,
+          24,
+          "explain+doctor"
+        ]
+      ]
+    },
+    "ranked": {
+      "tree": "783d5508be0eb0dc866b1f08123c2ba224e7579a",
+      "binary": "0e4132b6d581515e4e273b71e86c359273a0fe3997cf0f2cf558d5908018c2ce",
+      "log_sha256": "a2e5b34ba154023630623a2d2a74b11827e8557adf369ca76081a21b9f08bf1a",
+      "inventory": "2ec1a404d20fd54d91dafb3afbaa8d8d30403620b2c48538908060b0fdac03d8",
+      "file_count": 17,
+      "elapsed_seconds": 16.2358,
+      "protected_sha256": [
+        "cc668eda2dd73cd6205108e6fa43b84c45991f818f3fd37b6cbc7cace06cfa59",
+        "ffe75524a3ed1c95d1b37e8d068fdf820a7cdc436088368fbd13b4f2c8f9785c",
+        "1b8089db131bc50d962c8fafd1e6357711672a1361b2baf801fd1d43b383fde6"
+      ],
+      "critical_without_probes_sha256": "e22cf7d6b841d0742dc7e7f1a34a4d3bacdd218e4e6e0ed958a0c20bb5aa5590",
+      "changes": [
+        [
+          0,
+          15,
+          1600,
+          24,
+          "explain+doctor"
+        ],
+        [
+          1,
+          null,
+          null,
+          null,
+          "refused"
+        ],
+        [
+          852,
+          null,
+          null,
+          null,
+          "refused"
+        ],
+        [
+          853,
+          14,
+          853,
+          14,
+          "doctor"
+        ],
+        [
+          867,
+          14,
+          853,
+          14,
+          "doctor"
+        ],
+        [
+          868,
+          14,
+          853,
+          14,
+          "doctor"
+        ],
+        [
+          900,
+          14,
+          868,
+          14,
+          "explain"
+        ],
+        [
+          914,
+          14,
+          868,
+          14,
+          "explain"
+        ],
+        [
+          915,
+          14,
+          868,
+          14,
+          "explain"
+        ],
+        [
+          1020,
+          15,
+          973,
+          16,
+          "explain+doctor"
+        ],
+        [
+          1600,
+          15,
+          1600,
+          24,
+          "explain+doctor"
+        ]
+      ]
+    },
+    "after_session_repair": {
+      "tree": "59882f78562c08eda12af7eb06fcb44bf21aa37b",
+      "binary": "7cb419357471b09ffb94aa698700a5db52a830910bcdc2ae5b2b243a92fedb19",
+      "log_sha256": "289a31ccc4248329c0d82fd3aaa48ab6672504272b3be05d255b896402d8cc89",
+      "inventory": "2ec1a404d20fd54d91dafb3afbaa8d8d30403620b2c48538908060b0fdac03d8",
+      "file_count": 17,
+      "elapsed_seconds": 15.2595,
+      "protected_sha256": [
+        "cc668eda2dd73cd6205108e6fa43b84c45991f818f3fd37b6cbc7cace06cfa59",
+        "ffe75524a3ed1c95d1b37e8d068fdf820a7cdc436088368fbd13b4f2c8f9785c",
+        "1b8089db131bc50d962c8fafd1e6357711672a1361b2baf801fd1d43b383fde6"
+      ],
+      "critical_without_probes_sha256": "e22cf7d6b841d0742dc7e7f1a34a4d3bacdd218e4e6e0ed958a0c20bb5aa5590",
+      "changes": [
+        [
+          0,
+          15,
+          1600,
+          24,
+          "explain+doctor"
+        ],
+        [
+          1,
+          null,
+          null,
+          null,
+          "refused"
+        ],
+        [
+          852,
+          null,
+          null,
+          null,
+          "refused"
+        ],
+        [
+          853,
+          14,
+          853,
+          14,
+          "doctor"
+        ],
+        [
+          867,
+          14,
+          853,
+          14,
+          "doctor"
+        ],
+        [
+          868,
+          14,
+          853,
+          14,
+          "doctor"
+        ],
+        [
+          900,
+          14,
+          868,
+          14,
+          "explain"
+        ],
+        [
+          914,
+          14,
+          868,
+          14,
+          "explain"
+        ],
+        [
+          915,
+          14,
+          868,
+          14,
+          "explain"
+        ],
+        [
+          1020,
+          15,
+          973,
+          16,
+          "explain+doctor"
+        ],
+        [
+          1600,
+          15,
+          1600,
+          24,
+          "explain+doctor"
+        ]
+      ]
+    },
+    "library": {
+      "tree": "0199cfbd6aa59130ec61f24a8c514223ac2d0052",
+      "inventory": "2ec1a404d20fd54d91dafb3afbaa8d8d30403620b2c48538908060b0fdac03d8",
+      "counts": 1206,
+      "method": "Read the exact same fixture with read_deployment on the bounded default limits. Call orient_deployment_for with no session and no advisory history, orient_deployment_with_advisories with a completed empty projection, and orient_deployment_for with FSS-206's fixed session binding. Test every integer from 800 to 1201 inclusive. Each result was admitted or matched the exact view and limit on ContextBudgetExceeded. On each accepted result verify the full protected set count, all non-probe critical content, contradiction, anchor, world envelope, memory availability, measured price and limit.",
+      "columns": [
+        "accepted",
+        "refused",
+        "admitted inclusive intervals",
+        "minimum critical tokens by plan"
+      ],
+      "unavailable": [
+        307,
+        95,
+        [
+          [
+            890,
+            899
+          ],
+          [
+            905,
+            1201
+          ]
+        ],
+        {
+          "doctor": 890,
+          "explain": 905,
+          "both": 952
+        }
+      ],
+      "completed_empty": [
+        358,
+        44,
+        [
+          [
+            844,
+            1201
+          ]
+        ],
+        {
+          "doctor": 844,
+          "explain": 859,
+          "both": 906
+        }
+      ],
+      "fixed_grant": [
+        73,
+        329,
+        [
+          [
+            1129,
+            1201
+          ]
+        ],
+        {
+          "doctor_explain_investigate": 1129
+        }
+      ],
+      "critical_costs": {
+        "unavailable_bytes": 3806,
+        "empty_bytes": 3624,
+        "unavailable_memory_warning": 182,
+        "full_doctor_item": 163,
+        "metadata_doctor_item": 197
+      },
+      "diagnostics_sha256": {
+        "probe-matrix13": "880bcc0a0644d053f413e3ed86787e6a72971a5fbefce59ddd7b609cf0154b62",
+        "logs/rs-matrix13.log": "62c2aacca988cf1aeb49f49f7b2209b226177538366cb2e0c7b122cc99cbb938",
+        "logs/rs-exact13.log": "5652edacaabb87f964018d53357dab15af0900c7c23cd43377b6ceb07742c023",
+        "logs/direct-two-allowances13.log": "408dbe0ca1ce6a29b5b6c5219ae355c5fc67f63ba5779a0945512c14c2dae1d4",
+        "diag-two-allowances13": "566a8cef29c00f07790bea3cf7bf9eac639b17099086ca35593835dfaefee461",
+        "logs/floor-fresh12.log": "2b66790a024eebbcf5408e5c94d16a695d11f88b350d10cfdf88fe7ee26cae69"
+      },
+      "boundary": "The first test conflated ability to pay for a probe with ability to preserve the resulting decision. A value of 904 refused in the unscanned stateless arm. The fixed session had a separate 1129 minimum. A standalone check compiled the corrected test against the same two Cargo libraries. The complete Cargo suite is tracked separately."
+    }
+  },
+  "transcript_equivalence": {
+    "owner": "RC-120",
+    "tree": "10449fa35507534d7c938c19fc7bcc8bf1d892bc",
+    "scope": "Local clean archive, with separate required worker-side comparisons. Each worker command selected the operation crosswalk and the simulation target. Both complete scripts returned exit 0. Every worker result matched its expected object and each of the three Cargo steps per script had a matching success check. Neither archive receipt identifies a Git commit. The remote step timings describe its cases and exclude worker preparation.",
+    "commands": "Run the two repro scripts from independent exports of the same source, one fresh CARGO_TARGET_DIR and CARGO_BUILD_BUILD_DIR per script. Keep their local reader packages separate. Inspect both summaries, the two sets of installed digests and buildProvenance, then check the admission and manifest digests in the live test executables. Compare each report with a fresh source admission and keep the crosswalk and doctor controls.",
+    "reader_hashes": {
+      "fss": "1f8a89d01aed9b2454973b83e34c66daf7db5d23531c01dae3c2efd5db28cee7",
+      "fss-event": "1f8a89d01aed9b2454973b83e34c66daf7db5d23531c01dae3c2efd5db28cee7",
+      "fss-file": "1f8a89d01aed9b2454973b83e34c66daf7db5d23531c01dae3c2efd5db28cee7",
+      "fss-mcp": "cb33d041f83fcfa9ff1eaa47bc10e1c0cee3ee23eb9eff21ff6a9c0b522c8da2"
+    },
+    "provenance": {
+      "schema": "fss.build_provenance.v1",
+      "package_version": "0.0.1",
+      "toolchain_channel": "nightly-2026-12-07",
+      "source_mode": "archive_snapshot",
+      "binding_status": "clean_archive",
+      "clean_tree": true,
+      "git_commit_sha": null,
+      "git_tree_sha256": null,
+      "manifest_root_sha256": "sha256:c23d6aaacd3a8df0441d181febb2208571ec224eabc85b848585a197090eed35",
+      "admission_receipt_sha256": "sha256:1f06a6ca8c5239d6f072a76d57090f6fb608981fbd4b582bc17949e50c63a2fe"
+    },
+    "control": "Each of the two test executables contained one exact copy of both digests observed in the readers. Reader hashes before and after the identity queries agreed. The integration logs separately record the same admission and both executable hashes.",
+    "fss_235": {
+      "run": "scripts/e2e/fss_235_transcript_equivalence.sh",
+      "log_sha256": "8da4546ff42cf093fc3208543d943e0754d73adb1a77260e7b4b20ee42c01ac6",
+      "events": 12,
+      "passed": 7,
+      "skipped": [],
+      "duration_ms": 18249296,
+      "reported_git": "unknown",
+      "suites": [
+        {
+          "step": "transcript_equivalence_unit_suite",
+          "wall_ms": 8395903,
+          "stdout_sha256": "0bfe4d4af1dfcd6ba36a4ec36dde0b07ee4c5f05f3c93a9ade4f4a4ae7c61882",
+          "reported_counts": [
+            8
+          ]
+        },
+        {
+          "step": "fss_235_live_three_surface_harness",
+          "wall_ms": 4662488,
+          "stdout_sha256": "cbabc66b74e3fd0ecfaf26ee7dab7c883a67fd75b4e4c1345e4505546ca83bda",
+          "reported_counts": [
+            3
+          ]
+        },
+        {
+          "step": "operation_crosswalk_contract",
+          "wall_ms": 4027642,
+          "stdout_sha256": "7904fa31e4bcf0e0d3e3c9e5b16989645abe1263e4f3eb604e3858d0437167c7",
+          "reported_counts": [
+            30
+          ]
+        }
+      ],
+      "differentials": [
+        {
+          "step": "fss_235_crosswalk_discovery_and_shared_root_bit_exact_parity",
+          "wall_ms": 2307,
+          "matches": {
+            "domain": "fss.agent.transcript_equivalence_receipt.v1",
+            "advertised_mcp_tools": 14,
+            "bit_exact_steps": 7,
+            "transcript_digest": "sha256:a48babaeb1ea3a708d2273a622a56b08f5fba6027ea8aad5ed07fc127edb0130",
+            "receipt_digest": "sha256:a24e036945b374a79a1077ee828152406550775f4dfc35f060ea770cf51414f6"
+          }
+        },
+        {
+          "step": "fss_235_fault_and_refusal_three_surface_bit_exact_parity",
+          "wall_ms": 4199,
+          "matches": {
+            "fault_steps_verified": 6,
+            "all_surfaces_refused_identically": true,
+            "transcript_digest": "sha256:71022e9153978f1c8c3d11867ed0b81a1e119914c71923b7a0c585a14c069c7a"
+          }
+        },
+        {
+          "step": "fss_235_ns9_lost_ack_indeterminate_reconcile_three_surface_equivalence",
+          "wall_ms": 11328,
+          "matches": {
+            "ns9_steps_verified": 12,
+            "zero_resend_all_three_surfaces": true,
+            "transcript_digest": "sha256:7a0575a1d2f111a89a62ede175797f5d2af462cbf9141b593baad99cb781d1a7"
+          }
+        },
+        {
+          "step": "fss_235_stateful_mission_lifecycle_three_surface_equivalence",
+          "wall_ms": 8145,
+          "matches": {
+            "lifecycle_steps_verified": 11,
+            "plan_preview_zero_network_sends": true,
+            "transcript_digest": "sha256:2d96e4105376a4351b5da4c4ef382ca061c88c4c329f567e8b7d6e6319b161bb"
+          }
+        }
+      ],
+      "remote_build": "30164166144688295",
+      "local_live_sha256": "ff5614da4c40324b6f6b89cc6dcd77d1a1cd0da6d74050528582843fb19fa3a8"
+    },
+    "fss_242": {
+      "run": "scripts/e2e/fss_242_universal_envelope_dispatch.sh",
+      "log_sha256": "836be09ed56c97872157371315fdf1e6cd4bf3e0c28f9775df7749c59f4439b1",
+      "events": 11,
+      "passed": 6,
+      "skipped": [],
+      "duration_ms": 17524077,
+      "reported_git": "unknown",
+      "suites": [
+        {
+          "step": "envelope_dispatch_unit_suite",
+          "wall_ms": 9103671,
+          "stdout_sha256": "7aac67040108c7e7c683813e52c6c88e2ec7849ac37064f85602881bd70a52fd",
+          "reported_counts": [
+            8
+          ]
+        },
+        {
+          "step": "fss_core_envelope_contracts",
+          "wall_ms": 529,
+          "stdout_sha256": "8dab6c007db2e2a120dde2d21f8d87893568d5827157a499efec83c9e741d5d5",
+          "reported_counts": [
+            5,
+            2,
+            4
+          ]
+        },
+        {
+          "step": "fss_242_live_four_surface_contract",
+          "wall_ms": 4138353,
+          "stdout_sha256": "d3cf08e49f2fc0e1fbf618f5ed444ddc931e364fd7cef517082383da662cbc5f",
+          "reported_counts": [
+            4
+          ]
+        }
+      ],
+      "differentials": [
+        {
+          "step": "fss_242_adversarial_fault_and_refusal_matrix",
+          "wall_ms": 129,
+          "matches": {
+            "fault_cases_verified": 11,
+            "leaked_regions": 0,
+            "credential_echoes": 0
+          }
+        },
+        {
+          "step": "fss_242_all_14_operation_registry_payload_validation",
+          "wall_ms": 2,
+          "matches": {
+            "operations_validated": 14,
+            "rogue_schema_refused": 14,
+            "scope_smuggling_refused": 14,
+            "unknown_field_refused": 14
+          }
+        },
+        {
+          "step": "fss_242_four_surface_and_ns9_reconciliation",
+          "wall_ms": 8544,
+          "matches": {
+            "four_surface_bit_exact_steps": 4,
+            "ns9_relay_hits": 1,
+            "duplicate_commit_resends": 0,
+            "leaked_regions": 0
+          }
+        }
+      ],
+      "remote_build": "30164166144688297",
+      "local_live_sha256": "56676d6337f817e64d4e3140c05884bd175177e233c8205d452200e1acb60159"
+    }
+  },
+  "tracker_snapshot": {
+    "scope": "Draft review before final validation. IDs are decimal suffixes under fss-rc-bridge-epic-tzu2o. Recheck live work assignments.",
+    "blocking": {
+      "edges": 6547,
+      "nodes": 2240,
+      "cycles": 0
+    },
+    "all_relations": {
+      "cycle": [
+        "fss-x4a.5.1",
+        "fss-x4a.30.94",
+        "fss-x4a.30.68",
+        "fss-x4a.29.15",
+        "fss-x4a.1.19.17",
+        "fss-x4a.5.1"
+      ]
+    },
+    "sha256": "08d533ee531ce60a46225488f68798a81585b6053771e9099e3d9fca1dbb81fd",
+    "counts": {
+      "closed": 1562,
+      "open": 624,
+      "blocked": 13,
+      "in_progress": 40,
+      "tombstone": 1
+    },
+    "new": 67,
+    "new_review": 67,
+    "new_closed": 44,
+    "reopened_net": 37,
+    "reclosed_existing": 1,
+    "new_blocking_edges": 93,
+    "removed_blocking_edges": 0,
+    "pairs": [
+      [
+        204,
+        205
+      ],
+      [
+        206,
+        207
+      ],
+      [
+        208,
+        209
+      ],
+      [
+        210,
+        211
+      ],
+      [
+        212,
+        213
+      ],
+      [
+        214,
+        215
+      ],
+      [
+        216,
+        217
+      ],
+      [
+        219,
+        220
+      ],
+      [
+        223,
+        224
+      ],
+      [
+        226,
+        227
+      ],
+      [
+        229,
+        230
+      ],
+      [
+        235,
+        236
+      ],
+      [
+        240,
+        241
+      ],
+      [
+        243,
+        244
+      ],
+      [
+        247,
+        248
+      ],
+      [
+        250,
+        251
+      ],
+      [
+        252,
+        253
+      ],
+      [
+        254,
+        255
+      ],
+      [
+        256,
+        257
+      ],
+      [
+        258,
+        259
+      ],
+      [
+        260,
+        261
+      ],
+      [
+        262,
+        263
+      ],
+      [
+        264,
+        265
+      ],
+      [
+        266,
+        267
+      ]
+    ],
+    "standalone": [
+      218,
+      221,
+      222,
+      225,
+      228,
+      231,
+      232,
+      233,
+      234,
+      237,
+      238,
+      239,
+      242,
+      245,
+      246,
+      249,
+      268,
+      269
+    ],
+    "unfinished_review": [
+      203,
+      204,
+      205,
+      206,
+      207,
+      208,
+      209,
+      216,
+      217,
+      219,
+      220,
+      229,
+      230,
+      248,
+      250,
+      251,
+      252,
+      253,
+      265,
+      266,
+      267,
+      268,
+      269
+    ],
+    "open_missing_criteria": [],
+    "closed_with_active_blocks": [],
+    "bv_hash": "291e037b81e6d884c3fe6c13ff6bd8cf124ef47e7deda61a04bdece39e809678",
+    "br_cycles_with_closed": 0,
+    "bv_cycles": {
+      "state": "skipped",
+      "reason": "graph too large (>=2000 nodes)"
+    },
+    "all_relations_preexisting_component_sizes": [
+      2,
+      2,
+      124
+    ],
+    "all_relations_introduced_component_sizes": [],
+    "all_relations_components_resolved": 0,
+    "new_review_ids_inside_components": 0,
+    "nonterminal": 677,
+    "bv_actionable": 260,
+    "plan": 260,
+    "ready": 190,
+    "unassigned_ready": 181,
+    "plan_minus_ready": {
+      "open epic": 31,
+      "in_progress bug": 7,
+      "in_progress task": 31,
+      "in_progress feature": 1
+    },
+    "ready_minus_plan": {},
+    "available_from_review": [
+      204,
+      206,
+      208,
+      216,
+      229
+    ],
+    "earlier_available": [
+      33,
+      92,
+      99,
+      102,
+      110,
+      112,
+      114,
+      116,
+      118,
+      130,
+      134,
+      149,
+      152,
+      154,
+      156,
+      174,
+      179,
+      181,
+      185,
+      187,
+      189,
+      195,
+      201
+    ]
+  }
+}

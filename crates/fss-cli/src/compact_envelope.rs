@@ -105,6 +105,30 @@ fn compact_anchor_json(anchor: &LedgerAnchor) -> String {
     ])
 }
 
+/// One daemon sample can identify its historical detail by the complete
+/// evidence digest. Keep the current knowledge state explicit. Multiple gaps,
+/// exclusions and other coverage sources need their original explanations.
+fn native_pulse_gap(orientation: &DeploymentOrientation) -> Option<String> {
+    let [zone] = orientation.coverage.as_ref()?.zones.as_slice() else {
+        return None;
+    };
+    if zone.state != ZoneCoverageState::NotObservable
+        || zone.native_exclusion.is_some()
+        || !zone.health_conflicts.is_empty()
+        || !zone.calibration_invalidations.is_empty()
+        || zone.gaps.len() != 1
+    {
+        return None;
+    }
+    Some(format!(
+        "{} {} {}. Current activity unknown. {}",
+        zone.sensor_id.as_deref()?,
+        zone.zone_id,
+        zone.state.as_str(),
+        zone.native_sample?,
+    ))
+}
+
 fn combined_warnings(orientation: &DeploymentOrientation, extra: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(orientation.warnings.len() + extra.len());
     for w in orientation.warnings.iter().chain(extra.iter()) {
@@ -138,12 +162,13 @@ pub fn render_compact_orientation(
         _ if orientation.view == AgentView::Pulse => Profile::Pulse,
         _ => Profile::Orient,
     };
+    let durable = input.session_id.is_some() || input.operation_id != "AOP-003";
     let project = |fields| {
         crate::compact_replay::projection(
             fields,
             input.full_envelope,
             input.budget_tokens,
-            input.session_id.is_some() || input.operation_id != "AOP-003",
+            durable,
             profile,
         )
     };
@@ -166,8 +191,8 @@ pub fn render_compact_orientation(
         .collect();
 
     if profile == Profile::Pulse {
-        // Ultra-concise heartbeat projection (<= 1,536 bytes): zero protected worlds,
-        // contradictions, coverage gaps, obligations, indeterminate effects, or warnings dropped!
+        // Both renderings carry the same number of protected items. Price the
+        // native UTF-8 document before adding CLI or transport framing.
         let affordance_ids: Vec<&str> = capsule.frame.next.iter().map(String::as_str).collect();
         let compact_receipt = object(&[
             ("digest", string(&receipt_digest.to_text())),
@@ -183,42 +208,56 @@ pub fn render_compact_orientation(
             ("warnings", warnings.len().to_string()),
             ("omittedClasses", receipt.omitted_classes.len().to_string()),
         ]);
-        let mut fields: Vec<(&str, String)> = vec![
-            ("schema", string(COMPACT_RESPONSE_ENVELOPE_SCHEMA)),
-            ("wireProfile", string("compact_pulse")),
-            ("op", string(input.operation_id)),
-            ("outcome", string("ok")),
-            ("principalId", string(input.principal.as_str())),
-            ("view", string(orientation.view.id())),
-            ("contractBasisDigest", string(&basis_digest.to_text())),
-            ("anchor", compact_anchor_json(&capsule.anchor)),
-            (
-                "epistemicState",
-                string(orientation.epistemic_state.as_str()),
-            ),
-            ("completeness", string(capsule.completeness.as_str())),
-            ("decisionFingerprint", string(&decision_fp.to_text())),
-            (
-                "payloadDigest",
-                string(&input.full_payload_digest.to_text()),
-            ),
-            ("coverageStatus", string(cov_status)),
-            ("absenceCertified", absence_certified.to_string()),
-            ("coverageGaps", strings(&cov_gaps)),
-            ("protectedWorlds", strings(&protected_world_ids)),
-            ("contradictions", strings(&orientation.contradictions)),
-            ("obligations", strings(&obligation_ids)),
-            ("indeterminate", strings(&indeterminate_ids)),
-            ("warnings", strings(&warnings)),
-            ("affordances", strings(&affordance_ids)),
-            ("compressionReceipt", compact_receipt),
-        ];
-        if let Some(sid) = input.session_id {
-            fields.insert(5, ("sessionId", string(sid)));
-        }
-        let wire = project(fields);
+        let pulse = |gaps: &[String]| {
+            let mut fields = vec![
+                ("schema", string(COMPACT_RESPONSE_ENVELOPE_SCHEMA)),
+                ("wireProfile", string("compact_pulse")),
+                ("op", string(input.operation_id)),
+                ("outcome", string("ok")),
+                ("principalId", string(input.principal.as_str())),
+                ("view", string(orientation.view.id())),
+                ("contractBasisDigest", string(&basis_digest.to_text())),
+                ("anchor", compact_anchor_json(&capsule.anchor)),
+                (
+                    "epistemicState",
+                    string(orientation.epistemic_state.as_str()),
+                ),
+                ("completeness", string(capsule.completeness.as_str())),
+                ("decisionFingerprint", string(&decision_fp.to_text())),
+                (
+                    "payloadDigest",
+                    string(&input.full_payload_digest.to_text()),
+                ),
+                ("coverageStatus", string(cov_status)),
+                ("absenceCertified", absence_certified.to_string()),
+                ("coverageGaps", strings(gaps)),
+                ("protectedWorlds", strings(&protected_world_ids)),
+                ("contradictions", strings(&orientation.contradictions)),
+                ("obligations", strings(&obligation_ids)),
+                ("indeterminate", strings(&indeterminate_ids)),
+                ("warnings", strings(&warnings)),
+                ("affordances", strings(&affordance_ids)),
+                ("compressionReceipt", compact_receipt.clone()),
+            ];
+            if let Some(sid) = input.session_id {
+                fields.insert(5, ("sessionId", string(sid)));
+            }
+            project(fields)
+        };
+        let wire = pulse(&cov_gaps);
         if wire.len() <= COMPACT_PULSE_MAX_BYTES {
             return Ok(wire);
+        }
+        // Prefer the detailed sample whenever it fits. Only a replayable
+        // stateless read can defer historical detail to a priced full answer.
+        if !durable
+            && input.full_envelope.len() <= fss_core::json_input::MAX_MCP_TOOL_OUTPUT_BYTES
+            && let Some(gap) = native_pulse_gap(orientation)
+        {
+            let compact = pulse(&[gap]);
+            if compact.len() <= COMPACT_PULSE_MAX_BYTES {
+                return Ok(compact);
+            }
         }
         let refusal_warning = format!(
             "{ERR_COMPACT_WIRE_OVER_BUDGET}: {}B>{COMPACT_PULSE_MAX_BYTES}B (w={},g={},c={},o={}); hydrate full reply.",
@@ -274,8 +313,8 @@ pub fn render_compact_orientation(
                 ("contradictions", "[]".to_owned()),
                 ("obligations", "[]".to_owned()),
                 ("indeterminate", "[]".to_owned()),
-                ("warnings", strings(&[warn_msg])),
-                ("affordances", strings(&["orient.full_reply"])),
+                ("warnings", strings([warn_msg])),
+                ("affordances", strings(["orient.full_reply"])),
                 ("compressionReceipt", refusal_receipt.clone()),
             ];
             if let Some(sid) = input.session_id {

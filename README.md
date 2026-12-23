@@ -216,6 +216,11 @@ Quickstart publishes `LAYOUT` after the requested vault entries, service files,
 configuration from streaming, decode, retention, observation and verification.
 Those five stages remain unknown at setup. An optional TCP probe cannot prove them.
 
+On startup, the live daemon counts camera silence from each successful connection.
+Loading the site before connecting does not spend that camera's stall allowance.
+Time spent opening later cameras still counts for an earlier one. A connection
+alone leaves the coverage gap open until the recorder has evidence of activity.
+
 Keep the absolute `manifest_path` returned by quickstart. New manifests record
 the resolved deployment directory, so a daemon launched elsewhere opens the
 same site. On Unix the entire path through `run/daemon.sock` must fit the host
@@ -806,6 +811,13 @@ The reader reuses the view and token allowance, verifies the compact projection 
 answer digest against one current read, and returns the exact envelope including `contractBasis`
 and `payload`. A changed answer requires a fresh orientation. No historical answer is stored.
 
+Check `outcome` before reading a compact count. A wire-limit refusal can quote recovery with
+empty arrays. Those arrays say nothing about the number of open duties. A successful Pulse
+can summarize a single daemon coverage gap by sensor, zone, current uncertainty and the
+complete sample digest. Hydrate it for the historical window and counts. When space is tight,
+`hydration.requires` lists just the two additional replay flags. Supply the same `--root`
+and `--principal` as above. A changed journal can invalidate the reply at the same ledger head.
+
 For an old command-based handle, an oversized projection, or a `resnapshot_required` status,
 request a fresh `--full` answer explicitly. For a durable session, use `fss session orient`
 with its existing `--session` ID. That read can record clock admission or expiry. Reopening a
@@ -901,7 +913,8 @@ build directory and refuses an existing destination. Use a fresh prefix for each
 upgrade. Run `export PATH="$previous_path"` in the same shell to roll back.
 The installation does not start the daemon or grant device access.
 
-For a clean source check, add `--require-clean` to the installation command.
+The example selects the optimized profile for local diagnosis. For a clean source check,
+add `--require-clean` to the installation command.
 Use only trusted local Cargo inputs. The installer runs the selected programs'
 identity queries in a private staging directory, checks them against the source
 admission and checks the source again before publishing the directory. These

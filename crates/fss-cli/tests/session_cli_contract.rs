@@ -988,6 +988,13 @@ fn open_handoff_resume_on_an_unchanged_deployment_invalidates_nothing() -> TestR
             .any(|s| s.contains(&comparison))
     );
     let (_, retry) = session_ok(&root, "resume", &["--handoff", &handoff_id], &scratch)?;
+    for answer in [&resumed, &retry] {
+        assert_eq!(answer.get("workspaceRevision")?.number()?, 0);
+        assert_eq!(
+            answer.get("decisionFingerprint")?,
+            opened.get("decisionFingerprint")?
+        );
+    }
     assert_eq!(retry.get("budgets")?, resumed.get("budgets")?);
     let grant = capsule.path(&["budgets", "tokens"])?.number()?;
     let balance = format!("The session journal has {grant} tokens available at admission.");

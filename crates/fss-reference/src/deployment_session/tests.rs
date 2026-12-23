@@ -313,6 +313,38 @@ fn open_handoff_resume_on_an_unchanged_deployment_invalidates_nothing() -> TestR
     let authority = fixture.authority_digests()?;
     let opened = open_session(&fixture.root, &open_request()?)?;
     assert_eq!(opened.revision.capsule().revision, 0);
+    let decision = opened.orientation.capsule().decision_fingerprint()?;
+    assert_eq!(
+        opened.session.last_acknowledged_situation_fingerprint,
+        Some(decision)
+    );
+    assert_eq!(
+        opened.revision.capsule().situation_capsule_digest,
+        decision.to_text()
+    );
+    let planning = super::plan::planning_context(
+        &fixture.root,
+        &opened.session.principal_id,
+        &opened.session.session_id,
+        None,
+    )?;
+    assert!(
+        !opened
+            .session
+            .capabilities
+            .contains(crate::agent_orient::CAPABILITY_DOCTOR)
+    );
+    for projection in [&opened.orientation, &planning.orientation] {
+        assert_eq!(
+            projection.voi_plan.granted_capabilities,
+            opened.session.capabilities
+        );
+        assert_eq!(
+            projection.voi_plan.session_available_tokens,
+            opened.session.token_budget
+        );
+        assert_eq!(projection.voi_plan.session_spent_tokens, 0);
+    }
     assert_eq!(
         capsule_anchor_token(opened.revision.capsule()),
         Some(opened.orientation.anchor_token.as_str())

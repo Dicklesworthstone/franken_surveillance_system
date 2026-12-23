@@ -816,10 +816,11 @@ def assert_reviewed_inventory(test: unittest.TestCase, result: dict[str, Any]) -
     # fss.agent_response_compact_envelope.v1 (75 implemented schemas), preserving all prior rows.
     # RC-94/95/97/100/102/103 register 18 new production/lab domains (cascade fusion, leapfrog join,
     # DPOR lab, DRO/SCM/VOI, DBSP search, and remote agent transport: 1567 domains), preserving all 1549 prior rows.
-    test.assertEqual(result["digestDomainCount"], 1567)
+    # RC-90 adds the inner record and outer frame domains to the 1567 prior declarations.
+    test.assertEqual(result["digestDomainCount"], 1569)
     test.assertEqual(
         inventory_digest(result["digestDomains"]),
-        "98687042e24b2d45c2ca6bf1c63ffd76b4b68295982467da14be01a15baeef35",
+        "6493214389baaea9647b517f143480598604f59cf4d8b10694e3b35ab615a222",
         "review the changed digest declarations before updating the inventory",
     )
     owners = sorted(

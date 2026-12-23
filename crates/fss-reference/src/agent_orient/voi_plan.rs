@@ -149,8 +149,6 @@ pub fn probe_token_cost(affordance: &ActionAffordance) -> u64 {
         || id.starts_with("affordance:supervision:")
     {
         u64::from(AgentView::Pulse.maximum_tokens())
-    } else if id == AFFORDANCE_DOCTOR || id.starts_with(AFFORDANCE_CLAIM_PREFIX) {
-        u64::from(AgentView::Pulse.target_tokens())
     } else {
         u64::from(AgentView::Pulse.target_tokens())
     }
@@ -583,6 +581,28 @@ mod tests {
             cost: BudgetVector::ZERO,
             reversible: true,
             branch_predicate: None,
+        }
+    }
+
+    #[test]
+    fn probe_prices_use_the_registered_view_unless_tokens_are_explicit() {
+        for (id, tokens) in [
+            (AFFORDANCE_DOCTOR, 120),
+            (AFFORDANCE_CLAIM_PREFIX, 120),
+            ("affordance:other:", 120),
+            (AFFORDANCE_EXPLAIN_PREFIX, 900),
+            (AFFORDANCE_INVESTIGATE_PREFIX, 300),
+            (AFFORDANCE_FINDING_PREFIX, 300),
+            (AFFORDANCE_PLAN_PREFIX, 300),
+            ("affordance:supervision:", 300),
+        ] {
+            let mut action = probe(id, "read", CAPABILITY_SITUATION_READ);
+            if id.ends_with(':') {
+                action.affordance_id.push_str("sample");
+            }
+            assert_eq!(probe_token_cost(&action), tokens, "{id}");
+            action.cost.tokens = 17;
+            assert_eq!(probe_token_cost(&action), 17, "{id}");
         }
     }
 

@@ -60,6 +60,9 @@ The original `native.json` includes an author’s note that understates coverage
 
 ## Reproduce the edited two-camera fusion excerpt
 
+For an exact match, use the [recorded build](#replay-the-recorded-generation).
+To evaluate another revision, [stage its evidence separately](#test-a-new-build-against-its-own-evidence).
+
 From the repository root, run the following with the release binaries and FFmpeg installed. The work directory must be new.
 
 ```sh
@@ -72,6 +75,9 @@ The replay holds frame 240 seven times and then uses frames 343 through 347 from
 
 ## Reproduce the notification comparison
 
+Use the same generation of the tools and the fusion report. The
+[generation guide](#choose-the-evidence-generation) covers a mismatch.
+
 From the repository root, run the same camera excerpt through a private loopback HTTP receiver. Choose a new directory for the run.
 
 ```sh
@@ -79,6 +85,87 @@ python3 -B scripts/check_residential_relay.py --bins /path/to/target/release --w
 ```
 
 The receiver counts every POST and retains its body. One branch returns HTTP 200. A second reads the same request and closes the connection before acknowledging it. Inspect `relay-replay.json` in the run directory for the native outcome of each approval, retry and inspection. The held event exercises the earlier policy decision. The website displays one pinned run. A fresh run can have different timestamps and a different loopback port.
+
+## Choose the evidence generation
+
+An unchanged film and model package can produce the same scores while
+the executable model identity changes. The model binds implementation
+bytes in [rgb_inference.rs](../crates/fss-reference/src/ingest/rgb_inference.rs).
+If `cmp` fails, keep both generations. The relay check compares the fresh held
+event with the recorded report before opening its loopback receiver.
+
+### Replay the recorded generation
+
+For a byte comparison, build the five tools from
+`5b9df94c0a429ddca283350df3d8478066303075`, the commit that recorded the
+notification comparison. Use FFmpeg, the pinned `nightly-2026-08-31` and
+the locked dependencies. These commands leave the current checkout and
+its build outputs intact. Start at the repository root.
+
+```sh
+set -eu
+revision=5b9df94c0a429ddca283350df3d8478066303075
+lab=$(mktemp -d)
+mkdir "$lab/source"
+git archive -o "$lab/source.tar" "$revision"
+tar -xf "$lab/source.tar" -C "$lab/source"
+(
+  cd "$lab/source"
+  export CARGO_TARGET_DIR="$lab/build" CARGO_BUILD_BUILD_DIR="$lab/build"
+  cargo build --locked --release -p fss-cli --bin fss --bin fss-file \
+    --bin fss-event --bin fss-fuse --bin fss-fusion-profile
+  python3 -B scripts/check_residential_class_fusion.py \
+    --bins "$lab/build/release" --work "$lab/recorded"
+  take=website/public/watch/intrusion
+  cmp "$lab/recorded/fusion-replay.json" "$take/fusion-replay.json"
+  diff -qr "$lab/recorded/fusion-replay" "$take/fusion-replay"
+  python3 -B scripts/check_residential_relay.py \
+    --bins "$lab/build/release" --work "$lab/relay"
+)
+```
+
+The recorded fusion summary has SHA-256
+`26ccb9d4ecf0f711a1d68e3134084a8a162107b35b5601d55d1764983e4833d7`.
+The relay uses a fresh loopback address and measures elapsed time. Verify
+the new index against its own objects. Follow every `path` from
+`relay-replay.json` relative to the index, hash the file and compare it
+with its paired `sha256`. Check each listener's observations against the
+ordered native steps and compare the two sent bodies and idempotency keys
+within the run. The [audit](../docs/REALITY_CHECK_BRIDGE_PLAN.md#does-the-new-page-reproduce-the-incident)
+records the results of both comparisons.
+
+### Test a new build against its own evidence
+
+Use an empty staging area. Export just the demonstration inputs and the two
+checkers from the commit that produced the chosen tools. Keep the historical
+fusion files in the checkout. Install the new pair only into the private
+fixture. This checks the live path, with no claim of reproducing the old bytes.
+Run from the repository root with `FSS_BIN_DIR` set to an absolute path.
+
+```sh
+set -eu
+revision=$(git rev-parse HEAD)
+lab=$(mktemp -d)
+take=website/public/watch/intrusion
+mkdir "$lab/source"
+git archive -o "$lab/demo.tar" "$revision" -- scripts/check_residential_class_fusion.py \
+  scripts/check_residential_relay.py models/yolox-nano/yolox_nano.fmpk "$take" \
+  ":(exclude)$take/fusion-replay" ":(exclude)$take/fusion-replay.json"
+tar -xf "$lab/demo.tar" -C "$lab/source"
+python3 -B "$lab/source/scripts/check_residential_class_fusion.py" \
+  --bins "$FSS_BIN_DIR" --work "$lab/current"
+test ! -e "$lab/source/$take/fusion-replay"
+test ! -e "$lab/source/$take/fusion-replay.json"
+cp -R "$lab/current/fusion-replay" "$lab/current/fusion-replay.json" "$lab/source/$take/"
+python3 -B "$lab/source/scripts/check_residential_relay.py" \
+  --bins "$FSS_BIN_DIR" --work "$lab/relay"
+```
+
+Keep both generated summaries and their content-addressed reports. The
+three branches must record zero, one and one POSTs. Neither retry may add a
+POST. A closed connection after the receiver reads the body leaves the client
+with an indeterminate outcome. A 200 response means adapter acceptance.
+Neither result verifies what a human received.
 
 ## Recorded exhibits that no page shows
 

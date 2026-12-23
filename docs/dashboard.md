@@ -72,6 +72,12 @@ The live pane reports the same distinction under `obligations_and_holds`.
 A failed refresh clears the panes. The stream reports `resnapshot_required`
 and `/api/live` returns 503 until fresh evidence arrives.
 
+For a restored copy, compare the standing digest and individual receipts with
+an independently retained checkpoint. A valid empty journal reports zero, even
+when an older copy at the same ledger sequence contains a pending send. Local
+verification covers the bytes available to this reader. It cannot establish
+that the copy contains every previously acknowledged record.
+
 **Do not resend an uncertain operation.** Check the independently observed
 receipt and reconcile the existing operation. A workflow shown in the last
 pane is a template. Supply the required identities and preview the result
@@ -80,6 +86,8 @@ outside the dashboard. An event review needs the current revision from
 `import_identity` from the original `fss-file import` receipt. The manifest
 root displayed by the explorer cannot substitute for it. An alert requires
 explicit relay approval, then separate approvals for preparation and dispatch.
+Opening a session and planning an alert can persist local session and plan
+records before any send. Use status for a read-only check.
 Never reuse an approval after the underlying evidence changes.
 
 ## Explore retained evidence
@@ -151,6 +159,12 @@ For a live frame, the canonical inventory and display projection share one
 allowance of 256 MiB and 65,536 read attempts. Sum their two byte counters and
 their two attempt counters. They include repeated reads and directory probes.
 They exclude filesystem metadata calls, rendering, IPC and browser transport.
+
+In a native pack, discovering a record costs a 50-byte header probe. Later
+verification reads the header again, the payload and a four-byte trailer.
+For example, locating and verifying an 86-byte payload costs 190 bytes.
+The inventory also charges each observed standing journal prefix again at
+recheck. A missing journal can cost an attempt without contributing bytes.
 Snapshot and write-ahead log reads each have a separate 64 MiB ceiling.
 The pack reader skips media bodies. These limits apply to one read and give
 no sustained polling or deployment-size guarantee.

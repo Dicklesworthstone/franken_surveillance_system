@@ -274,5 +274,227 @@ run probe "$@"
             self.assertTrue(any("out-of-bundle" in f for f in ver["findings"]), ver["findings"])
 
 
+def aggregate_scale(directory: Path, fast: bool) -> subprocess.CompletedProcess[str]:
+    """Run only the real lane reader. No timed workload is simulated by this command."""
+    lane = (REPO_ROOT / "scripts/lanes/scale_benchmark.sh").read_text(encoding="utf-8")
+    reader, end, _ = lane.partition("<<'PYEOF'\n")[2].partition("\nPYEOF")
+    if not end:
+        raise AssertionError("scale lane reader absent")
+    return subprocess.run(
+        [sys.executable, "-B", "-", str(directory), str(int(fast)), "scale", "storage", "migration"],
+        input=reader, text=True, cwd=REPO_ROOT, capture_output=True, timeout=15,
+    )
+
+
+class TestScaleEvidence(unittest.TestCase):
+    """RC-T127. Small parser fixtures carry no benchmark or performance authority."""
+
+    @staticmethod
+    def inputs(fast=False):
+        phases = (
+            "pack_append_rotation", "post_pack_pre_root_publish", "ledger_epoch_checkpoint",
+            "pack_compaction_unlink", "mvcc_wal_snapshot",
+        )
+        storage = []
+        for phase in phases:
+            ledger = phase == "ledger_epoch_checkpoint"
+            for _ in range(10):
+                storage.append(dict(
+                    schema="fss.sigkill_campaign.v1", record_type="cut", cut_index=len(storage) + 1,
+                    category=phase, killed_by_sigkill=True, status="pass", failure_disposition=None,
+                    pre_kill_acks=3, recovered_count=4, delay_us=12000, elapsed_ms=20,
+                    truncated_tail_bytes=None if ledger else 0, data_loss_count=0,
+                    partial_roots_count=0, orphan_files_after_recovery=0,
+                    scrubber_clean=None if ledger else True, projection_equivalent=True,
+                ))
+        storage.append(dict(
+            schema="fss.sigkill_campaign.v1", record_type="summary", total_cuts=50,
+            categories=5, cuts_per_category=10, data_loss_total=0, partial_roots_total=0,
+            orphans_total=0, all_scrubber_clean=True, all_projection_equivalent=True,
+        ))
+        migration = [dict(
+            schema="fss.migration_scale.v1", record_type="sigkill_cut", cut_index=i, stage=stage,
+            killed_by_sigkill=True, sentinel_present=True, source_v1_untouched=True,
+            error_id="ERR-DEPLOYMENT-MIGRATE-INCOMPLETE-001",
+        ) for i, stage in enumerate((
+            "reserve_destination", "stream_ledger", "pack_objects", "publish_virtual_roots",
+            "materialize_projections", "copy_effects_and_agent",
+        ), 1)]
+        migration.append(dict(
+            schema="fss.migration_scale.v1", record_type="speedup_summary",
+            sigkill_cuts_passed=6, equivalence_verified=True, migration_wall_ms=360.0,
+            batches_migrated=68, objects_migrated=203, roots_migrated=6,
+            events_migrated=24, holds_migrated=4, masks_migrated=8, tombstones_migrated=16,
+            v1_full_orient=dict(mean_us=100), v1_decoupled_orient=dict(mean_us=50),
+            v2_cold_open_orient=dict(mean_us=20), v2_mvcc_orient=dict(mean_us=1),
+            speedup_v2_mvcc_vs_v1=100, speedup_v2_cold_vs_v1=5, speedup_decoupled_vs_v1=2,
+        ))
+        targets = [1000, 10000, 25000, 50000, 100000] if fast else [1000, 10000, 100000, 500000, 1000000]
+        def latency(samples):
+            return dict(samples=samples, p50_us=5, p95_us=8, p99_us=9, max_us=10)
+        series = [dict(
+            schema="fss.scale_timeseries.v1", commits=n, waves=n // 5000 + 1,
+            orient=latency(200), query=latency(200), cold_open_mvcc=latency(5),
+            cold_open_merkle=latency(5), total_roots_published=(n // 5000 + 1) * (500 if fast else 520),
+            total_events_created=n // (100 if fast else 200),
+        ) for n in targets]
+        scale = dict(
+            schema="fss.scale_million_report.v1", mode="fast" if fast else "full", cameras=100,
+            total_commits=targets[-1], total_waves=series[-1]["waves"], commits_per_wave=5000,
+            total_roots_published=series[-1]["total_roots_published"],
+            total_events_created=series[-1]["total_events_created"], real_time_factor_10hz_per_cam=0.2,
+            peak_rss_mib=100.0, full_scrub_verdict="clean", full_scrub_passes=1,
+            milestones=series, final_milestone=series[-1],
+            slo_gates=dict.fromkeys((
+                "orient_p99_lt_10ms", "query_p99_lt_5ms", "cold_open_mvcc_lt_15ms",
+                "cold_open_merkle_lt_15ms", "realtime_factor_lt_0_3x", "peak_rss_lt_512_mib",
+                "roots_target_met", "events_target_met",
+            ), True),
+        )
+        return {
+            "scale_million_report.json": json.dumps(scale),
+            "scale_timeseries.jsonl": "".join(json.dumps(r) + "\n" for r in series),
+            "sigkill_campaign.jsonl": "".join(json.dumps(r) + "\n" for r in storage),
+            "migration_speedup.jsonl": "".join(json.dumps(r) + "\n" for r in migration),
+        }
+
+    def run_reader(self, inputs, *, fast=False, success=False):
+        with tempfile.TemporaryDirectory(prefix="scale evidence ") as td:
+            root = Path(td)
+            for name, payload in inputs.items():
+                (root / name).write_bytes(payload.encode())
+            proc = aggregate_scale(root, fast)
+            report = root / "scale_benchmark_report.json"
+            if success:
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                result = json.loads(report.read_bytes())
+                self.assertEqual(result["status"], "PASS")
+                self.assertEqual(result["input_sha256"], {
+                    name: hashlib.sha256(payload.encode()).hexdigest() for name, payload in inputs.items()
+                })
+                self.assertEqual(result["sigkill_campaign"]["total_sigkill_cuts"], 56)
+                self.assertEqual(result["sigkill_campaign"]["applicable_pack_scrubs"], 40)
+                return
+            self.assertNotEqual(proc.returncode, 0, "unjustified PASS")
+            self.assertIn("[QL-SCALE-001]", proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
+            if report.is_file():
+                self.assertEqual(json.loads(report.read_bytes())["status"], "FAIL")
+
+    def test_complete_producer_rosters(self):
+        for fast in (False, True):
+            with self.subTest(fast=fast):
+                self.run_reader(self.inputs(fast), fast=fast, success=True)
+
+    def test_unearned_scrub_and_fifty_five_cuts_are_not_a_campaign(self):
+        evidence = self.inputs()
+        name = "sigkill_campaign.jsonl"
+        rows = evidence[name].replace('"scrubber_clean": null', '"scrubber_clean": true')
+        evidence[name] = rows.split("\n", 1)[1]
+        self.run_reader(evidence)
+
+    def test_each_producer_has_one_terminal_summary_and_one_row_per_cut(self):
+        base = self.inputs()
+        for name in ("sigkill_campaign.jsonl", "migration_speedup.jsonl"):
+            raw = base[name].splitlines(keepends=True)
+            for case, rows in (
+                ("repeat cut", [raw[1], *raw[1:]]),
+                ("swap cuts", [raw[1], raw[0], *raw[2:]]),
+                ("extra", [raw[0], *raw]),
+                ("missing", raw[1:]),
+                ("no summary", raw[:-1]),
+                ("duplicate summary", [*raw, raw[-1]]),
+                ("early summary", [raw[-1], *raw[:-1]]),
+            ):
+                with self.subTest(input=name, case=case):
+                    self.run_reader({**base, name: "".join(rows)})
+
+    def test_typed_cut_evidence_and_summary_must_agree(self):
+        base = self.inputs()
+        storage = "sigkill_campaign.jsonl"
+        migration = "migration_speedup.jsonl"
+        for name, pos, key, changed in (
+            (storage, 0, "cut_index", True),
+            (storage, 0, "pre_kill_acks", 0),
+            (storage, 0, "pre_kill_acks", 2.5),
+            (storage, 0, "elapsed_ms", -1),
+            (storage, 0, "killed_by_sigkill", "false"),
+            (storage, 0, "status", "failed"),
+            (storage, 0, "failure_disposition", "reopen refused"),
+            (storage, 0, "scrubber_clean", None),
+            (storage, 20, "scrubber_clean", True),
+            (storage, 20, "recovered_count", 2),
+            (storage, 30, "category", "pack_append_rotation"),
+            (storage, 30, "orphan_files_after_recovery", False),
+            (storage, 40, "projection_equivalent", False),
+            (storage, 40, "data_loss_count", 1),
+            (storage, -1, "total_cuts", 49),
+            (storage, -1, "partial_roots_total", 1),
+            (migration, 1, "stage", "reserve_destination"),
+            (migration, 2, "error_id", "another refusal"),
+            (migration, 3, "source_v1_untouched", 1),
+            (migration, -1, "sigkill_cuts_passed", 5),
+            (migration, -1, "equivalence_verified", "true"),
+            (migration, -1, "speedup_v2_cold_vs_v1", 20),
+        ):
+            with self.subTest(name=name, index=pos, field=key, value=changed):
+                lines = base[name].splitlines(keepends=True)
+                row = json.loads(lines[pos])
+                self.assertNotEqual((type(row[key]), row[key]), (type(changed), changed))
+                row[key] = changed
+                lines[pos] = json.dumps(row) + "\n"
+                self.run_reader({**base, name: "".join(lines)})
+        duplicate = base[storage].replace('"status":', '"status":"failed","status":', 1)
+        self.run_reader({**base, storage: duplicate})
+
+    def test_service_gates_cannot_be_omitted_or_override_the_milestones(self):
+        base = self.inputs()
+        name = "scale_million_report.json"
+        self.run_reader(base, fast=True)
+        self.run_reader({k: v for k, v in base.items() if k != "scale_timeseries.jsonl"})
+        for field, value in (
+            ("slo_gates", {}), ("cameras", 99), ("total_commits", 100000),
+            ("full_scrub_verdict", "partial"), ("real_time_factor_10hz_per_cam", 0.30),
+            ("peak_rss_mib", 512),
+        ):
+            with self.subTest(field=field):
+                report = json.loads(base[name])
+                report[field] = value
+                self.run_reader({**base, name: json.dumps(report)})
+        report = json.loads(base[name])
+        report["final_milestone"]["orient"]["p99_us"] = 10000
+        report["final_milestone"]["orient"]["max_us"] = 10000
+        self.run_reader({**base, name: json.dumps(report)})
+        report["milestones"][-1] = report["final_milestone"]
+        base["scale_timeseries.jsonl"] = "".join(json.dumps(r) + "\n" for r in report["milestones"])
+        self.run_reader({**base, name: json.dumps(report)})
+        report["slo_gates"]["orient_p99_lt_10ms"] = False
+        self.run_reader({**base, name: json.dumps(report)})
+
+    def test_scale_invocations_keep_separate_inputs_under_the_selected_bundle(self):
+        source = (REPO_ROOT / "scripts/lanes/scale_benchmark.sh").read_text(encoding="utf-8")
+        setup = source[source.index("scale_root="):source.index("export FSS_SCALE_LOG_DIR")]
+        with tempfile.TemporaryDirectory(prefix="scale roots ") as td:
+            root = Path(td)
+            retained = root / "retained"
+            ignored = root / "other"
+            runs = []
+            for _ in range(2):
+                proc = subprocess.run(
+                    ["bash", "-seu"], text=True, capture_output=True, check=True, timeout=10,
+                    input=setup + 'printf "%s" "$FSS_SCALE_LOG_DIR"\n',
+                    env={**os.environ, "FSS_SCALE_BENCHMARK_BUNDLE_DIR": str(retained),
+                         "FSS_SCALE_LOG_DIR": str(ignored)},
+                )
+                run = Path(proc.stdout)
+                self.assertEqual(run.parent, retained)
+                self.assertEqual(list(run.iterdir()), [])
+                (run / "sigkill_campaign.jsonl").write_bytes(b"prior")
+                runs.append(run)
+            self.assertNotEqual(*runs)
+            self.assertFalse(ignored.exists())
+            self.assertEqual((runs[0] / "sigkill_campaign.jsonl").read_bytes(), b"prior")
+
+
 if __name__ == "__main__":
     unittest.main()
