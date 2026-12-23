@@ -29,6 +29,54 @@ WIRED_LANES: tuple[tuple[str, str, str, str], ...] = (
 )
 
 
+def read_bundle_object(path: Path) -> dict:
+    """The producer and supervisor must both supply unambiguous evidence."""
+    original_path = sys.path.copy()
+    try:
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        from json_instance_validate import JsonInstanceValidationError, parse_strict_json
+    finally:
+        sys.path[:] = original_path
+
+    if not path.is_file() or path.is_symlink():
+        raise AssertionError(f"missing regular evidence file: {path.name}")
+    try:
+        value = parse_strict_json(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, JsonInstanceValidationError):
+        raise AssertionError(f"invalid evidence file: {path.name}") from None
+    if not isinstance(value, dict):
+        raise AssertionError(f"expected an object in {path.name}")
+    return value
+
+
+def run_bundle_command(
+    argv: list[str], env: dict[str, str], timeout: int,
+) -> subprocess.CompletedProcess[str]:
+    """Keep the deadline on the full POSIX producer tree, including Cargo."""
+    if os.name != "posix":
+        return subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
+
+    supervisor = REPO_ROOT / "scripts/e2e/supervised_child.py"
+    with tempfile.TemporaryDirectory(prefix="qualify-wire-supervision-") as td:
+        # Only the outer watchdog includes time to terminate and reap the
+        # producer. Keep this sidecar separate from both bundle and parent.
+        proc = subprocess.run(
+            [sys.executable, str(supervisor), *argv],
+            env={**env, "FSS_E2E_DEADLINE_S": str(timeout), "FSS_E2E_LOG_DIR": td},
+            capture_output=True, text=True, timeout=timeout + 10,
+        )
+        report = read_bundle_object(Path(td) / "runner_supervision.json")
+        if report["schema"] != "fss.e2e_runner_supervision.v1" or report["deadline_s"] != timeout:
+            raise AssertionError(f"wrong supervision contract: {report}")
+        if report["deadline_exceeded"]:
+            raise subprocess.TimeoutExpired(argv, timeout, proc.stdout, proc.stderr)
+        if report["group_reaped"] or report["orphan_pids"]:
+            raise AssertionError(f"bundle producer left surviving children: {report}")
+        if report["child_exit"] != proc.returncode:
+            raise AssertionError(f"inconsistent bundle supervision: {report}")
+        return proc
+
+
 class TestQualifyLaneWiring(unittest.TestCase):
     def test_native_claims_reject_simulation_and_target_overrides(self) -> None:
         for lane in ("linux-native", "macos-native", "windows-native", "native", "release"):
@@ -224,6 +272,65 @@ run probe "$@"
             lane_text = (REPO_ROOT / rel).read_text(encoding="utf-8")
             self.assertIn(env_var, lane_text, f"{rel} must honor {env_var} exported by qualify.sh")
 
+    def test_bundle_evidence_requires_one_unambiguous_object(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="qualify-wire-evidence-") as td:
+            with self.assertRaises(AssertionError):
+                read_bundle_object(Path(td) / "missing")
+            for index, data in enumerate((
+                b'{"ok":false,"ok":true}', b'{"exit":"', b'{"ok":NaN}', b'[]', b'\xff',
+            )):
+                with self.subTest(index=index):
+                    path = Path(td) / f"bad-{index}.json"
+                    path.write_bytes(data)
+                    with self.assertRaises(AssertionError):
+                        read_bundle_object(path)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX process groups")
+    def test_bundle_supervision_distinguishes_timeout_leak_and_nonzero_exit(self) -> None:
+        # A nested sleeper inherits both pipes. Simply killing bash leaves
+        # the pipes open and the child running past the deadline.
+        with tempfile.TemporaryDirectory(prefix="qualify-wire-parent-") as td:
+            parent = Path(td) / "runner_supervision.json"
+            parent.write_bytes(b'{"owner":"parent"}')
+            env = {**os.environ, "FSS_E2E_LOG_DIR": td, "FSS_E2E_DEADLINE_S": "120"}
+            with self.assertRaises(subprocess.TimeoutExpired) as hit:
+                run_bundle_command(["bash", "-c", "(echo child; sleep 30) & wait"], env, 1)
+            self.assertEqual(hit.exception.stdout, "child\n")
+            with self.assertRaisesRegex(AssertionError, "surviving"):
+                run_bundle_command(["bash", "-c", "sleep 30 & exit 0"], env, 5)
+            proc = run_bundle_command(["bash", "-c", "echo refused >&2; exit 17"], env, 5)
+            self.assertEqual((proc.returncode, proc.stderr), (17, "refused\n"))
+            # A real exit 124 alone cannot establish deadline expiry.
+            proc = run_bundle_command(["bash", "-c", "exit 124"], env, 5)
+            self.assertEqual(proc.returncode, 124)
+            self.assertEqual(parent.read_bytes(), b'{"owner":"parent"}')
+
+    def check_retained_receipt(self, receipt: dict, lane: str, seed: int) -> None:
+        self.assertEqual(receipt["schema"], f"fss.ql_{lane}_001_receipt.v1")
+        self.assertEqual(receipt["laneId"], f"QL-{lane.upper()}-001")
+        self.assertEqual(receipt["seed"], seed)
+        self.assertIs(receipt["ok"], True)
+        self.assertEqual(receipt["verdict"], "passed")
+        self.assertEqual(receipt["state"], "passed")
+        if os.environ.get("FSS_LANE_EXECUTE_CARGO", "").lower() not in ("1", "true", "yes"):
+            return
+        expected_args = {
+            "custody": ["check", "--locked", "--offline", "-p", "fss-publication"],
+            "reference": ["test", "--locked", "--offline", "-p", "fss-core", "--lib", "--", "belief"],
+        }[lane]
+        result = receipt["cargoVerification"]
+        self.assertIs(result["ok"], True)
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(result["exitCode"], 0)
+        self.assertEqual(result["command"][1:], expected_args)
+        for key in ("stdoutDigest", "stderrDigest"):
+            self.assertRegex(result[key], r"^sha256:[0-9a-f]{64}$")
+        print(json.dumps({
+            "lane": receipt["laneId"], "cargo": expected_args, "exit": result["exitCode"],
+            "durationMs": result["durationMs"], "stdout": result["stdoutDigest"],
+            "stderr": result["stderrDigest"],
+        }, sort_keys=True), flush=True)
+
     def test_retained_bundle_execution_for_linux_compatible_lanes(self) -> None:
         # Execute custody and reference lanes directly with retained bundle dirs to prove
         # the exact env-var handoff contract used by qualify.sh claim_lane() works end-to-end.
@@ -233,11 +340,13 @@ run probe "$@"
         ):
             with self.subTest(lane=lane):
                 with tempfile.TemporaryDirectory(prefix=f"qualify-wire-{lane}-") as td:
-                    env = dict(**__import__("os").environ, **{env_var: td})
-                    p = subprocess.run(["bash", str(REPO_ROOT / rel)], env=env, capture_output=True, text=True, check=False, timeout=90)
+                    env = {**os.environ, env_var: td}
+                    p = run_bundle_command(["bash", str(REPO_ROOT / rel)], env, 90)
                     self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
                     receipts = list(Path(td).glob("ql_*_receipt.json"))
                     self.assertEqual(len(receipts), 1, f"expected retained receipt in {td}, got {list(Path(td).iterdir())}")
+                    seed = int(env.get(f"FSS_{lane.upper()}_SEED") or "20260831")
+                    self.check_retained_receipt(read_bundle_object(receipts[0]), lane, seed)
 
     def test_safe_bundle_path_and_ql_lane_traversal_refusal(self) -> None:
         import json
@@ -261,10 +370,14 @@ run probe "$@"
                 self.assertIsNone(qualification_receipt.safe_bundle_path(bdir, bad), f"expected None for {bad!r}")
 
             # Plant a re-signed custody receipt with path traversal in eventsLog.relativePath.
-            res = ql_custody_lane.run_custody_lane(REPO_ROOT, bdir, seed=20260831)
-            self.assertTrue(res["ok"], res.get("findings"))
+            proc = run_bundle_command([
+                sys.executable, str(REPO_ROOT / "scripts/ql_custody_lane.py"), "run",
+                "--repo-root", str(REPO_ROOT), "--bundle-dir", str(bdir), "--seed", "20260831",
+            ], dict(os.environ), 300)
+            self.assertEqual(proc.returncode, 0, proc.stderr[-600:])
             rpath = bdir / "ql_custody_001_receipt.json"
-            doc = json.loads(rpath.read_text(encoding="utf-8"))
+            doc = read_bundle_object(rpath)
+            self.check_retained_receipt(doc, "custody", 20260831)
             doc["eventsLog"]["relativePath"] = "../../etc/hosts"
             body = {k: v for k, v in doc.items() if k != "bundleDigest"}
             doc["bundleDigest"] = ql_custody_lane.sha256_bytes(ql_custody_lane.canonical_json_bytes(body))
