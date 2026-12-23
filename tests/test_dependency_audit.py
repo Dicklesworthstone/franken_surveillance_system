@@ -835,6 +835,35 @@ class SerdeDurableBytesTests(unittest.TestCase):
                     (label, hits),
                 )
 
+    def test_serde_source_prefilter_preserves_line_labels_and_absence(self) -> None:
+        # Each positive contains only one relevant spelling. Even a malformed
+        # derive or a comment between tokens still reaches the original rules.
+        cases = (
+            ("use r#bincode;", "use of a serde-family codec"),
+            ("postcard/**/::to_vec(x)", "serde-family crate path"),
+            ("extern crate ciborium;", "extern crate of a serde-family codec"),
+            ("use {rmp_serde as r};", "use of a serde-family codec"),
+            ("serde_Ω::save(x)", "serde-family crate path"),
+            ("#[serde /**/ (x)]", "serde attribute"),
+            ("#[derive(Clone, (Serialize)", "derive(Serialize/Deserialize)"),
+            ("derive(Deserialize, Deserialize)", "derive(Serialize/Deserialize)"),
+        )
+        for code, label in cases:
+            with self.subTest(code=code):
+                self.assertEqual(dependency_audit.scan_serde_source("\n\n" + code), [(3, label)])
+
+        for source in (
+            "",
+            "derive(Debug, Clone)",
+            "use ser/**/de; derive(Deseri/**/alize)",
+            "use r#Bincode; POSTCARD::x",
+            'let s = br#"/*"#; /* unclosed',
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(dependency_audit.scan_serde_source(source), [])
+                # A marker in trivia forces the full lexical scan on the same code.
+                self.assertEqual(dependency_audit.scan_serde_source("/*serde*/" + source), [])
+
     def test_scan_serde_source_grouped_and_raw_identifiers(self) -> None:
         """fss-x4a.9.17: scan_serde_source must detect grouped use-trees, 'as' renames,
         pub/pub(crate) prefixes, and r# raw identifiers while preserving masking."""

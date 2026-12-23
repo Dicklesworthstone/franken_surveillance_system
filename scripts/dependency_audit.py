@@ -1187,7 +1187,10 @@ def display_path(path: Path, root: Path) -> str:
 # Serde-family and serde-ecosystem binary codec crates (fss-x4a.9.17 / FSS-110). Names are compared
 # after lower-casing and mapping ``_`` to ``-`` (Cargo treats them as the same crate name).
 SERDE_CODEC_CRATE_PATTERNS = ("serde*", "bincode", "postcard", "ciborium", "rmp-serde")
-_SERDE_IDENT_BASE = r"(?:serde\w*|bincode|postcard|ciborium|rmp_serde)"
+_SERDE_EXACT_IDENTS = ("bincode", "postcard", "ciborium", "rmp_serde")
+_SERDE_DERIVE_NAMES = ("Serialize", "Deserialize")
+_SERDE_SOURCE_MARKERS = ("serde", *_SERDE_EXACT_IDENTS, *_SERDE_DERIVE_NAMES)
+_SERDE_IDENT_BASE = rf"(?:serde\w*|{'|'.join(_SERDE_EXACT_IDENTS)})"
 _SERDE_CODEC_IDENT = rf"(?:r#)?{_SERDE_IDENT_BASE}"
 _SERDE_CODEC_IDENT_RE = re.compile(rf"\b{_SERDE_CODEC_IDENT}\b")
 _USE_DECL = re.compile(r"\b(?:pub(?:\s*\([^)]*\))?\s+)?use\s+([^;]+);", re.DOTALL)
@@ -1197,7 +1200,7 @@ SERDE_SOURCE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("extern crate of a serde-family codec", re.compile(rf"\bextern\s+crate\s+{_SERDE_CODEC_IDENT}\b")),
 )
 _DERIVE_OPEN = re.compile(r"\bderive\s*\(")
-_SERDE_DERIVE_TRAIT = re.compile(r"\b(?:Serialize|Deserialize)\b")
+_SERDE_DERIVE_TRAIT = re.compile(rf"\b(?:{'|'.join(_SERDE_DERIVE_NAMES)})\b")
 
 
 def is_serde_codec_crate(name: str) -> bool:
@@ -1211,6 +1214,11 @@ def scan_serde_source(text: str) -> list[tuple[int, str]]:
     Conservative on purpose: a derive list naming *any* ``Serialize``/``Deserialize`` (even a
     first-party derive macro of that name) and any call to a function named ``serde(`` are refused.
     """
+    # Every hit requires an intact identifier. Masking only blanks text or
+    # leaves a quote, so it cannot introduce or join identifier characters.
+    # A marker anywhere (even in trivia) still requires the full scan.
+    if not any(marker in text for marker in _SERDE_SOURCE_MARKERS):
+        return []
     masked, _ = mask_rust_source(text)
     hits: set[tuple[int, str]] = set()
     for match in _DERIVE_OPEN.finditer(masked):
