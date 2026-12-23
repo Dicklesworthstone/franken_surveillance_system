@@ -185,12 +185,26 @@ def is_excluded_by_workspace(rel_path: str, workspace_excludes: list[str]) -> bo
     return False
 
 
+# Ordinary source can be copied in one span up to the next possible
+# comment, raw string, string or character literal. The existing scanner
+# still decides whether a candidate (including r#ident or a lifetime) is one.
+_RUST_MASK_CANDIDATE = re.compile(r"""//|/\*|r(?=["#])|"|'""")
+
+
 def strip_rust_comments_and_strings(src: str) -> str:
     """Strips Rust comments and string/char literals, preserving line numbers and column offsets."""
     out: list[str] = []
     i = 0
     n = len(src)
     while i < n:
+        candidate = _RUST_MASK_CANDIDATE.search(src, i)
+        if candidate is None:
+            out.append(src[i:])
+            break
+        start = candidate.start()
+        if start > i:
+            out.append(src[i:start])
+            i = start
         c = src[i]
         # Line comment: // ...
         if c == "/" and i + 1 < n and src[i + 1] == "/":

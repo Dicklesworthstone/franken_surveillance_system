@@ -238,6 +238,28 @@ pub fn safe_function() -> &'static str {
             )
             self.assertEqual(len(findings), 0)
 
+    def test_ordinary_spans_end_at_each_possible_comment_or_literal(self) -> None:
+        prefix = "fn render<'a>(β: &'a str) { let r#type = count / 2;\n" + "row / 3; " * 1024
+        suffix = " unsafe { real_call() } }"
+        cases = (
+            "// ignore unsafe\n",
+            "/* outer\n /* inner */ end */",
+            'r##"quote "# // ignore\nunsafe"##',
+            '"a \\"quote\\" \\\r\nunsafe"',
+            r"'\u{1f980}'",
+            r"'\x27'",
+            "'🎥'",
+        )
+        for span in cases:
+            with self.subTest(span=span):
+                expected = "".join("\n" if c == "\n" else " " for c in span)
+                self.assertEqual(
+                    strip_rust_comments_and_strings(prefix + span + suffix),
+                    prefix + expected + suffix,
+                )
+        for tail in ("", "/", "r", "r#", "'", "'lifetime", "/ r#ident", "##"):
+            self.assertEqual(strip_rust_comments_and_strings(prefix + tail), prefix + tail)
+
     def test_lifetime_in_generics_does_not_mangle_code(self) -> None:
         """Multiple lifetimes in generic parameter lists <'a, 'b> are preserved without mangling."""
         src = "#![forbid(unsafe_code)]\npub fn foo<'a, 'b>(x: &'a str, y: &'b str) -> &'a str { x }\n"
