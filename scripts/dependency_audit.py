@@ -1022,7 +1022,15 @@ class RustLiteral:
     content: str  # raw text between the delimiters; escapes are not decoded
 
 
-_RUST_MASK_NEXT_TOKEN = re.compile(r"""//|/\*|(?:(?<![A-Za-z0-9_])(?:[bc]?r#*"|[bc]"|b'))|["']""")
+# Start each alternative with a literal so the regex engine can skip directly
+# to candidate characters. After consuming b, c or r, reject exactly the
+# preceding ASCII identifier characters (e.g. xbr"..." starts at the quote).
+_RUST_MASK_NEXT_TOKEN = re.compile(
+    r'''//|/\*|"|'|r(?<!\wr)#*"'''
+    r"""|b(?<!\wb)(?:r#*"|["'])"""
+    r"""|c(?<!\wc)(?:r#*"|")""",
+    re.ASCII,
+)
 _RUST_BLOCK_COMMENT_STEP = re.compile(r"/\*|\*/")
 _RUST_MAX_CHAR_LITERAL = 12  # len("'\\u{10FFFF}'")
 

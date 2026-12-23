@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import tempfile
 import unittest
@@ -951,6 +952,22 @@ class SerdeDurableBytesTests(unittest.TestCase):
 
 class RustLexerTests(unittest.TestCase):
     """Pins the comment/literal masking the durable-bytes and build-script scanners rely on."""
+
+    def test_prefix_search_agrees_with_direct_ascii_guard_at_every_offset(self) -> None:
+        # Keep the direct grammar as the oracle, including the distinction
+        # between identifier-adjacent quotes and prefixed literals.
+        direct = re.compile(r"""//|/\*|(?<![A-Za-z0-9_])(?:[bc]?r#*"|[bc]"|b')|["']""")
+        for before in ("", "x", "Y", "0", "_", "β", " ", "\n", "/", "br"):
+            for token in ('r#"', 'r"', 'br##"', 'cr"', 'b"', 'c"', "b'", "c'", "r'", "//", "/*"):
+                text = before + token + 'a"## /*'
+                for pos in range(len(text) + 1):
+                    expected = direct.search(text, pos)
+                    actual = dependency_audit._RUST_MASK_NEXT_TOKEN.search(text, pos)
+                    self.assertEqual(
+                        actual.span() if actual else None,
+                        expected.span() if expected else None,
+                        (text, pos),
+                    )
 
     def test_mask_preserves_length_and_newlines(self) -> None:
         text = 'a /* x\ny */ "s\nt" // c\nb\n'
