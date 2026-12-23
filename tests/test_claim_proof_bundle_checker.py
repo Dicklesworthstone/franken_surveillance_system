@@ -32,6 +32,7 @@ import tomllib
 import unittest
 import os
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
@@ -2044,18 +2045,36 @@ class TestQualifyRunDirectories(unittest.TestCase):
 
     STAMP = "19700101T000001Z"
 
-    def _stamp_dirs(self) -> list[Path]:
-        return sorted((QUALIFY_ROOT / "qualification-artifacts/local").glob(f"{self.STAMP}-docs*"))
+    def _announced_directory(self, stderr: str) -> Path:
+        # Another suite can use the same synthetic clock. Only the issuing
+        # child identifies its receipt. Never sweep this shared directory.
+        prefix = "qualification receipt: "
+        paths = [Path(line[len(prefix):]) for line in stderr.splitlines() if line.startswith(prefix)]
+        self.assertEqual(len(paths), 1, "expected one receipt announcement from this child")
+        path = paths[0]
+        self.assertEqual(path.name, "qualification-receipt.json")
+        self.assertEqual(path.parent.parent, (QUALIFY_ROOT / "qualification-artifacts/local").resolve())
+        self.assertRegex(path.parent.name, rf"^{self.STAMP}-docs-[0-9]+(?:-[0-9]+)?$")
+        self.assertEqual(path.resolve(), path)
+        return path.parent
 
-    def _cleanup_stamp_dirs(self) -> None:
-        for leftover in self._stamp_dirs():
-            shutil.rmtree(leftover)
+    def test_receipt_identity_requires_one_local_announcement_from_each_child(self) -> None:
+        base = (QUALIFY_ROOT / "qualification-artifacts/local").resolve()
+        name = f"{self.STAMP}-docs-123-1"
+        path = base / name / "qualification-receipt.json"
+        line = f"qualification receipt: {path}\n"
+        self.assertEqual(self._announced_directory("diagnostic\n" + line), path.parent)
+        for invalid in (
+            "", line + line, line.replace(str(base), str(base.parent)),
+            line.replace("-docs-", "-rust-"), line.replace("-123-1", "-other"),
+            line.replace("qualification-receipt.json", "commands.jsonl"),
+        ):
+            with self.subTest(announcement=invalid), self.assertRaises(AssertionError):
+                self._announced_directory(invalid)
 
     def test_same_second_same_lane_runs_get_distinct_directories(self) -> None:
         """Two concurrent `qualify.sh --lane docs` runs inside the same UTC second each keep their
         own commands.jsonl and receipt (the second-resolution stamp used to make them collide)."""
-        self._cleanup_stamp_dirs()
-        self.addCleanup(self._cleanup_stamp_dirs)
         with tempfile.TemporaryDirectory() as tmpdir:
             bin_dir = Path(tmpdir) / "bin"
             bin_dir.mkdir()
@@ -2065,28 +2084,26 @@ class TestQualifyRunDirectories(unittest.TestCase):
             env = {k: v for k, v in os.environ.items() if k != "FSS_RECEIPT_DIR"}
             env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
             env["PYTHONDONTWRITEBYTECODE"] = "1"
-            procs = [
-                subprocess.Popen(
-                    [shutil.which("bash") or "/bin/bash", str(QUALIFY_ROOT / "scripts/qualify.sh"), "--lane", "docs"],
-                    cwd=str(QUALIFY_ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                )
-                for _ in range(2)
-            ]
-            # Two concurrent full docs lanes must each finish within the budget. The
-            # lane's duration grew with the registry corpus (a single run exceeded
-            # 900 s on 2026-10-10: manifest audit walks 2300+ files, robot-docs tests,
-            # stable-id audit); the serialized second runner needs > 2x that.
-            stderrs = [proc.communicate(timeout=2400)[1] for proc in procs]
-        run_dirs = self._stamp_dirs()
-        self.assertEqual(len(run_dirs), 2, f"expected two run directories, got {run_dirs}: {stderrs}")
-        for run_dir in run_dirs:
+            # A full docs lane can exceed 900 s. Drain both children concurrently
+            # so one verbose run cannot fill its pipe while waiting for the other.
+            argv = [shutil.which("bash") or "/bin/bash", str(QUALIFY_ROOT / "scripts/qualify.sh"), "--lane", "docs"]
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                children = [
+                    pool.submit(subprocess.run, argv, cwd=QUALIFY_ROOT, env=env, timeout=2400,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                    for _ in range(2)
+                ]
+                runs = [child.result() for child in children]
+        run_dirs = [self._announced_directory(run.stderr) for run in runs]
+        self.assertEqual(len(set(run_dirs)), 2, "same-second runs shared a directory")
+        for run, run_dir in zip(runs, run_dirs, strict=True):
             receipt = json.loads((run_dir / "qualification-receipt.json").read_text(encoding="utf-8"))
+            self.assertEqual(receipt["laneId"], "QL-POLICY-001")
+            self.assertEqual(receipt["status"], "passed" if run.returncode == 0 else "failed")
             rows = [json.loads(line) for line in (run_dir / "commands.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
             self.assertGreater(len(rows), 0)
             self.assertEqual(len({row["id"] for row in rows}), len(rows), f"{run_dir} holds another run's records")
             self.assertEqual(receipt["commands"], [{k: row[k] for k in ("argv", "status", "outputDigest")} for row in rows])
-            announcement = f"qualification receipt: {run_dir / 'qualification-receipt.json'}"
-            self.assertEqual(sum(announcement in err for err in stderrs), 1, f"{run_dir} must belong to exactly one run")
 
     def test_explicit_receipt_dir_holding_a_run_is_refused_not_truncated(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
