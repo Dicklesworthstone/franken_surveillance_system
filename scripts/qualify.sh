@@ -172,7 +172,7 @@ if [[ -n "$native_lane_id" ]]; then
   export FSS_TARGET_TRIPLE="$native_target"
 fi
 
-cd "$ROOT"
+cd "$ROOT" || exit 1
 started_ns="$(python3 - <<'PY'
 import time
 print(time.time_ns())
@@ -675,8 +675,8 @@ claim_lane() {
     export "$env_var=$lane_bundle_dir"
   fi
   case "$LANE" in
-    scale-benchmark)
-      export FSS_SCALE_BENCHMARK_BUNDLE_DIR="$lane_bundle_dir"
+    scale-benchmark|macos-parity)
+      export "$env_var=$lane_bundle_dir"
       run "$LANE" "$script"
       ;;
     native|linux-native|macos-native|windows-native)

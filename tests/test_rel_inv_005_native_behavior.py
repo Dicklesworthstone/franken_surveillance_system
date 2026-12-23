@@ -73,6 +73,13 @@ class NativeBehaviorTests(unittest.TestCase):
                 self.assertFalse(doc["childArtifacts"])
                 self.assertFalse(native.verify_bundle(Path(td), require_live_native_host=True)["ok"])
 
+    def test_native_probe_preserves_exit_without_publishing_refused_output(self) -> None:
+        binary = Path(sys.executable)
+        digest = "sha256:" + native.package_cli.digest(binary)
+        args = ("-c", "import sys; print('out'); print('err', file=sys.stderr); sys.exit(2)")
+        result = native._run_native_probe(binary, digest, args, ROOT, os.environ.copy())
+        self.assertEqual(result, dict(args=list(args), binarySha256=digest, returncode=2))
+
     def test_all_native_proofs_require_the_matching_release_binary(self) -> None:
         digest = "sha256:" + "a" * 64
         pin = "nightly-2026-12-07"
@@ -84,17 +91,45 @@ class NativeBehaviorTests(unittest.TestCase):
                             "--target", target, "-p", "fss-cli", "--bin", "fss",
                             "--message-format=json-render-diagnostics"],
                 "binarySha256": digest,
-                "smoke": {k: dict(returncode=0, stdoutBytes=1, stdoutSha256=digest)
-                          for k in ("version", "capabilities", "doctor")},
-                "buildProvenance": dict(schema="fss.build_provenance.v1", source_mode="git_checkout",
+                "buildProvenance": dict(schema="fss.build_provenance.v1", package_version="0.0.1",
+                                        source_mode="git_checkout",
                                         binding_status="clean_git", clean_tree=True, git_commit_sha="1" * 40,
                                         git_tree_sha256="2" * 40, toolchain_channel=pin,
                                         manifest_root_sha256=digest, admission_receipt_sha256=digest),
             }
+            def sample(args, text):
+                raw = text.encode("utf-8")
+                return dict(args=args, binarySha256=digest, returncode=0, stdout=text, stdoutBytes=len(raw),
+                            stdoutSha256=native.sha256_bytes(raw))
+
+            common = dict(version="0.0.1", buildProvenance=proof["buildProvenance"])
+            cap = dict(common, schema="fss.capabilities.v1", status="reference_implementation_unqualified",
+                       qualified=[], implemented=["example"], partial=[], not_implemented=[])
+            doctor = dict(common, schema="fss.doctor.v1", verdict="no_deployment_root",
+                          checks=[dict(id="core.contracts", status="present"),
+                                  dict(id="runtime.acquisition", status="implemented_unqualified"),
+                                  dict(id="release.qualification", status="not_qualified")])
+            proof["smoke"] = {
+                "version": sample(["--version"], "fss 0.0.1\n"),
+                "capabilities": sample(["capabilities", "--json"], json.dumps(cap)),
+                "doctor": sample(["doctor", "--json"], json.dumps(doctor)),
+            }
             native._verify_native_build(proof, identity, pin)
             for path, value in (
                 (("command", 9), "foreign-target"),
+                (("binarySha256",), "sha256:" + "b" * 64),
+                (("smoke", "doctor", "binarySha256"), "sha256:" + "c" * 64),
+                (("smoke", "doctor"), dict(proof["smoke"]["doctor"], stderr="unintended data")),
                 (("smoke", "doctor", "returncode"), False),
+                (("smoke", "doctor", "returncode"), 2),
+                (("smoke", "doctor", "args"), ["doctor"]),
+                (("smoke", "doctor", "args"), ["--json", "doctor"]),
+                (("smoke", "doctor", "stdoutSha256"), digest),
+                (("smoke", "doctor", "stdoutBytes"), True),
+                (("smoke", "doctor", "stdout"), json.dumps(doctor).replace("core.", "Core.")),
+                (("smoke", "doctor"), dict(returncode=0, stdoutBytes=1, stdoutSha256=digest)),
+                (("smoke", "capabilities", "args"), ["capabilities"]),
+                (("smoke", "version", "stdout"), "fss 0.0.2\n"),
                 (("smoke", "version", "stdoutBytes"), 0),
                 (("buildProvenance", "git_tree_sha256"), "0" * 40),
             ):
@@ -104,6 +139,36 @@ class NativeBehaviorTests(unittest.TestCase):
                     section = section[key]
                 section[path[-1]] = value
                 with self.subTest(target=target, path=path), self.assertRaises(ValueError):
+                    native._verify_native_build(changed, identity, pin)
+
+            # Recompute length and digest. The reader must also understand the bytes.
+            other = dict(common["buildProvenance"], git_commit_sha="0" * 40)
+            for label, body in (
+                ("doctor", ""),
+                ("doctor", "plain error"),
+                ("doctor", json.dumps(dict(doctor, verdict="healthy"))),
+                ("doctor", json.dumps(dict(doctor, root="not-a-rootless-check"))),
+                ("doctor", json.dumps(dict(doctor, checks=[]))),
+                ("doctor", json.dumps(dict(doctor, checks=doctor["checks"][:1] * 3))),
+                ("doctor", json.dumps(dict(doctor, details="foreign"))),
+                ("doctor", json.dumps(doctor) + " " * 65536),
+                ("doctor", json.dumps(dict(doctor, buildProvenance=other))),
+                ("doctor", json.dumps(dict(doctor, buildProvenance=dict(other, clean_tree=1,
+                                                                          git_commit_sha="1" * 40)))),
+                ("doctor", '{"verdict":"healthy",' + json.dumps(doctor)[1:]),
+                ("doctor", json.dumps(cap)),
+                ("capabilities", json.dumps(dict(cap, buildProvenance=other))),
+                ("capabilities", json.dumps(dict(cap, version="0.0.2"))),
+                ("capabilities", json.dumps(dict(cap, implemented=[]))),
+                ("capabilities", json.dumps(dict(cap, implemented=["b", "a"]))),
+                ("capabilities", json.dumps(dict(cap, partial=["example"]))),
+                ("capabilities", json.dumps(dict(cap, qualified=["unwitnessed"]))),
+                ("capabilities", json.dumps(dict(cap, status="qualified"))),
+                ("version", "fss 0.0.2\n"),
+            ):
+                changed = copy.deepcopy(proof)
+                changed["smoke"][label] = sample(proof["smoke"][label]["args"], body)
+                with self.subTest(target=target, label=label, body=body), self.assertRaises(ValueError):
                     native._verify_native_build(changed, identity, pin)
 
 

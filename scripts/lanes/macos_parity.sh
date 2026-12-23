@@ -9,7 +9,7 @@ set -Eeuo pipefail
 unset PYTHONOPTIMIZE
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-cd "$ROOT"
+cd "$ROOT" || exit 1
 
 SKIP_CLIPPY=0
 while [[ $# -gt 0 ]]; do
@@ -31,10 +31,11 @@ QL-MACOS-001 verifies native macOS Apple Silicon / Linux parity across 7 checks:
   6. dashboard_snapshot_and_live_smoke  fss-dashboard snapshot + --live fallback + live daemon contract
   7. macos_unit_parity_tests            All 6 fixed upstream/macOS parity unit & integration tests
 
-Artifacts:
-  target/test-logs/macos-parity/macos_parity_matrix.jsonl
-  target/test-logs/macos-parity/macos_parity_report.json
-  target/test-logs/macos-parity/clippy_output.log
+The qualifier retains the JSONL matrix, JSON report and logs in its lane bundle.
+For standalone runs, use an empty FSS_MACOS_PARITY_LOG_DIR or the new run
+directory under target/test-logs/macos-parity. FSS_MACOS_PARITY_KEEP_WORK=1
+also retains the private fixture directory. A successful --skip-clippy
+diagnostic exits zero and reports INCOMPLETE.
 USAGE
       exit 0
       ;;
@@ -48,7 +49,11 @@ done
 export RCH_SHIM_LOCAL_IDE="${RCH_SHIM_LOCAL_IDE:-1}"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${FSS_QUALIFY_TARGET_DIR:-$ROOT/target}}"
-export FSS_MACOS_PARITY_LOG_DIR="${FSS_MACOS_PARITY_LOG_DIR:-$ROOT/target/test-logs/macos-parity}"
+FSS_MACOS_PARITY_LOG_DIR="${FSS_MACOS_PARITY_BUNDLE_DIR:-${FSS_MACOS_PARITY_LOG_DIR:-}}"
+if [[ -z "$FSS_MACOS_PARITY_LOG_DIR" ]]; then
+  mkdir -p "$ROOT/target/test-logs/macos-parity"
+  FSS_MACOS_PARITY_LOG_DIR="$(mktemp -d "$ROOT/target/test-logs/macos-parity/run.XXXXXX")"
+fi
 
 OS_NAME="$(uname -s)"
 ARCH_NAME="$(uname -m)"
@@ -61,16 +66,27 @@ else
 fi
 
 mkdir -p "$FSS_MACOS_PARITY_LOG_DIR"
+python3 - "$FSS_MACOS_PARITY_LOG_DIR" <<'PY'
+import sys
+from pathlib import Path
+
+if any(Path(sys.argv[1]).iterdir()):
+    sys.exit("macOS parity requires an empty log directory")
+PY
 MATRIX_FILE="$FSS_MACOS_PARITY_LOG_DIR/macos_parity_matrix.jsonl"
 REPORT_FILE="$FSS_MACOS_PARITY_LOG_DIR/macos_parity_report.json"
 CLIPPY_LOG="$FSS_MACOS_PARITY_LOG_DIR/clippy_output.log"
-: > "$MATRIX_FILE"
+( set -C; : > "$MATRIX_FILE" )
 
 WORK_BASE="$(mktemp -d "/tmp/fss-macos-parity.XXXXXX")"
 cleanup() {
   rm -rf "$WORK_BASE" 2>/dev/null || true
 }
-trap cleanup EXIT
+if [[ "${FSS_MACOS_PARITY_KEEP_WORK:-0}" == 1 ]]; then
+  echo "[QL-MACOS-001] Retaining fixtures: $WORK_BASE"
+else
+  trap cleanup EXIT
+fi
 
 now_ms() {
   python3 -c 'import time; print(int(time.time() * 1000))'
@@ -158,13 +174,13 @@ FSS_BACKUP_BIN="$BIN_DIR/fss-backup"
 FSS_DASHBOARD_BIN="$BIN_DIR/fss-dashboard"
 JPEG_FIXTURE="$ROOT/crates/fss-cli/tests/fixtures/retained_file_8x8.jpg"
 
-DEPLOY_ROOT="$WORK_BASE/deployment"
+mkdir "$WORK_BASE/sites"
+DEPLOY_ROOT="$WORK_BASE/sites/deployment"
 
 # ---------------------------------------------------------------------------
 # Check 2: fss_doctor_healthy
 # ---------------------------------------------------------------------------
 check_fss_doctor_healthy() {
-  rm -rf "$DEPLOY_ROOT"
   "$FSS_FILE_BIN" import \
     --root "$DEPLOY_ROOT" \
     --site "site:macos-parity" \
@@ -196,7 +212,7 @@ run_check "fss_doctor_healthy" check_fss_doctor_healthy
 # ---------------------------------------------------------------------------
 check_session_open_refusal_atomicity() {
   python3 - "$FSS_BIN" "$DEPLOY_ROOT" "$WORK_BASE" <<'PY'
-import hashlib, os, shutil, subprocess, sys
+import hashlib, json, os, shutil, subprocess, sys
 from pathlib import Path
 
 fss_bin = sys.argv[1]
@@ -232,7 +248,13 @@ def verify_refusal_atomicity(case_name: str, root: Path, extra_args: list[str]):
         capture_output=True,
         text=True,
     )
-    assert proc.returncode != 0, f"{case_name}: expected refusal exit code, got 0: stdout={proc.stdout[:240]}"
+    if case_name == "zero_budget":
+        assert proc.returncode == 2 and "ERR-CLI-MALFORMED-VALUE-001" in proc.stderr, case_name
+    else:
+        assert proc.returncode == 5, f"{case_name}: expected store refusal, got {proc.returncode}"
+        refusal = json.loads(proc.stdout)
+        assert refusal["outcome"] == "refused", case_name
+        assert refusal["errorId"] == "ERR-AGENT-SESSION-STORE-INVALID-001", case_name
     after = snapshot(root)
     if before != after:
         added = sorted(set(after) - set(before))
@@ -245,8 +267,6 @@ def verify_refusal_atomicity(case_name: str, root: Path, extra_args: list[str]):
 
 # Case A: invalid budget refusal (0 tokens) on a clean deployment root leaves 0 new files/dirs.
 case_a = work_base / "atomicity-zero-budget"
-if case_a.exists():
-    shutil.rmtree(case_a)
 shutil.copytree(src_root, case_a)
 rc_a, n_a = verify_refusal_atomicity("zero_budget", case_a, ["--budget-tokens", "0"])
 assert not (case_a / "agent").exists(), "zero_budget created agent/ directory"
@@ -254,8 +274,6 @@ assert not (case_a / "agent").exists(), "zero_budget created agent/ directory"
 # Case B: preflight fault injection — agent/publications is a non-directory file.
 # Must fail inside open_session preflight with 0 bytes/files written and no agent/sessions created.
 case_b = work_base / "atomicity-invalid-publications"
-if case_b.exists():
-    shutil.rmtree(case_b)
 shutil.copytree(src_root, case_b)
 (case_b / "agent").mkdir(parents=True, exist_ok=True)
 (case_b / "agent" / "publications").write_bytes(b"not-a-directory")
@@ -264,8 +282,6 @@ assert not (case_b / "agent" / "sessions").exists(), "preflight refusal created 
 
 # Case C: preflight fault injection — foreign stray file under agent/publications/roots/.
 case_c = work_base / "atomicity-foreign-root"
-if case_c.exists():
-    shutil.rmtree(case_c)
 shutil.copytree(src_root, case_c)
 (case_c / "agent" / "publications" / "roots").mkdir(parents=True, exist_ok=True)
 (case_c / "agent" / "publications" / "roots" / "stray.foreign").write_bytes(b"corrupt")
@@ -284,32 +300,39 @@ run_check "session_open_refusal_atomicity" check_session_open_refusal_atomicity
 # Check 4: symlink_root_and_backup_roundtrip
 # ---------------------------------------------------------------------------
 check_symlink_root_and_backup_roundtrip() {
+  # admit_root_directory canonicalizes ancestors and refuses a symlink at the leaf.
+  local leaf="$WORK_BASE/deployment-link" refusal rc=0
+  ln -s "$DEPLOY_ROOT" "$leaf"
+  refusal="$("$FSS_BACKUP_BIN" plan --root "$leaf" --allow-originals)" || rc=$?
+  python3 - "$rc" "$refusal" <<'PY'
+import json, sys
+assert int(sys.argv[1]) == 1, f"expected backup profile refusal, got exit {sys.argv[1]}"
+report = json.loads(sys.argv[2])
+assert report["status"] == "refused" and report["error_id"] == "ERR-BACKUP-PROFILE-001", report
+assert report["reason"] == "backup_profile_unsupported" and report["message"].endswith(": symlink"), report
+print("deployment symlink refused as required")
+PY
+
   local sym_root canon_root
   if [[ "$OS_NAME" == "Darwin" ]]; then
     # On macOS /tmp -> /private/tmp is the canonical system symlink boundary.
     sym_root="$DEPLOY_ROOT"
     canon_root="/private${DEPLOY_ROOT}"
   else
-    sym_root="$WORK_BASE/deployment-link"
-    ln -s "$DEPLOY_ROOT" "$sym_root"
+    ln -s "$WORK_BASE/sites" "$WORK_BASE/sites-link"
+    sym_root="$WORK_BASE/sites-link/deployment"
     canon_root="$DEPLOY_ROOT"
   fi
+  [[ "$sym_root" != "$canon_root" && "$sym_root" -ef "$canon_root" && ! -L "$sym_root" ]]
 
   local idx=0
-  local digests=()
+  local witnesses=()
   for label_root in "symlink:$sym_root" "canonical:$canon_root"; do
     idx=$((idx + 1))
     local label="${label_root%%:*}"
     local src_root="${label_root#*:}"
-    local bundle_dir restore_dir
-    if [[ "$label" == "canonical" && "$OS_NAME" == "Darwin" ]]; then
-      bundle_dir="/private${WORK_BASE}/bundle-${idx}"
-      restore_dir="/private${WORK_BASE}/restored-${idx}"
-    else
-      bundle_dir="${WORK_BASE}/bundle-${idx}"
-      restore_dir="${WORK_BASE}/restored-${idx}"
-    fi
-    rm -rf "$bundle_dir" "$restore_dir"
+    local bundle_dir="${src_root%/*}/bundle-${idx}"
+    local restore_dir="${src_root%/*}/restored-${idx}"
 
     local plan_json digest create_json inspect_json restore_json doc_json doc_rc
     plan_json="$("$FSS_BACKUP_BIN" plan --root "$src_root" --allow-originals)"
@@ -320,7 +343,6 @@ assert p.get("status") == "planned", f"plan failed: {p}"
 print(p["manifest_digest"])
 PY
 )"
-    digests+=("$digest")
     create_json="$("$FSS_BACKUP_BIN" create --root "$src_root" --bundle "$bundle_dir" --expect "$digest" --allow-originals)"
     inspect_json="$("$FSS_BACKUP_BIN" inspect --bundle "$bundle_dir" --expect "$digest" --allow-originals)"
     restore_json="$("$FSS_BACKUP_BIN" restore --bundle "$bundle_dir" --root "$restore_dir" --expect "$digest" --allow-originals)"
@@ -331,38 +353,57 @@ PY
     doc_rc=$?
     set -e
 
-    python3 - "$label" "$doc_rc" "$create_json" "$inspect_json" "$restore_json" "$doc_json" <<'PY'
-import json, sys
+    local witness
+    witness="$(python3 - "$label" "$doc_rc" "$plan_json" "$create_json" "$inspect_json" "$restore_json" "$doc_json" <<'PY'
+import json, re, sys
 label = sys.argv[1]
 doc_rc = int(sys.argv[2])
-cr, ins, res, doc = (json.loads(a) for a in sys.argv[3:7])
+plan, cr, ins, res, doc = (json.loads(a) for a in sys.argv[3:])
 assert cr.get("status") == "created", f"{label} create: {cr}"
 assert ins.get("status") == "verified", f"{label} inspect: {ins}"
 assert res.get("status") == "restored", f"{label} restore: {res}"
+for report in (cr, ins, res):
+    for field in ("manifest_digest", "source_anchor", "source_ledger_root", "source_effects_root"):
+        assert report[field] == plan[field], f"{label} {report['status']} changed {field}"
 restoration = res.get("restoration") or {}
 assert restoration.get("alert_effects_disabled") is True, f"{label} missing restore alert fence: {res}"
-assert doc_rc in (0, 3), f"{label} restored doctor unexpected exit {doc_rc}: {doc}"
+assert restoration["effect_reconciliation_performed"] is False, restoration
+source = plan["source_anchor"]
+destination = restoration["destination_anchor"]
+assert destination["deploymentId"] == source["deploymentId"] == "site:macos-parity", destination
+assert destination["capsuleSequence"] == source["capsuleSequence"] + 1, destination
 assert doc.get("possibly_stale") is False, f"{label} restored doctor stale: {doc}"
 expected_custody = {res["manifest_digest"], restoration["fence_digest"]}
-for chk in doc.get("checks") or []:
-    if chk["id"] == "objects.unreferenced" and chk["severity"] == "attention":
-        found = set(chk.get("unreferenced_objects") or [])
-        assert found == expected_custody, (
-            f"{label} unexpected unreferenced objects: found={found} expected={expected_custody}"
-        )
-    else:
-        assert chk["severity"] == "ok", f"{label} doctor check {chk['id']} not ok: {chk}"
-print(
-    f"{label}: plan->create->inspect->restore->doctor({doc['verdict']}, custody_objects=2, clean=12/12) "
-    f"OK digest={cr.get('manifest_digest')}"
-)
+assert len(expected_custody) == 2 and all(re.fullmatch(r"sha256:[0-9a-f]{64}", d) for d in expected_custody)
+expected_checks = {
+    "deployment.layout", "deployment.writer", "ledger.journal", "effects.journal",
+    "effects.obligations", "publication.staging", "objects.spool", "publication.roots",
+    "objects.unreferenced", "objects.tombstones", "imports.incomplete", "ledger.sidecars",
+    "effects.sidecars",
+}
+checks = {c["id"]: c for c in doc["checks"]}
+assert checks.keys() == expected_checks and len(checks) == len(doc["checks"]), checks.keys()
+dirty = {key for key, value in checks.items() if value["severity"] != "ok"}
+objects = checks["objects.unreferenced"]
+found = objects.get("unreferenced_objects") or []
+if dirty:
+    assert dirty == {"objects.unreferenced"} and objects["severity"] == "attention", dirty
+    assert len(found) == 2 and set(found) == expected_custody, found
+    assert (doc_rc, doc["verdict"]) == (3, "attention_required"), doc
+else:
+    assert not found and (doc_rc, doc["verdict"]) == (0, "healthy"), doc
+print(f"{label}: {doc['verdict']}, custody_objects={len(found)}, clean={len(checks)-len(dirty)}/{len(checks)}",
+      file=sys.stderr)
+print(json.dumps([res["manifest_digest"], source, restoration, doc["verdict"]], sort_keys=True))
 PY
+)"
+    witnesses+=("$witness")
   done
-  if [[ "${digests[0]}" != "${digests[1]}" ]]; then
-    echo "symlink vs canonical manifest digest mismatch: ${digests[0]} != ${digests[1]}" >&2
+  if [[ "${witnesses[0]}" != "${witnesses[1]}" ]]; then
+    echo "linked and canonical paths disagree on manifest, source, restore fence or doctor" >&2
     return 1
   fi
-  echo "symlink/canonical manifest digest parity verified: ${digests[0]}"
+  echo "symlink/canonical backup and restore parity verified: ${witnesses[0]}"
 }
 run_check "symlink_root_and_backup_roundtrip" check_symlink_root_and_backup_roundtrip
 
@@ -420,11 +461,16 @@ run_check "macos_unit_parity_tests" check_macos_unit_parity_tests
 # ---------------------------------------------------------------------------
 # Emit consolidated JSON report
 # ---------------------------------------------------------------------------
-python3 - "$MATRIX_FILE" "$REPORT_FILE" "$CLIPPY_LOG" "$OS_NAME" "$ARCH_NAME" "$OVERALL_FAIL" <<'PY'
+python3 - "$MATRIX_FILE" "$REPORT_FILE" "$CLIPPY_LOG" "$OS_NAME" "$ARCH_NAME" "$OVERALL_FAIL" "$SKIP_CLIPPY" <<'PY'
 import json, sys
 from pathlib import Path
 
-matrix_file, report_file, clippy_log, os_name, arch_name, overall_fail = sys.argv[1:7]
+matrix_file, report_file, clippy_log, os_name, arch_name, overall_fail, debug = sys.argv[1:]
+expected = [
+    "clippy_zero_warnings", "fss_doctor_healthy", "session_open_refusal_atomicity",
+    "symlink_root_and_backup_roundtrip", "mcp_14_tool_lifecycle",
+    "dashboard_snapshot_and_live_smoke", "macos_unit_parity_tests",
+]
 rows = [
     json.loads(line)
     for line in Path(matrix_file).read_text(encoding="utf-8").splitlines()
@@ -433,7 +479,14 @@ rows = [
 passed = sum(1 for r in rows if r["verdict"] == "PASS")
 failed = sum(1 for r in rows if r["verdict"] == "FAIL")
 skipped = sum(1 for r in rows if r["verdict"] == "SKIP")
-status = "PASS" if int(overall_fail) == 0 and failed == 0 else "FAIL"
+status = "FAIL"
+if (overall_fail == "0" and [r["check_id"] for r in rows] == expected
+        and all(r["os"] == os_name and r["arch"] == arch_name
+                and type(r["exit_code"]) is int and r["exit_code"] == 0 for r in rows)):
+    if debug == "0" and passed == len(expected):
+        status = "PASS"
+    elif debug == "1" and rows[0]["verdict"] == "SKIP" and passed == len(expected) - 1:
+        status = "INCOMPLETE"
 report = {
     "schema": "fss.macos_parity_report.v1",
     "lane_id": "QL-MACOS-001",
@@ -453,6 +506,6 @@ report = {
 }
 Path(report_file).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 print(f"[QL-MACOS-001] Report written: {report_file} (status={status}, pass={passed}, fail={failed}, skip={skipped})")
+if status == "FAIL":
+    sys.exit(1)
 PY
-
-exit "$OVERALL_FAIL"

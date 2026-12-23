@@ -168,6 +168,70 @@ def _native_build_env(root: Path, identity: dict[str, Any]) -> dict[str, str]:
     return tree_admission_check.build_env_vars(report)
 
 
+# These are public build diagnostics. No deployment is supplied or inspected.
+_NATIVE_SMOKE = (
+    ("version", ("--version",)),
+    ("capabilities", ("capabilities", "--json")),
+    ("doctor", ("doctor", "--json")),
+)
+# Leave room for the complete child and its metadata in the 4 MiB bundle reader.
+_SMOKE_OUTPUT_LIMIT = 64 * 1024
+
+
+def _run_native_probe(binary: Path, digest: str, args: tuple[str, ...],
+                      root: Path, env: dict[str, str]) -> dict[str, Any]:
+    proc = subprocess.run([str(binary), *args], cwd=root, env=env,
+                          capture_output=True, check=False, timeout=30)
+    result = dict(binarySha256=digest, args=list(args), returncode=proc.returncode)
+    if proc.returncode == 0:
+        if len(proc.stdout) > _SMOKE_OUTPUT_LIMIT:
+            raise ValueError("oversized native smoke output")
+        result.update(stdout=proc.stdout.decode("utf-8"), stdoutBytes=len(proc.stdout),
+                      stdoutSha256=sha256_bytes(proc.stdout))
+    return result
+
+
+def _verify_smoke_output(name: str, raw: bytes, provenance: dict[str, Any]) -> None:
+    version = provenance.get("package_version")
+    if not isinstance(version, str) or not version:
+        raise ValueError("missing native package version")
+    if name == "version":
+        if raw not in (f"fss {version}\n".encode(), f"fss {version}\r\n".encode()):
+            raise ValueError("native version mismatch")
+        return
+    try:
+        doc = _object(raw)
+    except JsonInstanceValidationError as exc:
+        raise ValueError(f"invalid native {name} JSON") from exc
+    _require_fields(doc, name, schema=f"fss.{name}.v1", version=version)
+    if canonical_json_bytes(doc.get("buildProvenance")) != canonical_json_bytes(provenance):
+        raise ValueError(f"native {name} provenance mismatch")
+    common = {"schema", "version", "buildProvenance"}
+    if name == "doctor":
+        if doc.keys() != common | {"verdict", "checks"}:
+            raise ValueError("expected native doctor without a deployment")
+        _require_fields(doc, name, verdict="no_deployment_root", checks=[
+            {"id": "core.contracts", "status": "present"},
+            {"id": "runtime.acquisition", "status": "implemented_unqualified"},
+            {"id": "release.qualification", "status": "not_qualified"},
+        ])
+        return
+    # This invocation has no qualification receipt. The inventory can grow.
+    tiers = ("implemented", "partial", "not_implemented")
+    if name != "capabilities" or doc.keys() != common | {"status", "qualified", *tiers}:
+        raise ValueError("invalid native capabilities fields")
+    _require_fields(doc, name, status="reference_implementation_unqualified", qualified=[])
+    seen: set[str] = set()
+    for tier in tiers:
+        items = doc[tier]
+        if (not isinstance(items, list) or any(not isinstance(v, str) or not v for v in items)
+                or items != sorted(set(items)) or seen.intersection(items)):
+            raise ValueError(f"invalid native capabilities tier {tier}")
+        seen.update(items)
+    if not doc["implemented"]:
+        raise ValueError("missing implemented capabilities")
+
+
 def _verify_native_build(proof: dict[str, Any], identity: dict[str, Any], pin: str) -> None:
     _require_fields(proof, "native build", command=_native_command(pin, identity["target"]))
     provenance = proof.get("buildProvenance")
@@ -176,15 +240,22 @@ def _verify_native_build(proof: dict[str, Any], identity: dict[str, Any], pin: s
                     git_commit_sha=identity["sourceCommit"], git_tree_sha256=identity["sourceTree"],
                     toolchain_channel=pin)
     smoke = proof.get("smoke")
-    if not isinstance(smoke, dict) or smoke.keys() != {"version", "capabilities", "doctor"}:
+    if not isinstance(smoke, dict) or smoke.keys() != {name for name, _ in _NATIVE_SMOKE}:
         raise ValueError("incomplete native smoke checks")
+    if secret_leak_scan.scan_for_secret_leaks(smoke):
+        raise ValueError("unexpected private data in native smoke")
     digests = [proof.get("binarySha256"), provenance.get("manifest_root_sha256"),
                provenance.get("admission_receipt_sha256")]
-    for name, result in smoke.items():
-        _require_fields(result, name, returncode=0)
-        if type(result.get("stdoutBytes")) is not int or result["stdoutBytes"] <= 0:
-            raise ValueError(f"empty native smoke output for {name}")
-        digests.append(result.get("stdoutSha256"))
+    for name, args in _NATIVE_SMOKE:
+        result = smoke[name]
+        _require_fields(result, name, args=list(args), binarySha256=proof["binarySha256"], returncode=0)
+        if result.keys() != {"args", "binarySha256", "returncode", "stdout", "stdoutBytes", "stdoutSha256"}:
+            raise ValueError(f"invalid native smoke fields for {name}")
+        raw = result["stdout"].encode("utf-8") if isinstance(result["stdout"], str) else b""
+        if not 0 < len(raw) <= _SMOKE_OUTPUT_LIMIT:
+            raise ValueError(f"invalid native smoke output for {name}")
+        _require_fields(result, name, stdoutBytes=len(raw), stdoutSha256=sha256_bytes(raw))
+        _verify_smoke_output(name, raw, provenance)
     if not all(isinstance(d, str) and qualification_receipt.SHA256_DIGEST_RE.fullmatch(d) for d in digests):
         raise ValueError("invalid native artifact digest")
 
@@ -196,7 +267,7 @@ def _execute_native_cargo_build_and_smoke(
     pin: str,
 ) -> dict[str, Any]:
     """Builds the real native `fss` binary with `--locked --offline` and runs live
-    `fss --version`, `fss capabilities --json`, and `fss doctor` smoke checks."""
+    `fss --version`, `fss capabilities --json`, and `fss doctor --json` smoke checks."""
     cmd = _native_command(pin, identity["target"])
     admission = _native_build_env(repo_root, identity)
     env = {**os.environ, **admission, "RCH_ENABLED": "false", "CARGO_NET_OFFLINE": "true",
@@ -225,38 +296,31 @@ def _execute_native_cargo_build_and_smoke(
     bin_sha = "sha256:" + package_cli.digest(bin_path)
     smoke_outputs: dict[str, dict[str, Any]] = {}
     provenance = None
-    findings: list[str] = []
-    for label, argv in (
-        ("version", [str(bin_path), "--version"]),
-        ("capabilities", [str(bin_path), "capabilities", "--json"]),
-        ("doctor", [str(bin_path), "doctor"]),
-    ):
+    for label, args in _NATIVE_SMOKE:
         if package_cli.fingerprint(bin_path) != fingerprint:
             raise ValueError("native executable changed before smoke")
-        sp = subprocess.run(argv, cwd=str(repo_root), env=env, capture_output=True, check=False, timeout=30)
-        if sp.returncode != 0:
-            findings.append(f"smoke `{label}` exited {sp.returncode}")
+        result = _run_native_probe(bin_path, bin_sha, args, repo_root, env)
+        if result["returncode"] != 0:
+            # Do not validate a refusal as a successful probe or retain its diagnostic streams.
+            return {"ok": False, "verdict": "failed_smoke", "command": cmd, **result,
+                    "findings": [f"smoke `{label}` exited {result['returncode']}"]}
         if label == "capabilities":
-            cap_doc = _object(sp.stdout)
+            cap_doc = _object(result["stdout"].encode("utf-8"))
             _require_fields(cap_doc, "capabilities", schema="fss.capabilities.v1")
             provenance = cap_doc.get("buildProvenance")
             _require_fields(provenance, "binary admission", manifest_root_sha256=admission["FSS_BUILD_MANIFEST_ROOT"],
                             admission_receipt_sha256=admission["FSS_BUILD_ADMISSION_DIGEST"])
-        smoke_outputs[label] = {
-            "returncode": sp.returncode,
-            "stdoutSha256": sha256_bytes(sp.stdout),
-            "stdoutBytes": len(sp.stdout),
-        }
+        smoke_outputs[label] = result
     if package_cli.fingerprint(bin_path) != fingerprint or "sha256:" + package_cli.digest(bin_path) != bin_sha:
         raise ValueError("native executable changed during smoke")
     proof = {
-        "ok": not findings,
-        "verdict": "passed" if not findings else "failed_smoke",
+        "ok": True,
+        "verdict": "passed",
         "command": cmd,
         "binaryPath": bin_path.as_posix(),
         "binarySha256": bin_sha,
         "smoke": smoke_outputs,
-        "findings": findings,
+        "findings": [],
     }
     proof["buildProvenance"] = provenance
     _verify_native_build(proof, identity, pin)

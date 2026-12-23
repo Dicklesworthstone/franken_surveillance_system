@@ -34,12 +34,28 @@ class TestQlMacos001Lane(unittest.TestCase):
             "command": ["rustup", "run", pin, "cargo", "build", "--locked", "--offline", "--release",
                         "--target", target, "-p", "fss-cli", "--bin", "fss", "--message-format=json-render-diagnostics"],
             "binarySha256": digest,
-            "smoke": {key: dict(returncode=0, stdoutBytes=40, stdoutSha256=digest)
-                      for key in ("version", "doctor", "capabilities")},
-            "buildProvenance": dict(schema="fss.build_provenance.v1", source_mode="git_checkout",
+            "buildProvenance": dict(schema="fss.build_provenance.v1", package_version="0.0.1",
+                                    source_mode="git_checkout",
                                     binding_status="clean_git", clean_tree=True, git_commit_sha="1" * 40,
                                     git_tree_sha256="2" * 40, toolchain_channel=pin,
                                     manifest_root_sha256=digest, admission_receipt_sha256=digest),
+        }
+        common = dict(version="0.0.1", buildProvenance=proof["buildProvenance"])
+        responses = {
+            "version": (["--version"], "fss 0.0.1\n"),
+            "capabilities": (["capabilities", "--json"], json.dumps(dict(
+                common, schema="fss.capabilities.v1", status="reference_implementation_unqualified",
+                qualified=[], implemented=["example"], partial=[], not_implemented=[]))),
+            "doctor": (["doctor", "--json"], json.dumps(dict(
+                common, schema="fss.doctor.v1", verdict="no_deployment_root",
+                checks=[dict(id="core.contracts", status="present"),
+                        dict(id="runtime.acquisition", status="implemented_unqualified"),
+                        dict(id="release.qualification", status="not_qualified")]))),
+        }
+        proof["smoke"] = {
+            label: dict(returncode=0, args=args, binarySha256=digest, stdout=body, stdoutBytes=len(body.encode()),
+                        stdoutSha256=ql_native_lane.sha256_bytes(body.encode()))
+            for label, (args, body) in responses.items()
         }
         ql_native_lane._verify_native_build(proof, identity, pin)
         for key, new in (("git_commit_sha", "c" * 40), ("git_tree_sha256", "d" * 40),
