@@ -28,6 +28,7 @@ attached to the listed item, carries the listed marker, and declares the listed 
 | 2 | `compile_fail,E0277` | `crates/fss-core/src/effect.rs` | `EffectIntent` | `adr-0001/inv-2` |
 | 3 | `compile_fail,E0277` | `crates/fss-core/src/effect.rs` | `EffectAuthority` | `adr-0001/inv-3` |
 | 4 | `compile_fail,E0308` | `crates/fss-core/src/effect.rs` | `prepare_effect` | `adr-0001/inv-4` |
+| 4 | `doctest` | `crates/fss-reference/src/alert.rs` | `dispatch_reference_alert` | `adr-0001/dispatch-prepared-alert` |
 | 4 | `compile_fail,E0308` | `crates/fss-reference/src/alert.rs` | `dispatch_reference_alert` | `adr-0001/inv-4-reference` |
 | 5 | `compile_fail,E0277` | `crates/fss-core/src/event.rs` | `ProbabilityInterval` | `adr-0001/inv-5` |
 | 5 | `compile_fail,E0277` | `crates/fss-reference/src/alert.rs` | `ReferenceAlertPlan` | `adr-0001/inv-5-reference` |
@@ -65,8 +66,11 @@ obligation identity, and preconditions. Two real interfaces are proven:
 
 - `fss_core::effect::EffectJournal::prepare_effect` accepts only a `PreparedEffect`; passing a
   `BeliefInterval` fails with mismatched types (`E0308`).
-- `fss_reference::dispatch_reference_alert` accepts only a `&ReferenceAlertPlan`
-  (`use fss_reference::ReferenceAlertPlan;`); passing a `&BeliefInterval` fails with `E0308`.
+- `fss_reference::dispatch_reference_alert` has two independent examples.
+  The first imports the plan with `use fss_reference::ReferenceAlertPlan;`
+  and type-checks the call with a prepared plan, the durable ledger and the
+  object store. The second passes a `&BeliefInterval` in the plan position
+  and must produce `E0308`.
 
 The legal path is shown by the compiling doctest on `prepare_effect` (marker
 `adr-0001/legal-path`): a belief contributes only its content digest as an `EffectIntent`

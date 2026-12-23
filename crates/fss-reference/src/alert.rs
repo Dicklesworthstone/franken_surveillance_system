@@ -1741,18 +1741,23 @@ where
 ///
 /// # Plane boundary (ADR-0001)
 ///
-/// Invariant 4: dispatch accepts only a prepared [`ReferenceAlertPlan`]; a cognition value
-/// passed in its place is rejected by the type checker.
+/// Invariant 4 requires a prepared [`ReferenceAlertPlan`]. Compile the valid call
+/// independently so changes to the dispatch API also have to pass this example.
 ///
-/// ```compile_fail,E0308
-/// use fss_core::belief::BeliefInterval;
+/// ```rust
 /// use fss_core::{EffectJournal, TimestampNs};
 /// use fss_ledger::DurableReferenceLedger;
-/// use fss_reference::{AlertDispatchTimes, ReferenceAlertPlan, ReferenceAlertProvider, ReferenceProviderBehavior, dispatch_reference_alert};
+/// use fss_object::InMemoryObjectStore;
+/// use fss_reference::{
+///     AlertDispatchTimes, ReferenceAlertPlan, ReferenceAlertProvider,
+///     ReferenceProviderBehavior, dispatch_reference_alert,
+/// };
 ///
+/// // adr-0001/dispatch-prepared-alert
 /// fn legal_dispatch(
 ///     plan: &ReferenceAlertPlan,
 ///     authority: &DurableReferenceLedger,
+///     objects: &InMemoryObjectStore,
 ///     journal: &mut EffectJournal,
 ///     provider: &mut ReferenceAlertProvider,
 /// ) {
@@ -1760,14 +1765,28 @@ where
 ///     let times = AlertDispatchTimes::new(TimestampNs(1), TimestampNs(2));
 ///     let _ = dispatch_reference_alert(plan, authority, objects, behavior, times, journal, provider);
 /// }
+/// ```
+///
+/// Passing a belief in the plan position must fail with a type mismatch.
+///
+/// ```compile_fail,E0308
+/// use fss_core::belief::BeliefInterval;
+/// use fss_core::{EffectJournal, TimestampNs};
+/// use fss_ledger::DurableReferenceLedger;
+/// use fss_object::InMemoryObjectStore;
+/// use fss_reference::{
+///     AlertDispatchTimes, ReferenceAlertProvider, ReferenceProviderBehavior,
+///     dispatch_reference_alert,
+/// };
 ///
 /// fn forbidden_dispatch(
 ///     belief: &BeliefInterval,
 ///     authority: &DurableReferenceLedger,
+///     objects: &InMemoryObjectStore,
 ///     journal: &mut EffectJournal,
 ///     provider: &mut ReferenceAlertProvider,
 /// ) {
-///     // adr-0001/inv-4-reference: a belief is not a prepared alert plan.
+///     // adr-0001/inv-4-reference
 ///     let behavior = ReferenceProviderBehavior::Deliver;
 ///     let times = AlertDispatchTimes::new(TimestampNs(1), TimestampNs(2));
 ///     let _ = dispatch_reference_alert(belief, authority, objects, behavior, times, journal, provider);
