@@ -546,6 +546,34 @@ members = ["crates/crate-a"]
             report["findings"],
         )
 
+    def test_source_word_rules_use_the_final_mask_and_unicode_boundaries(self) -> None:
+        path = self.root / "words.rs"
+
+        def labels(source: str) -> list[str]:
+            path.write_text(source, encoding="utf-8")
+            findings = []
+            census = dependency_audit.rust_source_audit(findings, self.root, manifests=[])
+            self.assertEqual(census["rustFileCount"], 1)
+            self.assertTrue(all(f.code == "DEP-AUD-022" for f in findings))
+            return [f.params["label"] for f in findings]
+
+        groups = {
+            "unsafe token": ("unsafe",),
+            "dynamic loading": ("libloading", "dlopen", "LoadLibrary"),
+            "second async runtime": ("tokio", "async_std", "async-std", "smol", "glommio", "monoio"),
+        }
+        for label, words in groups.items():
+            for word in words:
+                with self.subTest(word=word):
+                    self.assertEqual(labels(f"α{word} {word}0 _{word} {word}中 // {word}"), [])
+                    self.assertEqual(labels(f"/* ignored */ {word}::{word}"), [label])
+                    quoted = [] if label == "unsafe token" else [label]
+                    self.assertEqual(labels(f'"{word}"'), quoted)
+
+        # Removing the lint in the established scan can join two fragments.
+        lint = "#![forbid(unsafe_code)]"
+        self.assertEqual(labels(f"to{lint}kio dl{lint}open un{lint}safe"), list(groups))
+
     def test_foreign_production_command_src_rejected_tests_admitted(self) -> None:
         """Planted-negative test: Command::new("ffmpeg") in src/ rejected with DEP-AUD-022;
 

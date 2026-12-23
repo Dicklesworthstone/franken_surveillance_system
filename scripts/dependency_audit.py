@@ -1987,14 +1987,21 @@ def rust_source_audit(findings: list[Finding], root: Path = ROOT, manifests: lis
                     rust_files.append(candidate)
     rust_files.sort()
 
+    def word_rule(*words: str) -> tuple[re.Pattern[str], tuple[str, ...]]:
+        # A boundary search tries each character. For rare words, first
+        # check for a literal from the very same set of alternatives.
+        alternatives = "|".join(map(re.escape, words))
+        return re.compile(rf"\b(?:{alternatives})\b"), words
+
     patterns = {
-        "unsafe token": re.compile(r"\bunsafe\b"),
-        "C ABI": re.compile(r"extern\s+\"C\""),
-        "native link attribute": re.compile(r"#\s*\[\s*link\s*\("),
-        "dynamic loading": re.compile(r"\b(?:libloading|dlopen|LoadLibrary)\b"),
-        "second async runtime": re.compile(r"\b(?:tokio|async_std|async-std|smol|glommio|monoio)\b"),
-        "foreign media/model binding": re.compile(r"\b(?:pyo3|opencv|ffmpeg_next|gstreamer|onnxruntime|ort|tch)\b"),
-        "foreign production command": re.compile(r"Command::new\s*\(\s*\"(?:ffmpeg|ffprobe|python|python3|node)\""),
+        "unsafe token": word_rule("unsafe"),
+        "C ABI": (re.compile(r"extern\s+\"C\""), ()),
+        "native link attribute": (re.compile(r"#\s*\[\s*link\s*\("), ()),
+        "dynamic loading": word_rule("libloading", "dlopen", "LoadLibrary"),
+        "second async runtime": word_rule("tokio", "async_std", "async-std", "smol", "glommio", "monoio"),
+        # Common substrings like "ort" and "tch" cost more to prefilter.
+        "foreign media/model binding": (re.compile(r"\b(?:pyo3|opencv|ffmpeg_next|gstreamer|onnxruntime|ort|tch)\b"), ()),
+        "foreign production command": (re.compile(r"Command::new\s*\(\s*\"(?:ffmpeg|ffprobe|python|python3|node)\""), ()),
     }
     for path in rust_files:
         text = path.read_text(encoding="utf-8")
@@ -2005,10 +2012,12 @@ def rust_source_audit(findings: list[Finding], root: Path = ROOT, manifests: lis
         # executable names, which may be supplied as string data.
         code_only, _ = mask_rust_source(text, mask_literals=True)
         scan_code = code_only.replace("#![forbid(unsafe_code)]", "")
-        for label, pattern in patterns.items():
+        for label, (pattern, words) in patterns.items():
             if label == "foreign production command" and ("tests" in path.parts or "examples" in path.parts):
                 continue
             haystack = scan_code if label in {"unsafe token", "foreign media/model binding"} else scan
+            if words and not any(word in haystack for word in words):
+                continue
             if pattern.search(haystack):
                 add(findings, "error", "DEP-AUD-022", path, f"forbidden production construct: {label}", root=root, params={"label": label, "path": path})
 
