@@ -1,6 +1,6 @@
 # Implementation status
 
-**December 22, 2026 • `reference_implementation_unqualified` • 0 qualified claims.**
+**December 23, 2026 • `reference_implementation_unqualified` • 0 qualified claims.**
 The [installation and replay review](docs/REALITY_CHECK_BRIDGE_PLAN.md) uses
 `4d1162089` as the source baseline. Local CLI and stdio MCP paths, recorded review,
 backup of a fresh V2 quickstart and bounded daemon operation have executable evidence.
@@ -9,6 +9,24 @@ refused even a disconnected, cleanly stopped site. The next milestone is
 one incident that another operator can independently recover, explain and reconcile.
 Each dated entry below applies only to its stated inputs. Release authority remains
 `scripts/qualify.sh` with retained DSR receipts for all required targets.
+
+### Checking a 14-operation MCP run
+
+Run `cargo test --locked --offline -p fss-cli --test mcp_14_ops_adversarial_e2e -- --show-output`.
+Use the `MCP scenario evidence` directory printed by that invocation under
+`target/test-logs/mcp-14-ops/run-*/`. The v2 reporter publishes each
+`step-N` directory with the report and JSONL transcript together. Require all
+five steps, matching `runId` and `step`, one new case per step and an unchanged
+outcome for every prior case. Check the exact byte length, SHA-256 and entry count
+of each transcript against its report. Verify the five outcomes against Cargo,
+including the two reader controls. Require success from Cargo, three populated
+scenario reports and a final `PASS`. A filtered test can exit zero with
+`INCOMPLETE`. Missing evidence or a publication failure cannot count as success.
+
+The earlier v1 file at the fixed path could claim `PASS` after just the
+privacy case produced a transcript. Five debug workspace runs through
+`bb3a258be` failed both latency assertions while retaining such a file.
+Keep those failures and the 10 ms warm and 15 ms concurrent budgets visible.
 
 ## Reading the status reports
 
@@ -2737,7 +2755,7 @@ All 5 overhaul tracks (Tracks A–E; 33 actionable beads under master epic `fss-
   - Retained deterministic 540-tick soak proof at `target/test-logs/daemon-soak/deterministic_soak_receipt.json` (**451 verified batches**, **0 false OSD alerts**, **2 corroborated events**, **2 held closures preserved**, `active_tasks=0`, `leaked_obligations=0`).
 - **Track D — Multimodal H2/H3 Visual Hydration, Operational MCP, Pure-Rust TLS 1.3 Relays & OS Keychain (`fss-x4a.31.4`, D1–D5):**
   - Privacy-masked H2/H3 visual hydration (owner mask rectangles verified pixel-by-pixel before JPEG encoding), dynamic `affordance:orient:plan` + operational `fss/1` MCP targets, pure-Rust RFC 8446 TLS 1.3 (`TLS_CHACHA20_POLY1305_SHA256`, X25519, Ed25519, strict X.509) HMAC webhooks + `ntfy`/`Pushover`/`SMTPS` relays with `DurableEffectJournal` idempotency, and `fss-vault` OS Keychain / Secret Service vault with zeroized secret handles.
-  - Retained 14-operation `fss-mcp` adversarial E2E proof at `target/test-logs/mcp-14-ops/mcp_14_ops_e2e_report.json` (all 14 `CORE_TOOLS` verified against live `fss-daemon` + TLS 1.3 HMAC relay; 11/11 adversarial checks; 0 canary leaks across 617 surfaces; 4 concurrent agents × 8 cameras + compaction with warm `session_orient` p99 **3.146 ms**).
+  - The historical v1 report at `target/test-logs/mcp-14-ops/mcp_14_ops_e2e_report.json` cited 14 tools, 11 privacy checks, zero canary leaks across 617 surfaces, a four-agent/eight-camera exercise and warm `session_orient` p99 of 3.146 ms. The file alone cannot establish that all cases passed together. Use the [per-run evidence checks](#checking-a-14-operation-mcp-run) above.
 - **Track E — Constitutional Policy, Asupersync Migration, Monolith Decomposition, Unified CLI & Live Cockpit (`fss-x4a.31.5`, E1–E6):**
   - Static guard `scripts/asupersync_concurrency_guard.py` enforces **0 Tokio, 0 unbounded channels, 0 detached threads** across all 2,062 production Rust files; 128-seed `LabRuntime` fault campaign passes **128/128 bit-identical replays** with 0 leaked obligations (`target/test-logs/asupersync-lab/fault_campaign.jsonl`).
   - Isomorphically decomposed oversized monolith files, shipped unified `fss <domain> <verb>` CLI grammar (14 domains / 57 verbs, including wired `vault`, `notify`, and `archive` packfile/S3/crypto-erase domains), built real read-only Live Operator Cockpit (`fss-dashboard --live` via UDS + loopback HTTP/SSE + headless TUI + MVCC fallback with post-checkpoint WAL replay), unified `fss-daemon` v2 layout with lock-free read-only `fss doctor` / `fss orient`, replaced stubbed network/IPC daemon paths with real persistent RTSP/HTTP-MJPEG decode and real `SnapshotCamera`/`ReloadManifest`/`ProbeDetect` execution, regenerated honest `website/public/watch/intrusion/native.json` and `website/public/capabilities.json` (`scripts/verify_website_showcase.py` PASS), and synchronized `fss capabilities --json` with retained local proof bundles.

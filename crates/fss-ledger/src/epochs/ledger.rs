@@ -41,6 +41,21 @@ use super::{
     EpochVerificationReport, OpenRecoverySummary, genesis_history_root_v2,
 };
 
+/// The owner releases the lock explicitly. A concurrent process launch
+/// can hold a duplicate of the descriptor until exec, so close alone
+/// would sometimes keep the next legitimate writer out.
+#[derive(Debug)]
+struct EpochWriterLock {
+    file: File,
+}
+
+impl Drop for EpochWriterLock {
+    fn drop(&mut self) {
+        // The descriptor closes immediately afterwards even if unlock fails.
+        let _ = self.file.unlock();
+    }
+}
+
 /// Production-scale durable canonical ledger using incremental Radix-Merkle state roots,
 /// segmented immutable epoch files, and atomic self-verifying checkpoints.
 #[derive(Debug)]
@@ -61,7 +76,7 @@ pub struct MerkleEpochLedger {
     pending: Option<ValidatedBatch>,
     // Drop the writer before releasing exclusive root ownership. The lock file stays on disk;
     // unlinking it would permit independent locks on different inodes for the same ledger root.
-    _lock_file: File,
+    writer_lock: EpochWriterLock,
 }
 
 /// Exact outcome of resolving one previously indeterminate v2 evidence-batch append.
@@ -115,6 +130,7 @@ impl MerkleEpochLedger {
             Err(TryLockError::WouldBlock) => return Err(EpochLedgerError::WriterLocked),
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
+        let writer_lock = EpochWriterLock { file: lock_file };
         let epochs_dir = root_dir.join("epochs");
         let checkpoints_dir = root_dir.join("checkpoints");
         fs::create_dir_all(&epochs_dir)?;
@@ -266,7 +282,7 @@ impl MerkleEpochLedger {
             recovery_summary,
             latest_checkpoint,
             pending: None,
-            _lock_file: lock_file,
+            writer_lock,
         })
     }
 
@@ -283,7 +299,7 @@ impl MerkleEpochLedger {
     /// publication authority must refuse there. This pin alone makes no history-validity claim.
     #[must_use]
     pub fn store_pin(&self) -> Option<ContentDigest> {
-        self._lock_file.metadata().ok().and_then(|metadata| {
+        self.writer_lock.file.metadata().ok().and_then(|metadata| {
             crate::store_pin_of(crate::STORE_ROLE_EPOCH_LEDGER_OWNER, &metadata)
         })
     }
@@ -916,4 +932,42 @@ fn load_best_checkpoint_or_genesis(
         batch_index: BTreeMap::new(),
     };
     Ok((state, 0, EPOCH_HEADER_LEN as u64, None, quarantined))
+}
+
+#[cfg(test)]
+#[test]
+fn writer_drop_with_an_inherited_lock_handle() -> Result<(), Box<dyn std::error::Error>> {
+    let pid = std::process::id();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("fss-epoch-lock-{pid}-{stamp}"));
+    fs::create_dir(&dir)?;
+    let open = || {
+        MerkleEpochLedger::open(
+            &dir,
+            "site:lock-handoff",
+            EpochLedgerConfig::default(),
+            IncompleteTailPolicy::Reject,
+        )
+    };
+    let writer = open()?;
+    let pin = writer.store_pin();
+    #[cfg(unix)]
+    assert!(pin.is_some() && writer.store_pin_is_current());
+
+    // Keep the same open file description alive as a concurrent child can
+    // do between its creation and exec. No timing or actual fork required.
+    let inherited = writer.writer_lock.file.try_clone()?;
+    assert!(matches!(open(), Err(EpochLedgerError::WriterLocked)));
+    drop(writer);
+
+    let successor = open()?;
+    assert_eq!(successor.store_pin(), pin);
+    assert!(matches!(open(), Err(EpochLedgerError::WriterLocked)));
+    drop(inherited);
+    assert!(matches!(open(), Err(EpochLedgerError::WriterLocked)));
+    drop(successor);
+    assert_eq!(open()?.store_pin(), pin);
+    Ok(())
 }

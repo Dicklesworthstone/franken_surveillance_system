@@ -63,7 +63,7 @@ fn join_readers<T>(
 
 #[test]
 fn denied_reader_does_not_strand_other_clients_or_daemon() -> TestResult {
-    super::with_serial_guard(|| {
+    super::with_serial_guard(super::report::Case::DeniedReader, || {
         let ws = TempWorkspace::new("deny")?;
         let root = init_empty_deployment(&ws)?;
         let (import, _) = import_sentinel_and_watch_event(&ws, "sensor:cam-01", 6)?;
@@ -134,7 +134,7 @@ fn four_readers_observe_eight_cameras_across_held_capacity_boundary() -> TestRes
         SyntheticCameraDriver,
     };
 
-    super::with_serial_guard(|| {
+    super::with_serial_guard(super::report::Case::HeldCapacity, || {
         for (payload, blocked) in [(51_100, true), (24_000, false)] {
             let ws = TempWorkspace::new("held")?;
             let root = init_empty_deployment(&ws)?;

@@ -1,13 +1,16 @@
 #![forbid(unsafe_code)]
 //! Manual structured JSON report and sanitized JSONL transcript writer for
-//! `target/test-logs/mcp-14-ops/mcp_14_ops_e2e_report.json` and `mcp_14_ops_transcript.jsonl`.
+//! `target/test-logs/mcp-14-ops/run-*/step-*/`. Each invocation owns its
+//! directory. Only a complete run can issue a passing report.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use fss_cli::agent_json::{array, object, string};
+use fss_core::ContentDigest;
 use fss_vault::CanaryLeakScanner;
 
 use super::TestResult;
@@ -73,23 +76,60 @@ pub struct Scenario3Report {
     pub transcript: Vec<TranscriptEntry>,
 }
 
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum Case {
+    Lifecycle,
+    Privacy,
+    Concurrency,
+    DeniedReader,
+    HeldCapacity,
+}
+
+const CASES: [(Case, &str); 5] = [
+    (Case::Lifecycle, "scenario1Lifecycle"),
+    (Case::Privacy, "scenario2Adversarial"),
+    (Case::Concurrency, "scenario3Concurrency"),
+    (Case::DeniedReader, "deniedReader"),
+    (Case::HeldCapacity, "heldCapacity"),
+];
+
+fn verdict(results: &BTreeMap<Case, bool>, complete: bool, leaks: usize) -> &'static str {
+    if leaks != 0 || results.values().any(|passed| !passed) {
+        "FAIL"
+    } else if complete && CASES.iter().all(|(case, _)| results.contains_key(case)) {
+        "PASS"
+    } else {
+        "INCOMPLETE"
+    }
+}
+
 #[derive(Default)]
 struct CombinedState {
+    directory: Option<PathBuf>,
+    results: BTreeMap<Case, bool>,
     s1: Option<Scenario1Report>,
     s2: Option<Scenario2Report>,
     s3: Option<Scenario3Report>,
 }
 
 static STATE: Mutex<CombinedState> = Mutex::new(CombinedState {
+    directory: None,
+    results: BTreeMap::new(),
     s1: None,
     s2: None,
     s3: None,
 });
 
-fn report_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+fn create_run_directory() -> TestResult<PathBuf> {
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
-        .join("target/test-logs/mcp-14-ops")
+        .join("target/test-logs/mcp-14-ops");
+    fs::create_dir_all(&base)?;
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let dir = base.join(format!("run-{}-{stamp}", std::process::id()));
+    fs::create_dir(&dir)?;
+    eprintln!("MCP scenario evidence: {}", dir.display());
+    Ok(dir)
 }
 
 fn format_f64(val: f64) -> String {
@@ -111,7 +151,7 @@ fn transcript_line(entry: &TranscriptEntry) -> String {
     let resp_preview = if entry.response_json.len() > 2048 {
         format!(
             "{}...[redacted_large_payload_len={}]",
-            &entry.response_json[..512],
+            &entry.response_json[..entry.response_json.floor_char_boundary(512)],
             entry.response_json.len()
         )
     } else {
@@ -143,14 +183,21 @@ fn transcript_line(entry: &TranscriptEntry) -> String {
     ])
 }
 
-fn flush_artifacts(state: &CombinedState) -> TestResult {
-    let dir = report_dir();
-    fs::create_dir_all(&dir)?;
+fn require_transcript(rows: &[TranscriptEntry], scenario: &str) -> TestResult {
+    if rows.is_empty() || rows.iter().any(|row| row.scenario != scenario) {
+        return Err("empty or mixed MCP scenario transcript".into());
+    }
+    Ok(())
+}
 
+fn flush_artifacts(state: &mut CombinedState) -> TestResult {
     let mut all_transcript = Vec::new();
     let mut total_canary_leaks = 0_usize;
 
-    let s1_json = if let Some(s1) = &state.s1 {
+    let passed = |case| state.results.get(&case) == Some(&true);
+    let s1_json = if passed(Case::Lifecycle) {
+        let s1 = state.s1.as_ref().ok_or("missing lifecycle report")?;
+        require_transcript(&s1.transcript, "scenario_1")?;
         total_canary_leaks += s1.canary_leaks;
         all_transcript.extend(s1.transcript.iter().cloned());
         let lat_entries: Vec<(String, String)> = s1
@@ -207,7 +254,9 @@ fn flush_artifacts(state: &CombinedState) -> TestResult {
         "null".to_owned()
     };
 
-    let s2_json = if let Some(s2) = &state.s2 {
+    let s2_json = if passed(Case::Privacy) {
+        let s2 = state.s2.as_ref().ok_or("missing privacy report")?;
+        require_transcript(&s2.transcript, "scenario_2")?;
         total_canary_leaks += s2.canary_leaks;
         all_transcript.extend(s2.transcript.iter().cloned());
         let check_entries: Vec<(String, String)> = s2
@@ -265,7 +314,9 @@ fn flush_artifacts(state: &CombinedState) -> TestResult {
         "null".to_owned()
     };
 
-    let s3_json = if let Some(s3) = &state.s3 {
+    let s3_json = if passed(Case::Concurrency) {
+        let s3 = state.s3.as_ref().ok_or("missing concurrency report")?;
+        require_transcript(&s3.transcript, "scenario_3")?;
         total_canary_leaks += s3.canary_leaks;
         all_transcript.extend(s3.transcript.iter().cloned());
         object(&[
@@ -301,22 +352,51 @@ fn flush_artifacts(state: &CombinedState) -> TestResult {
         "null".to_owned()
     };
 
-    let report_json = object(&[
-        ("schema", string("fss.mcp_14_ops_e2e_report.v1")),
-        ("bead", string("fss-x4a.31.4.5")),
-        ("canaryLeaks", total_canary_leaks.to_string()),
-        ("transcriptEntries", all_transcript.len().to_string()),
-        ("scenario1Lifecycle", s1_json),
-        ("scenario2Adversarial", s2_json),
-        ("scenario3Concurrency", s3_json),
-        ("verdict", string("PASS")),
-    ]);
-
     let mut transcript_body = String::new();
     for entry in &all_transcript {
         transcript_body.push_str(&transcript_line(entry));
         transcript_body.push('\n');
     }
+    let digest = ContentDigest::sha256(transcript_body.as_bytes());
+    let cases = CASES.map(|(case, name)| {
+        let status = match state.results.get(&case) {
+            Some(true) => "PASS",
+            Some(false) => "FAIL",
+            None => "MISSING",
+        };
+        (name, string(status))
+    });
+    let complete = state.s1.as_ref().is_some_and(|r| !r.transcript.is_empty())
+        && state.s2.as_ref().is_some_and(|r| !r.transcript.is_empty())
+        && state.s3.as_ref().is_some_and(|r| !r.transcript.is_empty());
+    let overall = verdict(&state.results, complete, total_canary_leaks);
+    if state.directory.is_none() {
+        state.directory = Some(create_run_directory()?);
+    }
+    let dir = state
+        .directory
+        .as_deref()
+        .ok_or("missing MCP run directory")?;
+    let run_id = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("invalid MCP run directory")?;
+    let n = state.results.len();
+    let report_json = object(&[
+        ("schema", string("fss.mcp_14_ops_e2e_report.v2")),
+        ("bead", string("fss-x4a.31.4.5")),
+        ("runId", string(run_id)),
+        ("step", n.to_string()),
+        ("caseOutcomes", object(&cases)),
+        ("canaryLeaks", total_canary_leaks.to_string()),
+        ("transcriptDigest", string(&digest.to_string())),
+        ("transcriptBytes", transcript_body.len().to_string()),
+        ("transcriptEntries", all_transcript.len().to_string()),
+        ("scenario1Lifecycle", s1_json),
+        ("scenario2Adversarial", s2_json),
+        ("scenario3Concurrency", s3_json),
+        ("verdict", string(overall)),
+    ]);
 
     // Final canary sweep on the serialized proof artifacts themselves!
     let mut scanner = CanaryLeakScanner::new();
@@ -326,32 +406,127 @@ fn flush_artifacts(state: &CombinedState) -> TestResult {
     scanner.assert_clean("mcp_14_ops_e2e_report.json", report_json.as_bytes())?;
     scanner.assert_clean("mcp_14_ops_transcript.jsonl", transcript_body.as_bytes())?;
 
-    let report_path = dir.join("mcp_14_ops_e2e_report.json");
-    let report_tmp = dir.join(format!("mcp_14_ops_e2e_report.tmp.{}", std::process::id()));
-    fs::write(&report_tmp, format!("{report_json}\n"))?;
-    fs::rename(&report_tmp, &report_path)?;
-
-    let tx_path = dir.join("mcp_14_ops_transcript.jsonl");
-    let tx_tmp = dir.join(format!("mcp_14_ops_transcript.tmp.{}", std::process::id()));
-    fs::write(&tx_tmp, transcript_body)?;
-    fs::rename(&tx_tmp, &tx_path)?;
+    // Only a fully written pair is visible as step-N. Never append another
+    // invocation's results or replace an earlier step.
+    let stage = dir.join(format!(".pending-{n}"));
+    fs::create_dir(&stage)?;
+    fs::write(stage.join("mcp_14_ops_transcript.jsonl"), transcript_body)?;
+    fs::write(
+        stage.join("mcp_14_ops_e2e_report.json"),
+        format!("{report_json}\n"),
+    )?;
+    fs::rename(&stage, dir.join(format!("step-{n}")))?;
     Ok(())
 }
 
+fn finish_case(state: &mut CombinedState, case: Case, passed: bool) -> TestResult {
+    if state.results.insert(case, passed).is_some() {
+        state.results.insert(case, false);
+        return Err("repeated MCP scenario".into());
+    }
+    let result = flush_artifacts(state);
+    if result.is_err() {
+        state.results.insert(case, false);
+    }
+    result
+}
+
+pub(super) fn finish(case: Case, passed: bool) -> TestResult {
+    let mut guard = STATE.lock().map_err(|_| "MCP report state poisoned")?;
+    finish_case(&mut guard, case, passed)
+}
+
 pub fn record_scenario_1(report: Scenario1Report) -> TestResult {
-    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = STATE.lock().map_err(|_| "MCP report state poisoned")?;
     guard.s1 = Some(report);
-    flush_artifacts(&guard)
+    Ok(())
 }
 
 pub fn record_scenario_2(report: Scenario2Report) -> TestResult {
-    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = STATE.lock().map_err(|_| "MCP report state poisoned")?;
     guard.s2 = Some(report);
-    flush_artifacts(&guard)
+    Ok(())
 }
 
 pub fn record_scenario_3(report: Scenario3Report) -> TestResult {
-    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = STATE.lock().map_err(|_| "MCP report state poisoned")?;
     guard.s3 = Some(report);
-    flush_artifacts(&guard)
+    Ok(())
+}
+
+#[test]
+fn missing_evidence_and_failed_publication_remain_failures() -> TestResult {
+    // A regular file cannot be a run directory, even for a privileged user.
+    let mut state = CombinedState {
+        directory: Some(std::env::current_exe()?),
+        ..CombinedState::default()
+    };
+    for (case, _) in CASES {
+        let error = finish_case(&mut state, case, true).expect_err("missing report or bad path");
+        if matches!(case, Case::DeniedReader | Case::HeldCapacity) {
+            assert!(error.is::<std::io::Error>());
+        } else {
+            assert!(error.to_string().starts_with("missing "));
+        }
+        assert_eq!(state.results.get(&case), Some(&false));
+        assert_eq!(verdict(&state.results, true, 0), "FAIL");
+    }
+    assert!(finish_case(&mut state, Case::HeldCapacity, true).is_err());
+    assert_eq!(state.results.get(&Case::HeldCapacity), Some(&false));
+    Ok(())
+}
+
+#[test]
+fn validate_transcript_before_publication() -> TestResult {
+    let entry = TranscriptEntry {
+        scenario: "scenario_1".into(),
+        client: "control".into(),
+        rpc_id: None,
+        method: "query".into(),
+        tool: None,
+        latency_us: 1,
+        is_error: false,
+        request_json: "{}".into(),
+        response_json: format!("{}🎥{}", "a".repeat(511), "b".repeat(2048)),
+    };
+    assert!(require_transcript(&[], "scenario_1").is_err());
+    let rows = std::slice::from_ref(&entry);
+    assert!(require_transcript(rows, "scenario_2").is_err());
+    require_transcript(rows, "scenario_1")?;
+    assert!(transcript_line(&entry).contains("...[redacted_large_payload_len=2563]"));
+    Ok(())
+}
+
+#[test]
+fn only_complete_clean_runs_can_pass() {
+    // Exercise all five independent case outcomes, including every filter
+    // and every failure position. A missing report also vetoes a pass.
+    for mut dispositions in 0..3_u32.pow(5) {
+        let mut results = BTreeMap::new();
+        let mut failed = false;
+        let mut missing = false;
+        for (case, _) in CASES {
+            match dispositions % 3 {
+                0 => missing = true,
+                1 => {
+                    results.insert(case, true);
+                }
+                _ => {
+                    results.insert(case, false);
+                    failed = true;
+                }
+            }
+            dispositions /= 3;
+        }
+        let expected = if failed {
+            "FAIL"
+        } else if missing {
+            "INCOMPLETE"
+        } else {
+            "PASS"
+        };
+        assert_eq!(verdict(&results, true, 0), expected);
+        assert_ne!(verdict(&results, false, 0), "PASS");
+        assert_eq!(verdict(&results, true, 1), "FAIL");
+    }
 }
