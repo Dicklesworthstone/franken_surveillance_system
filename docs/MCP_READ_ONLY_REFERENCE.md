@@ -17,11 +17,11 @@ tool arguments cannot override it or the launcher's principal. The principal is
 the native CLI's audit label, not remote authentication. The launching OS account
 provides local access. Session lifecycle calls, investigation revisions, work claims,
 findings, feedback proposals and explicit durable follow subscriptions write under `agent/`.
-Session-bound orientation and learning inspection also persist current host-clock admission or
-expiry in the session journal. Their discovery hints are conservatively non-read-only; ordinary
-deployment orientation and event-only explanation remain immutable. Each tool call samples
-fresh Unix nanoseconds rather than retaining startup time. Clients cannot supply authoritative
-current time. [Session persistence](reference_session_persistence.md#live-admission-time-and-deterministic-replay)
+Session-bound orientation, learning inspection and live privacy mask queries also persist
+host-clock admission or expiry in the session journal. Ordinary deployment orientation and
+event-only explanation remain immutable. Each tool call samples fresh Unix nanoseconds.
+Clients cannot supply the authoritative time.
+[Session persistence](reference_session_persistence.md#live-admission-time-and-deterministic-replay)
 describes the clock, recovery and replay boundaries.
 Alert control calls use the existing native effect journal and require the exact
 approvals described in [Native alert control through MCP](MCP_CONTROL_REFERENCE.md).
@@ -78,6 +78,20 @@ references against this bundle locally. Each selected mode supplies its own
 required fields, limits and defaults. For example, retained source and localization
 inventories default to 1,024 entries in the complete index, and the reports index
 defaults to 4,096.
+
+**Known discovery limit (RC-156).** The published
+[`evidence-hydration` selector](../schemas/agent_event_hydration_query.v1.json)
+describes H0, H1 and the native-event form of H2. It does not describe the
+session-bound H2 or H3 requests exercised by the
+[installed transport tests](../crates/fss-cli/tests/hydration_h2_h3_contract.rs).
+The compact list includes the H3 level but omits options such as
+`max_h3_frames`, `max_dimension`, `crop_box` and `segment_indices`.
+Switching to the expanded listing returns the same selector as the query
+resource. A client that relies on schema validation should report these
+forms as unavailable until it can negotiate a compatible selector. Preserve
+the original request, pins and bounds. A different hydration level can
+change the disclosure. H3 still requires both a visual grant from the
+launcher and `--allow-visual-hydration`.
 
 Unknown fields are refused before execution. Discovery annotations describe the
 tools; enforcement comes from explicit argument allowlists, the canonical CLI
@@ -341,6 +355,17 @@ then `notifications/initialized`, `ping`, `tools/list` and
 request is running. The complete fourteen-tool list is returned in one response. Native
 durable follow state is accessed by explicit calls; there is no asynchronous MCP
 subscription or task channel.
+
+The default `tools/list` reply has a 12,288-byte limit including the echoed JSON-RPC
+ID. A 128-byte string ID can occupy 770 bytes including quotes and escapes. The
+compact catalog keeps each tool's schema URI and both `destructiveHint` and
+`openWorldHint`. Missing `readOnlyHint` and `idempotentHint` values mean false
+under [MCP 2025-06-18](https://modelcontextprotocol.io/specification/2025-06-18/schema#toolannotations).
+These hints grant no authority. A compact property list guides discovery. Read
+the published input constraints with `resources/read` at
+`fss://schemas/tools/<name>.json` or launch with `--inline-schemas` for the
+expanded catalog. The server checks calls independently of the selected listing.
+Both listings bound an integer `session_follow.wait_ms` to 1 through 10,000.
 
 UTF-8 JSON-RPC objects are newline-delimited; batches are refused. Stdout contains
 only protocol messages, and each response is flushed. Notifications never execute

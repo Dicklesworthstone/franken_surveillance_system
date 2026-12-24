@@ -68,8 +68,8 @@ use crate::agent_follow::{
 };
 use crate::agent_orient::{
     DeploymentHistory, DeploymentOrientation, DeploymentReadError, DeploymentSnapshot,
-    OrientCaseBrief, OrientClaimBrief, OrientError, OrientFindingBrief, OrientLimits,
-    OrientMissionBrief, OrientRequest, OrientSessionBinding, orient_deployment_for,
+    MetadataReadBudget, OrientCaseBrief, OrientClaimBrief, OrientError, OrientFindingBrief,
+    OrientLimits, OrientMissionBrief, OrientRequest, OrientSessionBinding, orient_deployment_for,
     orient_deployment_for_session,
 };
 use crate::agent_session::checkpoint::journal::coordination::investigations::{
@@ -298,7 +298,37 @@ impl fmt::Display for DeploymentSessionError {
 
 impl std::error::Error for DeploymentSessionError {}
 
+const HISTORICAL_AGENT_STATE: &str =
+    "restored agent state is historical read-only; use fss-backup agent-inspect";
+const INVALID_FENCE_CUSTODY: &str = "deployment recovery fence custody is invalid";
+const INCOMPLETE_RECOVERY: &str = "deployment recovery is incomplete";
+
 impl DeploymentSessionError {
+    /// Fixed, display-only guidance for the restoration refusals emitted by the
+    /// session preflight. Never copy a path, record name or principal from an
+    /// arbitrary store error. This projection conveys no admission or authority.
+    #[must_use]
+    pub fn restore_guidance(&self) -> Option<&'static str> {
+        let Self::StoreInvalid(reason) = self else {
+            return None;
+        };
+        match reason.as_str() {
+            HISTORICAL_AGENT_STATE => Some(
+                "Restored agent state is historical read-only. With original-read permission, \
+                 use fss-backup agent-inspect --root <DIR> --allow-originals.",
+            ),
+            INVALID_FENCE_CUSTODY => Some(
+                "Restore custody is unverified. Keep this site offline and compare \
+                 fss doctor --json --root <DIR> with the verified backup.",
+            ),
+            INCOMPLETE_RECOVERY => Some(
+                "Recovery is incomplete. Keep this site offline and check \
+                 fss doctor --json --root <DIR> before retrying.",
+            ),
+            _ => None,
+        }
+    }
+
     // Only the initial writer open on an already verified read path can make this
     // distinction. An append or pin failure still requires reconciliation.
     fn clock_writer_open(error: DurableSessionError) -> Self {
@@ -1013,9 +1043,25 @@ fn ensure_agent_writable(root: &Path) -> Result<PathBuf, DeploymentSessionError>
     check_agent_access(root, None, &|| false, None)
 }
 
+/// The V1 inspector owns replay and corruption classification. Its descriptor
+/// read must still draw from the same allowance as layout and session reads.
+struct AdmissionJournal<'a>(&'a MetadataReadBudget);
+
+impl fss_ledger::JournalReadIo for AdmissionJournal<'_> {
+    fn symlink_metadata(&self, path: &Path) -> io::Result<fss_ledger::JournalFileMetadata> {
+        fss_ledger::HostJournalReadIo.symlink_metadata(path)
+    }
+
+    fn read_bounded(&self, path: &Path, maximum: usize) -> io::Result<Vec<u8>> {
+        self.0
+            .read_file(path, maximum, &|| false)?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+    }
+}
+
 fn check_agent_access(
     root: &Path,
-    allowance: Option<&crate::agent_orient::MetadataReadBudget>,
+    allowance: Option<&MetadataReadBudget>,
     cancelled: &dyn Fn() -> bool,
     held: Option<&cancellation::DeploymentLocks>,
 ) -> Result<PathBuf, DeploymentSessionError> {
@@ -1023,14 +1069,28 @@ fn check_agent_access(
     match fs::symlink_metadata(root.join(crate::deployment_backup::RESTORE_INCOMPLETE_FILENAME)) {
         Ok(_) => {
             return Err(DeploymentSessionError::StoreInvalid(
-                "deployment recovery is incomplete".to_owned(),
+                INCOMPLETE_RECOVERY.to_owned(),
             ));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(io_failure("deployment recovery marker", &error)),
     }
-    let layout_bytes = read_bounded(&root.join("LAYOUT"), 4096)
-        .map_err(|error| io_failure("deployment layout", &error))?
+    let local = MetadataReadBudget::default();
+    let budget = allowance.unwrap_or(&local);
+    let checkpoint = || -> Result<(), DeploymentSessionError> {
+        if budget.observe_cancellation(cancelled()) {
+            return Err(SessionTimeError::Cancelled.into());
+        }
+        Ok(())
+    };
+    let layout_bytes = budget
+        .read_file(&root.join("LAYOUT"), 4096, cancelled)
+        .map_err(|error| {
+            if budget.was_cancelled() {
+                return DeploymentSessionError::from(SessionTimeError::Cancelled);
+            }
+            io_failure("deployment layout", &error)
+        })?
         .ok_or_else(|| {
             DeploymentSessionError::StoreInvalid("deployment layout is missing".into())
         })?;
@@ -1039,8 +1099,9 @@ fn check_agent_access(
     let fence_id = fss_core::ObjectId::parse(crate::deployment_backup::RESTORE_FENCE_OBJECT_ID)?;
 
     if let Ok(layout) = crate::DeploymentLayout::parse_canonical_text(layout_text) {
+        checkpoint()?;
         let ledger = fss_ledger::inspect_durable_with_io(
-            &fss_ledger::HostJournalReadIo,
+            &AdmissionJournal(budget),
             root.join("ledger/journal.fssj"),
             &layout.site_lineage,
             fss_ledger::DurableLedgerLimits {
@@ -1050,6 +1111,7 @@ fn check_agent_access(
         .map_err(|_| {
             DeploymentSessionError::StoreInvalid("deployment authority is invalid".into())
         })?;
+        checkpoint()?;
         if ledger.status != fss_ledger::DurableLedgerStatus::Present || !ledger.is_clean() {
             return Err(DeploymentSessionError::StoreInvalid(
                 "deployment authority requires recovery".into(),
@@ -1063,13 +1125,18 @@ fn check_agent_access(
                     "deployment recovery fence namespace is invalid".into(),
                 ));
             }
-            let bytes =
-                fss_publication::read_verified(root.join("objects"), head.payload_digest, 4096)
-                    .map_err(|_| {
-                        DeploymentSessionError::StoreInvalid(
-                            "deployment recovery fence custody is invalid".into(),
-                        )
-                    })?;
+            // The spool reader owns the descriptor. Prepay its complete
+            // payload ceiling, including attempts that fail verification.
+            const FENCE_LIMIT: usize = 4096;
+            budget
+                .reserve_read(FENCE_LIMIT)
+                .map_err(|error| io_failure("deployment recovery fence allowance", &error))?;
+            let bytes = fss_publication::read_verified(
+                root.join("objects"),
+                head.payload_digest,
+                FENCE_LIMIT,
+            )
+            .map_err(|_| DeploymentSessionError::StoreInvalid(INVALID_FENCE_CUSTODY.into()))?;
             let fence =
                 crate::deployment_backup::RestoreFence::from_bytes(&bytes, head.payload_digest)
                     .map_err(|_| {
@@ -1077,10 +1144,10 @@ fn check_agent_access(
                             "deployment recovery fence policy is invalid".into(),
                         )
                     })?;
+            checkpoint()?;
             if fence.agent_state_read_only() {
                 return Err(DeploymentSessionError::StoreInvalid(
-                    "restored agent state is historical read-only; use fss-backup agent-inspect"
-                        .into(),
+                    HISTORICAL_AGENT_STATE.into(),
                 ));
             }
         }
@@ -1115,8 +1182,6 @@ fn check_agent_access(
             }
         }
     }
-    let local = crate::agent_orient::MetadataReadBudget::default();
-    let budget = allowance.unwrap_or(&local);
     let inspect = || {
         let max_bytes = 64 * 1024 * 1024;
         let limits = fss_ledger::ReceiptProofBudget {
@@ -1167,11 +1232,7 @@ fn check_agent_access(
                 "deployment recovery fence namespace is invalid".into(),
             ));
         }
-        let invalid = || {
-            DeploymentSessionError::StoreInvalid(
-                "deployment recovery fence custody is invalid".into(),
-            )
-        };
+        let invalid = || DeploymentSessionError::StoreInvalid(INVALID_FENCE_CUSTODY.into());
         // Most live sites have no restoration fence. In that case the pack
         // writer may stay active. For a fence, pin both storage owners and
         // confirm the complete authority prefix again after taking the locks.
@@ -1180,12 +1241,12 @@ fn check_agent_access(
             None
         } else {
             let locks =
-                cancellation::lock_native_fence(&root, layout_bytes).map_err(
-                    |error| match error {
+                cancellation::lock_native_fence(&root, layout_bytes, budget).map_err(|error| {
+                    match error {
                         DeploymentSessionError::StoreLocked => error,
                         _ => invalid(),
-                    },
-                )?;
+                    }
+                })?;
             if inspect()? != inspected {
                 return Err(invalid());
             }
@@ -1207,9 +1268,10 @@ fn check_agent_access(
         if let Some(locks) = held {
             locks.verify(&root)?;
         }
+        checkpoint()?;
         if fence.agent_state_read_only() {
             return Err(DeploymentSessionError::StoreInvalid(
-                "restored agent state is historical read-only; use fss-backup agent-inspect".into(),
+                HISTORICAL_AGENT_STATE.into(),
             ));
         }
     }
@@ -1371,7 +1433,15 @@ impl SessionJournal {
 
     /// Atomically replaces the pinned root with the committed root when they differ.
     fn pin(&self, current: Option<ContentDigest>) -> Result<(), DeploymentSessionError> {
-        ensure_agent_writable(&self.root)?;
+        self.pin_with_budget(current, None)
+    }
+
+    fn pin_with_budget(
+        &self,
+        current: Option<ContentDigest>,
+        budget: Option<&MetadataReadBudget>,
+    ) -> Result<(), DeploymentSessionError> {
+        check_agent_access(&self.root, budget, &|| false, None)?;
         let root = self.store.committed_root();
         if current == Some(root) {
             return Ok(());
@@ -1408,6 +1478,23 @@ impl SessionJournal {
         let session = self.store.session(principal, session_id, now);
         self.pin(Some(previous))?;
         session.map_err(Into::into)
+    }
+
+    /// The live mask reader has prepaid this post-append guard. Preserve
+    /// verified extensions of an older pin only on successful admission.
+    fn admit_clock(
+        &mut self,
+        principal: &PrincipalId,
+        session_id: &SessionId,
+        now: TimestampNs,
+        pin: ContentDigest,
+        budget: &MetadataReadBudget,
+    ) -> Result<(), DeploymentSessionError> {
+        let previous = self.store.committed_root();
+        let session = self.store.session(principal, session_id, now);
+        let current = if session.is_ok() { pin } else { previous };
+        self.pin_with_budget(Some(current), Some(budget))?;
+        session.map(|_| ()).map_err(Into::into)
     }
 
     /// One-way, idempotent initialization of coordination and case history (fixed ceilings),

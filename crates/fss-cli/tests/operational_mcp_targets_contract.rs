@@ -788,6 +788,18 @@ fn mask_inventory_refuses_damaged_current_policy_without_leaking_filtered_sensor
     assert!(!failed, "{inventory:?}");
     let payload = field(&inventory, "payload")?;
     assert_eq!(field(payload, "sensorCount")?.integer(), Some(2));
+    assert_eq!(text(&inventory, "completeness")?, "bounded");
+    let warnings = field(&inventory, "warnings")?;
+    let scope = warnings
+        .array()
+        .ok_or("missing warnings")?
+        .iter()
+        .filter_map(Value::text)
+        .find(|line| line.contains("Treat missing rows as unknown"))
+        .ok_or("missing inventory scope")?;
+    for basis in ["current policies", "coverage", "liveness"] {
+        assert!(scope.contains(basis));
+    }
     assert!(!bool_field(payload, "effectsAuthorized")?);
     let masks = field(payload, "masks")?
         .array()
@@ -830,6 +842,7 @@ fn mask_inventory_refuses_damaged_current_policy_without_leaking_filtered_sensor
         let cli = parse_mcp_reply(std::str::from_utf8(&output.stdout)?.trim())?;
         assert!(output.status.success(), "{cli:?}");
         assert_eq!(field(&cli, "payload")?, payload);
+        assert_eq!(field(&cli, "warnings")?, warnings);
     }
     let refusals = fixture.run_mcp_session(
         grants,
@@ -854,6 +867,14 @@ fn mask_inventory_refuses_damaged_current_policy_without_leaking_filtered_sensor
         assert!(failed);
         assert_eq!(text(&refusal, "errorId")?, error);
         assert!(!format!("{refusal:?}").contains("sensorCount"));
+        if error == fss_cli::ERR_AGENT_CONTEXT_INCOMPLETE {
+            let reasons = field(&refusal, "warnings")?
+                .array()
+                .ok_or("missing guidance")?;
+            let mut messages = reasons.iter().filter_map(Value::text);
+            assert!(messages.any(|s| s.contains("binding is unknown")));
+            assert_eq!(field(&refusal, "payload")?, &Value::Null);
+        }
     }
 
     let digest = policy.digest().to_text();

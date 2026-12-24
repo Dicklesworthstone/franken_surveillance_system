@@ -106,6 +106,12 @@ Restoring agent history grants no live authority.
 For a mask inventory, use the same clock and custody checks on `fss privacy list`
 and `fss query --target privacy-masks`. The stateless inventory needs the query
 grant and a verified current head. It opens no session clock writer.
+For a session-bound request, check the refusal guidance in `warnings`.
+Verified historical state points to `fss-backup agent-inspect` with the
+original-read requirement. Unverified fence custody and incomplete recovery
+direct the operator to keep the site offline and check `fss doctor`.
+These messages grant no access and do not include storage paths or session
+record details. A generic store refusal cannot establish historical status.
 
 For `COST-ORIENT-001`, include the fence and session-prefix reads,
 the attempted journal open and the refusal in the measurement. A live

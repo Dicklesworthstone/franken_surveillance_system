@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use fss_cli::escape_json_str;
+use fss_cli::query_cmd::ops_targets::intents::{CommitIntentId, PlanIntentId};
 use fss_core::ContentDigest;
 use fss_core::json_input::{Value, parse_mcp_reply};
 
@@ -53,10 +54,8 @@ struct TempDir {
 impl TempDir {
     fn new(tag: &str) -> TestResult<Self> {
         let seq = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "fss-rc-t10a-{tag}-{}-{seq}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("fss-rc-t10a-{tag}-{}-{seq}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path)?;
         Ok(Self { path })
@@ -184,13 +183,18 @@ impl McpProcess {
     }
 
     fn call(&mut self, line: &str) -> TestResult<String> {
+        let out = self.read_reply(line)?;
+        Ok(out.trim_end_matches(['\r', '\n']).to_owned())
+    }
+
+    fn read_reply(&mut self, line: &str) -> TestResult<String> {
         self.notify(line)?;
         let mut out = String::new();
         let n = self.stdout.read_line(&mut out)?;
-        if n == 0 {
-            return Err("fss-mcp EOF before response".into());
+        if n == 0 || !out.ends_with('\n') {
+            return Err("fss-mcp EOF before complete response line".into());
         }
-        Ok(out.trim_end_matches(['\r', '\n']).to_owned())
+        Ok(out)
     }
 }
 
@@ -226,6 +230,128 @@ fn init_quickstart_root(root: &Path) -> TestResult {
     Ok(())
 }
 
+fn listed_tools(reply: &Value) -> TestResult<&[Value]> {
+    reply
+        .object()
+        .and_then(|o| o.get("result"))
+        .and_then(Value::object)
+        .and_then(|o| o.get("tools"))
+        .and_then(Value::array)
+        .ok_or_else(|| "missing discovery result".into())
+}
+
+fn check_catalog_ids(server: &mut McpProcess, expected: &[Value]) -> TestResult<usize> {
+    // Every byte of an accepted text ID can require six bytes after JSON escaping.
+    // Keep the actual ID and the complete result, even at that upper bound.
+    let mut largest = 0;
+    for id in [
+        String::new(),
+        "a".repeat(86),
+        "b".repeat(87),
+        "c".repeat(128),
+        "é".repeat(64),
+        "\"\\".repeat(64),
+        "\u{1}".repeat(128),
+    ] {
+        let request = format!(
+            r#"{{"jsonrpc":"2.0","id":"{}","method":"tools/list","params":{{}}}}"#,
+            escape_json_str(&id)
+        );
+        let wire = server.read_reply(&request)?;
+        let body = parse_mcp_reply(&wire)?;
+        let echoed = body
+            .object()
+            .and_then(|o| o.get("id"))
+            .and_then(Value::text);
+        assert_eq!(echoed, Some(id.as_str()));
+        assert_eq!(listed_tools(&body)?, expected);
+        largest = largest.max(wire.len());
+    }
+    assert!(
+        largest <= MAX_COMPACT_TOOLS_LIST_BYTES,
+        "complete discovery reply reached {largest} bytes"
+    );
+    let oversized = "x".repeat(129);
+    let invalid = server.call(&format!(
+        r#"{{"jsonrpc":"2.0","id":"{oversized}","method":"tools/list"}}"#
+    ))?;
+    let parsed = parse_mcp_reply(&invalid)?;
+    let reply = parsed.object().ok_or("missing invalid ID reply")?;
+    assert_eq!(reply.get("id"), Some(&Value::Null));
+    assert!(!reply.contains_key("result"));
+    let error = reply
+        .get("error")
+        .and_then(Value::object)
+        .ok_or("missing error")?;
+    assert_eq!(error.get("code"), Some(&Value::Number("-32600".to_owned())));
+    Ok(largest)
+}
+
+fn follow_wait(schema: &Value) -> Option<&Value> {
+    schema.object()?.get("properties")?.object()?.get("wait_ms")
+}
+
+fn check_catalog_hints(compact: &[Value], full: &[Value]) -> TestResult {
+    assert_eq!(compact.len(), ALL_14_TOOLS.len());
+    assert_eq!(full.len(), compact.len());
+    for (short, long) in compact.iter().zip(full) {
+        let short = short.object().ok_or("missing compact tool")?;
+        let long = long.object().ok_or("missing full tool")?;
+        let name = long
+            .get("name")
+            .and_then(Value::text)
+            .ok_or("missing tool name")?;
+        assert_eq!(short.get("name"), long.get("name"));
+        let uri = format!("fss://schemas/tools/{name}.json");
+        assert!(
+            short
+                .get("description")
+                .and_then(Value::text)
+                .is_some_and(|s| s.contains(&uri))
+        );
+        let args = short
+            .get("inputSchema")
+            .and_then(Value::object)
+            .ok_or("missing input schema")?;
+        assert_eq!(args.get("additionalProperties"), Some(&Value::Bool(false)));
+        let hints = short
+            .get("annotations")
+            .and_then(Value::object)
+            .ok_or("missing hints")?;
+        let original = long
+            .get("annotations")
+            .and_then(Value::object)
+            .ok_or("missing full hints")?;
+        for key in [
+            "readOnlyHint",
+            "destructiveHint",
+            "idempotentHint",
+            "openWorldHint",
+        ] {
+            // Only the two conservative false defaults in MCP 2025-06-18 may be elided.
+            let actual = match hints.get(key) {
+                None if matches!(key, "readOnlyHint" | "idempotentHint") => false,
+                value => value
+                    .and_then(Value::boolean)
+                    .ok_or("missing or invalid safety hint")?,
+            };
+            assert_eq!(
+                Some(actual),
+                original.get(key).and_then(Value::boolean),
+                "{name} {key}"
+            );
+        }
+        if name == "session_follow" {
+            let native = long
+                .get("inputSchema")
+                .and_then(follow_wait)
+                .ok_or("missing follow wait")?;
+            assert_eq!(short.get("inputSchema").and_then(follow_wait), Some(native));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn rc_t10a_compact_tools_list_under_12kb_and_static_schema_resources_match_inline() -> TestResult {
     let test_name = "rc_t10a_compact_tools_and_resources";
@@ -250,6 +376,12 @@ fn rc_t10a_compact_tools_list_under_12kb_and_static_schema_resources_match_inlin
         )
         .into());
     }
+    let compact_body = parse_mcp_reply(&compact_list_raw)?;
+    let tools = listed_tools(&compact_body)?;
+    let largest = check_catalog_ids(&mut compact, tools)?;
+    let full_body = parse_mcp_reply(&inline_list_raw)?;
+    let full_tools = listed_tools(&full_body)?;
+    check_catalog_hints(tools, full_tools)?;
     if inline_list_raw.len() <= compact_list_raw.len() * 8 {
         return Err(format!(
             "expected >= 8x schema compression: compact={} inline={}",
@@ -271,7 +403,7 @@ fn rc_t10a_compact_tools_list_under_12kb_and_static_schema_resources_match_inlin
         "pass",
         None,
         &format!(
-            "compact_bytes={} inline_bytes={} ratio={:.1}x",
+            "compact_bytes={} inline_bytes={} ratio={:.1}x max_id_reply_bytes={largest}",
             compact_list_raw.len(),
             inline_list_raw.len(),
             inline_list_raw.len() as f64 / compact_list_raw.len().max(1) as f64
@@ -302,6 +434,12 @@ fn rc_t10a_compact_tools_list_under_12kb_and_static_schema_resources_match_inlin
     let t_read = Instant::now();
     for (idx, tool_name) in ALL_14_TOOLS.iter().enumerate() {
         let uri = format!("fss://schemas/tools/{tool_name}.json");
+        let matching = resources
+            .iter()
+            .filter_map(Value::object)
+            .filter(|r| r.get("uri").and_then(Value::text) == Some(uri.as_str()))
+            .count();
+        assert_eq!(matching, 1, "missing or duplicated {uri}");
         let req = format!(
             r#"{{"jsonrpc":"2.0","id":{},"method":"resources/read","params":{{"uri":"{uri}"}}}}"#,
             10 + idx
@@ -315,20 +453,31 @@ fn rc_t10a_compact_tools_list_under_12kb_and_static_schema_resources_match_inlin
             .and_then(|r| r.get("contents"))
             .and_then(Value::array)
             .ok_or_else(|| format!("missing contents for {uri}: {resp_raw}"))?;
-        let text = contents
-            .first()
-            .and_then(Value::object)
-            .and_then(|c| c.get("text"))
+        let [content] = contents else {
+            return Err(format!("expected one schema for {uri}").into());
+        };
+        let entry = content.object().ok_or("missing schema resource")?;
+        assert_eq!(entry.get("uri").and_then(Value::text), Some(uri.as_str()));
+        assert_eq!(
+            entry.get("mimeType").and_then(Value::text),
+            Some("application/schema+json")
+        );
+        let text = entry
+            .get("text")
             .and_then(Value::text)
             .ok_or_else(|| format!("missing text for {uri}"))?;
+        let resource = parse_mcp_reply(text)?;
+        let name = resource
+            .object()
+            .and_then(|o| o.get("name"))
+            .and_then(Value::text);
+        assert_eq!(name, Some(*tool_name), "wrong tool schema at {uri}");
+        assert!(full_tools.contains(&resource), "unlisted schema at {uri}");
         if !inline_list_raw.contains(text) {
             return Err(format!(
                 "hydrated schema for {tool_name} is not byte-exact subset of --inline-schemas catalog"
             )
             .into());
-        }
-        if !text.contains("\"inputSchema\"") {
-            return Err(format!("hydrated schema for {tool_name} missing inputSchema").into());
         }
     }
     logger.emit(
@@ -398,35 +547,116 @@ fn rc_t10a_differential_validation_parity_compact_vs_inline_all_14_tools() -> Te
     let mut compact = McpProcess::spawn(&root_c, false)?;
     let mut inline = McpProcess::spawn(&root_i, true)?;
 
-    // Valid + malformed matrix spanning all 14 AOP-* tools and multiple query targets/intents.
+    // Compare actual dispatch in both discovery modes. A matching rejection is
+    // useful evidence of parity, but cannot establish a successful operation.
     let cases: &[(&str, &str)] = &[
         // Valid read-only calls
         ("doctor_valid", r#"{"name":"doctor","arguments":{}}"#),
-        ("session_orient_valid", r#"{"name":"session_orient","arguments":{}}"#),
-        ("query_events_valid", r#"{"name":"query","arguments":{"target":"events"}}"#),
-        ("query_footage_valid", r#"{"name":"query","arguments":{"target":"footage"}}"#),
-        ("query_reports_valid", r#"{"name":"query","arguments":{"target":"reports"}}"#),
-        ("query_localizations_valid", r#"{"name":"query","arguments":{"target":"localizations"}}"#),
+        (
+            "session_orient_valid",
+            r#"{"name":"session_orient","arguments":{}}"#,
+        ),
         // Malformed calls across all 14 AOP tools (missing required args / unknown properties / invalid target)
-        ("doctor_unknown_arg", r#"{"name":"doctor","arguments":{"bogus":true}}"#),
-        ("session_open_missing_req", r#"{"name":"session_open","arguments":{"mission":"only-mission"}}"#),
-        ("session_orient_unknown_arg", r#"{"name":"session_orient","arguments":{"root":"/etc"}}"#),
-        ("session_follow_unknown_arg", r#"{"name":"session_follow","arguments":{"bogus":1}}"#),
-        ("query_invalid_target", r#"{"name":"query","arguments":{"target":"does_not_exist"}}"#),
+        (
+            "doctor_unknown_arg",
+            r#"{"name":"doctor","arguments":{"bogus":true}}"#,
+        ),
+        (
+            "session_open_missing_req",
+            r#"{"name":"session_open","arguments":{"mission":"only-mission"}}"#,
+        ),
+        (
+            "session_orient_unknown_arg",
+            r#"{"name":"session_orient","arguments":{"root":"/etc"}}"#,
+        ),
+        (
+            "session_follow_unknown_arg",
+            r#"{"name":"session_follow","arguments":{"bogus":1}}"#,
+        ),
+        (
+            "query_invalid_target",
+            r#"{"name":"query","arguments":{"target":"does_not_exist"}}"#,
+        ),
         ("query_missing_target", r#"{"name":"query","arguments":{}}"#),
-        ("investigate_missing_intent", r#"{"name":"investigate","arguments":{}}"#),
-        ("wait_missing_req", r#"{"name":"wait","arguments":{"bogus":1}}"#),
-        ("explain_missing_req", r#"{"name":"explain","arguments":{}}"#),
-        ("handoff_unknown_arg", r#"{"name":"handoff","arguments":{"bogus":1}}"#),
-        ("session_resume_unknown_arg", r#"{"name":"session_resume","arguments":{"bogus":1}}"#),
+        (
+            "investigate_missing_intent",
+            r#"{"name":"investigate","arguments":{}}"#,
+        ),
+        (
+            "wait_missing_req",
+            r#"{"name":"wait","arguments":{"bogus":1}}"#,
+        ),
+        (
+            "explain_missing_req",
+            r#"{"name":"explain","arguments":{}}"#,
+        ),
+        (
+            "handoff_unknown_arg",
+            r#"{"name":"handoff","arguments":{"bogus":1}}"#,
+        ),
+        (
+            "session_resume_unknown_arg",
+            r#"{"name":"session_resume","arguments":{"bogus":1}}"#,
+        ),
         ("plan_missing_intent", r#"{"name":"plan","arguments":{}}"#),
-        ("commit_missing_intent", r#"{"name":"commit","arguments":{}}"#),
-        ("cancel_missing_intent", r#"{"name":"cancel","arguments":{}}"#),
-        ("feedback_missing_intent", r#"{"name":"feedback","arguments":{}}"#),
+        (
+            "commit_missing_intent",
+            r#"{"name":"commit","arguments":{}}"#,
+        ),
+        (
+            "cancel_missing_intent",
+            r#"{"name":"cancel","arguments":{}}"#,
+        ),
+        (
+            "feedback_missing_intent",
+            r#"{"name":"feedback","arguments":{}}"#,
+        ),
     ];
 
+    let mut calls: Vec<_> = cases
+        .iter()
+        .map(|&(label, params)| (label.to_owned(), params.to_owned()))
+        .collect();
+    for target in [
+        "events",
+        "footage",
+        "recordings",
+        "onvif",
+        "qsr",
+        "tracks",
+        "reports",
+        "evidence-hydration",
+        "sources",
+        "localizations",
+        "cameras",
+        "graph",
+        "fusion",
+        "holds",
+        "privacy-masks",
+    ] {
+        calls.push((
+            format!("query-{target}"),
+            format!(r#"{{"name":"query","arguments":{{"target":"{target}"}}}}"#),
+        ));
+        calls.push((
+            format!("query-{target}-extra"),
+            format!(r#"{{"name":"query","arguments":{{"target":"{target}","bogus":true}}}}"#),
+        ));
+    }
+    // Omit all approval and operation arguments. RC-T84 exercises the
+    // independently authorized positive paths on its own fixtures.
+    for (name, intent) in PlanIntentId::ALL
+        .iter()
+        .map(|i| ("plan", i.as_str()))
+        .chain(CommitIntentId::ALL.iter().map(|i| ("commit", i.as_str())))
+    {
+        calls.push((
+            format!("{name}-{intent}"),
+            format!(r#"{{"name":"{name}","arguments":{{"intent":"{intent}"}}}}"#),
+        ));
+    }
     let started = Instant::now();
-    for (idx, (case_id, params_json)) in cases.iter().enumerate() {
+    for (idx, (case_id, params_json)) in calls.iter().enumerate() {
         let req = format!(
             r#"{{"jsonrpc":"2.0","id":{},"method":"tools/call","params":{params_json}}}"#,
             200 + idx
@@ -438,6 +668,14 @@ fn rc_t10a_differential_validation_parity_compact_vs_inline_all_14_tools() -> Te
         let oc = pc.object().ok_or("compact reply must be object")?;
         let oi = pi.object().ok_or("inline reply must be object")?;
 
+        for reply in [oc, oi] {
+            assert_eq!(
+                reply.get("id").and_then(Value::integer),
+                Some((200 + idx) as i128),
+                "{case_id}"
+            );
+            assert_ne!(reply.contains_key("error"), reply.contains_key("result"));
+        }
         let c_has_err = oc.contains_key("error");
         let i_has_err = oi.contains_key("error");
         let c_err_code = oc
@@ -461,11 +699,28 @@ fn rc_t10a_differential_validation_parity_compact_vs_inline_all_14_tools() -> Te
             .and_then(|r| r.get("isError"))
             .and_then(Value::boolean);
 
+        assert_eq!(c_has_err, c_err_code.is_some(), "{case_id}");
+        assert_ne!(c_has_err, c_is_err.is_some(), "{case_id}");
         if c_has_err != i_has_err || c_err_code != i_err_code || c_is_err != i_is_err {
-            return Err(format!(
-                "differential mismatch on {case_id}:\n  compact={rc}\n  inline ={ri}"
-            )
-            .into());
+            return Err(format!("differential mismatch on {case_id}").into());
+        }
+        if case_id.ends_with("-extra") || case_id.starts_with("commit-") {
+            assert!(c_has_err || c_is_err == Some(true), "{case_id}");
+        }
+        if !c_has_err {
+            let c = tool_content(&pc)?;
+            let i = tool_content(&pi)?;
+            let left = c.object().ok_or("missing compact envelope")?;
+            let right = i.object().ok_or("missing inline envelope")?;
+            for field in [
+                "operationId",
+                "outcome",
+                "errorId",
+                "safeRetry",
+                "recoveryClass",
+            ] {
+                assert_eq!(left.get(field), right.get(field), "{case_id} {field}");
+            }
         }
     }
     logger.emit(
@@ -476,11 +731,29 @@ fn rc_t10a_differential_validation_parity_compact_vs_inline_all_14_tools() -> Te
         1304,
         started.elapsed().as_millis() as u64,
         0,
-        b"21-case-14-tool-matrix",
+        format!("{}-case-14-tool-matrix", calls.len()).as_bytes(),
         b"100pct-parity",
         "pass",
         None,
-        &format!("all {} compact vs --inline-schemas calls matched 100%", cases.len()),
+        &format!(
+            "all {} compact vs --inline-schemas calls matched 100%",
+            calls.len()
+        ),
     )?;
     Ok(())
+}
+
+fn tool_content(reply: &Value) -> TestResult<Value> {
+    let text = reply
+        .object()
+        .and_then(|o| o.get("result"))
+        .and_then(Value::object)
+        .and_then(|o| o.get("content"))
+        .and_then(Value::array)
+        .and_then(|items| items.first())
+        .and_then(Value::object)
+        .and_then(|o| o.get("text"))
+        .and_then(Value::text)
+        .ok_or("missing tool content")?;
+    Ok(parse_mcp_reply(text)?)
 }

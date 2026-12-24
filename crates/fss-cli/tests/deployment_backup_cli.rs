@@ -902,6 +902,41 @@ fn agent_roundtrip(
     let invalid = fss_cli::ERR_AGENT_SESSION_STORE_INVALID;
     let historical = "historical read-only";
     orient(&destination, invalid, historical)?;
+    let masks = |root: &Path, expected: &str| -> TestResult {
+        let saved = inventory(root)?;
+        let output = Command::new(env!("CARGO_BIN_EXE_fss"))
+            .current_dir(directory)
+            .args(["privacy", "list", "--json", "--root"])
+            .arg(root)
+            .arg("--session")
+            .arg(opened.session.session_id.as_str())
+            .arg("--principal")
+            .arg(opened.session.principal_id.as_str())
+            .output()?;
+        assert!(inventory(root)? == saved, "mask refusal wrote to {root:?}");
+        assert_eq!(output.status.code(), Some(5), "{root:?}");
+        let refusal = json_input::parse(std::str::from_utf8(&output.stdout)?)?;
+        assert_eq!(field(&refusal, "errorId")?.text(), Some(invalid));
+        assert_eq!(field(&refusal, "outcome")?.text(), Some("refused"));
+        assert_eq!(field(&refusal, "safeRetry")?.text(), Some("no"));
+        assert_eq!(field(&refusal, "payload")?, &Value::Null);
+        let warnings = field(&refusal, "warnings")?
+            .array()
+            .ok_or("warnings array")?
+            .iter()
+            .filter_map(Value::text)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(warnings.contains(expected), "{root:?}: {warnings}");
+        assert_eq!(warnings.contains(historical), expected == historical);
+        assert_eq!(
+            warnings.contains("--allow-originals"),
+            expected == historical
+        );
+        assert!(!warnings.contains(root.to_string_lossy().as_ref()));
+        Ok(())
+    };
+    masks(&destination, historical)?;
     if profile == fss_reference::deployment_backup::NATIVE_V2_AGENT_BACKUP_PROFILE {
         let doctor = |root: &Path, verified: bool| -> TestResult {
             let saved = inventory(root)?;
@@ -1175,6 +1210,11 @@ fn agent_roundtrip(
                     _ => "deployment recovery fence custody is invalid",
                 };
                 orient(&copy, invalid, reason)?;
+                match case {
+                    "stale" | "missing" => masks(&copy, historical)?,
+                    "manifest_deleted" | "corrupt_boundary" => masks(&copy, "unverified")?,
+                    _ => {}
+                }
             }
         }
     }

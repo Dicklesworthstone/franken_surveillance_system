@@ -42,8 +42,8 @@ mod sealed {
 /// retained for final custody checks. To repeat an identical read, allow the larger of
 /// `usage().read_objects` and `custody_objects()` after successful revalidation.
 /// Filesystem stat/open syscalls are excluded from the payload count. Byte accounting is
-/// payload bytes returned by successful bounded readers; failed reads permanently poison
-/// the allowance, so their possibly consumed allowance is never reused.
+/// payload bytes and prepaid checks, including authority reads for clock settlement.
+/// A failed payload read permanently stops the allowance. Unused reserves are not refunded.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ImmutableRetainedReadLimits {
     /// Native metadata reconstruction bounds.
@@ -52,6 +52,15 @@ pub struct ImmutableRetainedReadLimits {
     pub max_read_bytes: usize,
     /// Ceiling on both aggregate payload attempts and distinct retained custody keys.
     pub max_read_objects: usize,
+}
+
+impl ImmutableRetainedReadLimits {
+    /// Start the cumulative allowance before deriving a site-specific read context.
+    /// Pass this same budget into the retained source after reading the initial basis.
+    #[must_use]
+    pub fn metadata_budget(&self) -> MetadataReadBudget {
+        MetadataReadBudget::new(self.max_read_bytes, self.max_read_objects)
+    }
 }
 
 /// Payload I/O consumed by an immutable owner, without filesystem framing or syscall claims.
@@ -337,13 +346,13 @@ impl<'a> ImmutableRetainedSource<'a> {
         cx: &'a ReplayCx,
         cancelled: &'a (dyn Fn() -> bool + Sync),
     ) -> Result<Self, FileIngestError> {
-        let budget = MetadataReadBudget::new(limits.max_read_bytes, limits.max_read_objects);
+        let budget = limits.metadata_budget();
         Self::open_with_metadata_budget(root, limits, cx, cancelled, budget)
     }
 
-    /// Continue an already admitted metadata read without replenishing its allowance. Private
-    /// session owners use this after their initial authority projection shares the same budget.
-    pub(crate) fn open_with_metadata_budget(
+    /// Continue a metadata read without replenishing its allowance. The budget
+    /// must carry the same byte and attempt limits. Sharing it grants no authority.
+    pub fn open_with_metadata_budget(
         root: &Path,
         limits: ImmutableRetainedReadLimits,
         cx: &'a ReplayCx,
@@ -355,6 +364,12 @@ impl<'a> ImmutableRetainedSource<'a> {
                 "immutable retained root differs from read authority",
             ));
         }
+        if !budget.matches_limits(limits.max_read_bytes, limits.max_read_objects) {
+            return Err(FileIngestError::InvalidLimits {
+                detail: "retained metadata allowance differs from source limits".to_owned(),
+            });
+        }
+        budget.ensure_valid().map_err(|_| budget_failure(&budget))?;
         if limits.max_read_bytes == 0
             || limits.max_read_objects == 0
             || limits.snapshot.max_layout_bytes == 0

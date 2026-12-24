@@ -18,7 +18,7 @@ use fss_core::{
     KnowledgeState, LedgerAnchor, OperationId, PrincipalId, ResponseOutcome, ResponseSafeRetry,
     ResponseTaskState, RootAuthoritySpec, SessionId,
 };
-use fss_reference::agent_orient::OrientLimits;
+use fss_reference::agent_orient::{MetadataReadBudget, OrientLimits};
 use fss_reference::agent_session::checkpoint::journal::{
     DurableSessionLimits, inspect_session_bytes,
 };
@@ -365,26 +365,45 @@ pub(crate) fn build_readonly_context(
     Ok((authority, cx))
 }
 
+fn readonly_source_limits() -> ImmutableRetainedReadLimits {
+    ImmutableRetainedReadLimits {
+        snapshot: OrientLimits::default(),
+        max_read_bytes: MAX_OPS_READ_BYTES,
+        max_read_objects: MAX_OPS_READ_OBJECTS,
+    }
+}
+
 /// Opens a bounded read-only `ImmutableRetainedSource` over `root`.
 pub(crate) fn open_readonly_source<'a>(
     root: &Path,
     cx: &'a ReplayCx,
     cancelled: &'a (dyn Fn() -> bool + Sync),
 ) -> Result<ImmutableRetainedSource<'a>, OpsError> {
+    open_source_with_budget(
+        root,
+        cx,
+        cancelled,
+        readonly_source_limits().metadata_budget(),
+    )
+}
+
+fn open_source_with_budget<'a>(
+    root: &Path,
+    cx: &'a ReplayCx,
+    cancelled: &'a (dyn Fn() -> bool + Sync),
+    budget: MetadataReadBudget,
+) -> Result<ImmutableRetainedSource<'a>, OpsError> {
     if cancelled() {
         return Err(OpsError::Cancelled);
     }
     let canonical_root = fs::canonicalize(root)
         .map_err(|_| OpsError::OperationFailed("failed to canonicalize deployment root".into()))?;
-    ImmutableRetainedSource::open_cancellable(
+    ImmutableRetainedSource::open_with_metadata_budget(
         &canonical_root,
-        ImmutableRetainedReadLimits {
-            snapshot: OrientLimits::default(),
-            max_read_bytes: MAX_OPS_READ_BYTES,
-            max_read_objects: MAX_OPS_READ_OBJECTS,
-        },
+        readonly_source_limits(),
         cx,
         cancelled,
+        budget,
     )
     .map_err(|err| OpsError::OperationFailed(format!("retained source refused: {err}")))
 }

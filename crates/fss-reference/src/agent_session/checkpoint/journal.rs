@@ -327,6 +327,14 @@ impl PendingSession {
     }
 }
 
+/// Prepaid descriptor comparison bound to the exact prefix held across a clock sample.
+pub(crate) struct ClockWriterAdmission<'a> {
+    path: &'a Path,
+    expected_root: ContentDigest,
+    bytes: &'a [u8],
+    limits: DurableSessionLimits,
+}
+
 /// Session lifecycle with publication after durable commit, including error-side mutations.
 ///
 /// No mutable access to the underlying store is exposed. An ambiguous append fences all session
@@ -389,14 +397,14 @@ impl DurableSessionStore {
     }
 
     /// A retained metadata read has already admitted these exact bytes under the
-    /// session lock. Reserve the descriptor comparison and both possible clock
-    /// settlements (admission and refused release) before opening a writer.
-    pub(crate) fn open_clock_writer(
-        path: &Path,
+    /// session lock. Charge the exact descriptor comparison and both possible
+    /// settlements before sampling time. Open only after the clock returns.
+    pub(crate) fn prepare_clock_writer<'a>(
+        path: &'a Path,
         expected_root: ContentDigest,
-        bytes: &[u8],
+        bytes: &'a [u8],
         budget: &crate::agent_orient::MetadataReadBudget,
-    ) -> Result<Self, DurableSessionError> {
+    ) -> Result<ClockWriterAdmission<'a>, DurableSessionError> {
         let limits = DurableSessionLimits::default();
         if bytes.len() > limits.max_journal_bytes.min(MAX_SESSION_JOURNAL_BYTES) {
             return Err(DurableSessionError::CapacityExceeded);
@@ -407,6 +415,24 @@ impl DurableSessionStore {
         for _ in 0..4 {
             budget.reserve_read(Journal::TAIL_READ_BYTES)?;
         }
+        Ok(ClockWriterAdmission {
+            path,
+            expected_root,
+            bytes,
+            limits,
+        })
+    }
+
+    /// Consume the reservation only after checking the fence and current pin again.
+    pub(crate) fn open_clock_writer(
+        admission: ClockWriterAdmission<'_>,
+    ) -> Result<Self, DurableSessionError> {
+        let ClockWriterAdmission {
+            path,
+            expected_root,
+            bytes,
+            limits,
+        } = admission;
         let (journal, report) = Journal::open_existing_exact(path, bytes)?;
         if report.last_root() != expected_root || journal.committed_len() != report.committed_len()
         {

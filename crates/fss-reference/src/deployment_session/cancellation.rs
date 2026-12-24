@@ -98,13 +98,21 @@ fn authorize(authority: &ContextAuthority) -> Result<PrincipalId, SessionCancell
 // notification writer can each operate independently, so exclude all three.
 pub(super) struct DeploymentLocks<T = SpoolLock> {
     layout: Vec<u8>,
+    budget: Option<MetadataReadBudget>,
     held: Vec<(PathBuf, fs::Metadata, T)>,
 }
 
-fn deployment_layout(root: &Path) -> Result<Vec<u8>, DeploymentSessionError> {
-    read_bounded(&root.join("LAYOUT"), 4096)
-        .map_err(|error| io_failure("session cancellation layout", &error))?
-        .ok_or_else(|| DeploymentSessionError::StoreInvalid("deployment layout missing".into()))
+fn deployment_layout(
+    root: &Path,
+    budget: Option<&MetadataReadBudget>,
+) -> Result<Vec<u8>, DeploymentSessionError> {
+    let path = root.join("LAYOUT");
+    match budget {
+        Some(allowance) => allowance.read_file(&path, 4096, &|| false),
+        None => read_bounded(&path, 4096),
+    }
+    .map_err(|error| io_failure("session cancellation layout", &error))?
+    .ok_or_else(|| DeploymentSessionError::StoreInvalid("deployment layout missing".into()))
 }
 
 fn lock_error(error: io::Error) -> DeploymentSessionError {
@@ -140,7 +148,7 @@ fn check_owner(
 
 impl<T> DeploymentLocks<T> {
     pub(super) fn verify(&self, root: &Path) -> Result<(), DeploymentSessionError> {
-        if deployment_layout(root)? != self.layout {
+        if deployment_layout(root, self.budget.as_ref())? != self.layout {
             return Err(DeploymentSessionError::StoreInvalid(
                 "deployment layout changed while locked".into(),
             ));
@@ -162,18 +170,23 @@ impl<T> DeploymentLocks<T> {
 pub(super) fn lock_native_fence(
     root: &Path,
     layout: Vec<u8>,
+    budget: &MetadataReadBudget,
 ) -> Result<DeploymentLocks<File>, DeploymentSessionError> {
-    lock_files(root, layout, &["LOCK", "ledger/LOCK"], |file| {
-        match file.try_lock_shared() {
+    lock_files(
+        root,
+        layout,
+        Some(budget.clone()),
+        &["LOCK", "ledger/LOCK"],
+        |file| match file.try_lock_shared() {
             Ok(()) => Ok(file),
             Err(TryLockError::WouldBlock) => Err(DeploymentSessionError::StoreLocked),
             Err(TryLockError::Error(error)) => Err(lock_error(error)),
-        }
-    })
+        },
+    )
 }
 
 fn lock_deployment(root: &Path) -> Result<DeploymentLocks, DeploymentSessionError> {
-    let layout = deployment_layout(root)?;
+    let layout = deployment_layout(root, None)?;
     let invalid = || DeploymentSessionError::StoreInvalid("invalid cancellation layout".into());
     let text = std::str::from_utf8(&layout).map_err(|_| invalid())?;
     let paths: &[&str] = if crate::DeploymentLayout::parse_canonical_text(text).is_ok() {
@@ -191,7 +204,7 @@ fn lock_deployment(root: &Path) -> Result<DeploymentLocks, DeploymentSessionErro
             crate::reference_deployment::RELATIVE_PATH_EFFECTS,
         ]
     };
-    lock_files(root, layout, paths, |file| {
+    lock_files(root, layout, None, paths, |file| {
         SpoolLock::try_acquire(file, Arc::new(HostSpoolIo)).map_err(|err| match err {
             TryLockError::WouldBlock => DeploymentSessionError::StoreLocked,
             TryLockError::Error(error) => lock_error(error),
@@ -202,12 +215,14 @@ fn lock_deployment(root: &Path) -> Result<DeploymentLocks, DeploymentSessionErro
 fn lock_files<T>(
     root: &Path,
     layout: Vec<u8>,
+    budget: Option<MetadataReadBudget>,
     paths: &[&str],
     acquire: impl Fn(File) -> Result<T, DeploymentSessionError>,
 ) -> Result<DeploymentLocks<T>, DeploymentSessionError> {
     let invalid = || DeploymentSessionError::StoreInvalid("invalid deployment lock path".into());
     let mut locks = DeploymentLocks {
         layout,
+        budget,
         held: Vec::with_capacity(paths.len()),
     };
     for relative in paths {

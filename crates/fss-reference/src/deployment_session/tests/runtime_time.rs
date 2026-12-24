@@ -93,11 +93,54 @@ fn mask_cx(root: &Path, actor: &str) -> TestResult<ReplayCx> {
 }
 
 #[test]
+fn mask_source_continues_the_same_metadata_allowance_and_rejects_mismatched_limits() -> TestResult {
+    use crate::agent_orient::MetadataReadBudget;
+    use crate::retained_source::{ImmutableRetainedReadLimits, ImmutableRetainedSource};
+
+    let mut fixture = Fixture::new("mask-source-cost", SITE)?;
+    fixture.commit(SITE)?;
+    let root = &fixture.root;
+    let cx = mask_cx(root, principal()?.as_str())?;
+    let limits = ImmutableRetainedReadLimits {
+        snapshot: OrientLimits::default(),
+        max_read_bytes: 1 << 20,
+        max_read_objects: 1_000,
+    };
+    let open = |budget| {
+        ImmutableRetainedSource::open_with_metadata_budget(root, limits, &cx, &|| false, budget)
+    };
+    for other in [
+        MetadataReadBudget::new(limits.max_read_bytes + 1, limits.max_read_objects),
+        MetadataReadBudget::new(limits.max_read_bytes, limits.max_read_objects + 1),
+    ] {
+        assert!(open(other.clone()).is_err());
+        assert_eq!(other.consumed(), (0, 0));
+    }
+    let shared = limits.metadata_budget();
+    let _basis =
+        DeploymentHistory::read_metadata_cancellable(root, &limits.snapshot, &shared, &|| false)?;
+    let before = shared.consumed();
+    assert!(before.0 > 0 && before.1 > 0);
+    let source = open(shared.clone())?;
+    let cost = source.usage();
+    assert!(cost.read_bytes > before.0 && cost.read_objects > before.1);
+    assert_eq!(shared.consumed(), (cost.read_bytes, cost.read_objects));
+    let exhausted = limits.metadata_budget();
+    exhausted.reserve_read(limits.max_read_bytes)?;
+    assert!(open(exhausted.clone()).is_err());
+    assert!(exhausted.exhausted());
+    assert!(open(exhausted).is_err());
+    cx.drain_and_finalize();
+    Ok(())
+}
+
+#[test]
 fn live_mask_session_shares_one_allowance_and_never_borrows_the_launcher_grant() -> TestResult {
     use crate::deployment_session::orient::with_live_mask_session;
     use crate::retained_source::{ImmutableRetainedReadLimits, ImmutableRetainedSource};
 
-    let fixture = Fixture::new("runtime-mask-grant", SITE)?;
+    let mut fixture = Fixture::new("runtime-mask-grant", SITE)?;
+    fixture.commit(SITE)?;
     let root = &fixture.root;
     let clock = Clock::new(root, START);
     let opened = open_session(clock.context(), &open_request()?)?;
@@ -134,7 +177,12 @@ fn live_mask_session_shares_one_allowance_and_never_borrows_the_launcher_grant()
     assert!(compiled);
     let bytes = usize::try_from(usage.read_bytes)?;
     let objects = usize::try_from(usage.read_objects)?;
-    assert!(bytes >= 4 * journal_bytes(root)?.len());
+    // Four session-prefix reads, three retained authority observations, four
+    // session guards and both potential journal pin settlements share the cap.
+    let guard =
+        fs::read(root.join("LAYOUT"))?.len() + fs::read(root.join(RELATIVE_PATH_LEDGER))?.len();
+    let pin = fs::read(root.join(SESSIONS_RELPATH).join("ROOT"))?.len();
+    assert!(bytes >= 4 * (journal_bytes(root)?.len() + pin) + 9 * guard);
     assert_eq!(inspect(&cx, limits(bytes, objects))?.0?, 37);
     for bounds in [limits(bytes - 1, objects), limits(bytes, objects - 1)] {
         let (answer, _, consumed) = inspect(&cx, bounds)?;
@@ -172,6 +220,139 @@ fn live_mask_session_shares_one_allowance_and_never_borrows_the_launcher_grant()
     assert_eq!(after.spent_tokens, 0);
     assert_eq!(after.last_observed_at, TimestampNs(START + 10));
     cx.drain_and_finalize();
+    Ok(())
+}
+
+#[test]
+fn live_mask_reserves_expiry_before_the_first_clock_sample() -> TestResult {
+    use crate::deployment_session::orient::with_live_mask_session;
+    use crate::retained_source::{ImmutableRetainedReadLimits, ImmutableRetainedSource};
+
+    struct Observed<F>(F);
+    impl<F: Fn() -> TimestampNs> SessionTimeAuthority for Observed<F> {
+        fn observe(&self, _: &Path, _: &PrincipalId) -> Result<TimestampNs, SessionTimeError> {
+            Ok((self.0)())
+        }
+    }
+
+    for name in ["mask-first-byte", "mask-first-attempt"] {
+        let fixture = Fixture::new(name, SITE)?;
+        let root = &fixture.root;
+        let opened = open_session(Clock::new(root, START).context(), &open_request()?)?;
+        let actor = principal()?;
+        let id = &opened.session.session_id;
+        let expiry = TimestampNs(opened.session.expires_at_ns);
+        let cx = mask_cx(root, actor.as_str())?;
+        let mut limits = ImmutableRetainedReadLimits {
+            snapshot: OrientLimits::default(),
+            max_read_bytes: 1 << 20,
+            max_read_objects: 1_000,
+        };
+        let before = tree_snapshot(root)?;
+        let control = ImmutableRetainedSource::open(root, limits, &cx)?;
+        let first = Cell::new(None);
+        let clock = Observed(|| {
+            if first.get().is_none() {
+                first.set(Some(control.usage()));
+            }
+            TimestampNs(START)
+        });
+        with_live_mask_session(&control, &actor, id, &clock, || ())?;
+        let charge = first.get().ok_or("missing first clock observation")?;
+        for short in [1, 0] {
+            if name == "mask-first-byte" {
+                limits.max_read_bytes = usize::try_from(charge.read_bytes)? - short;
+            } else {
+                limits.max_read_objects = usize::try_from(charge.read_objects)? - short;
+            }
+            let source = ImmutableRetainedSource::open(root, limits, &cx)?;
+            let sampled = Cell::new(false);
+            let expired = Observed(|| {
+                sampled.set(true);
+                expiry
+            });
+            let disclosed = Cell::new(false);
+            let result = with_live_mask_session(&source, &actor, id, &expired, || {
+                disclosed.set(true);
+            });
+            assert!(result.is_err());
+            assert!(!disclosed.get());
+            assert_eq!(sampled.get(), short == 0);
+            if short == 1 {
+                assert_eq!(tree_snapshot(root)?, before);
+            } else {
+                let stored = retained(root)?;
+                assert!(stored.closed);
+                assert_eq!(stored.last_observed_at, expiry);
+                assert_eq!(stored.spent_tokens, 0);
+            }
+        }
+        cx.drain_and_finalize();
+    }
+    Ok(())
+}
+
+#[test]
+fn live_mask_never_observes_an_expiry_it_cannot_finish_checking() -> TestResult {
+    use crate::deployment_session::orient::with_live_mask_session;
+    use crate::retained_source::{ImmutableRetainedReadLimits, ImmutableRetainedSource};
+
+    struct ReleaseClock {
+        at_release: Cell<bool>,
+        observed_expiry: Cell<bool>,
+        expiry: TimestampNs,
+    }
+    impl SessionTimeAuthority for ReleaseClock {
+        fn observe(&self, _: &Path, _: &PrincipalId) -> Result<TimestampNs, SessionTimeError> {
+            if self.at_release.get() {
+                self.observed_expiry.set(true);
+                return Ok(self.expiry);
+            }
+            Ok(TimestampNs(START))
+        }
+    }
+
+    for (name, restrict_bytes) in [("mask-last-byte", true), ("mask-last-read", false)] {
+        let fixture = Fixture::new(name, SITE)?;
+        let root = &fixture.root;
+        let original = Clock::new(root, START);
+        let opened = open_session(original.context(), &open_request()?)?;
+        let actor = principal()?;
+        let id = &opened.session.session_id;
+        let cx = mask_cx(root, actor.as_str())?;
+        let mut limits = ImmutableRetainedReadLimits {
+            snapshot: OrientLimits::default(),
+            max_read_bytes: 1 << 20,
+            max_read_objects: 1_000,
+        };
+        let control = ImmutableRetainedSource::open(root, limits, &cx)?;
+        let assembly = with_live_mask_session(&control, &actor, id, &original, || control.usage())?;
+        if restrict_bytes {
+            limits.max_read_bytes = usize::try_from(assembly.read_bytes)?;
+        } else {
+            limits.max_read_objects = usize::try_from(assembly.read_objects)?;
+        }
+        let source = ImmutableRetainedSource::open(root, limits, &cx)?;
+        let clock = ReleaseClock {
+            at_release: Cell::new(false),
+            observed_expiry: Cell::new(false),
+            expiry: TimestampNs(opened.session.expires_at_ns),
+        };
+        let before = tree_snapshot(root)?;
+        let result = with_live_mask_session(&source, &actor, id, &clock, || {
+            clock.at_release.set(true);
+        });
+        assert!(result.is_err());
+        assert!(clock.at_release.get());
+        if clock.observed_expiry.get() {
+            let stored = retained(root)?;
+            assert!(stored.closed, "an observed expiry must survive cold replay");
+            assert_eq!(stored.last_observed_at, clock.expiry);
+        } else {
+            assert_eq!(tree_snapshot(root)?, before);
+        }
+        cx.drain_and_finalize();
+    }
     Ok(())
 }
 

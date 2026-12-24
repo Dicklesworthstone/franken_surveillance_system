@@ -487,30 +487,15 @@ fn with_admitted_session_history<T>(
         let Some(budget) = session_budget else {
             return read_bounded(path, maximum);
         };
-        let result = (|| {
-            let allowance = budget.allowance(maximum)?;
-            let bytes = read_bounded(path, allowance)?;
-            budget.charge(bytes.as_ref().map_or(0, Vec::len))?;
-            Ok(bytes)
-        })();
-        if result.is_err() {
-            budget.fail();
-        }
-        result
+        budget.read_file(path, maximum, cancelled)
     };
     checkpoint()?;
     let context = root.session_context();
     // These existing layout/restore-fence checks perform reads only. In particular a restored
     // historical checkpoint cannot regain live session authority through this read operation.
-    let local = crate::agent_orient::MetadataReadBudget::default();
-    let admission = |root: &Path| {
-        check_agent_access(
-            root,
-            Some(metadata_budget.unwrap_or(&local)),
-            cancelled,
-            None,
-        )
-    };
+    let local = MetadataReadBudget::default();
+    let allowance = metadata_budget.unwrap_or(&local);
+    let admission = |root: &Path| check_agent_access(root, Some(allowance), cancelled, None);
     let root = admission(context.root())?;
     checkpoint()?;
     let directory = root.join(SESSIONS_RELPATH);
@@ -532,7 +517,11 @@ fn with_admitted_session_history<T>(
         },
     );
     checkpoint()?;
+    let before = allowance.consumed();
     admission(&root)?;
+    let after = allowance.consumed();
+    let guard_bytes = after.0 - before.0;
+    let guard_reads = after.1 - before.1;
     checkpoint()?;
     let pin_path = directory.join(SESSION_ROOT_PIN_FILE);
     let mut pin_bytes = read_session_file(&pin_path, MAX_PIN_BYTES)
@@ -573,26 +562,54 @@ fn with_admitted_session_history<T>(
     // hydration adapter copies only this observation; it performs no second read or callback.
     observed(&head);
     checkpoint()?;
-    let now = context.now(&head, principal)?;
-    let mut latest_now = now;
+    let now;
     let mut runtime_journal = None;
+    let mut clock_checks = None;
     let mut admission_read_bytes = 0;
     if context.is_runtime() && context.persist_read_watermark() {
         // Open only the already verified existing prefix. Holding the original lock prevents
         // a competing writer between admission, its durable pin and the disclosed projection.
         let verified_tip = store.root();
-        let writer = if let Some(budget) = session_budget {
-            // A clock callback can run arbitrary owner code. Recheck the fence and
-            // pin before settling, then compare every admitted byte on the writer.
-            admission(&root)?;
-            let current_pin = read_session_file(&pin_path, MAX_PIN_BYTES)
+        let prepared = if let Some(budget) = session_budget {
+            // Even the first sample can expire a session. Prepay its post-clock
+            // fence, pin and descriptor checks and both possible settlements
+            // from the guard just measured under this lock.
+            let reserve = || {
+                budget
+                    .reserve_portion(guard_bytes, guard_reads)
+                    .map_err(|error| io_failure("clock settlement allowance", &error))
+            };
+            clock_checks = Some((reserve()?, reserve()?));
+            let check = budget
+                .reserve_portion(guard_bytes + pin_bytes.len() as u64, guard_reads + 1)
+                .map_err(|error| io_failure("clock admission allowance", &error))?;
+            let writer = DurableSessionStore::prepare_clock_writer(
+                &journal_path,
+                verified_tip,
+                &bytes,
+                budget,
+            )
+            .map_err(DeploymentSessionError::clock_writer_open)?;
+            checkpoint()?;
+            Some((check, writer))
+        } else {
+            None
+        };
+        now = context.now(&head, principal)?;
+        let writer = if let Some((check, reservation)) = prepared {
+            // A clock callback can run arbitrary owner code. Recheck the fence
+            // and pin and compare the exact prefix before writing. A concurrent
+            // cancellation may prevent disclosure, but cannot erase expiry.
+            check_agent_access(&root, Some(&check), &|| false, None)?;
+            let current_pin = check
+                .read_file(&pin_path, MAX_PIN_BYTES, &|| false)
                 .map_err(|error| io_failure("runtime session pin", &error))?;
             if current_pin.as_deref() != Some(pin_bytes.as_slice()) {
                 return Err(DeploymentSessionError::StoreInvalid(
                     "session root pin changed during clock admission".into(),
                 ));
             }
-            DurableSessionStore::open_clock_writer(&journal_path, verified_tip, &bytes, budget)
+            DurableSessionStore::open_clock_writer(reservation)
         } else {
             DurableSessionStore::open_existing_with_coordination(
                 &journal_path,
@@ -610,9 +627,13 @@ fn with_admitted_session_history<T>(
                 DeploymentSessionError::Internal("runtime session read lost its lock".into())
             })?,
         };
-        journal.admit(principal, session_id, now)?;
-        if journal.store.committed_root() == verified_tip {
-            journal.pin(Some(pin))?;
+        if let Some((guard, _)) = &clock_checks {
+            journal.admit_clock(principal, session_id, now, pin, guard)?;
+        } else {
+            journal.admit(principal, session_id, now)?;
+            if journal.store.committed_root() == verified_tip {
+                journal.pin(Some(pin))?;
+            }
         }
         // Cancellation cannot interrupt the admitted clock's durable journal/pin settlement.
         // Once settled it may stop verification without undoing that owned state transition.
@@ -624,6 +645,15 @@ fn with_admitted_session_history<T>(
             .ok_or_else(|| {
                 DeploymentSessionError::StoreInvalid("session pin disappeared".into())
             })?;
+        if std::str::from_utf8(&pin_bytes)
+            .ok()
+            .and_then(|text| ContentDigest::parse(text.trim_end()).ok())
+            != Some(pin)
+        {
+            return Err(DeploymentSessionError::StoreInvalid(
+                "session pin changed during clock settlement".into(),
+            ));
+        }
         checkpoint()?;
         bytes = read_session_file(&journal_path, MAX_SESSION_JOURNAL_BYTES)
             .map_err(|error| io_failure("runtime session journal", &error))?
@@ -638,7 +668,10 @@ fn with_admitted_session_history<T>(
             WorkClaimLimits::default(),
         )?;
         runtime_journal = Some(journal);
+    } else {
+        now = context.now(&head, principal)?;
     }
+    let mut latest_now = now;
     let result = (|| {
         checkpoint()?;
         let (session, revision, remaining_tokens) =
@@ -744,22 +777,37 @@ fn with_admitted_session_history<T>(
         // The live mask reader has two owners that can call back into the transport.
         // Finish both before the last session prefix check, with the session lock
         // still held. Only the retained context may be polled after source verification.
+        let mut verification = None;
         let release = if let Some(source) = session_source.filter(|_| context.is_runtime()) {
+            // Do not sample a possible expiry until the final guard and exact
+            // prefix comparison can finish without borrowing disclosure work.
+            let (guard, _) = clock_checks.as_ref().ok_or_else(|| {
+                DeploymentSessionError::Internal("missing clock settlement allowance".into())
+            })?;
+            let (guard_bytes, guard_reads) = guard.consumed();
+            verification = Some(
+                source
+                    .metadata_budget()
+                    .reserve_portion(
+                        guard_bytes + bytes.len() as u64 + pin_bytes.len() as u64,
+                        guard_reads + 2,
+                    )
+                    .map_err(|error| io_failure("session verification allowance", &error))?,
+            );
             let (observed, admitted) = sample_release()?;
             // Once expiry has been observed, no more disclosure work is needed.
             // Finish prefix verification and settle even if the transport stops.
             if admitted.is_ok() {
-                source
-                    .revalidate_snapshot_metadata()
-                    .and_then(|()| source.revalidate())
-                    .map_err(|_| {
-                        if source.metadata_budget().was_cancelled() {
-                            return DeploymentSessionError::Time(SessionTimeError::Cancelled);
-                        }
-                        DeploymentSessionError::Read(DeploymentReadError::Unreadable {
-                            reason: "retained mask custody could not be revalidated".into(),
-                        })
-                    })?;
+                let refuse = |_| {
+                    if source.metadata_budget().was_cancelled() {
+                        return DeploymentSessionError::Time(SessionTimeError::Cancelled);
+                    }
+                    DeploymentSessionError::Read(DeploymentReadError::Unreadable {
+                        reason: "retained mask custody could not be revalidated".into(),
+                    })
+                };
+                source.revalidate_snapshot_metadata().map_err(refuse)?;
+                source.revalidate().map_err(refuse)?;
             }
             Some((observed, admitted))
         } else {
@@ -767,14 +815,28 @@ fn with_admitted_session_history<T>(
         };
         // A cooperating writer is excluded by the existing lock. Out-of-contract drift observed
         // during metadata/custody reads must still withhold the answer rather than mix prefixes.
-        admission(&root)?;
-        checkpoint()?;
-        let verified_journal = read_session_file(&journal_path, MAX_SESSION_JOURNAL_BYTES)
-            .map_err(|error| io_failure("session journal verification", &error))?;
-        checkpoint()?;
-        let verified_pin = read_session_file(&pin_path, MAX_PIN_BYTES)
-            .map_err(|error| io_failure("session root pin verification", &error))?;
-        checkpoint()?;
+        let (verified_journal, verified_pin) = if let Some(reserved) = &verification {
+            let must_settle = release.as_ref().is_some_and(|(_, result)| result.is_err());
+            let stop = || !must_settle && cancelled();
+            check_agent_access(&root, Some(reserved), &stop, None)?;
+            let journal = reserved
+                .read_file(&journal_path, MAX_SESSION_JOURNAL_BYTES, &stop)
+                .map_err(|error| io_failure("session journal verification", &error))?;
+            let pin = reserved
+                .read_file(&pin_path, MAX_PIN_BYTES, &stop)
+                .map_err(|error| io_failure("session root pin verification", &error))?;
+            (journal, pin)
+        } else {
+            admission(&root)?;
+            checkpoint()?;
+            let journal = read_session_file(&journal_path, MAX_SESSION_JOURNAL_BYTES)
+                .map_err(|error| io_failure("session journal verification", &error))?;
+            checkpoint()?;
+            let pin = read_session_file(&pin_path, MAX_PIN_BYTES)
+                .map_err(|error| io_failure("session root pin verification", &error))?;
+            checkpoint()?;
+            (journal, pin)
+        };
         if verified_journal.as_deref() != Some(bytes.as_slice())
             || verified_pin.as_deref() != Some(pin_bytes.as_slice())
         {
@@ -805,7 +867,11 @@ fn with_admitted_session_history<T>(
         // Sealed native continuations must keep their successful read at the native root.
         // A refusal still records the fresh clock/expiry under this same exclusive lock.
         if let Some(journal) = runtime_journal.as_mut() {
-            journal.admit(principal, session_id, latest_now)?;
+            if let Some((_, guard)) = &clock_checks {
+                journal.admit_clock(principal, session_id, latest_now, pin, guard)?;
+            } else {
+                journal.admit(principal, session_id, latest_now)?;
+            }
         } else {
             let verified_tip = store.root();
             let writer = DurableSessionStore::open_existing_with_coordination(

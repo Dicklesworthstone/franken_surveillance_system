@@ -750,6 +750,49 @@ fn tree_snapshot(root: &Path) -> TestResult<Vec<(PathBuf, Vec<u8>)>> {
 }
 
 #[test]
+fn session_access_debits_layout_and_ledger_before_reading_the_payload() -> TestResult {
+    use crate::agent_orient::MetadataReadBudget;
+
+    let mut fixture = Fixture::new("session-guard-cost", SITE)?;
+    fixture.commit(SITE)?;
+    let root = &fixture.root;
+    let before = tree_snapshot(root)?;
+    let layout = fs::read(root.join("LAYOUT"))?.len();
+    let ledger = fs::read(root.join(RELATIVE_PATH_LEDGER))?.len();
+    assert!(ledger > 0);
+    let read = |budget: &MetadataReadBudget, cancelled: &dyn Fn() -> bool| {
+        super::check_agent_access(root, Some(budget), cancelled, None)
+    };
+    for (bytes, attempts) in [
+        (layout - 1, 2),
+        (layout + ledger - 1, 2),
+        (layout + ledger, 1),
+    ] {
+        let short = MetadataReadBudget::new(bytes, attempts);
+        assert!(read(&short, &|| false).is_err());
+        assert!(short.exhausted());
+        let used = short.consumed();
+        assert!(used.0 <= layout as u64 && used.1 <= attempts as u64);
+        assert!(read(&short, &|| false).is_err());
+        assert_eq!(short.consumed(), used);
+    }
+    let exact = MetadataReadBudget::new(layout + ledger, 2);
+    read(&exact, &|| false)?;
+    assert_eq!(exact.consumed(), ((layout + ledger) as u64, 2));
+    let stop = MetadataReadBudget::default();
+    assert!(matches!(
+        read(&stop, &|| stop.consumed().0 == layout as u64),
+        Err(DeploymentSessionError::Time(
+            super::SessionTimeError::Cancelled
+        ))
+    ));
+    assert!(stop.was_cancelled());
+    assert_eq!(stop.consumed().0, layout as u64);
+    assert!(tree_snapshot(root)? == before);
+    Ok(())
+}
+
+#[test]
 #[cfg(all(
     any(target_os = "linux", target_os = "macos"),
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -854,7 +897,13 @@ fn native_fence_observation_is_bounded_cancellable_and_read_only() -> TestResult
             Err(DeploymentSessionError::StoreInvalid(s)) if s.contains("historical read-only")
         ));
         let (bytes, calls) = admitted.consumed();
-        assert!(bytes > 0 && calls > 0);
+        let layout_len = fs::metadata(destination.join("LAYOUT"))?.len();
+        // First admission plus both checks under the shared deployment locks.
+        assert!(bytes >= 3 * layout_len && calls >= 3);
+        let too_short = MetadataReadBudget::new(usize::try_from(layout_len)? - 1, 1);
+        assert!(read(&too_short, &|| false).is_err());
+        assert!(too_short.exhausted());
+        assert_eq!(too_short.consumed(), (0, 1));
         let bytes = usize::try_from(bytes)?;
         let calls = usize::try_from(calls)?;
         for (max_bytes, max_calls) in [(bytes - 1, calls), (bytes, calls - 1)] {

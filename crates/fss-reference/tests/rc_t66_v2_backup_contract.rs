@@ -452,6 +452,91 @@ fn second_backup_requires_source_boundary_and_restores_without_source_index() ->
 }
 
 #[test]
+fn a_valid_index_cannot_authorize_history_without_the_active_restore_objects() -> TestResult {
+    use fss_pack::{DurabilityMode, ObjectTombstoneLog, PackBoundaryRecord};
+    use fss_reference::deployment_backup::inspect_agent_state;
+    use fss_reference::deployment_session::{OpenSessionRequest, open_session};
+
+    let tmp = TempRoot::new("restore-objects")?;
+    let cx = make_cx(tmp.path())?;
+    let limits = DeploymentLimits::standard();
+    let sizing = BackupLimits::default();
+    let source = tmp.path().join("source");
+    create_v2_site(&source, false)?;
+    open_session(
+        &source,
+        &OpenSessionRequest {
+            mission: "Inspect historical custody".into(),
+            objective: "Read a verified copy".into(),
+            principal: fss_core::PrincipalId::parse("principal:before-restore")?,
+            view: fss_core::AgentView::Brief,
+            token_budget: 10_000,
+        },
+    )?;
+    let bundle = tmp.path().join("bundle");
+    let digest = prepare_backup(&source, limits, sizing, &AllowAll, &cx)?.digest();
+    create_backup(&source, &bundle, digest, limits, sizing, &AllowAll, &cx)?;
+
+    for label in ["manifest", "fence", "unrelated", "missing", "empty"] {
+        let root = tmp.path().join(label);
+        let receipt = restore_backup(&bundle, &root, digest, sizing, &AllowAll, &cx)?;
+        let index = root.join("objects/index/pack-index.fssi");
+        let snapshot = fs::read(&index)?;
+        let decoded = PackIndex::decode_snapshot(&snapshot)?;
+        assert!(decoded.get(&digest).is_some());
+        assert!(decoded.get(&receipt.fence_digest()).is_some());
+        let history = || inspect_agent_state(&root, limits, sizing, &AllowAll, &cx);
+        let plan = || prepare_backup(&root, limits, sizing, &AllowAll, &cx);
+        let original = history()?;
+        assert!(original.restored);
+        let log = root.join("objects/roots/object-tombstones.fssr");
+        let boundary =
+            PackBoundaryRecord::decode(&fs::read(root.join("objects/index/pack-boundary.fssb"))?)?;
+        let pack = root
+            .join("objects/packs")
+            .join(boundary.pack_id.file_name());
+        let expected = match label {
+            "missing" => {
+                fs::rename(&pack, tmp.path().join("withheld-pack"))?;
+                Some(BackupError::RecoveryRequired("pack_boundary"))
+            }
+            "empty" => {
+                fs::write(&pack, [])?;
+                Some(BackupError::Corrupt("pack_boundary"))
+            }
+            _ => {
+                let object = match label {
+                    "manifest" => digest,
+                    "fence" => receipt.fence_digest(),
+                    _ => ContentDigest::sha256(b"unrelated object"),
+                };
+                let mut tombstones = ObjectTombstoneLog::open(&log, DurabilityMode::Fsync)?;
+                let reason = ContentDigest::sha256(b"recorded deletion");
+                assert_eq!(tombstones.append_batch(&[(object, reason)])?, 1);
+                (label != "unrelated")
+                    .then_some(BackupError::Corrupt("deleted_metadata_referenced"))
+            }
+        };
+        let retained = fs::read(&log)?;
+        if let Some(error) = expected {
+            assert_eq!(history().err().as_ref(), Some(&error), "{label}");
+            assert_eq!(plan().err().as_ref(), Some(&error), "{label}");
+        } else {
+            assert_eq!(history()?, original);
+            assert_eq!(plan()?.source_anchor(), &original.source_anchor);
+        }
+        assert_eq!(fs::read(&index)?, snapshot);
+        assert_eq!(fs::read(&log)?, retained);
+        assert_eq!(pack.try_exists()?, label != "missing");
+        if label == "empty" {
+            assert_eq!(fs::metadata(&pack)?.len(), 0);
+        }
+    }
+    cx.drain_and_finalize();
+    Ok(())
+}
+
+#[test]
 fn v2_layout_dispatch_and_failure_matrix_refuse_fail_closed() -> TestResult {
     let tmp = TempRoot::new("failures")?;
     let cx = make_cx(tmp.path())?;

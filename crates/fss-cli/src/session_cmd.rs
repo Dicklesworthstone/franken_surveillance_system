@@ -1212,8 +1212,10 @@ pub(crate) fn classify(error: DeploymentSessionError) -> Result<Refusal, Deploym
         DeploymentSessionError::StoreInvalid(_) => Refusal {
             error_id: ERR_AGENT_SESSION_STORE_INVALID,
             reason: error.to_string(),
-            guidance: "Inspect agent/ under the deployment root; the session store is never \
-                       repaired implicitly.",
+            guidance: error.restore_guidance().unwrap_or(
+                "Inspect agent/ under the deployment root; the session store is never \
+                 repaired implicitly.",
+            ),
             recovery_class: "operator_action_required",
             safe_retry: ResponseSafeRetry::No,
         },

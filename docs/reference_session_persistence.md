@@ -60,14 +60,34 @@ privacy scope, workspace and exact deployment position must all still match. A c
 requires a fresh orientation and an explicit rebase. A mask binding never authorizes an effect
 or certifies absence. Only the session clock can advance during this live inspection.
 
-The reader holds the existing session lock through assembly, a fresh clock sample, source
-revalidation and a final comparison of the journal and pin. Before writing it charges the
-retained read allowance for comparing the exact journal bytes and reserves four trailer
-checks for admission and potential expiry. A changed prefix, missing pin, unavailable clock,
-exhausted allowance or cancellation withholds the whole inventory. If another command owns
-the session store, retry the same request after it finishes. For read-only media use the
-stateless inventory with the required grant. H2 and H3 descriptor reads remain immutable
-and cannot use this clock writer.
+The mask inventory counts sensors with a current policy, a retained coverage record
+(including native coverage) or a retained liveness observation. `status` counts sensors
+from retained capsule metadata. A sensor can therefore appear on only one list. A
+published event alone does not add its sensor to the mask inventory. Treat a missing
+row as unknown. A request for that sensor returns `ERR-AGENT-CONTEXT-INCOMPLETE-001`
+without a binding. Use `no_policy_declared` only when it appears explicitly in a
+verified row. Neither result authorizes access to unmasked pixels.
+
+The reader holds the session lock through assembly, a fresh clock sample, source
+revalidation and the final journal and pin comparison. It starts counting at the
+initial site lookup. The source, session, V1 ledger or V2 epochs, layout and restore
+checks share a ceiling of 64 MiB and 32,768 payload read attempts. V1 fence checks
+reserve the entire 4 KiB payload limit. V2 charges bounded native scans. The byte
+counter excludes V1 spool framing. A read attempt can take several system calls.
+The envelope's output size and estimated token count measure a different cost.
+
+Before the first clock sample the reader reserves the subsequent authority and pin
+checks, the exact journal comparison, four trailer checks and two repetitions of
+the measured authority check for pin publication. It prepays the final authority
+and prefix comparison before asking for the release time. This lets an observed
+expiry finish under the lock even if the caller cancels or the remaining projection
+allowance runs out. A larger or changed prefix can still invalidate verification.
+Unused reservations remain charged. Missing pins, an unavailable clock, cancellation
+or an exhausted allowance withhold the entire inventory.
+
+If another command owns the session store, retry the same request after it finishes.
+For read-only media use the stateless inventory with the required grant. H2 and H3
+descriptor reads remain immutable and cannot use this clock writer.
 
 Durable follow rechecks time after every unlocked quiet wait. Native supervision and probe
 continuations retain exact evidence roots and native receipt adjacency while independently

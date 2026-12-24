@@ -202,6 +202,9 @@ impl MetadataReadBudget {
             max_objects: max_objects as u64,
         }
     }
+    pub(crate) fn matches_limits(&self, bytes: usize, objects: usize) -> bool {
+        self.max_bytes == bytes as u64 && self.max_objects == objects as u64
+    }
     pub(crate) fn allowance(&self, maximum: usize) -> io::Result<usize> {
         let mut state = self
             .state
@@ -245,6 +248,51 @@ impl MetadataReadBudget {
         self.allowance(length)?;
         self.charge(length)?;
         self.ensure_valid()
+    }
+
+    /// Apply the same file-length admission, precharge and cancellation checks
+    /// used by the deployment metadata reader to a session-owned file.
+    pub(crate) fn read_file(
+        &self,
+        path: &Path,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let mut reader = Reader {
+            files_read: 0,
+            bytes_read: 0,
+            budget: Some(self.clone()),
+            cancelled: Some(cancelled),
+            pack_catalog: None,
+        };
+        let result = reader.read_file(path, limit);
+        if result.is_err() {
+            self.fail();
+        }
+        result
+    }
+
+    /// Split off a prepaid allowance for mandatory verification or settlement.
+    /// The parent cannot reuse the reservation and the child cannot increase it.
+    pub(crate) fn reserve_portion(&self, bytes: u64, objects: u64) -> io::Result<Self> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("metadata read budget poisoned"))?;
+        if state.2 != ReadState::Active || objects == 0 {
+            return Err(io::Error::other("no active metadata read allowance"));
+        }
+        if bytes > self.max_bytes - state.0 || objects > self.max_objects - state.1 {
+            state.2 = ReadState::Exhausted;
+            return Err(io::Error::other("metadata read budget exhausted"));
+        }
+        state.0 += bytes;
+        state.1 += objects;
+        Ok(Self {
+            state: Default::default(),
+            max_bytes: bytes,
+            max_objects: objects,
+        })
     }
 
     /// Debited bytes and read attempts, including probes for absent payloads.

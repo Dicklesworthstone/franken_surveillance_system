@@ -78,6 +78,27 @@ impl Drop for TempDeployment {
     }
 }
 
+#[test]
+fn mask_refusal_does_not_quote_arbitrary_store_errors_or_claim_verified_history() {
+    use fss_reference::deployment_session::DeploymentSessionError;
+
+    for private in [
+        "/private/slot principal:private",
+        "restored agent state is historical read-only; use fss-backup agent-inspect /private",
+        "deployment recovery fence custody is invalid: /private",
+    ] {
+        let refusal = super::OpsError::session_admission(DeploymentSessionError::StoreInvalid(
+            private.into(),
+        ));
+        assert_eq!(refusal.error_id(), crate::ERR_AGENT_SESSION_STORE_INVALID);
+        let message = refusal.to_string();
+        assert!(message.contains("Inspect agent/"));
+        assert!(!message.contains("private"));
+        assert!(!message.contains("historical"));
+        assert!(!message.contains("--allow-originals"));
+    }
+}
+
 fn grants(caps: &[&str]) -> BTreeSet<String> {
     caps.iter().map(|s| (*s).to_owned()).collect()
 }

@@ -2,7 +2,8 @@
 //! `AOP-005 query --target holds` and `query --target privacy-masks` — read-only inspection of
 //! active legal holds, retention policies, and per-sensor privacy mask bindings.
 //!
-//! Semantic plane: `"cognition"` (strictly read-only inspection; grants no mutation authority).
+//! Both inspect retained evidence without changing it. A session-bound mask read can
+//! settle the existing session's clock. No query grants effect authority.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -27,8 +28,8 @@ use fss_reference::retained_source::ImmutableRetainedSource;
 
 use super::{
     CAP_AGENT_QUERY, CAP_RETENTION_PREPARE, OpsEnvelopeParams, OpsError, build_readonly_context,
-    ensure_deployment_root, open_readonly_source, render_ok_envelope, render_refusal_envelope,
-    require_capabilities, resolve_effective_capabilities,
+    ensure_deployment_root, open_source_with_budget, readonly_source_limits, render_ok_envelope,
+    render_refusal_envelope, require_capabilities, resolve_effective_capabilities,
 };
 use crate::agent_json::evidence_anchor;
 use crate::error::ExitIdentity;
@@ -305,16 +306,18 @@ fn run_privacy_masks<'a>(
         "query --target privacy-masks",
     )?;
     ensure_deployment_root(&req.root)?;
-    // Establish the context's site without a doctor pass over unrelated media.
+    // Start charging before the first authority read. The live session, its
+    // clock writer and the final custody check inherit the remaining allowance.
+    let budget = readonly_source_limits().metadata_budget();
     let basis = DeploymentHistory::read_metadata_cancellable(
         &req.root,
         &OrientLimits::default(),
-        &MetadataReadBudget::default(),
+        &budget,
         cancelled,
     )
     .map_err(|_| mask_read_refusal(false))?;
     let (_, cx) = build_readonly_context(&req.root, basis.site_lineage(), &req.principal, &[])?;
-    let result = inspect_privacy_masks(req, &basis, &cx, clock, cancelled);
+    let result = inspect_privacy_masks(req, &basis, &cx, budget, clock, cancelled);
     cx.drain_and_finalize();
     result
 }
@@ -389,7 +392,9 @@ fn collect_mask_bindings(
     }
     if selected.is_some() && sensors.is_empty() {
         return Err(OpsError::OperationFailed(
-            "no verified privacy mask inventory entry for this selection".into(),
+            "The selected mask binding is unknown. The inventory requires a current policy, \
+             retained coverage or a liveness observation. A missing row gives no policy verdict."
+                .into(),
         ));
     }
     Ok(sensors)
@@ -399,10 +404,11 @@ fn inspect_privacy_masks<'a>(
     req: &'a PrivacyMasksQueryRequest,
     basis: &DeploymentHistory,
     cx: &ReplayCx,
+    budget: MetadataReadBudget,
     clock: crate::session_time::Clock<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<OpsEnvelopeParams<'a>, OpsError> {
-    let source = open_readonly_source(&req.root, cx, cancelled)
+    let source = open_source_with_budget(&req.root, cx, cancelled, budget)
         .map_err(|err| mask_read_refusal(matches!(err, OpsError::Cancelled)))?;
     let snapshot = source.snapshot();
     let roots = basis
@@ -466,12 +472,10 @@ fn inspect_privacy_masks<'a>(
     };
     let session = observe()?;
     let answer = compile_mask_inventory(req, &source, cancelled)?;
-    source
-        .revalidate_snapshot_metadata()
-        .and_then(|()| source.revalidate())
-        .map_err(|err| {
-            mask_read_refusal(matches!(err, FileIngestError::CancellationRequested { .. }))
-        })?;
+    let refuse =
+        |err| mask_read_refusal(matches!(err, FileIngestError::CancellationRequested { .. }));
+    source.revalidate_snapshot_metadata().map_err(refuse)?;
+    source.revalidate().map_err(refuse)?;
     if observe()? != session {
         return Err(session_refusal());
     }
@@ -534,6 +538,9 @@ fn compile_mask_inventory<'a>(
         epistemic_state: KnowledgeState::Known,
         completeness: Completeness::Bounded,
         warnings: vec![
+            "Rows cover sensors named by current policies, retained coverage or liveness observations. \
+             Capsules and events alone do not add a row. Treat missing rows as unknown."
+                .to_owned(),
             "Masked pixels are not observable. A zone touching a mask cannot support absence. Pixels outside a mask and sensors without a declared policy have no coverage guarantee.".to_owned(),
         ],
         proof_pointers,
@@ -543,7 +550,7 @@ fn compile_mask_inventory<'a>(
         recovery_class: "safe_read_retry",
         boundary: ExecutionBoundary {
             completed: vec![format!(
-                "Verified active privacy mask bindings for {} sensor(s) read-only.",
+                "Verified {} sensor bindings without changing any mask policy.",
                 sensors.len()
             )],
             not_started: vec![
