@@ -851,6 +851,27 @@ fn fss_242_four_surface_live_transcript_and_ns9_reconciliation_equivalence() -> 
     )?;
     assert_eq!(orient_step.operation_id, "AOP-003");
 
+    // A valid envelope can still carry a different privacy decision from
+    // the other three surfaces, even with an unchanged payload and receipt.
+    let mut changed = env_orient.clone();
+    changed.response_json = changed.response_json.replacen(
+        r#""effectivePrivacyProjection":{"purpose":""#,
+        r#""effectivePrivacyProjection":{"purpose":"different-"#,
+        1,
+    );
+    assert_ne!(env_orient.response_json, changed.response_json);
+    assert!(matches!(
+        verify_four_surface_step(
+            "orient_privacy_drift",
+            EquivalenceMode::BitExactSharedRoot,
+            &changed,
+            &rust_orient,
+            &cli_orient,
+            &mcp_orient,
+        ),
+        Err(fss_qual_sim::transcript_equivalence::TranscriptEquivalenceError::SurfaceSemanticDivergence { .. })
+    ));
+
     // Step 2: AOP-005 query events
     let query_env = build_envelope(
         AgentOperation::Query,

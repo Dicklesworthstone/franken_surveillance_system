@@ -2438,7 +2438,9 @@ fn fss_242_planted_response_drift_and_four_surface_divergence_detected() -> Test
 
     // Planted EnvelopeDispatch single-field drift against RustApi/Mcp fails closed cleanly.
     let good = format!(
-        r#"{{"schema":"fss.agent_response_envelope.v1","contractBasis":{{"semanticProtocol":"fss/1"}},"operationId":"AOP-003","principalId":"{PRINCIPAL}","effectiveViewId":"AVIEW-002","effectiveCapabilities":["CAP-AGENT-SITUATION-READ-001"],"outcome":"ok","errorId":null,"payloadSchema":"fss.situation_capsule.v1","payload":{{"note":"same"}},"payloadDigest":"{d}","epistemicState":"known","completeness":"complete","warnings":[],"contradictions":[],"degradation":[],"affordances":[],"decisionFingerprint":"{d}","recoveryClass":"safe_read_retry","safeRetry":"yes_same_request","resnapshotRequired":false}}"#
+        r#"{{"schema":"fss.agent_response_envelope.v1","contractBasis":{{"semanticProtocol":"fss/1"}},"operationId":"AOP-003","principalId":"{PRINCIPAL}","effectiveViewId":"AVIEW-002","effectiveCapabilities":["CAP-AGENT-SITUATION-READ-001"],
+        "effectivePrivacyProjection":{{"purpose":"review","policyGenerationId":"privacy-epoch:0","allowedDomains":[],"redactedDomains":["media"]}},
+        "outcome":"ok","errorId":null,"payloadSchema":"fss.situation_capsule.v1","payload":{{"note":"same"}},"payloadDigest":"{d}","epistemicState":"known","completeness":"complete","warnings":[],"contradictions":[],"degradation":[],"affordances":[],"decisionFingerprint":"{d}","recoveryClass":"safe_read_retry","safeRetry":"yes_same_request","resnapshotRequired":false}}"#
     );
     let drifted = good.replace("\"note\":\"same\"", "\"note\":\"drifted\"");
     let policy = NormalizationPolicy::exact();

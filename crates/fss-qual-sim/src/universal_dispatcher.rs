@@ -48,6 +48,11 @@ use fss_core::{
     KnowledgeState, LedgerAnchor, StaleBasis, TimestampNs,
 };
 
+use crate::transcript_equivalence::{
+    CanonicalStepProjection, EquivalenceMode, SurfaceExecution, SurfaceKind,
+    TranscriptEquivalenceError, VerifiedEquivalenceStep, project_surface_step,
+    verify_privacy_parity, verify_three_surface_step,
+};
 use fss_cli::agent_json;
 use fss_cli::crosswalk::lookup_by_operation_id;
 use fss_cli::error::ExitIdentity;
@@ -60,11 +65,6 @@ use fss_cli::mcp_region::{
 use fss_cli::protocol_taint::{
     EGRESS_CONTAINMENT_REFUSAL, detect_confused_deputy_directive, validate_privacy_projection,
     verify_protocol_egress_clean,
-};
-use crate::transcript_equivalence::{
-    CanonicalStepProjection, EquivalenceMode, SurfaceExecution, SurfaceKind,
-    TranscriptEquivalenceError, VerifiedEquivalenceStep, project_surface_step,
-    verify_three_surface_step,
 };
 
 /// Registered digest domain for universal envelope dispatch proof receipts
@@ -1069,21 +1069,15 @@ impl UniversalEnvelopeDispatcher {
             )
             .as_bytes(),
         );
-        let privacy_json = agent_json::object(&[
-            ("purpose", agent_json::string(&request.privacy().purpose)),
-            (
-                "policyGenerationId",
-                agent_json::string(&request.privacy().policy_generation_id),
-            ),
-            (
-                "allowedDomains",
-                agent_json::strings(&request.privacy().allowed_domains),
-            ),
-            (
-                "redactedDomains",
-                agent_json::strings(&request.privacy().redacted_domains),
-            ),
-        ]);
+        // Requested visibility is never an effective grant on a refusal.
+        // The execution boundary separately records any possible effects.
+        let privacy_json = agent_json::PrivacyProjection {
+            purpose: "dispatch refusal".to_owned(),
+            policy_generation_id: format!("privacy-epoch:{}", anchor.privacy_epoch),
+            visible_domains: Vec::new(),
+            redacted_domains: vec!["all-requested-data".to_owned()],
+        }
+        .envelope_json();
         let zero_budget = BudgetVector::default();
         let budgets_json = agent_json::object(&[
             ("requested", agent_json::budget(&request.budget())),
@@ -1208,7 +1202,9 @@ impl UniversalEnvelopeDispatcher {
         // Verify refusal egress clean BEFORE sealing `egress_clean_verified`: outer request
         // metadata (e.g. privacy fields or idempotency keys) must never echo secrets on refusal.
         let (typed_envelope, rendered, final_error_id, final_outcome, final_recovery_class) =
-            if verify_protocol_egress_clean(&raw_rendered).is_ok() {
+            if request_privacy_is_clean(request)
+                && verify_protocol_egress_clean(&raw_rendered).is_ok()
+            {
                 (
                     typed_envelope,
                     raw_rendered,
@@ -1363,7 +1359,13 @@ pub fn verify_four_surface_step(
     let (rust_val, cli_val, mcp_val, step) =
         verify_three_surface_step(step_label, mode, rust_exec, cli_exec, mcp_exec)?;
     let env_exec = envelope_outcome.as_surface_execution();
-    let (_env_val, env_proj) = project_surface_step(step_label, &env_exec, mode)?;
+    let (env_val, env_proj) = project_surface_step(step_label, &env_exec, mode)?;
+    verify_privacy_parity(
+        step_label,
+        &rust_val,
+        &env_val,
+        SurfaceKind::EnvelopeDispatch,
+    )?;
     if env_proj.canonical_digest() != step.agreed_projection_digest {
         return Err(TranscriptEquivalenceError::SurfaceSemanticDivergence {
             step: step_label.to_owned(),
@@ -2182,6 +2184,17 @@ fn request_contains_confused_deputy_directive(request: &AgentRequestEnvelope) ->
             .any(|source| detect_confused_deputy_directive(source))
 }
 
+fn request_privacy_is_clean(request: &AgentRequestEnvelope) -> bool {
+    let privacy = request.privacy();
+    verify_protocol_egress_clean(&privacy.purpose).is_ok()
+        && verify_protocol_egress_clean(&privacy.policy_generation_id).is_ok()
+        && privacy
+            .allowed_domains
+            .iter()
+            .chain(&privacy.redacted_domains)
+            .all(|domain| verify_protocol_egress_clean(domain).is_ok())
+}
+
 fn request_ingress_is_clean(request: &AgentRequestEnvelope) -> bool {
     let basis = request.contract_basis();
     verify_protocol_egress_clean(request.payload_json()).is_ok()
@@ -2206,18 +2219,7 @@ fn request_ingress_is_clean(request: &AgentRequestEnvelope) -> bool {
         && request
             .input_anchor()
             .is_none_or(|anchor| verify_protocol_egress_clean(&anchor.site_lineage).is_ok())
-        && verify_protocol_egress_clean(&request.privacy().purpose).is_ok()
-        && verify_protocol_egress_clean(&request.privacy().policy_generation_id).is_ok()
-        && request
-            .privacy()
-            .allowed_domains
-            .iter()
-            .all(|d| verify_protocol_egress_clean(d).is_ok())
-        && request
-            .privacy()
-            .redacted_domains
-            .iter()
-            .all(|d| verify_protocol_egress_clean(d).is_ok())
+        && request_privacy_is_clean(request)
         && request
             .target_uris()
             .iter()
@@ -2429,6 +2431,20 @@ mod tests {
             .typed_refusal_envelope
             .as_ref()
             .ok_or("post-exec typed envelope missing")?;
+        for envelope in [pre_env, post_env] {
+            let privacy = parse(&envelope.effective_privacy_projection_json)?;
+            let fields = privacy.object().ok_or("missing refusal privacy")?;
+            assert_eq!(
+                fields.get("allowedDomains"),
+                Some(&Value::Array(Vec::new()))
+            );
+            assert_eq!(
+                fields.get("redactedDomains"),
+                Some(&Value::Array(vec![Value::Text(
+                    "all-requested-data".into()
+                )]))
+            );
+        }
         assert!(post_env.execution_boundary.not_started.is_empty());
         assert_eq!(
             post_env.execution_boundary.possibly_occurred,
