@@ -10,7 +10,8 @@ use std::path::PathBuf;
 use fss_core::{
     AgentCognitiveEnvelope, AgentView, BudgetVector, CanonicalEncode, CognitiveAnswerClass,
     Completeness, EnvelopeBudget, EnvelopeContinuity, EnvelopeProposition, EventId, EventKind,
-    EventState, KnowledgeState, ResponseOutcome, ResponseSafeRetry,
+    EventState, ExecutionBoundary, KnowledgeState, LedgerAnchor, ResponseOutcome,
+    ResponseSafeRetry,
 };
 use fss_reference::agent_follow::{AnchorToken, snapshot_anchor_token};
 use fss_reference::agent_orient::{
@@ -863,11 +864,19 @@ pub(crate) fn execute_query_with_control(
     args: &QueryArgs,
     control: &crate::RequestControl<'_>,
 ) -> (String, ExitIdentity) {
+    execute_query_with_time_and_control(args, None, control)
+}
+
+pub(crate) fn execute_query_with_time_and_control(
+    args: &QueryArgs,
+    clock: crate::session_time::Clock<'_>,
+    control: &crate::RequestControl<'_>,
+) -> (String, ExitIdentity) {
     if control.is_cancelled() {
         return crate::request_control::cancelled_read("query", &args.root);
     }
     if let Some(ops) = &args.ops {
-        return ops_targets::execute_with_control(ops, control);
+        return ops_targets::execute_with_time_and_control(ops, clock, control);
     }
     // Public library callers can construct QueryArgs directly. Preserve the same exclusion
     // before opening the deployment rather than reinterpreting a current-head precondition.
@@ -995,6 +1004,31 @@ fn cancelled_query(args: &QueryArgs, snapshot: &DeploymentSnapshot) -> (String, 
         },
         snapshot,
     )
+}
+
+// The transport projection has a closed schema. Audit and retention are
+// requirements that survive the operation, even in a payload-free refusal.
+fn privacy_projection_json(
+    anchor: &LedgerAnchor,
+    purpose: &str,
+    allowed: &[&str],
+    redacted: &[&str],
+) -> String {
+    agent_json::PrivacyProjection {
+        purpose: purpose.to_owned(),
+        policy_generation_id: format!("privacy-epoch:{}", anchor.privacy_epoch),
+        visible_domains: allowed.iter().copied().map(String::from).collect(),
+        redacted_domains: redacted.iter().copied().map(String::from).collect(),
+    }
+    .envelope_json()
+}
+
+fn with_audit_requirement(mut boundary: ExecutionBoundary) -> ExecutionBoundary {
+    boundary.preserved_truth.push(
+        "Audit is required. The retention class remains retention:current-deletion-restrictions."
+            .to_owned(),
+    );
+    boundary
 }
 
 /// Privacy-masked H2 (analytic) and H3 (visual keyframe/crop) hydration.

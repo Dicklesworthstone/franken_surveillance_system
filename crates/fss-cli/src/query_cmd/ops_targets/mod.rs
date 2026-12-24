@@ -13,10 +13,10 @@ use std::fs;
 use std::path::Path;
 
 use fss_core::{
-    AgentResponseEnvelope, AgentView, BudgetVector, CanonicalEncode, CanonicalEncoder, Completeness, ContentDigest,
-    ContextAuthority, DigestAlgorithm, ExecutionBoundary, KnowledgeState, LedgerAnchor,
-    OperationId, PrincipalId, ResponseOutcome, ResponseSafeRetry, ResponseTaskState,
-    RootAuthoritySpec, SessionId,
+    AgentResponseEnvelope, AgentView, BudgetVector, CanonicalEncode, CanonicalEncoder,
+    Completeness, ContentDigest, ContextAuthority, DigestAlgorithm, ExecutionBoundary,
+    KnowledgeState, LedgerAnchor, OperationId, PrincipalId, ResponseOutcome, ResponseSafeRetry,
+    ResponseTaskState, RootAuthoritySpec, SessionId,
 };
 use fss_reference::agent_orient::OrientLimits;
 use fss_reference::agent_session::checkpoint::journal::{
@@ -30,8 +30,8 @@ use fss_reference::{ADP_REPLAY_ROW_ID, ReplayCx};
 
 use crate::agent_json;
 use crate::error::ExitIdentity;
-use crate::json_output::{object, string, strings};
-use crate::query_cmd::MAX_QUERY_OUTPUT_BYTES;
+use crate::json_output::{object, string};
+use crate::query_cmd::{MAX_QUERY_OUTPUT_BYTES, privacy_projection_json, with_audit_requirement};
 
 /// Live camera telemetry (`fss-ipc`) with automatic read-only MVCC fallback.
 pub mod cameras;
@@ -195,13 +195,23 @@ pub fn execute_with_control(
     dispatch: &OpsDispatch,
     control: &crate::RequestControl<'_>,
 ) -> (String, ExitIdentity) {
+    execute_with_time_and_control(dispatch, None, control)
+}
+
+pub(crate) fn execute_with_time_and_control(
+    dispatch: &OpsDispatch,
+    clock: crate::session_time::Clock<'_>,
+    control: &crate::RequestControl<'_>,
+) -> (String, ExitIdentity) {
     let cancelled = || control.is_cancelled();
     match dispatch {
         OpsDispatch::Cameras(req) => cameras::execute(req, &cancelled),
         OpsDispatch::Graph(req) => graph::execute(req, &cancelled),
         OpsDispatch::Fusion(req) => fusion::execute(req, &cancelled),
         OpsDispatch::Holds(req) => holds_masks::execute_holds(req, &cancelled),
-        OpsDispatch::PrivacyMasks(req) => holds_masks::execute_privacy_masks(req, &cancelled),
+        OpsDispatch::PrivacyMasks(req) => {
+            holds_masks::execute_privacy_masks(req, clock, &cancelled)
+        }
         OpsDispatch::ProbeDetect(req) => probes::execute_probe_detect(req, &cancelled),
         OpsDispatch::ProbeCorroborate(req) => probes::execute_probe_corroborate(req, &cancelled),
         OpsDispatch::PlanIntent(req) => intents::execute_plan(req, &cancelled),
@@ -463,7 +473,7 @@ pub(crate) fn render_ok_envelope(
         params.recovery_class,
         params.safe_retry,
         false,
-        params.boundary,
+        with_audit_requirement(params.boundary),
         params.created_at_ns,
     );
     let rendered = built
@@ -542,22 +552,22 @@ pub(crate) fn render_refusal_envelope(
     );
     let payload_json = uncertain.map_or_else(
         || "null".to_owned(),
-        |(key, approval, _)| object(&[
-            ("intent", string("camera-supervision")),
-            ("status", string("indeterminate")),
-            ("idempotencyKey", string(&key.to_text())),
-            ("approvalDigest", string(&approval.to_text())),
-            ("operationId", "null".to_owned()),
-            ("semanticCompletionProved", "false".to_owned()),
-        ]),
+        |(key, approval, _)| {
+            object(&[
+                ("intent", string("camera-supervision")),
+                ("status", string("indeterminate")),
+                ("idempotencyKey", string(&key.to_text())),
+                ("approvalDigest", string(&approval.to_text())),
+                ("operationId", "null".to_owned()),
+                ("semanticCompletionProved", "false".to_owned()),
+            ])
+        },
     );
     let payload_digest = ContentDigest::sha256(payload_json.as_bytes());
     let recovery = match error {
         OpsError::DaemonUnavailable(_) => "backoff",
         OpsError::ControlOutcomeUncertain { .. } => "reconciliation_required",
-        OpsError::ApprovalRequired(_) | OpsError::ApprovalMismatch(_) => {
-            "operator_action_required"
-        }
+        OpsError::ApprovalRequired(_) | OpsError::ApprovalMismatch(_) => "operator_action_required",
         _ => "operator_action_required",
     };
     let built = AgentResponseEnvelope::new(
@@ -614,7 +624,7 @@ pub(crate) fn render_refusal_envelope(
             ResponseSafeRetry::No
         },
         false,
-        if uncertain.is_some() {
+        with_audit_requirement(if uncertain.is_some() {
             ExecutionBoundary {
                 completed: vec!["Attempted the exact approved keyed control submission.".into()],
                 not_started: vec!["No automatic replacement request or unkeyed fallback was attempted.".into()],
@@ -630,7 +640,7 @@ pub(crate) fn render_refusal_envelope(
                 preserved_truth: vec!["This refusal asserts no operation receipt or semantic completion.".into()],
                 invalidated: Vec::new(),
             }
-        },
+        }),
         0,
     );
     let rendered = built
@@ -649,27 +659,4 @@ pub(crate) fn render_refusal_envelope(
             error.exit_identity(),
         ),
     }
-}
-
-fn privacy_projection_json(
-    anchor: &LedgerAnchor,
-    purpose: &str,
-    allowed: &[&str],
-    redacted: &[&str],
-) -> String {
-    object(&[
-        ("schema", string("fss.privacy_projection.v1")),
-        (
-            "policyGenerationId",
-            string(&format!("privacy-epoch:{}", anchor.privacy_epoch)),
-        ),
-        ("purpose", string(purpose)),
-        ("allowedDomains", strings(allowed.iter().copied())),
-        ("redactedDomains", strings(redacted.iter().copied())),
-        (
-            "retentionClass",
-            string("retention:current-deletion-restrictions"),
-        ),
-        ("auditRequired", "true".to_owned()),
-    ])
 }

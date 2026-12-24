@@ -441,6 +441,14 @@ pub fn classify_and_validate_agent_reply(
                     )));
                 }
             }
+            if !obj
+                .get("effectivePrivacyProjection")
+                .is_some_and(fss_core::agent_response::valid_response_privacy_projection)
+            {
+                return Err(CompactWireError::MissingOrInvalidField(
+                    "effectivePrivacyProjection",
+                ));
+            }
             let principal_id = req_str(obj, "principalId")?.to_owned();
             if let Some(ref exp) = policy.expected_principal
                 && &principal_id != exp

@@ -253,6 +253,26 @@ fn case_1_cold_consumer_discriminates_pulse_brief_epistemic_map_and_full_at_one_
         // 5. Cold consumer verifies hydrated reply matches compact digest & safety arrays!
         let verified = compact_summary.verify_hydrated_full_reply(&hydrated_raw)?;
         assert_eq!(verified.raw_digest, full_summary.raw_digest);
+        // Reject a malformed projection even before comparing the full digest.
+        let damaged = hydrated_raw.replacen(
+            r#""effectivePrivacyProjection":{"#,
+            r#""effectivePrivacyProjection":{"auditRequired":true,"#,
+            1,
+        );
+        assert_ne!(damaged, hydrated_raw);
+        for result in [
+            classify_and_validate_agent_reply(&damaged, &strict_policy).map(|_| ()),
+            compact_summary
+                .verify_hydrated_full_reply(&damaged)
+                .map(|_| ()),
+        ] {
+            assert!(matches!(
+                result,
+                Err(CompactWireError::MissingOrInvalidField(
+                    "effectivePrivacyProjection"
+                ))
+            ));
+        }
         assert_eq!(
             verified.decision_fingerprint,
             full_summary.decision_fingerprint

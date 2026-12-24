@@ -488,7 +488,7 @@ impl Fixture {
         principal: &str,
         extras: &[(&str, Value)],
     ) -> Test<Value> {
-        self.run_mcp(principal, &self.mcp_request(session, level, extras)?)
+        self.run_mcp(principal, &self.mcp_request(session, level, extras)?, None)
     }
 
     fn mcp_request(&self, session: &str, level: &str, extras: &[(&str, Value)]) -> Test<String> {
@@ -519,8 +519,12 @@ impl Fixture {
         ))
     }
 
-    fn run_mcp(&self, principal: &str, request: &str) -> Test<Value> {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_fss-mcp"))
+    fn run_mcp(&self, principal: &str, request: &str, grant: Option<&str>) -> Test<Value> {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fss-mcp"));
+        if let Some(capability) = grant {
+            command.args(["--grant-capability", capability]);
+        }
+        let mut child = command
             .arg("--root")
             .arg(&self.root)
             .args(["--principal", principal])
@@ -594,6 +598,123 @@ fn conforms(fixture: &Fixture, schema: &str, instance: &Value) -> Test {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    Ok(())
+}
+
+// A successful renderer and matching transports can still share an invalid
+// projection. Check the actual wire contract before comparing the two replies.
+fn query_pair(
+    fixture: &Fixture,
+    cli: &[&str],
+    arguments: &str,
+    grant: Option<&str>,
+) -> Test<Value> {
+    let mut args: Vec<OsString> = ["query", "--json", "--principal", PRINCIPAL, "--root"]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    args.push(fixture.root.as_os_str().to_owned());
+    args.extend(cli.iter().copied().map(OsString::from));
+    if let Some(capability) = grant {
+        args.extend([OsString::from("--capability"), capability.into()]);
+    }
+    let request = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"query","arguments":{arguments}}}}}"#
+    );
+    let (body, exit) = Fixture::run_cli(&args)?;
+    let failed = grant.is_none();
+    assert_eq!(exit, if failed { 5 } else { 0 });
+    let wire = fixture.run_mcp(PRINCIPAL, &request, grant)?;
+    let reply = parse(&body)?;
+    let remote = parse(&mcp_body(&wire, failed)?)?;
+    for response in [&reply, &remote] {
+        conforms(fixture, "agent_response_envelope.v1.json", response)?;
+        assert_eq!(text(response, "operationId")?, "AOP-005");
+        let boundary = field(response, "executionBoundary")?;
+        assert!(array(boundary, "preservedTruth")?.iter().any(|line| {
+            line.text().is_some_and(|note| {
+                note.contains("Audit is required")
+                    && note.contains("retention:current-deletion-restrictions")
+            })
+        }));
+        if failed {
+            assert_eq!(text(response, "errorId")?, "ERR-CAPABILITY-DENIED-001");
+            assert_eq!(field(response, "payload")?, &Value::Null);
+            assert!(array(response, "effectiveCapabilities")?.is_empty());
+        }
+    }
+    assert_eq!(reply, remote);
+    Ok(reply)
+}
+
+#[test]
+fn operational_privacy_projection_conforms_on_success_and_refusal() -> Test {
+    let fixture = Fixture::new("ops-projection")?;
+    let before = tree(&fixture.root)?;
+    for grant in [Some("CAP-AGENT-QUERY-001"), None] {
+        let reply = query_pair(
+            &fixture,
+            &["--target", "privacy-masks"],
+            r#"{"target":"privacy-masks"}"#,
+            grant,
+        )?;
+        let projection = field(&reply, "effectivePrivacyProjection")?;
+        let allowed = array(projection, "allowedDomains")?;
+        let redacted = array(projection, "redactedDomains")?;
+        if grant.is_some() {
+            assert_eq!(
+                allowed,
+                [Value::Text("retained-privacy-mask-policies".into())]
+            );
+            assert_eq!(
+                redacted,
+                [
+                    Value::Text("media-payloads".into()),
+                    Value::Text("unmasked-pixels".into()),
+                ]
+            );
+        } else {
+            assert!(allowed.is_empty());
+            assert_eq!(
+                redacted,
+                [Value::Text("all-requested-operational-data".into())]
+            );
+        }
+        assert_eq!(tree(&fixture.root)?, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn h2_and_h3_denials_keep_the_registered_empty_privacy_projection() -> Test {
+    let fixture = Fixture::new("hydration-projection")?;
+    let before = tree(&fixture.root)?;
+    let import = ContentDigest::sha256(b"unopened import").to_text();
+    for level in ["H2", "H3"] {
+        let arguments = format!(
+            r#"{{"target":"evidence-hydration","level":"{level}","import_id":"{import}"}}"#
+        );
+        let reply = query_pair(
+            &fixture,
+            &[
+                "--target",
+                "evidence-hydration",
+                "--level",
+                level,
+                "--import-id",
+                &import,
+            ],
+            &arguments,
+            None,
+        )?;
+        let projection = field(&reply, "effectivePrivacyProjection")?;
+        assert!(array(projection, "allowedDomains")?.is_empty());
+        assert_eq!(
+            array(projection, "redactedDomains")?,
+            [Value::Text("all-requested-hydration-data".into())]
+        );
+        assert_eq!(tree(&fixture.root)?, before);
+    }
     Ok(())
 }
 
@@ -1060,7 +1181,7 @@ fn positive_grant_shortfall_requires_a_smaller_view_not_a_rebase() -> Test {
         r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"session_orient","arguments":{{"session":{},"budget_tokens":1600}}}}}}"#,
         quote(&session)
     );
-    let wire = fixture.run_mcp(PRINCIPAL, &request)?;
+    let wire = fixture.run_mcp(PRINCIPAL, &request, None)?;
     for raw in [String::from_utf8(output.stdout)?, mcp_body(&wire, true)?] {
         let reply = parse(raw.trim())?;
         assert_eq!(text(&reply, "errorId")?, "ERR-BUDGET-EXHAUSTED-001");
@@ -1073,7 +1194,7 @@ fn positive_grant_shortfall_requires_a_smaller_view_not_a_rebase() -> Test {
         assert_eq!(text(&reply, "recoveryClass")?, "never_unchanged");
         assert!(raw.contains("omit") && !raw.contains("grant is exhausted"));
     }
-    let denied = fixture.run_mcp(STRANGER, &request)?;
+    let denied = fixture.run_mcp(STRANGER, &request, None)?;
     let denied = parse(&mcp_body(&denied, true)?)?;
     assert_eq!(text(&denied, "errorId")?, "ERR-AGENT-SESSION-NOT-FOUND-001");
     for budget in [None, Some("1599")] {
@@ -1169,7 +1290,7 @@ fn library_cli_and_cold_mcp_deliver_exact_h0_h1_and_preserve_durable_accounting(
         r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"handoff","arguments":{{"session":{}}}}}}}"#,
         quote(&second)
     );
-    let wire = fixture.run_mcp(PRINCIPAL, &handoff)?;
+    let wire = fixture.run_mcp(PRINCIPAL, &handoff, None)?;
     let handed = parse(&mcp_body(&wire, false)?)?;
     assert_account(&handed, SESSION_BUDGET, 0)?;
     let handoff_id = text(field(&handed, "payload")?, "handoffId")?;
@@ -1203,7 +1324,7 @@ fn library_cli_and_cold_mcp_deliver_exact_h0_h1_and_preserve_durable_accounting(
         r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"session_resume","arguments":{{"handoff":{}}}}}}}"#,
         quote(handoff_id)
     );
-    let wire = fixture.run_mcp(PRINCIPAL, &resume)?;
+    let wire = fixture.run_mcp(PRINCIPAL, &resume, None)?;
     let resumed = parse(&mcp_body(&wire, false)?)?;
     assert_account(&resumed, SESSION_BUDGET, spent)?;
     assert_eq!(available_tokens(&resumed)?, SESSION_BUDGET - spent);
@@ -1454,7 +1575,7 @@ fn invalid_paid_history_is_distinct_from_denial_and_never_repaired_on_query() ->
         let before = tree(&fixture.root)?;
         let (body, exit) = Fixture::run_cli(&cli_args)?;
         assert_eq!(exit, 5);
-        let mcp = mcp_body(&fixture.run_mcp(PRINCIPAL, &mcp_request)?, true)?;
+        let mcp = mcp_body(&fixture.run_mcp(PRINCIPAL, &mcp_request, None)?, true)?;
         for reply in [body, mcp] {
             let diagnostic = parse(&reply)?;
             assert_eq!(text(&diagnostic, "schema")?, "fss.cli_diagnostic.v1");

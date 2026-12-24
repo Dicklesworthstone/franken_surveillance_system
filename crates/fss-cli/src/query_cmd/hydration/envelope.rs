@@ -12,12 +12,13 @@ use fss_core::{
 use super::h2::{H2HydrationAnswer, H2HydrationRequest};
 use super::h3::{H3HydrationAnswer, H3HydrationRequest};
 use super::{
-    CAP_AGENT_HYDRATE_H2, CAP_AGENT_HYDRATE_H3, H3_PAYLOAD_SCHEMA, H3_RECEIPT_DOMAIN, HydrationError, MAX_H2_OUTPUT_BYTES, MAX_H3_OUTPUT_BYTES,
-    MAX_HYDRATION_READ_BYTES, MAX_HYDRATION_READ_OBJECTS,
+    CAP_AGENT_HYDRATE_H2, CAP_AGENT_HYDRATE_H3, H3_PAYLOAD_SCHEMA, H3_RECEIPT_DOMAIN,
+    HydrationError, MAX_H2_OUTPUT_BYTES, MAX_H3_OUTPUT_BYTES, MAX_HYDRATION_READ_BYTES,
+    MAX_HYDRATION_READ_OBJECTS,
 };
 use crate::agent_json;
 use crate::error::ExitIdentity;
-use crate::json_output::{object, string, strings};
+use crate::query_cmd::{privacy_projection_json, with_audit_requirement};
 
 pub(super) fn render_h2_envelope(
     req: &H2HydrationRequest,
@@ -348,7 +349,7 @@ fn build_envelope(params: EnvelopeParams<'_>) -> Result<String, HydrationError> 
             ResponseSafeRetry::No
         },
         false,
-        params.boundary,
+        with_audit_requirement(params.boundary),
         params.created_at_ns,
     )
     .map_err(|_| HydrationError::CustodyFailure("failed to construct response envelope".into()))?;
@@ -357,27 +358,4 @@ fn build_envelope(params: EnvelopeParams<'_>) -> Result<String, HydrationError> 
     })?;
     agent_json::response_envelope(&envelope, &[])
         .ok_or_else(|| HydrationError::CustodyFailure("failed to render response envelope".into()))
-}
-
-fn privacy_projection_json(
-    anchor: &LedgerAnchor,
-    purpose: &str,
-    allowed: &[&str],
-    redacted: &[&str],
-) -> String {
-    object(&[
-        ("schema", string("fss.privacy_projection.v1")),
-        (
-            "policyGenerationId",
-            string(&format!("privacy-epoch:{}", anchor.privacy_epoch)),
-        ),
-        ("purpose", string(purpose)),
-        ("allowedDomains", strings(allowed.iter().copied())),
-        ("redactedDomains", strings(redacted.iter().copied())),
-        (
-            "retentionClass",
-            string("retention:current-deletion-restrictions"),
-        ),
-        ("auditRequired", "true".to_owned()),
-    ])
 }
