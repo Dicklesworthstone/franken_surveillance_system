@@ -1638,15 +1638,21 @@ mod tests {
         use std::fs;
         use std::os::unix::fs::symlink;
 
-        // Exercise process arguments and file custody in a disposable relative root.
-        // This fixture cannot issue a qualification receipt.
-        let root = PathBuf::from(format!(".qualify path {}", std::process::id()));
+        // A concurrent source check must never see the fixture as a checkout edit.
+        // Keep the argument relative without changing the process working directory.
+        let root = std::env::temp_dir()
+            .canonicalize()?
+            .join(format!("fss qualify path {}", std::process::id()));
+        let cwd = std::env::current_dir()?.canonicalize()?;
+        let mut relative: PathBuf = cwd.ancestors().skip(1).map(|_| "..").collect();
+        relative.push(root.strip_prefix("/").map_err(std::io::Error::other)?);
+        assert!(relative.is_relative());
         fs::create_dir(&root)?;
         let script = root.join("scripts/qualify.sh");
         let run = |lane: &str| {
             execute_fss_with_exit(FssCommand::Qualify(QualifyArgs {
                 lane: lane.to_owned(),
-                repo_root: Some(root.clone()),
+                repo_root: Some(relative.clone()),
                 receipt_dir: Some(PathBuf::from("proof dir")),
                 target_dir: Some(PathBuf::from("target dir")),
                 json: true,

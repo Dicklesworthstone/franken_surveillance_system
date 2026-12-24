@@ -92,11 +92,11 @@ fn report_with_limit(output: &Output, limit: usize) -> TestResult<Value> {
     Ok(value)
 }
 
-fn success(output: &Output, status: &str) -> TestResult<Value> {
+fn success(output: &Output, status: &str, profile: &str) -> TestResult<Value> {
     let value = report(output)?;
     assert!(output.status.success(), "backup refused: {value:?}");
     assert_eq!(field(&value, "status")?.text(), Some(status));
-    assert_eq!(field(&value, "profile")?.text(), Some(BACKUP_PROFILE));
+    assert_eq!(field(&value, "profile")?.text(), Some(profile));
     Ok(value)
 }
 
@@ -209,6 +209,7 @@ fn populated_roundtrip_preserves_custom_limits_evidence_and_the_committed_prefix
             &with_limits(arguments("plan", Some(&source), None, None), limits),
         )?,
         "planned",
+        BACKUP_PROFILE,
     )?;
     assert_eq!(field(&planned, "site")?.text(), Some(fixture::SITE));
     assert!(
@@ -251,6 +252,7 @@ fn populated_roundtrip_preserves_custom_limits_evidence_and_the_committed_prefix
             )),
         )?,
         "created",
+        BACKUP_PROFILE,
     )?;
     same_snapshot(&planned, &created)?;
     let bundle_before = inventory(&bundle)?;
@@ -260,6 +262,7 @@ fn populated_roundtrip_preserves_custom_limits_evidence_and_the_committed_prefix
             &exact_bounds(arguments("inspect", None, Some(&bundle), Some(&expected))),
         )?,
         "verified",
+        BACKUP_PROFILE,
     )?;
     same_snapshot(&planned, &inspected)?;
 
@@ -281,6 +284,7 @@ fn populated_roundtrip_preserves_custom_limits_evidence_and_the_committed_prefix
             )),
         )?,
         "restored",
+        BACKUP_PROFILE,
     )?;
     same_snapshot(&planned, &restored)?;
     for report in [&created, &inspected, &restored] {
@@ -451,6 +455,7 @@ fn independent_pins_bounds_and_existing_destinations_never_merge_or_overwrite() 
             &arguments("plan", Some(&fixture.root), None, None),
         )?,
         "planned",
+        BACKUP_PROFILE,
     )?;
     let expected = pin(&planned)?;
     let wrong = ContentDigest::sha256(b"a different snapshot was approved").to_text();
@@ -487,6 +492,7 @@ fn independent_pins_bounds_and_existing_destinations_never_merge_or_overwrite() 
             ),
         )?,
         "created",
+        BACKUP_PROFILE,
     )?;
     let bundle_before = inventory(&bundle)?;
     for (action, root) in [("inspect", None), ("restore", Some(destination.as_path()))] {
@@ -552,6 +558,7 @@ fn tampered_originals_refuse_inspection_and_restore_before_destination_reservati
             &arguments("plan", Some(&fixture.root), None, None),
         )?,
         "planned",
+        BACKUP_PROFILE,
     )?;
     let expected = pin(&planned)?;
     success(
@@ -565,6 +572,7 @@ fn tampered_originals_refuse_inspection_and_restore_before_destination_reservati
             ),
         )?,
         "created",
+        BACKUP_PROFILE,
     )?;
     let source_object = fixture.object_path(fixture.source);
     let copied_object = bundle
@@ -616,6 +624,7 @@ fn populated_agent_process_roundtrip_inspects_history_without_restoring_authorit
     agent_roundtrip(
         &fixture.directory,
         &fixture.root,
+        BACKUP_PROFILE,
         fss_reference::deployment_backup::AGENT_BACKUP_PROFILE,
     )
 }
@@ -642,13 +651,51 @@ fn native_agent_inspection_uses_the_planned_profile_before_and_after_restore() -
     agent_roundtrip(
         &fixture.directory,
         &source,
+        fss_reference::deployment_backup::NATIVE_V2_BACKUP_PROFILE,
         fss_reference::deployment_backup::NATIVE_V2_AGENT_BACKUP_PROFILE,
     )
 }
 
-fn agent_roundtrip(directory: &Path, source: &Path, profile: &str) -> TestResult {
+fn agent_roundtrip(
+    directory: &Path,
+    source: &Path,
+    initial_profile: &str,
+    profile: &str,
+) -> TestResult {
     use fss_core::{AgentView, PrincipalId};
     use fss_reference::deployment_session::{OpenSessionRequest, open_session};
+
+    // A refused lookup used to bootstrap a sessions-only journal. The next
+    // plan then failed recovery because no publications existed alongside it.
+    let plan = arguments("plan", Some(source), None, None);
+    let before = inventory(source)?;
+    let initial = success(&run(directory, &plan)?, "planned", initial_profile)?;
+    for transition in ["list", "claim-list", "finding-list"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_fss"))
+            .current_dir(directory)
+            .args(["investigate", "--json", "--root"])
+            .arg(source)
+            .args([
+                "--principal",
+                "principal:agent-recovery-cli",
+                "--session",
+                "session:unused",
+                "--transition",
+                transition,
+            ])
+            .output()?;
+        assert_eq!(result.status.code(), Some(5));
+        assert!(result.stderr.is_empty());
+        let reply = json_input::parse(std::str::from_utf8(&result.stdout)?)?;
+        assert_eq!(field(&reply, "outcome")?.text(), Some("refused"));
+        assert_eq!(
+            field(&reply, "errorId")?.text(),
+            Some("ERR-AGENT-SESSION-NOT-FOUND-001")
+        );
+        assert_eq!(inventory(source)?, before, "{transition}");
+        let repeated = success(&run(directory, &plan)?, "planned", initial_profile)?;
+        assert_eq!(repeated, initial);
+    }
 
     let mission = "Keep the unresolved case available after disk replacement";
     let opened = open_session(
@@ -676,10 +723,8 @@ fn agent_roundtrip(directory: &Path, source: &Path, profile: &str) -> TestResult
         retained_sessions.push(additional.session.session_id);
     }
     let source_before = inventory(source)?;
-    let planned_output = run(directory, &arguments("plan", Some(source), None, None))?;
-    let planned = report(&planned_output)?;
-    assert!(planned_output.status.success(), "{planned:?}");
-    assert_eq!(field(&planned, "profile")?.text(), Some(profile));
+    let planned_output = run(directory, &plan)?;
+    let planned = success(&planned_output, "planned", profile)?;
     assert_eq!(
         field(field(&planned, "agent_state")?, "session_count")?.integer(),
         Some(5)

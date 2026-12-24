@@ -840,6 +840,11 @@ struct SessionJournal {
     _lock: SpoolLock,
 }
 
+enum JournalAccess {
+    Existing,
+    StartSession,
+}
+
 fn read_bounded(path: &Path, max: usize) -> Result<Option<Vec<u8>>, io::Error> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -1208,25 +1213,55 @@ fn check_agent_access(
 }
 
 impl SessionJournal {
+    /// A command naming a session cannot create the store it expects to find.
     fn open(root: &Path) -> Result<Self, DeploymentSessionError> {
+        Self::acquire(root, JournalAccess::Existing)
+    }
+
+    fn acquire(root: &Path, access: JournalAccess) -> Result<Self, DeploymentSessionError> {
         let root = ensure_agent_writable(root)?;
         let directory = root.join(SESSIONS_RELPATH);
-        fs::create_dir_all(&directory).map_err(|error| io_failure("session directory", &error))?;
+        let lock_path = directory.join(SESSION_LOCK_FILE);
+        let journal = directory.join(SESSION_JOURNAL_FILE);
+        let pin_path = directory.join(SESSION_ROOT_PIN_FILE);
+        let staged_pin = directory.join(format!("{SESSION_ROOT_PIN_FILE}.tmp"));
+        let exists = |path: &Path| {
+            path.try_exists()
+                .map_err(|error| io_failure("session store lookup", &error))
+        };
+        let create_lock = !exists(&lock_path)?;
+        if create_lock {
+            if exists(&journal)? || exists(&pin_path)? || exists(&staged_pin)? {
+                return Err(DeploymentSessionError::StoreInvalid(
+                    "session data exists without its owner lock".to_owned(),
+                ));
+            }
+            if matches!(access, JournalAccess::Existing) {
+                return Err(DeploymentSessionError::SessionUnknown);
+            }
+            fs::create_dir_all(&directory)
+                .map_err(|error| io_failure("session directory", &error))?;
+        }
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
-            .create(true)
+            .create_new(create_lock)
             .truncate(false)
-            .open(directory.join(SESSION_LOCK_FILE))
-            .map_err(|error| io_failure("session lock", &error))?;
+            .open(&lock_path)
+            .map_err(|error| {
+                if create_lock && error.kind() == io::ErrorKind::AlreadyExists {
+                    DeploymentSessionError::StoreLocked
+                } else {
+                    io_failure("session lock", &error)
+                }
+            })?;
         let lock = match SpoolLock::try_acquire(lock, Arc::new(HostSpoolIo)) {
             Ok(lock) => lock,
             Err(TryLockError::WouldBlock) => return Err(DeploymentSessionError::StoreLocked),
             Err(TryLockError::Error(error)) => return Err(io_failure("session lock", &error)),
         };
         ensure_agent_writable(&root)?;
-        let journal = directory.join(SESSION_JOURNAL_FILE);
-        let pin = read_bounded(&directory.join(SESSION_ROOT_PIN_FILE), MAX_PIN_BYTES)
+        let pin = read_bounded(&pin_path, MAX_PIN_BYTES)
             .map_err(|error| io_failure("session root pin", &error))?
             .map(|bytes| {
                 std::str::from_utf8(&bytes)
@@ -1244,10 +1279,15 @@ impl SessionJournal {
             .map_err(|error| io_failure("session journal", &error))?
         {
             None => {
-                if pin.is_some() {
+                if pin.is_some() || exists(&staged_pin)? {
                     return Err(DeploymentSessionError::StoreInvalid(
                         "the pinned session journal is missing".to_owned(),
                     ));
+                }
+                // A lock alone may be left by an interrupted first open. Check
+                // ownership before deciding that there is no session to read.
+                if matches!(access, JournalAccess::Existing) {
+                    return Err(DeploymentSessionError::SessionUnknown);
                 }
                 DurableSessionStore::create(&journal, limits)?
             }
@@ -2261,7 +2301,7 @@ pub fn open_session(
     learning::preflight_publication_inventory(root, existing_journal.is_some())?;
     let mut journal = match existing_journal {
         Some(journal) => journal,
-        None => SessionJournal::open(root)?,
+        None => SessionJournal::acquire(root, JournalAccess::StartSession)?,
     };
     let receipt = publish_record(
         root,

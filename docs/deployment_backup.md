@@ -32,6 +32,29 @@ If custody is invalid, stop and compare a separate copy with the pinned
 bundle. A locked store means another owner may still be active. Preserve
 the original in all three cases. None authorizes a resume.
 
+### A lookup before the first session
+
+Only an explicit `session open` may initialize a deployment's session
+journal. On a new site, a case, claim or finding list for an unknown
+session should return `ERR-AGENT-SESSION-NOT-FOUND-001`. A subscription
+follow also requires an existing session. Neither command should create
+`agent/sessions`. Check the backup plan again at the same head. It should
+still have the same profile and manifest digest. With original-read
+permission, compare `fss backup plan --json` and `fss-backup plan` using
+the same `--root` and `--allow-originals`.
+
+Earlier builds could leave a sessions journal and pin without the
+corresponding publications after refusing such a request. If a later
+plan reports `ERR-BACKUP-RECOVERY-001` with `missing_required_file`,
+preserve the entire site and check an independently pinned copy before
+attempting recovery. The message by itself does not establish the cause.
+Do not remove the session files, create a replacement lock or start a
+session as a repair. The new check does not repair an existing store.
+
+On a site with live sessions, even a list request can require a writable
+lock and record time. A read-only lock failure on those routes does not
+establish journal damage. Use historical inspection where authorized.
+
 ### A fresh live session on a read-only mount
 
 A site restored without agent history can admit a new session on writable

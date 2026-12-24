@@ -548,7 +548,7 @@ mod tests {
     use crate::agent_session::workspace::{WorkspaceWrite, WorkspaceWriteMode};
     use crate::deployment_session::orient::with_admitted_session_read;
     use crate::deployment_session::{
-        CapsuleInput, SESSION_CAPABILITIES, SESSION_JOURNAL_FILE, SESSION_LEASE_NS,
+        CapsuleInput, JournalAccess, SESSION_CAPABILITIES, SESSION_JOURNAL_FILE, SESSION_LEASE_NS,
         SESSION_PRIVACY_SCOPE, SESSION_ROOT_PIN_FILE, SESSIONS_RELPATH, SessionBriefs,
         SessionJournal, orient_bound, publish_record, workspace_capsule,
     };
@@ -622,7 +622,8 @@ mod tests {
             SessionBriefs::default(),
             &mission,
         )?;
-        let mut journal = SessionJournal::open(&deployment_root)?;
+        // This fixture creates a session with an older set of grants.
+        let mut journal = SessionJournal::acquire(&deployment_root, JournalAccess::StartSession)?;
         let old_grants = SESSION_CAPABILITIES
             .iter()
             .filter(|grant| **grant != "CAP-AGENT-EXPLAIN-001")

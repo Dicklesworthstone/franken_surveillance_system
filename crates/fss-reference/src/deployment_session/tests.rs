@@ -927,6 +927,64 @@ fn native_fence_observation_is_bounded_cancellable_and_read_only() -> TestResult
 }
 
 #[test]
+fn missing_session_lookup_does_not_initialize_the_store() -> TestResult {
+    let fixture = Fixture::new("lookup-empty", SITE)?;
+    let root = &fixture.root;
+    let before = tree_snapshot(root)?;
+    let request = handoff_request(&fss_core::SessionId::parse("session:unused")?, "Inspect")?;
+    for _ in 0..2 {
+        assert!(matches!(
+            prepare_handoff(root, &request),
+            Err(DeploymentSessionError::SessionUnknown)
+        ));
+        assert_eq!(tree_snapshot(root)?, before);
+        assert!(!root.join("agent").try_exists()?);
+    }
+    let opened = open_session(root, &open_request()?)?;
+    let valid = handoff_request(&opened.session.session_id, "Live")?;
+    drop(prepare_handoff(root, &valid)?);
+    Ok(())
+}
+
+#[test]
+fn existing_session_lookup_cannot_create_a_missing_lock_or_journal() -> TestResult {
+    let fixture = Fixture::new("lookup-partial", SITE)?;
+    let root = &fixture.root;
+    let directory = root.join(SESSIONS_RELPATH);
+    fs::create_dir_all(&directory)?;
+    let request = handoff_request(&fss_core::SessionId::parse("session:unused")?, "Check")?;
+    let pin = directory.join(super::SESSION_ROOT_PIN_FILE);
+    fs::write(pin, ContentDigest::sha256(b"unavailable prefix").to_text())?;
+    let before = tree_snapshot(root)?;
+    assert!(matches!(
+        prepare_handoff(root, &request),
+        Err(DeploymentSessionError::StoreInvalid(_))
+    ));
+    assert_eq!(tree_snapshot(root)?, before);
+    assert!(!directory.join(super::SESSION_LOCK_FILE).try_exists()?);
+
+    let fixture = Fixture::new("lookup-lock-only", SITE)?;
+    let root = &fixture.root;
+    let directory = root.join(SESSIONS_RELPATH);
+    fs::create_dir_all(&directory)?;
+    let lock = fs::File::create_new(directory.join(super::SESSION_LOCK_FILE))?;
+    lock.try_lock()?;
+    let before = tree_snapshot(root)?;
+    assert!(matches!(
+        prepare_handoff(root, &request),
+        Err(DeploymentSessionError::StoreLocked)
+    ));
+    drop(lock);
+    assert!(matches!(
+        prepare_handoff(root, &request),
+        Err(DeploymentSessionError::SessionUnknown)
+    ));
+    assert_eq!(tree_snapshot(root)?, before);
+    assert!(!directory.join(SESSION_JOURNAL_FILE).try_exists()?);
+    Ok(())
+}
+
+#[test]
 fn open_session_preflight_refusal_leaves_agent_directory_byte_identical() -> TestResult {
     // Case 1: agent/publications is an invalid non-directory layout.
     {
