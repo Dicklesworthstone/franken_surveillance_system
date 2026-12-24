@@ -1936,7 +1936,8 @@ fn dynamic_orient_plan_affordance_tracks_corroboration_contradiction_and_tamper(
     assert!(single_plan.rationale.contains("corroboration"));
     assert!(!single_plan.rationale.contains("  "));
 
-    // 2. Clean 2-camera independent corroborated event -> Robust & actionable in frame.next.
+    // 2. Corroboration clears the evidence check. The tail guard still prices
+    // the action as a probe. An unbound reader has no preparation grant.
     let mut corr_snap = base_snapshot.clone();
     corr_snap.events = vec![make_retained(
         "event:corr-clean-1",
@@ -1955,10 +1956,32 @@ fn dynamic_orient_plan_affordance_tracks_corroboration_contradiction_and_tamper(
         .iter()
         .find(|a| a.affordance_id == AFFORDANCE_PLAN)
         .ok_or("missing plan affordance for corroborated")?;
-    assert_eq!(corr_plan.class, AffordanceClass::Robust);
-    assert_eq!(corr_plan.target, "fss://event/event:corr-clean-1");
+    let assessment = corr_orient
+        .dro_guard
+        .certificates
+        .iter()
+        .find(|cert| cert.action_id == AFFORDANCE_PLAN)
+        .ok_or("missing plan certificate")?;
+    assert_eq!(assessment.classified_as, AffordanceClass::Probe);
+    assert_eq!(corr_plan.class, assessment.classified_as);
     assert!(
         corr_orient
+            .voi_plan
+            .candidates
+            .iter()
+            .any(|probe| probe.probe_id == AFFORDANCE_PLAN)
+    );
+    assert!(
+        !corr_orient
+            .voi_plan
+            .certificate
+            .selected_probe_ids
+            .iter()
+            .any(|id| id == AFFORDANCE_PLAN)
+    );
+    assert_eq!(corr_plan.target, "fss://event/event:corr-clean-1");
+    assert!(
+        !corr_orient
             .capsule()
             .frame
             .next
@@ -1972,7 +1995,8 @@ fn dynamic_orient_plan_affordance_tracks_corroboration_contradiction_and_tamper(
     );
     assert!(!corr_plan.rationale.contains("  "));
 
-    // 3. Corroborated event with open contradiction -> Conditional with branch predicate & unsafe worlds.
+    // 3. A nominal conditional branch cannot recommend a plan when every
+    // supporting world is unsafe in the assessment for that same action.
     let mut cond_snap = base_snapshot.clone();
     cond_snap.events = vec![make_retained(
         "event:corr-cond-1",
@@ -1996,11 +2020,23 @@ fn dynamic_orient_plan_affordance_tracks_corroboration_contradiction_and_tamper(
         .iter()
         .find(|a| a.affordance_id == AFFORDANCE_PLAN)
         .ok_or("missing plan affordance for conditional")?;
-    assert_eq!(cond_plan.class, AffordanceClass::Conditional);
-    assert!(cond_plan.branch_predicate.is_some());
-    assert!(!cond_plan.unsafe_worlds.is_empty());
+    let assessment = cond_orient
+        .dro_guard
+        .certificates
+        .iter()
+        .find(|cert| cert.action_id == AFFORDANCE_PLAN)
+        .ok_or("missing conditional plan assessment")?;
+    assert_eq!(assessment.classified_as, AffordanceClass::Blocked);
+    assert_eq!(cond_plan.class, AffordanceClass::Blocked);
+    assert!(cond_plan.branch_predicate.is_none());
+    assert!(cond_plan.supported_worlds.is_empty());
+    assert!(cond_plan.unsafe_worlds.contains("world:events:present"));
+    assert_eq!(
+        cond_plan.unsafe_worlds.iter().cloned().collect::<Vec<_>>(),
+        assessment.unsafe_world_ids
+    );
     assert!(
-        cond_orient
+        !cond_orient
             .capsule()
             .frame
             .next

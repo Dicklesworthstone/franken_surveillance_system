@@ -377,5 +377,65 @@ class RcT72OfflineSchemaBundleTests(unittest.TestCase):
         self.assertEqual(len(ok_reader.catalog.docs), len(self.bundle_obj["resources"]))
 
 
+    def test_05_optional_intervention_branch_and_receipt(self):
+        """Use only the relocated bundle. No model may imply an effect or revise an observation."""
+        docs = self.reader.catalog.docs
+        registry = Registry().with_resources(
+            (uri, Resource.from_contents(docs[name])) for uri, name in self.reader.catalog.bindings.items()
+        )
+        request = docs["event_counterfactual_request.v1.json"]
+        result = docs["event_counterfactual.v1.json"]
+        self.assertNotIn("causal_scm", request["required"])
+        self.assertNotIn("causal_scm", result["required"])
+        for doc in (request, result):
+            self.assertIn("causal_scm", doc["properties"])
+            self.assertIs(doc["additionalProperties"], False)
+
+        def selector(doc):
+            return Draft202012Validator(
+                {"$ref": doc["$id"] + "#/properties/causal_scm"}, registry=registry
+            )
+
+        model = selector(request)
+        receipt = selector(result)
+        ask = dict(nodes=[dict(id="x", unmeasured=False, parents=[]),
+                          dict(id="y", unmeasured=False, parents=["x"])],
+                   treatment="x", outcome="y", intervened_value=True)
+        model.validate(ask)
+        model.validate(dict(ask, exogenous_u={"x": False}, observed_risk_ratio_milli=1_000_000))
+        for change in ({"nodes": []}, {"nodes": ask["nodes"] * 129}, {"treatment": "a" * 129},
+                       {"effect_authority": True}, {"exogenous_u": {"x": 1}},
+                       {"observed_risk_ratio_milli": 0}, {"observed_risk_ratio_milli": 1_000_001},
+                       {"nodes": [dict(ask["nodes"][0], threshold_parents=257)]}):
+            self.assertFalse(model.is_valid(dict(ask, **change)))
+
+        identified = dict(schema="fss.causal_counterfactual.v1", graph_fingerprint="sha256:" + "a" * 64,
+                          treatment="x", intervened_value=True, outcome="y", factual_outcome=False,
+                          identified_counterfactual_outcome=True, flipped_outcome=True, identifiable=True,
+                          adjustment_set=[], unmeasured_confounders=[], witness_code=None, e_value_milli=1000,
+                          receipt_digest="sha256:" + "b" * 64, grants_effect_authority=False,
+                          rewrites_observation=False)
+        unresolved = dict(identified, identifiable=False, identified_counterfactual_outcome=None,
+                          flipped_outcome=None, adjustment_set=None, unmeasured_confounders=["u"],
+                          witness_code="ERR-SCM-NON-IDENTIFIABLE-CONFOUNDER")
+        for valid in (identified, unresolved):
+            receipt.validate(valid)
+            for changed in ({"identifiable": not valid["identifiable"]}, {"rewrites_observation": True},
+                            {"grants_effect_authority": True}, {"effect_authority": True},
+                            {"receipt_digest": "missing"}, {"e_value_milli": 0}):
+                self.assertFalse(receipt.is_valid(dict(valid, **changed)))
+            for field in valid:
+                self.assertFalse(receipt.is_valid({k: v for k, v in valid.items() if k != field}))
+        self.assertFalse(receipt.is_valid(dict(unresolved, identified_counterfactual_outcome=False)))
+        self.assertFalse(receipt.is_valid(dict(identified, unmeasured_confounders=["u"])))
+
+        # Isolate the cross-object condition from the unrelated event and ablation fields.
+        link = Draft202012Validator({k: result[k] for k in ("if", "then", "else")})
+        for scenario, outcome in (({}, {}), ({"causal_scm": ask}, {"causal_scm": identified})):
+            link.validate(dict(outcome, request=scenario))
+        self.assertFalse(link.is_valid(dict(request={"causal_scm": ask})))
+        self.assertFalse(link.is_valid(dict(request={}, causal_scm=identified)))
+
+
 if __name__ == "__main__":
     unittest.main()

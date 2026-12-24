@@ -15,7 +15,7 @@ use crate::{DeploymentLayout, DurableEffectJournal};
 use super::agent::AgentRecoveryState;
 use super::io::{ReadIo, agent_present, directory, regular};
 use super::manifest::{
-    BackupFile, BackupManifest, named_digest, valid_path, validate_deployment_limits,
+    BackupFile, BackupManifest, BackupProfile, named_digest, valid_path, validate_deployment_limits,
 };
 use super::{BackupError, BackupLimits, DeploymentLimits, RESTORE_INCOMPLETE_FILENAME, Result};
 
@@ -371,11 +371,10 @@ fn snapshot_inner(
         _ => BackupError::Corrupt("hold_authority"),
     })?;
     let agent = if first.iter().any(|file| file.path.starts_with("agent/")) {
-        let fence = fss_core::ObjectId::parse(super::RESTORE_FENCE_OBJECT_ID)?;
         Some(super::agent::inspect(
             root,
-            &ledger.snapshot.anchor,
-            ledger.snapshot.objects.contains_key(&fence),
+            &ledger.snapshot,
+            BackupProfile::AgentV1,
             &first,
             &deleted,
             limits,
@@ -399,13 +398,10 @@ fn snapshot_inner(
         .iter()
         .try_fold(0_u64, |total, file| total.checked_add(file.bytes))
         .ok_or(BackupError::Limit("inventory_bytes"))?;
-    let profile = if agent.is_some() {
-        super::manifest::BackupProfile::AgentV1
-    } else {
-        super::manifest::BackupProfile::CoreV1
-    };
     let manifest = BackupManifest {
-        profile,
+        profile: agent
+            .as_ref()
+            .map_or(BackupProfile::CoreV1, |state| state.profile),
         site: layout.site_lineage,
         deployment_limits,
         source_anchor: ledger.snapshot.anchor,

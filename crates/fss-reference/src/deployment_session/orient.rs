@@ -86,6 +86,7 @@ pub fn orient_session_observed(
         &request.session_id,
         |path, limits| DeploymentHistory::read_orientation_cancellable(path, limits, &|| false),
         None,
+        None,
         &|| false,
         |snapshot| observed(&snapshot.anchor, snapshot.latest_evidence_time),
         |read| project_session_read(read, request),
@@ -300,6 +301,7 @@ pub(super) fn with_admitted_session_read_cancellable<T>(
         session_id,
         |root, limits| DeploymentHistory::read_cancellable(root, limits, cancelled),
         None,
+        None,
         cancelled,
         observed,
         read,
@@ -325,6 +327,7 @@ pub(super) fn with_admitted_session_metadata_read<T>(
         |root, limits| {
             DeploymentHistory::read_metadata_cancellable(root, limits, budget, cancelled)
         },
+        Some(budget),
         None,
         cancelled,
         observed,
@@ -350,6 +353,7 @@ pub(crate) fn observe_session_metadata(
         |root, limits| {
             DeploymentHistory::read_metadata_cancellable(root, limits, budget, cancelled)
         },
+        Some(budget),
         Some(budget),
         cancelled,
         |_| {},
@@ -383,8 +387,10 @@ pub(crate) fn observe_session_metadata(
             })
         },
     )?;
-    observation.journal_read_usage =
-        crate::retained_source::RetainedReadUsage { read_bytes, read_objects };
+    observation.journal_read_usage = crate::retained_source::RetainedReadUsage {
+        read_bytes,
+        read_objects,
+    };
     Ok(observation)
 }
 
@@ -394,6 +400,7 @@ fn with_admitted_session_history<T>(
     principal: &PrincipalId,
     session_id: &SessionId,
     history: impl FnOnce(&Path, &OrientLimits) -> Result<DeploymentHistory, DeploymentReadError>,
+    metadata_budget: Option<&crate::agent_orient::MetadataReadBudget>,
     session_budget: Option<&crate::agent_orient::MetadataReadBudget>,
     cancelled: &dyn Fn() -> bool,
     observed: impl FnOnce(&DeploymentSnapshot),
@@ -428,7 +435,16 @@ fn with_admitted_session_history<T>(
     let context = root.session_context();
     // These existing layout/restore-fence checks perform reads only. In particular a restored
     // historical checkpoint cannot regain live session authority through this read operation.
-    let root = ensure_agent_writable(context.root())?;
+    let local = crate::agent_orient::MetadataReadBudget::default();
+    let admission = |root: &Path| {
+        check_agent_access(
+            root,
+            Some(metadata_budget.unwrap_or(&local)),
+            cancelled,
+            None,
+        )
+    };
+    let root = admission(context.root())?;
     checkpoint()?;
     let directory = root.join(SESSIONS_RELPATH);
     let lock_file = match File::open(directory.join(SESSION_LOCK_FILE)) {
@@ -449,7 +465,7 @@ fn with_admitted_session_history<T>(
         },
     );
     checkpoint()?;
-    ensure_agent_writable(&root)?;
+    admission(&root)?;
     checkpoint()?;
     let pin_path = directory.join(SESSION_ROOT_PIN_FILE);
     let mut pin_bytes = read_session_file(&pin_path, MAX_PIN_BYTES)
@@ -503,7 +519,8 @@ fn with_admitted_session_history<T>(
             verified_tip,
             DurableSessionLimits::default(),
             WorkClaimLimits::default(),
-        )?;
+        )
+        .map_err(DeploymentSessionError::clock_writer_open)?;
         let mut journal = SessionJournal {
             root: root.clone(),
             directory: directory.clone(),
@@ -635,7 +652,7 @@ fn with_admitted_session_history<T>(
 
         // A cooperating writer is excluded by the existing lock. Out-of-contract drift observed
         // during metadata/custody reads must still withhold the answer rather than mix prefixes.
-        ensure_agent_writable(&root)?;
+        admission(&root)?;
         checkpoint()?;
         let verified_journal = read_session_file(&journal_path, MAX_SESSION_JOURNAL_BYTES)
             .map_err(|error| io_failure("session journal verification", &error))?;
@@ -681,7 +698,8 @@ fn with_admitted_session_history<T>(
                 verified_tip,
                 DurableSessionLimits::default(),
                 WorkClaimLimits::default(),
-            )?;
+            )
+            .map_err(DeploymentSessionError::clock_writer_open)?;
             let mut journal = SessionJournal {
                 root,
                 directory,
@@ -709,8 +727,13 @@ pub fn orient_scaled_agent_index(
     root: &Path,
     now: TimestampNs,
     learning_top_k: usize,
-) -> Result<(fss_projection_store::agent_index::AgentOrientIndexSummary, bool), DeploymentSessionError>
-{
+) -> Result<
+    (
+        fss_projection_store::agent_index::AgentOrientIndexSummary,
+        bool,
+    ),
+    DeploymentSessionError,
+> {
     let (store, _, rebuilt) =
         fss_projection_store::agent_index::AgentStoreIndex::open_with_corrupt_index_rebuild(
             root,

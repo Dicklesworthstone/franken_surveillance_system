@@ -22,6 +22,7 @@ mod transfer;
 
 pub use agent::{AgentBackupSummary, AgentPublicationState, AgentRecoveryState};
 pub use manifest::{BackupFile, BackupManifest, BackupScopeSummary, RestoreFence};
+pub(crate) use native_v2::verify_restore_fence;
 pub use transfer::{
     create_backup, inspect_agent_state, inspect_backup, prepare_backup, restore_backup,
 };

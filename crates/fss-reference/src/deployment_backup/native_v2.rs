@@ -27,10 +27,11 @@ use fss_ledger::{
 };
 use fss_object::SpoolIo;
 use fss_pack::{
-    PACK_FOOTER_ENTRY_LEN, PACK_FOOTER_PREFIX_LEN, PACK_FOOTER_TAIL_LEN, PACK_KIND_METADATA,
-    PACK_KIND_RAW_PAYLOAD, PACK_RECORD_HEADER_LEN, PackConfig, PackId, PackLocation,
-    PackObjectInput, PackObjectState, PackStore, ReadonlyCatalogSnapshot, decode_footer_tail,
-    decode_record_header, decode_sealed_footer, verify_record_slice,
+    PACK_BOUNDARY_RECORD_LEN, PACK_FOOTER_ENTRY_LEN, PACK_FOOTER_PREFIX_LEN, PACK_FOOTER_TAIL_LEN,
+    PACK_KIND_METADATA, PACK_KIND_RAW_PAYLOAD, PACK_RECORD_HEADER_LEN, PackBoundaryRecord,
+    PackBoundaryState, PackConfig, PackId, PackLocation, PackObjectInput, PackObjectState,
+    PackStore, ReadonlyCatalogSnapshot, decode_footer_tail, decode_record_header,
+    decode_sealed_footer, verify_record_slice,
 };
 use fss_projection_store::{
     CanonicalBatchSource, MvccProjectionStore, PackStorePayloadResolver, ProjectionStore,
@@ -669,10 +670,7 @@ impl OfflinePackInventory {
         }
         pack_ids.sort_by_key(|(id, _)| *id);
         let last_id = pack_ids.last().map(|(id, _)| *id);
-        let mut locations: BTreeMap<ContentDigest, PackLocation> = BTreeMap::new();
-        let mut pack_bytes: BTreeMap<PackId, Vec<u8>> = BTreeMap::new();
-
-        for (id, file_entry) in pack_ids {
+        let inputs = pack_ids.into_iter().map(|(id, file_entry)| {
             io.check()?;
             let raw = io.read_exact(
                 &root.join(&file_entry.path),
@@ -683,8 +681,31 @@ impl OfflinePackInventory {
             {
                 return Err(BackupError::Changed);
             }
+            Ok((id, raw))
+        });
+        Self::verify_packs(inputs, last_id, None, &|| io.check())
+    }
+
+    // Backups authenticate the exact files against the manifest. A live session
+    // must also prove the committed end of the last pack, including any footer.
+    fn verify_packs(
+        inputs: impl Iterator<Item = Result<(PackId, Vec<u8>)>>,
+        last_id: Option<PackId>,
+        boundary: Option<PackBoundaryRecord>,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Self> {
+        if let Some(proof) = boundary
+            && (Some(proof.pack_id) != last_id || proof.state == PackBoundaryState::IntentInFlight)
+        {
+            return Err(BackupError::RecoveryRequired("pack_boundary"));
+        }
+        let mut locations: BTreeMap<ContentDigest, PackLocation> = BTreeMap::new();
+        let mut pack_bytes: BTreeMap<PackId, Vec<u8>> = BTreeMap::new();
+        for input in inputs {
+            let (id, raw) = input?;
             let len = raw.len() as u64;
             let mut sealed = false;
+            let mut entries = 0_u64;
             if len >= PACK_FOOTER_TAIL_LEN as u64 {
                 let tail_start = (len - PACK_FOOTER_TAIL_LEN as u64) as usize;
                 let mut tail = [0_u8; PACK_FOOTER_TAIL_LEN];
@@ -707,7 +728,8 @@ impl OfflinePackInventory {
                         .map_err(|_| BackupError::Corrupt("pack_footer"))?;
                     let mut covered_end = 0_u64;
                     for entry in &footer.entries {
-                        io.check()?;
+                        check()?;
+                        entries += 1;
                         let loc = entry.to_sealed_location(id);
                         let rec_len = loc
                             .record_len()
@@ -750,7 +772,8 @@ impl OfflinePackInventory {
                 }
                 let mut offset = 0_u64;
                 while offset < len {
-                    io.check()?;
+                    check()?;
+                    entries += 1;
                     let start =
                         usize::try_from(offset).map_err(|_| BackupError::Corrupt("pack_record"))?;
                     let hdr_end = start
@@ -792,6 +815,14 @@ impl OfflinePackInventory {
                     }
                     offset = end;
                 }
+            }
+            if let Some(proof) = boundary.filter(|b| b.pack_id == id)
+                && (proof.committed_offset != len
+                    || proof.committed_entry_count != entries
+                    || (proof.state == PackBoundaryState::Sealed) != sealed
+                    || ContentDigest::sha256(&raw).bytes() != proof.committed_prefix_sha256)
+            {
+                return Err(BackupError::Corrupt("pack_boundary"));
             }
             pack_bytes.insert(id, raw);
         }
@@ -843,6 +874,244 @@ impl OfflinePackInventory {
             .map_err(|_| BackupError::Corrupt("pack_record_digest"))?;
         Ok(payload.to_vec())
     }
+}
+
+/// Admit each input against a shared allowance before allocation. Session
+/// admission pins the pack and epoch locks. Doctor makes only an advisory
+/// observation and must never acquire either lock or open a writer.
+struct FenceObservation<'a> {
+    budget: &'a crate::agent_orient::MetadataReadBudget,
+    cancelled: &'a dyn Fn() -> bool,
+}
+
+impl FenceObservation<'_> {
+    fn check(&self) -> Result<()> {
+        if self.budget.observe_cancellation((self.cancelled)()) {
+            return Err(BackupError::Cancelled);
+        }
+        self.budget.ensure_valid()?;
+        Ok(())
+    }
+
+    fn read(&self, path: &Path, maximum: u64) -> Result<Vec<u8>> {
+        use std::io::Read;
+        self.check()?;
+        checked_path(path)?;
+        let admitted = fs::symlink_metadata(path)?;
+        regular(&admitted)?;
+        if admitted.len() > maximum {
+            return Err(BackupError::Limit("fence_input"));
+        }
+        let length =
+            usize::try_from(admitted.len()).map_err(|_| BackupError::Limit("fence_input"))?;
+        self.budget.reserve_read(length)?;
+        let mut file = crate::ingest::file_adapter::existing_read_options().open(path)?;
+        if !same_file(&admitted, &file.metadata()?) {
+            return Err(BackupError::Changed);
+        }
+        let mut bytes = vec![0; length];
+        for chunk in bytes.chunks_mut(64 * 1024) {
+            self.check()?;
+            file.read_exact(chunk)?;
+        }
+        self.check()?;
+        if !same_file(&admitted, &file.metadata()?)
+            || !same_file(&admitted, &fs::symlink_metadata(path)?)
+        {
+            return Err(BackupError::Changed);
+        }
+        Ok(bytes)
+    }
+
+    fn migration(
+        &self,
+        root: &Path,
+        history: &fss_ledger::EpochLedgerInspection,
+        manifest: &BackupManifest,
+    ) -> Result<Option<VerifiedMigrationBasis>> {
+        let path = root.join(MIGRATION_RECEIPT_FILENAME);
+        let Some(expected) = manifest
+            .files()
+            .iter()
+            .find(|file| file.relative_path() == MIGRATION_RECEIPT_FILENAME)
+        else {
+            if path_exists_raw(&path)? {
+                return Err(BackupError::Corrupt("unlisted_migration"));
+            }
+            return Ok(None);
+        };
+        let bytes = self.read(&path, MAX_MIGRATION_RECEIPT_BYTES as u64)?;
+        if bytes.len() as u64 != expected.byte_len()
+            || ContentDigest::sha256(&bytes) != expected.digest()
+        {
+            return Err(BackupError::Corrupt("migration_receipt_changed"));
+        }
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| BackupError::Corrupt("migration_receipt_encoding"))?;
+        let receipt =
+            MigrationEquivalenceReceipt::from_canonical_json(text, MAX_MIGRATION_RECEIPT_BYTES)
+                .map_err(|_| BackupError::Corrupt("migration_receipt"))?;
+        if receipt.site_lineage != manifest.site()
+            || receipt.dest_v2_anchor.commit_sequence > manifest.source_anchor().commit_sequence
+        {
+            return Err(BackupError::Corrupt("migration_receipt_basis"));
+        }
+        VerifiedMigrationBasis::verify_batches(
+            &history.genesis_anchor,
+            &history.batches,
+            &receipt,
+            &|| self.check().is_err(),
+        )
+        .map(Some)
+        .map_err(|_| BackupError::Corrupt("migration_basis"))
+    }
+
+    fn inventory(&self, root: &Path, limit: u64) -> Result<OfflinePackInventory> {
+        let proof = self.read(
+            &root.join("objects/index/pack-boundary.fssb"),
+            PACK_BOUNDARY_RECORD_LEN as u64,
+        )?;
+        let boundary = PackBoundaryRecord::decode(&proof)
+            .map_err(|_| BackupError::Corrupt("pack_boundary"))?;
+        let packs = directory(&root.join("objects/packs"))?;
+        let mut ids = BTreeSet::new();
+        for item in fs::read_dir(&packs)? {
+            self.check()?;
+            self.budget.reserve_read(0)?;
+            let name = item?.file_name();
+            let id = name
+                .to_str()
+                .filter(|s| s.is_ascii())
+                .and_then(PackId::parse_file_name)
+                .ok_or(BackupError::Corrupt("pack_filename"))?;
+            if ids.len() >= MAX_PACKS || !ids.insert(id) {
+                return Err(BackupError::Limit("pack_count"));
+            }
+        }
+        let last = ids.last().copied();
+        let inputs = ids.into_iter().map(|id| {
+            let bytes = self.read(&packs.join(id.file_name()), limit)?;
+            Ok((id, bytes))
+        });
+        OfflinePackInventory::verify_packs(inputs, last, Some(boundary), &|| {
+            self.check()?;
+            self.budget.reserve_read(0)?;
+            Ok(())
+        })
+    }
+}
+
+/// Verify the last restoration at its own historical position. Neither the
+/// derived FSSI nor a loose object can establish native authority. This read
+/// alone grants no authority. A session caller must additionally hold and
+/// revalidate both storage owners.
+pub(crate) fn verify_restore_fence(
+    root: &Path,
+    layout: &DeploymentLayoutV2,
+    history: &fss_ledger::EpochLedgerInspection,
+    position: usize,
+    budget: &crate::agent_orient::MetadataReadBudget,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<RestoreFence> {
+    let reader = FenceObservation { budget, cancelled };
+    reader.check()?;
+    let limits = BackupLimits::default();
+    let batch = history.batches.get(position).ok_or(BackupError::Changed)?;
+    let [delta] = batch.deltas.as_slice() else {
+        return Err(BackupError::Corrupt("restore_fence_batch"));
+    };
+    let witness = delta
+        .witness_digest
+        .ok_or(BackupError::Corrupt("restore_manifest"))?;
+    if delta.object_id != ObjectId::parse(RESTORE_FENCE_OBJECT_ID)?
+        || delta.family != FAMILY_RESTORE_FENCE
+        || delta.plane != Plane::Authority
+        || delta.operation_id.is_some()
+        || delta.validity != CaptureInterval::new(TimestampNs(0), TimestampNs(0))?
+        || delta.delta_id != format!("delta:deployment-restore:{witness}")
+        || batch.batch_id != BatchId::parse(format!("batch:deployment-restore:{witness}"))?
+        || batch.children.len() != 2
+        || !batch.children.contains(&witness)
+        || !batch.children.contains(&delta.payload_digest)
+    {
+        return Err(BackupError::Corrupt("restore_fence_batch"));
+    }
+    let prior_root = if position == 0 {
+        fss_ledger::genesis_history_root_v2(&history.genesis_anchor)
+            .map_err(|_| BackupError::Corrupt("restore_genesis"))?
+    } else {
+        history
+            .positions
+            .get(position - 1)
+            .ok_or(BackupError::Changed)?
+            .record_root
+    };
+    let roots = directory(&root.join("objects/roots"))?;
+    let load = |name: &str| reader.read(&roots.join(name), limits.max_file_bytes);
+    let snapshot = path_exists_raw(&roots.join("catalog.snap"))?
+        .then(|| load("catalog.snap"))
+        .transpose()?;
+    let catalog = ReadonlyCatalogSnapshot::decode(
+        snapshot.as_deref(),
+        &load("catalog.fssr")?,
+        &load("object-tombstones.fssr")?,
+    )
+    .map_err(|_| BackupError::Corrupt("object_catalog"))?;
+    let packs = reader.inventory(root, limits.max_file_bytes)?;
+    let metadata = |digest, maximum| {
+        reader.check()?;
+        if !packs
+            .locations
+            .get(&digest)
+            .is_some_and(|loc| loc.object_kind == PACK_KIND_METADATA && loc.flags == 0)
+        {
+            return Err(BackupError::Corrupt("restore_metadata"));
+        }
+        packs.read_verified_object(digest, maximum, &catalog, None)
+    };
+    let fence =
+        RestoreFence::from_bytes(&metadata(delta.payload_digest, 4096)?, delta.payload_digest)?;
+    let manifest = BackupManifest::from_bytes(
+        &metadata(witness, limits.max_manifest_bytes)?,
+        witness,
+        limits,
+    )?;
+    if !manifest.is_v2()
+        || manifest.site() != layout.site_lineage
+        || manifest.deployment_limits().canonical_digest()? != layout.limits_digest
+        || manifest.source_anchor() != &batch.basis_anchor
+        || manifest.ledger_root() != prior_root
+        || RestoreFence::new(&manifest) != fence
+    {
+        return Err(BackupError::Corrupt("restore_fence_basis"));
+    }
+    let migration = reader.migration(root, history, &manifest)?;
+    let read = |digest| {
+        reader.check()?;
+        if let Some(basis) = &migration {
+            packs.read_verified_object(digest, MAX_DELETION_RECORD_BYTES, &catalog, Some(basis))
+        } else {
+            metadata(digest, MAX_DELETION_RECORD_BYTES)
+        }
+    };
+    let deletion = match &migration {
+        Some(basis) => DeletionIndex::from_native_batches_with_migration(
+            &history.batches,
+            basis,
+            read,
+            || reader.check(),
+        )?,
+        None => DeletionIndex::from_native_batches(&history.batches, read)?,
+    };
+    let deleted = deletion.deleted_objects();
+    if deletion.entries().iter().any(|entry| !entry.is_complete())
+        || deleted.contains(&witness)
+        || deleted.contains(&delta.payload_digest)
+    {
+        return Err(BackupError::RecoveryRequired("restore_deletion"));
+    }
+    reader.check()?;
+    Ok(fence)
 }
 
 fn build_snapshot(
@@ -1040,11 +1309,10 @@ pub(super) fn v2_snapshot_with_agent(
     })?;
 
     let agent = if first.with_agent {
-        let fence = ObjectId::parse(RESTORE_FENCE_OBJECT_ID)?;
         Some(super::agent::inspect(
             root,
-            &snapshot.anchor,
-            snapshot.objects.contains_key(&fence),
+            &snapshot,
+            BackupProfile::NativeV2WithAgent,
             &first.files,
             &deleted,
             limits,
@@ -1120,14 +1388,10 @@ pub(super) fn v2_snapshot_with_agent(
         key_recovery_requirements: key_recovery_requirements.into_iter().collect(),
     };
 
-    let profile = if agent.is_some() {
-        BackupProfile::NativeV2WithAgent
-    } else {
-        BackupProfile::NativeV2
-    };
-
     let manifest = BackupManifest {
-        profile,
+        profile: agent
+            .as_ref()
+            .map_or(BackupProfile::NativeV2, |state| state.profile),
         site: layout.site_lineage,
         deployment_limits,
         source_anchor: inspected.head_anchor,
@@ -1212,6 +1476,12 @@ pub(super) fn append_v2_fence_and_rebuild(
     pack_store
         .append_batch(&inputs)
         .map_err(|_| BackupError::RecoveryRequired("restore_metadata_staging"))?;
+    // Opening the store rebuilt the index for the copied packs. Publish the
+    // two new records as well, before the restore can become visible.
+    gate()?;
+    pack_store
+        .save_index_snapshot()
+        .map_err(|_| BackupError::RecoveryRequired("restore_pack_index"))?;
 
     let mut ledger = MerkleEpochLedger::open(
         destination.join("ledger"),

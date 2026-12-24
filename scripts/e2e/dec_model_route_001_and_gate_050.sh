@@ -19,7 +19,6 @@ else
 fi
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-ANCHOR_ROOT="git:$(git rev-parse HEAD 2>/dev/null || printf unknown00000000)"
 
 MODE="${1-all}"
 if (( $# > 1 )) || [[ "$MODE" != all && "$MODE" != dec && "$MODE" != gate050 ]]; then
@@ -27,9 +26,14 @@ if (( $# > 1 )) || [[ "$MODE" != all && "$MODE" != dec && "$MODE" != gate050 ]];
   exit 2
 fi
 
+FSS_GATE_SOURCE="$(python3 -B -m scripts.gate_010_evidence)"
+export FSS_GATE_SOURCE
+ANCHOR_ROOT="git:$(git rev-parse HEAD)"
+
 if [[ "$MODE" == "all" || "$MODE" == "dec" ]]; then
   DEC_DIR="$ROOT/qualification-artifacts/dec-model-route-001/run_${STAMP}"
-  mkdir -p "$DEC_DIR"
+  mkdir -p "$(dirname "$DEC_DIR")"
+  mkdir "$DEC_DIR"
   DEC_JSONL="$DEC_DIR/dec_model_route_001_events.jsonl"
   : > "$DEC_JSONL"
   echo "[dec-model-route-001] Running pure-Rust model routing/scheduler/decision-card contract suites..."
@@ -74,35 +78,34 @@ PY
   DEC_SUMMARY="$ROOT/qualification-artifacts/dec-model-route-001/summary_${STAMP}.json"
   python3 - "$DEC_SUMMARY" "$DEC_JSONL" "$STAMP" "$ANCHOR_ROOT" "$TOTAL_TESTS" "$TOTAL_SUITES" <<'PY'
 import hashlib, json, os, pathlib, sys
+from scripts.gate_010_evidence import model_stages, recheck, routing_scope
+from scripts.qualification_receipt import atomic_write_bytes
 sp, jsonl, stamp, anchor, tests, suites = sys.argv[1:7]
 ev = [json.loads(l) for l in pathlib.Path(jsonl).read_text(encoding="utf-8").splitlines() if l.strip()]
 agg = "sha256:" + hashlib.sha256("".join(e["artifact_hash"] for e in ev).encode("utf-8")).hexdigest()
 doc = {
-    "decisionCardId": "DEC-MODEL-ROUTE-001",
-    "beadId": "fss-x4a.30.108.9",
-    "title": "Kernel/device/model specialization routing Decision Card",
-    "hardClamp": "model/numeric/shape generation compatibility",
-    "safeFallback": "CPU scalar/reference path",
-    "promotion": "shadow-first with paired outcome evidence and rollback root",
+    **routing_scope(),
     "status": "passed",
     "timestampUtc": stamp,
     "anchorRoot": anchor,
+    "sourceBasis": recheck(pathlib.Path.cwd(), anchor),
     "compiledRustTestsPassed": int(tests),
     "compiledRustSuitesPassed": int(suites),
     "bundleSha256": agg,
     "eventsJsonl": jsonl,
-    "reproCmd": "bash scripts/e2e/dec_model_route_001_and_gate_050.sh dec",
 }
-tmp = pathlib.Path(sp + ".tmp")
-tmp.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-os.replace(tmp, sp)
+model_stages(pathlib.Path.cwd(), pathlib.Path(jsonl).parent, doc, anchor)
+if doc["sourceBasis"] != recheck(pathlib.Path.cwd(), anchor):
+    raise SystemExit("routing inputs changed before publication")
+atomic_write_bytes(sp, (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode())
 print(f"[DEC-MODEL-ROUTE-001] PASS: {tests} Rust tests across {suites} suites; bundleSha256={agg} -> {sp}")
 PY
 fi
 
 if [[ "$MODE" == "all" || "$MODE" == "gate050" ]]; then
   G_DIR="$ROOT/qualification-artifacts/gate-050/run_${STAMP}"
-  mkdir -p "$G_DIR"
+  mkdir -p "$(dirname "$G_DIR")"
+  mkdir "$G_DIR"
   G_JSONL="$G_DIR/gate_050_events.jsonl"
   : > "$G_JSONL"
   echo "[gate-050] Stage 1/5: Constitutional guards + pure-Rust foreign-runtime closure scan"
@@ -111,87 +114,29 @@ if [[ "$MODE" == "all" || "$MODE" == "gate050" ]]; then
     python3 "$ROOT/scripts/semantic_plane_checker.py"
     python3 "$ROOT/scripts/schema_validate.py"
     python3 "$ROOT/scripts/dependency_closure_scanner.py" --require-resolved-runtime
-    python3 "$ROOT/scripts/check-policy.py"
+    python3 "$ROOT/scripts/check-policy.py" --skip-manifest
+    python3 "$ROOT/scripts/manifest_audit.py"
   } > "$G_DIR/g050-01-constitutional.log" 2>&1
 
-  echo "[gate-050] Stage 2/5: Verify all 14 GATE-050 blocking prerequisites closed & retained QL-MODEL-001 + DEC-MODEL-ROUTE-001 + GATE-010 proofs intact"
+  echo "[gate-050] Stage 2/5: Verify all GATE-050 blocking prerequisites closed & retained QL-MODEL-001 + DEC-MODEL-ROUTE-001 + GATE-010 proofs intact"
   br show fss-x4a.2.6 --format json > "$G_DIR/gate050_bead_snapshot.json"
   python3 - "$ROOT" "$G_DIR/gate050_bead_snapshot.json" "$G_DIR/g050-01-constitutional.log" "$G_DIR/g050-02-prereqs.json" "$TOOLCHAIN" > "$G_DIR/g050-02-prereqs.log" 2>&1 <<'PY'
-import hashlib, json, pathlib, re, subprocess, sys
+import json, pathlib, subprocess, sys
+from scripts.gate_010_evidence import blockers, constitution, model_prerequisites, recheck
 root = pathlib.Path(sys.argv[1])
 snap = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))[0]
-const_log = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8", errors="replace")
 out_json = pathlib.Path(sys.argv[4])
 toolchain = sys.argv[5]
 
-blocking = [d for d in snap.get("dependencies", []) if d.get("dependency_type") == "blocks"]
-ids = {d["id"] for d in blocking}
-if (snap.get("id") != "fss-x4a.2.6" or len(ids) < 14 or len(ids) != len(blocking)
-        or not {"fss-x4a.30.108.9", "fss-x4a.2.2"} <= ids):
+blocking = blockers(root, "fss-x4a.2.6", snap)
+if not {"fss-x4a.30.108.9", "fss-x4a.2.2"} <= set(blocking):
     raise SystemExit("wrong or incomplete GATE-050 dependency snapshot")
-open_b = [f"{d['id']} ({d.get('status')})" for d in blocking if d.get("status") != "closed"]
-if open_b:
-    raise SystemExit(f"GATE-050 has open blocking dependencies: {open_b}")
-
-m_const = re.search(r"constitutionDigest=(sha256:[0-9a-f]{64})", const_log)
-if not m_const:
-    raise SystemExit("missing constitutionDigest")
-lock_digest = "sha256:" + hashlib.sha256((root / "Cargo.lock").read_bytes()).hexdigest()
+schema = constitution(pathlib.Path(sys.argv[3]).read_bytes())
 head = "git:" + subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
-
-ql_models = sorted((root / "qualification-artifacts" / "ql-model-001").glob("run_*/model-receipt.json"))
-if not ql_models:
-    raise SystemExit("missing QL-MODEL-001 receipt")
-ql_p = ql_models[-1]
-ql_d = json.loads(ql_p.read_bytes())
-if (ql_d.get("schema") != "fss.release_qualification_receipt.v1"
-        or ql_d.get("laneId") != "QL-MODEL-001" or ql_d.get("status") != "passed"
-        or ql_d.get("sourceCommit") != head or ql_d.get("cargoLockDigest") != lock_digest
-        or ql_d.get("toolchain") != toolchain or not ql_d.get("commands")
-        or any(c.get("status") != "passed" for c in ql_d["commands"])):
-    raise SystemExit("failed, incomplete or stale QL-MODEL-001 receipt")
-
-dec_sums = sorted((root / "qualification-artifacts" / "dec-model-route-001").glob("summary_*.json"))
-if not dec_sums:
-    raise SystemExit("missing DEC-MODEL-ROUTE-001 summary")
-dec_p = dec_sums[-1]
-dec_d = json.loads(dec_p.read_text(encoding="utf-8"))
-if (dec_d.get("decisionCardId") != "DEC-MODEL-ROUTE-001" or dec_d.get("status") != "passed"
-        or dec_d.get("anchorRoot") != head or dec_d.get("beadId") != "fss-x4a.30.108.9"):
-    raise SystemExit("failed, wrong or stale DEC-MODEL-ROUTE-001 summary")
-stamp = dec_p.stem.removeprefix("summary_")
-run = dec_p.parent / f"run_{stamp}"
-events = [json.loads(line) for line in (run / "dec_model_route_001_events.jsonl").read_text().splitlines()]
-expected = {"fss-core": 2, "fss-model-ir": 1, "fss-reference": 1, "fss-tensor": 2}
-if [e["stage"] for e in events] != list(expected):
-    raise SystemExit("missing or reordered model routing stages")
-for e in events:
-    log = (run / (e["stage"] + ".log")).read_bytes()
-    counts = re.findall(rb"^test result: ok\. ([1-9]\d*) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;", log, re.M)
-    if (e["anchor"] != head or e["suites"] != expected[e["stage"]] or len(counts) != e["suites"]
-            or type(e["passed"]) is not int or e["passed"] != sum(map(int, counts))
-            or e["artifact_hash"] != "sha256:" + hashlib.sha256(log).hexdigest()):
-        raise SystemExit("invalid model routing stage evidence")
-bundle = hashlib.sha256("".join(e["artifact_hash"] for e in events).encode()).hexdigest()
-if (dec_d.get("bundleSha256") != "sha256:" + bundle
-        or dec_d.get("compiledRustSuitesPassed") != sum(expected.values())
-        or dec_d.get("compiledRustTestsPassed") != sum(e["passed"] for e in events)):
-    raise SystemExit("model routing bundle mismatch")
-
-g010_decs = sorted((root / "qualification-artifacts" / "gate-010").glob("decision_*.json"))
-if not g010_decs:
-    raise SystemExit("missing GATE-010 decision artifact")
-g010_p = g010_decs[-1]
-g010_d = json.loads(g010_p.read_text(encoding="utf-8"))
-body = {k: v for k, v in g010_d.items() if k != "decisionDigest"}
-raw = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-gen = g010_d.get("generations", {})
-if (g010_d.get("gateId") != "GATE-010" or g010_d.get("beadId") != "fss-x4a.2.2"
-        or g010_d.get("verdict") != "passed_narrow_with_exclusions"
-        or g010_d.get("decisionDigest") != "sha256:" + hashlib.sha256(raw).hexdigest()
-        or gen.get("cargoLockDigest") != lock_digest or gen.get("constitutionDigest") != m_const.group(1)
-        or gen.get("sourceAnchor") != head or gen.get("toolchainChannel") != toolchain):
-    raise SystemExit("failed, changed or stale GATE-010 decision")
+source = recheck(root, head)
+if source["toolchainChannel"] != toolchain:
+    raise SystemExit("wrong model toolchain")
+proofs = model_prerequisites(root, source, schema)
 
 # Verify zero foreign production runtime crates in Cargo.lock (onnxruntime/ort/torch/tensorflow/opencv/ffmpeg-next)
 lock_text = (root / "Cargo.lock").read_text(encoding="utf-8")
@@ -202,23 +147,10 @@ if found:
 
 payload = {
     "closedBlockingDependencies": len(blocking),
-    "blockingDependencyIds": sorted(d["id"] for d in blocking),
-    "sourceAnchor": head,
-    "cargoLockDigest": lock_digest,
-    "constitutionDigest": m_const.group(1),
-    "qlModel001Receipt": {
-        "path": str(ql_p.relative_to(root)),
-        "sha256": "sha256:" + hashlib.sha256(ql_p.read_bytes()).hexdigest(),
-        "stepCount": len(ql_d.get("commands", [])),
-    },
-    "decModelRoute001Summary": {
-        "path": str(dec_p.relative_to(root)),
-        "bundleSha256": dec_d["bundleSha256"],
-    },
-    "gate010Decision": {
-        "path": str(g010_p.relative_to(root)),
-        "decisionDigest": g010_d["decisionDigest"],
-    },
+    "blockingDependencyIds": blocking,
+    **source,
+    "constitutionDigest": schema,
+    **proofs,
     "foreignProductionRuntimesInCargoLock": 0,
 }
 out_json.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -271,11 +203,13 @@ PY
   echo "[gate-050] Stage 5/5: Verify GATE-050 decision before publication"
   DECISION_PATH="$ROOT/qualification-artifacts/gate-050/decision_${STAMP}.json"
   python3 - "$ROOT" "$DECISION_PATH" "$G_JSONL" "$G_DIR/g050-02-prereqs.json" "$STAMP" "$TOOLCHAIN" "$TOTAL_TESTS" "$TOTAL_SUITES" <<'PY'
-import copy, hashlib, json, os, pathlib, sys
+import copy, hashlib, json, pathlib, sys
+from scripts.gate_010_evidence import blockers, constitution, decode, exact, model_prerequisites, model_stages, recheck
+from scripts.qualification_receipt import atomic_write_bytes
 root = pathlib.Path(sys.argv[1])
 decision_path = pathlib.Path(sys.argv[2])
 jsonl = pathlib.Path(sys.argv[3])
-prereqs = json.loads(pathlib.Path(sys.argv[4]).read_text(encoding="utf-8"))
+prereqs = decode(pathlib.Path(sys.argv[4]).read_bytes())
 stamp, toolchain, total_tests, total_suites = sys.argv[5], sys.argv[6] or "pinned-nightly", int(sys.argv[7]), int(sys.argv[8])
 events = [json.loads(l) for l in jsonl.read_text(encoding="utf-8").splitlines() if l.strip()]
 bundle_sha = "sha256:" + hashlib.sha256("".join(e["artifact_hash"] for e in events).encode("utf-8")).hexdigest()
@@ -307,6 +241,8 @@ decision = {
     "timestampUtc": stamp,
     "generations": {
         "sourceAnchor": prereqs["sourceAnchor"],
+        "sourceTree": prereqs["sourceTree"],
+        "manifestRoot": prereqs["manifestRoot"],
         "cargoLockDigest": prereqs["cargoLockDigest"],
         "toolchainChannel": toolchain,
         "constitutionDigest": prereqs["constitutionDigest"],
@@ -335,12 +271,13 @@ decision = {
         "Any Cargo.lock, model-IR operator table, or schema constitution change invalidates this decision.",
     ],
     "expiryTriggers": [
+        "the admitted Git generation or any stage in its retained proofs changes",
         "Cargo.lock digest changes",
         "schema constitutionDigest changes",
         "any foreign inference runtime enters Cargo.lock",
         "any GATE-050 prerequisite bead reopens",
     ],
-    "publicClaimConsequences": "Permits claiming pure-Rust CPU model runtime & perception qualification on linux-x86_64 with zero foreign production runtimes; prohibits claiming GPU/CUDA acceleration or field-camera recall.",
+    "publicClaimConsequences": "Only the listed pure-Rust CPU and perception checks passed on this host. GPU acceleration, field recall and release readiness remain outside this decision.",
     "safeNextAction": "Proceed to GATE-040 (Media and archive durability via DEC-ATP-* and DEC-ARCHIVE-OBJECT-001) and GATE-060 (Event and alert correctness).",
     "reproCmd": "bash scripts/e2e/dec_model_route_001_and_gate_050.sh gate050",
 }
@@ -352,7 +289,7 @@ def verify(doc: dict, exp_lock: str) -> list[str]:
         errs.append("wrong gateId")
     if doc.get("decisionDigest") != digest_of(doc):
         errs.append("decisionDigest mismatch")
-    if doc.get("closedBlockingDependencies", 0) < 14:
+    if doc.get("closedBlockingDependencies") != len(prereqs["blockingDependencyIds"]):
         errs.append("incomplete blocking prerequisites")
     live = doc.get("liveVerification", {})
     tests = live.get("compiledRustTestsPassed")
@@ -391,9 +328,15 @@ t3["decisionDigest"] = digest_of(t3)
 reject(t3, "forbidden overclaim: ['cuda_gpu_accelerated_qualified']")
 reject(decision, "Cargo.lock drift", "sha256:" + "0" * 64)
 
-tmp = pathlib.Path(str(decision_path) + ".tmp")
-tmp.write_text(json.dumps(decision, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-os.replace(tmp, decision_path)
+source = recheck(root, prereqs["sourceAnchor"])
+schema = constitution((jsonl.parent / "g050-01-constitutional.log").read_bytes())
+if (decision["generations"] != {**source, "constitutionDigest": schema}
+        or decision["blockingDependencyIds"] != blockers(root, "fss-x4a.2.6")
+        or decision["closedBlockingDependencies"] != len(decision["blockingDependencyIds"])
+        or not exact(decision["prereqProofs"], model_prerequisites(root, source, schema))):
+    raise SystemExit("GATE-050 prerequisites changed during execution")
+model_stages(root, jsonl.parent, decision["liveVerification"], source["sourceAnchor"], live=True)
+atomic_write_bytes(decision_path, (json.dumps(decision, indent=2, sort_keys=True) + "\n").encode())
 print(f"[gate-050] PASS: {prereqs['closedBlockingDependencies']} closed prereqs + {total_tests} live Rust tests ({total_suites} suites) + 0 foreign runtimes + 5/5 fail-closed faults; decisionDigest={decision['decisionDigest']} -> {decision_path}")
 PY
 fi

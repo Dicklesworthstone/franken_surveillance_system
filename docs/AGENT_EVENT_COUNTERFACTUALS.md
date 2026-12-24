@@ -98,9 +98,59 @@ they are not deployment measurements.
 
 Unknown keys, duplicate JSON keys, score aliases, numeric strings, out-of-range
 scores, missing or extra score mappings, and unknown or duplicate exclusions
-are refused. The complete request, including its canonical expansion, is
-bounded to 32 KiB. A declared domain is at most 256 UTF-8 bytes. Reserved
+are refused. Both the submitted document and its canonical expansion
+must fit 32,768 UTF-8 bytes. This allowance belongs only to the JSON
+value of `explain --counterfactual`. Either CLI spelling accepts the
+same document. In `--counterfactual=…` the prefix consumes none of those
+bytes. Other arguments keep the ordinary 4,096-byte token limit. MCP
+also checks its whole frame and the explanation must fit the requested
+view budget. A declared domain is at most 256 UTF-8 bytes. Reserved
 synthetic common-cause identities cannot masquerade as source domains.
+
+## Optional intervention on a declared model
+
+Include `causal_scm` only when you can state the model whose consequences
+you want to compare. The existing v1 reader accepts this optional object.
+The v1 schema files now describe that same wire format. Refresh a pinned
+offline schema bundle before using the option. A client with the earlier
+closed schema will reject the field. Omitting it preserves the original
+request, digest calculation and result shape.
+
+For example, add this object as the value of `causal_scm` in the request
+above to ask what the model predicts when `x` is set to true.
+
+```json
+{
+  "nodes": [
+    {"id": "u", "unmeasured": true, "parents": []},
+    {"id": "x", "unmeasured": false, "parents": ["u"]},
+    {"id": "y", "unmeasured": false, "parents": ["u", "x"]}
+  ],
+  "treatment": "x",
+  "intervened_value": true,
+  "outcome": "y"
+}
+```
+
+Here the unmeasured common parent `u` leaves an open path from `x` to `y`.
+The result includes the witness `ERR-SCM-NON-IDENTIFIABLE-CONFOUNDER`.
+Read `identifiable` before interpreting the result. With `false` the
+identification attempt returns null for `adjustment_set`,
+`identified_counterfactual_outcome` and `flipped_outcome`. In particular,
+a null answer says nothing about whether a physical event happened.
+With `true` the result names the adjustment set, which can be empty,
+and reports the model's Boolean answer. Neither branch changes the event
+or grants permission to act.
+
+The parser allows 1 to 256 nodes with unique, control-free identifiers of
+at most 128 UTF-8 bytes. The owner verifies parent membership, unique
+parents, treatment and outcome membership, and acyclicity. An optional
+`exogenous_u` maps node names to Boolean inputs. Normalization writes
+the sorted nodes and parents, `threshold_parents` (default 1),
+`exogenous_u` (default empty) and `observed_risk_ratio_milli` (default
+1,000, range 1 to 1,000,000). The normalized request still has to fit
+the original 32 KiB allowance. Its values and the graph and receipt
+digests bind the calculation to the hypothetical scenario.
 
 ## CLI and MCP
 

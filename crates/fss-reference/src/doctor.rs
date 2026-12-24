@@ -99,12 +99,14 @@ pub const FILE_IMPORT_MANIFEST_PART: &str = "manifest";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DoctorLimits {
     /// Maximum bytes read from one journal (`ledger` or `effects`); the length is checked first.
+    /// Also caps the separate, cumulative read of V2 restore metadata, including active packs.
     pub max_journal_bytes: usize,
     /// Maximum bytes read from `LAYOUT`.
     pub max_layout_bytes: usize,
     /// Maximum ids printed per list.
     pub max_listed_ids: usize,
     /// Maximum entries listed from one journal directory during the sidecar scan.
+    /// Also caps read attempts during the V2 restore check, including zero-byte probes.
     pub max_sidecar_entries: usize,
 }
 

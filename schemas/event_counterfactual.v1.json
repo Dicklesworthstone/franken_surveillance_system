@@ -45,6 +45,65 @@
     "source_publication_root": {
       "$ref": "#/$defs/digest"
     },
+    "causal_scm": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A hypothetical calculation under the declared model. A null outcome preserves the inability to identify it. The declaration supplies no evidence of a physical cause.",
+      "required": [
+        "schema",
+        "graph_fingerprint",
+        "treatment",
+        "intervened_value",
+        "outcome",
+        "factual_outcome",
+        "identified_counterfactual_outcome",
+        "flipped_outcome",
+        "identifiable",
+        "adjustment_set",
+        "unmeasured_confounders",
+        "witness_code",
+        "e_value_milli",
+        "receipt_digest",
+        "grants_effect_authority",
+        "rewrites_observation"
+      ],
+      "properties": {
+        "schema": { "const": "fss.causal_counterfactual.v1" },
+        "graph_fingerprint": { "$ref": "#/$defs/digest" },
+        "treatment": { "$ref": "#/$defs/scm_id" },
+        "intervened_value": { "type": "boolean" },
+        "outcome": { "$ref": "#/$defs/scm_id" },
+        "factual_outcome": { "type": "boolean" },
+        "identified_counterfactual_outcome": { "type": ["boolean", "null"] },
+        "flipped_outcome": { "type": ["boolean", "null"] },
+        "identifiable": { "type": "boolean" },
+        "adjustment_set": { "type": ["array", "null"] },
+        "unmeasured_confounders": { "$ref": "#/$defs/scm_set" },
+        "witness_code": { "enum": ["ERR-SCM-NON-IDENTIFIABLE-CONFOUNDER", null] },
+        "e_value_milli": { "type": "integer", "minimum": 1000, "maximum": 1999499 },
+        "receipt_digest": { "$ref": "#/$defs/digest" },
+        "grants_effect_authority": { "const": false },
+        "rewrites_observation": { "const": false }
+      },
+      "if": { "properties": { "identifiable": { "const": true } } },
+      "then": {
+        "properties": {
+          "identified_counterfactual_outcome": { "type": "boolean" },
+          "flipped_outcome": { "type": "boolean" },
+          "adjustment_set": { "$ref": "#/$defs/scm_set" },
+          "unmeasured_confounders": { "maxItems": 0 },
+          "witness_code": { "type": "null" }
+        }
+      },
+      "else": {
+        "properties": {
+          "identified_counterfactual_outcome": { "type": "null" },
+          "flipped_outcome": { "type": "null" },
+          "adjustment_set": { "type": "null" },
+          "witness_code": { "const": "ERR-SCM-NON-IDENTIFIABLE-CONFOUNDER" }
+        }
+      }
+    },
     "request": {
       "allOf": [
         {
@@ -56,6 +115,13 @@
             "fusion_policy"
           ],
           "properties": {
+            "causal_scm": {
+              "required": ["exogenous_u", "observed_risk_ratio_milli"],
+              "properties": {
+                "exogenous_u": { "maxProperties": 256, "propertyNames": { "$ref": "#/$defs/scm_id" } },
+                "nodes": { "items": { "required": ["threshold_parents"] } }
+              }
+            },
             "score_calibration": {
               "type": "object",
               "required": [
@@ -209,7 +275,19 @@
       "const": false
     }
   },
+  "if": { "required": ["causal_scm"] },
+  "then": { "properties": { "request": { "required": ["causal_scm"] } } },
+  "else": { "properties": { "request": { "not": { "required": ["causal_scm"] } } } },
   "$defs": {
+    "scm_id": {
+      "$ref": "event_counterfactual_request.v1.json#/$defs/scm_id"
+    },
+    "scm_set": {
+      "type": "array",
+      "maxItems": 256,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/scm_id" }
+    },
     "digest": {
       "$ref": "event_counterfactual_request.v1.json#/$defs/digest"
     },

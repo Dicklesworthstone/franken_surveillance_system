@@ -221,6 +221,8 @@ pub enum DeploymentSessionError {
     HandoffInvalid(String),
     /// Another command holds the session store.
     StoreLocked,
+    /// The verified session prefix cannot be opened to persist a live clock on read-only storage.
+    ClockStorageReadOnly,
     /// The agent-session store failed verification; it is never repaired implicitly.
     StoreInvalid(String),
     /// The session was not negotiated with the advisory feedback grant.
@@ -267,6 +269,9 @@ impl fmt::Display for DeploymentSessionError {
             Self::HandoffUnknown => f.write_str("no handoff with that identity is published"),
             Self::HandoffInvalid(reason) => write!(f, "handoff refused: {reason}"),
             Self::StoreLocked => f.write_str("the agent-session store is held by another command"),
+            Self::ClockStorageReadOnly => {
+                f.write_str("the live session clock cannot be recorded on read-only storage")
+            }
             Self::StoreInvalid(reason) => write!(f, "agent-session store refused: {reason}"),
             Self::FeedbackDenied => f.write_str("the session lacks the advisory feedback grant"),
             Self::FeedbackRefused(reason) => write!(f, "feedback refused: {reason}"),
@@ -290,6 +295,22 @@ impl fmt::Display for DeploymentSessionError {
 }
 
 impl std::error::Error for DeploymentSessionError {}
+
+impl DeploymentSessionError {
+    // Only the initial writer open on an already verified read path can make this
+    // distinction. An append or pin failure still requires reconciliation.
+    fn clock_writer_open(error: DurableSessionError) -> Self {
+        match error {
+            DurableSessionError::Io(io)
+            | DurableSessionError::Journal(fss_ledger::JournalError::Io(io))
+                if io.kind() == std::io::ErrorKind::ReadOnlyFilesystem =>
+            {
+                Self::ClockStorageReadOnly
+            }
+            other => other.into(),
+        }
+    }
+}
 
 impl From<DeploymentReadError> for DeploymentSessionError {
     fn from(value: DeploymentReadError) -> Self {
@@ -980,6 +1001,15 @@ fn admit_agent_writer_paths(root: &Path) -> Result<PathBuf, DeploymentSessionErr
 /// A copied session or cached plan must not revive authority after restoration. Consult the
 /// canonical ledger before opening either independent agent writer; do not repair any state.
 fn ensure_agent_writable(root: &Path) -> Result<PathBuf, DeploymentSessionError> {
+    check_agent_access(root, None, &|| false, None)
+}
+
+fn check_agent_access(
+    root: &Path,
+    allowance: Option<&crate::agent_orient::MetadataReadBudget>,
+    cancelled: &dyn Fn() -> bool,
+    held: Option<&cancellation::DeploymentLocks>,
+) -> Result<PathBuf, DeploymentSessionError> {
     let root = admit_agent_writer_paths(root)?;
     match fs::symlink_metadata(root.join(crate::deployment_backup::RESTORE_INCOMPLETE_FILENAME)) {
         Ok(_) => {
@@ -1076,72 +1106,98 @@ fn ensure_agent_writable(root: &Path) -> Result<PathBuf, DeploymentSessionError>
             }
         }
     }
-    let inspected = fss_ledger::inspect_epochs_readonly(&ledger_dir, &layout_v2.site_lineage)
+    let local = crate::agent_orient::MetadataReadBudget::default();
+    let budget = allowance.unwrap_or(&local);
+    let inspect = || {
+        let max_bytes = 64 * 1024 * 1024;
+        let limits = fss_ledger::ReceiptProofBudget {
+            max_bytes,
+            max_epochs: max_bytes / fss_ledger::EPOCH_HEADER_LEN as u64 + 1,
+            max_records: max_bytes / fss_ledger::EPOCH_RECORD_HEADER_LEN as u64 + 1,
+        };
+        fss_ledger::EpochLedgerInspection::read_bounded(
+            &ledger_dir,
+            &layout_v2.site_lineage,
+            limits,
+            &|work| {
+                if budget.observe_cancellation(cancelled()) {
+                    return Err(io::Error::other("session admission cancelled"));
+                }
+                let bytes = usize::try_from(work.bytes_read)
+                    .map_err(|_| io::Error::other("session admission size"))?;
+                budget.reserve_read(bytes)
+            },
+        )
         .map_err(|_| {
+            if budget.was_cancelled() {
+                return DeploymentSessionError::from(SessionTimeError::Cancelled);
+            }
+            budget.fail();
             DeploymentSessionError::StoreInvalid("deployment authority is invalid".into())
-        })?;
+        })
+    };
+    let inspected = inspect()?;
     if inspected.incomplete_tail {
         return Err(DeploymentSessionError::StoreInvalid(
             "deployment authority requires recovery".into(),
         ));
     }
-    let mut latest_fence: Option<(&str, fss_core::Plane, fss_core::ContentDigest)> = None;
-    for batch in &inspected.batches {
+    let mut latest_fence = None;
+    for (position, batch) in inspected.batches.iter().enumerate() {
         for delta in &batch.deltas {
             if delta.object_id == fence_id {
-                latest_fence = Some((delta.family.as_str(), delta.plane, delta.payload_digest));
+                latest_fence = Some((position, delta));
             }
         }
     }
-    if let Some((family, plane, payload_digest)) = latest_fence {
-        if family != crate::deployment_backup::FAMILY_RESTORE_FENCE
-            || plane != fss_core::Plane::Authority
+    if let Some((position, delta)) = latest_fence {
+        if delta.family != crate::deployment_backup::FAMILY_RESTORE_FENCE
+            || delta.plane != fss_core::Plane::Authority
         {
             return Err(DeploymentSessionError::StoreInvalid(
                 "deployment recovery fence namespace is invalid".into(),
             ));
         }
-        let bytes = match fss_publication::read_verified(&objects_dir, payload_digest, 4096) {
-            Ok(b) => b,
-            Err(_) => {
-                let pack_store = fss_pack::PackStore::open(&root, fss_pack::PackConfig::default())
-                    .map_err(|_| {
-                        DeploymentSessionError::StoreInvalid(
-                            "deployment recovery fence custody is invalid".into(),
-                        )
-                    })?;
-                let reader = pack_store.reader();
-                let location = reader
-                    .lookup(&payload_digest)
-                    .ok()
-                    .flatten()
-                    .filter(|loc| loc.len <= 4096)
-                    .ok_or_else(|| {
-                        DeploymentSessionError::StoreInvalid(
-                            "deployment recovery fence custody is invalid".into(),
-                        )
-                    })?;
-                let rec_len = location.record_len().map_err(|_| {
-                    DeploymentSessionError::StoreInvalid(
-                        "deployment recovery fence custody is invalid".into(),
-                    )
-                })?;
-                let budget = fss_pack::PackReadBudget::new(rec_len);
-                reader
-                    .read_verified_with_budget(&payload_digest, &budget)
-                    .map_err(|_| {
-                        DeploymentSessionError::StoreInvalid(
-                            "deployment recovery fence custody is invalid".into(),
-                        )
-                    })?
-            }
+        let invalid = || {
+            DeploymentSessionError::StoreInvalid(
+                "deployment recovery fence custody is invalid".into(),
+            )
         };
-        let fence = crate::deployment_backup::RestoreFence::from_bytes(&bytes, payload_digest)
-            .map_err(|_| {
-                DeploymentSessionError::StoreInvalid(
-                    "deployment recovery fence policy is invalid".into(),
-                )
-            })?;
+        // Most live sites have no restoration fence. In that case the pack
+        // writer may stay active. For a fence, pin both storage owners and
+        // confirm the complete authority prefix again after taking the locks.
+        let shared = if let Some(locks) = held {
+            locks.verify(&root)?;
+            None
+        } else {
+            let locks =
+                cancellation::lock_native_fence(&root, layout_bytes).map_err(
+                    |error| match error {
+                        DeploymentSessionError::StoreLocked => error,
+                        _ => invalid(),
+                    },
+                )?;
+            if inspect()? != inspected {
+                return Err(invalid());
+            }
+            Some(locks)
+        };
+        let fence = crate::deployment_backup::verify_restore_fence(
+            &root, &layout_v2, &inspected, position, budget, cancelled,
+        )
+        .map_err(|_| {
+            if budget.was_cancelled() {
+                return DeploymentSessionError::from(SessionTimeError::Cancelled);
+            }
+            budget.fail();
+            invalid()
+        })?;
+        if let Some(locks) = &shared {
+            locks.verify(&root)?;
+        }
+        if let Some(locks) = held {
+            locks.verify(&root)?;
+        }
         if fence.agent_state_read_only() {
             return Err(DeploymentSessionError::StoreInvalid(
                 "restored agent state is historical read-only; use fss-backup agent-inspect".into(),

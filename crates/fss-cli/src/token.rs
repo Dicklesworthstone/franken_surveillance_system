@@ -57,6 +57,18 @@ pub fn tokenize_os_args<I>(args: I) -> Result<Vec<ArgToken>, CliError>
 where
     I: IntoIterator<Item = OsString>,
 {
+    tokenize_with_limit(args, |_, _| MAX_ARG_TOKEN_BYTES)
+}
+
+/// Apply a command's byte bound before copying the value, with the same
+/// Unicode checks and sensitive argument handling as the generic tokenizer.
+pub(crate) fn tokenize_with_limit<I>(
+    args: I,
+    limit: impl Fn(&[ArgToken], &str) -> usize,
+) -> Result<Vec<ArgToken>, CliError>
+where
+    I: IntoIterator<Item = OsString>,
+{
     let mut tokens = Vec::new();
     let mut prev_was_sensitive = false;
 
@@ -66,11 +78,12 @@ where
 
         match os_arg.to_str() {
             Some(valid_str) => {
-                if valid_str.len() > MAX_ARG_TOKEN_BYTES {
+                let maximum = limit(&tokens, valid_str);
+                if valid_str.len() > maximum {
                     return Err(CliError::MalformedValue {
                         option: "argv".to_owned(),
                         value: format!("[oversized:{}bytes]", valid_str.len()),
-                        reason: format!("argument exceeds {MAX_ARG_TOKEN_BYTES} byte limit"),
+                        reason: format!("argument exceeds {maximum} byte limit"),
                         command: None,
                         index,
                     });

@@ -120,10 +120,25 @@ pub fn run_effects_and_closing(
         .iter()
         .find(|a| a.affordance_id == AFFORDANCE_PLAN)
         .ok_or("missing dynamic affordance:orient:plan")?;
-    assert!(matches!(
-        plan_aff.class,
-        AffordanceClass::Conditional | AffordanceClass::Robust
-    ));
+    let assessment = orient_check
+        .dro_guard
+        .certificates
+        .iter()
+        .find(|certificate| certificate.action_id == AFFORDANCE_PLAN)
+        .ok_or("missing plan assessment")?;
+    assert_eq!(assessment.classified_as, AffordanceClass::Blocked);
+    assert_eq!(plan_aff.class, AffordanceClass::Blocked);
+    assert!(plan_aff.supported_worlds.is_empty());
+    assert!(plan_aff.unsafe_worlds.contains("world:events:present"));
+    assert!(plan_aff.branch_predicate.is_none());
+    assert!(
+        !orient_check
+            .capsule()
+            .frame
+            .next
+            .iter()
+            .any(|id| id == AFFORDANCE_PLAN)
+    );
 
     // 11 & 12. Alert cancel + accepted dispatch/wait/reconcile/feedback + Pure-Rust RFC 8446 TLS 1.3
     //          HMAC webhook + Indeterminate fault/wait/reconcile!

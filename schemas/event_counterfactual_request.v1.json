@@ -46,6 +46,42 @@
       },
       "description": "Exactly one explicit JSON integer score for every source event domain on Supports or Contradicts evidence edges. No missing, unused, ordinal or alias entries. The parser rejects numeric strings, decimal fractions and exponent notation even when a JSON Schema validator regards their values as integers. Noncontributing source edges remain unchanged in source_event."
     },
+    "causal_scm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nodes", "treatment", "intervened_value", "outcome"],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "unmeasured", "parents"],
+            "properties": {
+              "id": { "$ref": "#/$defs/scm_id" },
+              "unmeasured": { "type": "boolean" },
+              "parents": {
+                "type": "array",
+                "maxItems": 256,
+                "items": { "$ref": "#/$defs/scm_id" }
+              },
+              "threshold_parents": { "type": "integer", "minimum": 1, "maximum": 256 }
+            }
+          }
+        },
+        "treatment": { "$ref": "#/$defs/scm_id" },
+        "intervened_value": { "type": "boolean" },
+        "outcome": { "$ref": "#/$defs/scm_id" },
+        "exogenous_u": {
+          "type": "object",
+          "additionalProperties": { "type": "boolean" }
+        },
+        "observed_risk_ratio_milli": { "type": "integer", "minimum": 1, "maximum": 1000000 }
+      },
+      "description": "Optional Pearl Structural Causal Model do-calculus intervention evaluated alongside the pinned event. Acyclicity, backdoor identifiability, E-value bounds, and unmeasured confounder refusals are enforced by the native owner; grants no effect authority and never mutates the event."
+    },
     "fusion_policy": {
       "type": "string",
       "pattern": "^(?:0|-?[1-9][0-9]{0,4}|-?100000),(?:0|-?[1-9][0-9]{0,4}|-?100000),(?:0|-?[1-9][0-9]{0,4}|-?100000)(?![\\s\\S])",
@@ -54,6 +90,11 @@
     }
   },
   "$defs": {
+    "scm_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
     "digest": {
       "type": "string",
       "pattern": "^sha256:(?!0{64}$)[0-9a-f]{64}$",

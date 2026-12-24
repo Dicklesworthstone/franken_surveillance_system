@@ -981,6 +981,25 @@ class SerdeDurableBytesTests(unittest.TestCase):
 class RustLexerTests(unittest.TestCase):
     """Pins the comment/literal masking the durable-bytes and build-script scanners rely on."""
 
+    def test_production_views_match_both_independent_lexer_results(self) -> None:
+        # Comments disappear from both inputs. ABI and command rules must
+        # still see literal contents in the first, unlike the code checks.
+        samples = (
+            "", "let x = 4;", "// a", "/* outer /* inner */\nmore */", "/* torn",
+            "fn borrow<'a>(x: &'a str) {}", "'a: loop { break 'a; }",
+            r"""'a' b'x' '\'' '\u{10ffff}' / "raw /* nested */ //" """,
+            'r##"//\\"# /*foo*/"## /*ok*/ br"//" cr"//" b"/" c"/*"',
+            '/* /* */ */ extern "C" { /* x */ } // comment\nlet s = "😀";',
+            'Command::new("python3"); let s = "unsafe";',
+            '/* a */ unsafe { /* b */ } "x\\\" //not a comment\nend',
+            'xbr"quoted" /* y */ r####"unterminated\n//string',
+        )
+        for left in samples:
+            for right in samples:
+                text = left + right
+                expected = tuple(dependency_audit.mask_rust_source(text, mode)[0] for mode in (False, True))
+                self.assertEqual(dependency_audit.production_source_views(text), expected, repr(text))
+
     def test_prefix_search_agrees_with_direct_ascii_guard_at_every_offset(self) -> None:
         # Keep the direct grammar as the oracle, including the distinction
         # between identifier-adjacent quotes and prefixed literals.

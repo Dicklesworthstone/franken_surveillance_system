@@ -80,6 +80,33 @@ class CargoSelection(unittest.TestCase):
             self.assertGreater(declarations, 0, script)
 
     @unittest.skipUnless(os.name == "posix", "requires Bash")
+    def test_parity_verifies_the_installed_binary_for_a_full_run(self):
+        src = (ROOT / "scripts/lanes/macos_parity.sh").read_text()
+        build = src[src.index('BIN_DIR="$WORK_BASE/bin"'):src.index('FSS_BIN="$BIN_DIR/fss"')]
+        program = """set -euo pipefail
+WORK_BASE='private work'
+SKIP_CLIPPY=$1
+RUN=(printf '%s\\n')
+""" + build + """
+RUN=(bash -c 'exit 19')
+""" + build + """
+echo unexpected-continuation
+"""
+        from package_cli import parse_args
+        for skip in (0, 1):
+            with self.subTest(skip_clippy=skip):
+                result = subprocess.run(["bash", "-s", "--", str(skip)], input=program,
+                                        text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 19, result.stderr)
+                argv = result.stdout.splitlines()
+                self.assertEqual(argv[:3], ["python3", "-B", "scripts/package_cli.py"])
+                args = parse_args(argv[3:])
+                self.assertEqual(args.dest, Path("private work/bin"))
+                self.assertEqual(args.build, "debug")
+                self.assertCountEqual(args.alias, ["fss-file", "fss-backup", "fss-dashboard"])
+                self.assertIs(args.require_clean, not skip)
+
+    @unittest.skipUnless(os.name == "posix", "requires Bash")
     def test_parity_check_preserves_first_failure_under_a_successful_tail(self):
         src = (ROOT / "scripts/lanes/macos_parity.sh").read_text()
         functions = src[src.index("now_ms() {"):src.index('echo "[QL-MACOS-001] Host:')]
@@ -445,6 +472,469 @@ class CampaignStage(unittest.TestCase):
             self.assertLess(len(str(fail.exception)), 100)
         with self.assertRaisesRegex(ValueError, "log"):
             self.check(raw, log="stage-marker")
+
+
+class GateEvidenceTests(unittest.TestCase):
+    """A successful summary alone cannot establish that a gate's inputs still exist."""
+
+    def setUp(self):
+        import hashlib
+        sys.path.insert(0, str(ROOT))
+        self.addCleanup(sys.path.remove, str(ROOT))
+        from scripts import gate_010_evidence as gate
+        self.gate = gate
+        self.hash = lambda raw: "sha256:" + hashlib.sha256(raw).hexdigest()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.artifacts = self.root / "qualification-artifacts"
+        self.stamp = "20261223T040000Z"
+        self.slug = "schema-status-001"
+        self.run = self.artifacts / self.slug / ("run_" + self.stamp)
+        self.shared = self.artifacts / "gate010-schemas-shared" / self.run.name
+        self.identity = {"sourceAnchor": "git:" + "a" * 40, "sourceTree": "git-tree:" + "b" * 40,
+                         "manifestRoot": self.hash(b"files"), "cargoLockDigest": self.hash(b"lock"),
+                         "toolchainChannel": "nightly-2026-12-07"}
+        self.constitution = self.hash(b"schemas")
+        self.schema_log = f"constitutionDigest={self.constitution}\nstatus=passed\n".encode()
+        self.py_log = b"Ran 1 test in 0.01s\n\nOK\n"
+        self.stage = self.slug + "-01-fss-cli"
+        self.log = (b"     Running tests/status_real_root.rs (target/debug/deps/status_real_root-11)\n"
+                    b"\nrunning 1 test\ntest reads_status ... ok\n\n"
+                    b"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;\n")
+        self.events = self.run / (self.slug + "_events.jsonl")
+        self.summary = self.run.parent / ("summary_" + self.stamp + ".json")
+
+    def issue(self, *, event=None, summary=None, copies=1, omit=None):
+        # Independently recalculate the outer hashes even for wrong targets and counts.
+        self.run.mkdir(parents=True)
+        self.shared.mkdir(parents=True)
+        shared = self.hash(self.schema_log + self.py_log)
+        log = self.run / (self.stage + ".log")
+        row = dict(test_id=self.stage, anchor_root=self.identity["sourceAnchor"],
+                   expected_outcome="passed:1_suites", actual_outcome="passed:1_tests_1_suites",
+                   resource_vector=dict(log_bytes=len(self.log), network_calls=0, unsafe_blocks=0),
+                   failure_identity="none", artifact_hash=self.hash(self.log),
+                   repro_cmd="cargo --offline test --locked -p fss-cli --test status_real_root")
+        row.update(event or {})
+        doc = dict(schemaId=self.slug.upper(), schemaName="fss.status.v1", beadId="fss-x4a.30.56",
+                   anchorRoot=self.identity["sourceAnchor"], sourceBasis=self.identity,
+                   status="passed", timestampUtc=self.stamp, eventsJsonl=str(self.events),
+                   compiledRustTestsPassed=copies, compiledRustSuitesPassed=copies, stages=copies,
+                   sharedConstitutionDigest=shared,
+                   bundleSha256=self.hash((shared + row["artifact_hash"] * copies).encode()))
+        doc.update(summary or {})
+        for path, data in [(self.shared / "schema_validate.log", self.schema_log),
+                           (self.shared / "schema_python_tests.log", self.py_log), (log, self.log),
+                           (self.events, (json.dumps(row) + "\n").encode() * copies),
+                           (self.summary, json.dumps(doc).encode())]:
+            if path.name != omit:
+                with path.open("xb") as output:
+                    output.write(data)
+        return doc
+
+    def inspect(self, **changes):
+        return self.gate.summary(self.root, self.slug, {**self.identity, **changes}, self.constitution)
+
+    def test_producer_refuses_incomplete_input_before_creating_a_summary(self):
+        doc = self.issue(omit=self.summary.name)
+        for changed in [dict(doc, compiledRustTestsPassed=2), dict(doc, stages=True),
+                        dict(doc, eventsJsonl=str(self.events.parent / "unrelated.jsonl")),
+                        dict(doc, sharedConstitutionDigest=self.hash(self.py_log))]:
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                self.gate.publish_summary(self.root, self.slug, self.summary, changed)
+            self.assertFalse(self.summary.exists())
+        with self.assertRaisesRegex(ValueError, "summary path"):
+            self.gate.publish_summary(self.root, self.slug, self.run / self.summary.name, doc)
+        self.assertFalse((self.run / self.summary.name).exists())
+
+    def test_schema_producer_checks_all_nine_and_gate_consumes_its_eight(self):
+        self.assertEqual(len(self.gate.SCHEMAS), 8)
+        self.assertEqual(self.gate.SCHEMA_PRODUCERS.keys() - self.gate.SCHEMAS.keys(),
+                         {"schema-coverage-witness-001"})
+        self.assertEqual(self.gate.SCHEMA_PRODUCERS["schema-coverage-witness-001"],
+                         (11, "coverage_witness", "fss-core coverage_witness_canonical",
+                          "fss-reference watch_coverage_golden decode_gap_coverage_contract"))
+        for script in ("doc_003_walking_vertical_slice", "gate010_schemas_realization",
+                       "test_replay_001", "wpq_010_integrated_qualification"):
+            content = (ROOT / f"scripts/e2e/{script}.sh").read_text()
+            self.assertIn("publish_summary(", content)
+            self.assertNotIn("atomic_write_bytes(summary_path", content)
+
+    def test_exact_schema_proof_then_wrong_source_generation(self):
+        doc = self.issue()
+        proof = self.inspect()
+        self.assertEqual(proof["sha256"], self.hash(self.summary.read_bytes()))
+        self.assertEqual(proof["bundleSha256"], doc["bundleSha256"])
+        self.assertEqual(proof["path"], self.summary.relative_to(self.root).as_posix())
+        for name in self.identity:
+            with self.subTest(field=name), self.assertRaises(ValueError):
+                self.inspect(**{name: "other"})
+
+    def test_missing_cargo_log_with_complete_summary(self):
+        self.issue(omit=self.stage + ".log")
+        with self.assertRaises(ValueError):
+            self.inspect()
+
+    def test_missing_event_stream_with_complete_summary(self):
+        self.issue(omit=self.events.name)
+        with self.assertRaises(ValueError):
+            self.inspect()
+
+    def test_shared_schema_log_is_indispensable(self):
+        self.issue(omit="schema_validate.log")
+        with self.assertRaises(ValueError):
+            self.inspect()
+
+    def test_shared_plan_cannot_belong_to_another_constitution(self):
+        self.schema_log = self.schema_log.replace(self.constitution.encode(), self.hash(b"other").encode())
+        self.issue()
+        with self.assertRaises(ValueError):
+            self.inspect()
+
+    def test_different_harness_with_valid_outer_hashes(self):
+        self.log = self.log.replace(b"status_real_root", b"another")
+        self.issue()
+        with self.assertRaises(ValueError):
+            self.inspect()
+
+    def test_summary_requires_individual_assertions(self):
+        self.log = self.log.replace(b"test reads_status ... ok", b"")
+        self.issue()
+        with self.assertRaises(ValueError):
+            self.inspect()
+
+    def test_repeating_whole_stage_does_not_count(self):
+        self.issue(copies=2)
+        with self.assertRaises(ValueError):
+            self.inspect()
+
+    def test_a_later_invalid_summary_must_not_fall_back(self):
+        self.issue()
+        later = self.summary.with_name("summary_20261223T040001Z.json")
+        later.write_bytes(self.summary.read_bytes().replace(b"{", b'{"status":"passed",', 1))
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.inspect()
+
+    def test_a_symlink_is_not_the_cited_log(self):
+        self.issue(omit=self.stage + ".log")
+        self.summary.with_suffix(".data").write_bytes(self.log)
+        (self.run / (self.stage + ".log")).symlink_to(self.summary.with_suffix(".data"))
+        with self.assertRaises(ValueError):
+            self.inspect()
+
+    def test_boolean_counts_are_not_evidence(self):
+        self.issue(summary={"compiledRustTestsPassed": True})
+        with self.assertRaises(ValueError):
+            self.inspect()
+
+    def test_source_and_paths_come_from_the_expected_run(self):
+        self.issue(summary={"eventsJsonl": str(self.root / "unrelated.jsonl")})
+        with self.assertRaises(ValueError):
+            self.inspect()
+
+    def test_filtered_library_requires_the_named_selection(self):
+        log = self.log.replace(b"tests/status_real_root.rs", b"unittests src/lib.rs")
+        log = log.replace(b"0 filtered", b"17 filtered")
+        with self.assertRaises(ValueError):
+            self.gate.cargo_counts(log, ("lib",))
+        self.assertEqual(self.gate.cargo_counts(log.replace(b"reads_status", b"fss_cmd::status"),
+                                                ("lib",)), (1, 1))
+
+
+    def test_changed_failure_does_not_hide_behind_valid_tail(self):
+        self.log = self.log.replace(b"test reads_status", b"test other ... FAILED\ntest reads_status")
+        self.issue()
+        with self.assertRaises(ValueError):
+            self.inspect()
+
+    def test_changed_owner_and_missing_raw_log_are_independent_checks(self):
+        self.issue(summary={"beadId": "fss-x4a.30.55"})
+        with self.assertRaisesRegex(ValueError, "owner"):
+            self.inspect()
+
+    def test_nonfinite_value_cannot_be_a_gate_count(self):
+        self.issue(summary={"compiledRustSuitesPassed": float("inf")})
+        with self.assertRaisesRegex(ValueError, "finite"):
+            self.inspect()
+
+    def test_last_incomplete_run_blocks_an_older_pass(self):
+        self.issue()
+        (self.run.parent / "run_20261223T040001Z").mkdir()
+        with self.assertRaisesRegex(ValueError, "superseded"):
+            self.inspect()
+
+    def test_a_new_event_log_cannot_keep_the_original_summary(self):
+        self.issue(omit=self.events.name)
+        self.events.write_text('{"test_id":"unrelated"}\n')
+        with self.assertRaisesRegex(ValueError, "stage"):
+            self.inspect()
+
+    def test_shared_logs_must_have_original_bytes(self):
+        self.issue(omit="schema_python_tests.log")
+        (self.shared / "schema_python_tests.log").write_bytes(b"new\n" + self.py_log)
+        with self.assertRaisesRegex(ValueError, "shared"):
+            self.inspect()
+
+    def test_model_gate_keeps_both_integrity_steps_and_the_named_verifier(self):
+        script = (ROOT / "scripts/e2e/dec_model_route_001_and_gate_050.sh").read_text()
+        lines = [line.strip() for line in script.splitlines()]
+        pos = lines.index('python3 "$ROOT/scripts/check-policy.py" --skip-manifest')
+        self.assertEqual(lines[pos + 1], 'python3 "$ROOT/scripts/manifest_audit.py"')
+        self.assertIn("proofs = model_prerequisites(root, source, schema)", lines)
+        self.assertLess(script.rindex("model_prerequisites("), script.rindex("atomic_write_bytes("))
+
+    def test_blockers_require_both_the_committed_graph_and_live_closure(self):
+        owner = "fss-x4a.7.9"
+        ids = [f"case-{i}" for i in range(13)]
+        tracker = self.root / ".beads/issues.jsonl"
+        tracker.parent.mkdir()
+        rows = [dict(id=owner, status="open", dependencies=[
+            dict(depends_on_id=name, type="blocks") for name in ids])]
+        rows.extend(dict(id=name, status="closed") for name in ids)
+        tracker.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        snapshot = dict(id=owner, dependencies=[dict(id=name, status="closed", dependency_type="blocks")
+                                                for name in ids])
+        self.assertEqual(self.gate.blockers(self.root, owner, snapshot), sorted(ids))
+        for change in ({"id": "other"}, {"id": ids[0]}, {"status": "open"}, {"dependency_type": "related"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                alternate = snapshot["dependencies"][:-1] + [{**snapshot["dependencies"][-1], **change}]
+                self.gate.blockers(self.root, owner, dict(snapshot, dependencies=alternate))
+
+        another = self.root / "reopened"
+        (another / ".beads").mkdir(parents=True)
+        rows[-1]["status"] = "open"
+        (another / ".beads/issues.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        with self.assertRaisesRegex(ValueError, "open blocking"):
+            self.gate.blockers(another, owner, snapshot)
+
+    def test_a_closed_parent_cannot_hide_a_reopened_dependency_or_cycle(self):
+        owner = "fss-x4a.2.2"
+        ids = [f"prereq-{i}" for i in range(24)]
+
+        def edge(target):
+            return dict(depends_on_id=target, type="blocks")
+
+        def check(case, *extra):
+            tracker = self.root / case / ".beads/issues.jsonl"
+            tracker.parent.mkdir(parents=True)
+            rows = [dict(id=owner, status="open", dependencies=list(map(edge, ids)))]
+            rows.extend(dict(id=name, status="closed", dependencies=[edge("nested")])
+                        for name in ids[:2])
+            rows.extend(dict(id=name, status="closed") for name in ids[2:])
+            rows.extend(extra)
+            tracker.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            return self.gate.blockers(self.root / case, owner)
+
+        leaf = dict(id="nested", status="closed")
+        self.assertEqual(check("valid", leaf), sorted(ids))
+        self.assertEqual(check("related", dict(leaf, dependencies=[
+            dict(depends_on_id="external", type="related")])), sorted(ids))
+        for case, extra in [
+            ("missing", []),
+            ("reopened", [dict(leaf, status="open")]),
+            ("cycle", [dict(leaf, dependencies=[edge(ids[1])])]),
+            ("duplicate", [dict(leaf, dependencies=[edge(ids[2]), edge(ids[2])])]),
+        ]:
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                check(case, *extra)
+
+    def test_model_header_alone_cannot_supply_lane_steps(self):
+        run = self.artifacts / "ql-model-001" / ("run_" + self.stamp)
+        run.mkdir(parents=True)
+        identity = self.identity
+        receipt = dict(schema="fss.release_qualification_receipt.v1", laneId="QL-MODEL-001",
+                       sourceTree=identity["sourceTree"], sourceCommit=identity["sourceAnchor"],
+                       cargoLockDigest=identity["cargoLockDigest"], toolchain=identity["toolchainChannel"],
+                       status="passed", commands=[{"status": "passed"}] * 8)
+        (run / "model-receipt.json").write_text(json.dumps(receipt))
+        with self.assertRaises(subprocess.CalledProcessError) as refusal:
+            self.gate.model_lane(self.root, identity, self.constitution)
+        self.assertEqual(refusal.exception.returncode, 2)
+        self.assertIn("--verify-receipt", refusal.exception.cmd)
+        self.assertNotIn("--allow-static-only", refusal.exception.cmd)
+
+    def route(self, *, reverse=False, truncated=False, lost=None, drift=None):
+        plan = {
+            "fss-core": ["decision_card_contract", "schema_decision_card_v1_contract"],
+            "fss-model-ir": ["fss_148_model_decision_cards_contract"],
+            "fss-reference": ["fss_150_model_scheduler_contract"],
+            "fss-tensor": ["model_inv_008_hard_resource_envelopes", "test_model_host_001_proof_family"],
+        }
+        run = self.artifacts / "dec-model-route-001" / self.run.name
+        run.mkdir(parents=True)
+        anchor = self.identity["sourceAnchor"]
+        events = []
+        for package, targets in plan.items():
+            log = b"".join(self.log.replace(b"status_real_root", name.encode()) for name in targets)
+            if lost != package:
+                (run / (package + ".log")).write_bytes(log)
+            events.append(dict(stage=package, anchor=anchor, artifact_hash=self.hash(log),
+                               passed=len(targets), suites=len(targets),
+                               args=" ".join("--test " + name for name in targets)))
+        if reverse:
+            events.reverse()
+        if truncated:
+            events.pop()
+        path = run / "dec_model_route_001_events.jsonl"
+        path.write_text("".join(json.dumps(row) + "\n" for row in events))
+        total = sum(row["suites"] for row in events)
+        doc = dict(eventsJsonl=str(path), compiledRustTestsPassed=total, compiledRustSuitesPassed=total,
+                   bundleSha256=self.hash("".join(row["artifact_hash"] for row in events).encode()))
+        doc.update(decisionCardId="DEC-MODEL-ROUTE-001", beadId="fss-x4a.30.108.9",
+                   title="Kernel/device/model specialization routing Decision Card",
+                   hardClamp="model/numeric/shape generation compatibility",
+                   safeFallback="CPU scalar/reference path",
+                   promotion="shadow-first with paired outcome evidence and rollback root",
+                   status="passed", timestampUtc=self.stamp, anchorRoot=anchor, sourceBasis=self.identity,
+                   reproCmd="bash scripts/e2e/dec_model_route_001_and_gate_050.sh dec")
+        doc.update(drift or {})
+        return self.gate.model_stages(self.root, run, doc, anchor)
+
+    def test_route_checks_semantics_even_when_all_six_suites_match(self):
+        for i, drift in enumerate([{"safeFallback": "none"}, {"promotion": "immediate"},
+                                   {"status": "failed"}, {"status": True},
+                                   {"hardClamp": "disabled"}, {"unreviewedClaim": "qualified"}]):
+            self.artifacts = self.root / str(i)
+            with self.subTest(changed=drift), self.assertRaises(ValueError):
+                self.route(drift=drift)
+
+    def test_four_copies_of_one_fault_cannot_finish_the_walking_skeleton(self):
+        # Isolate the publication stage. Even a correctly hashed log must
+        # account for four different failures and the exact decision.
+        self.run.mkdir(parents=True)
+        events = self.run / "gate_010_events.jsonl"
+        key = "g010-07-decision-verify"
+        log = b"[FAULT-OK] tamper_detected: rejected\n" * 4
+        (self.run / (key + ".log")).write_bytes(log)
+        anchor = self.identity["sourceAnchor"]
+        outcome = "passed:nominal_plus_4_faults"
+        row = self.gate.walk_event(key, "decision_emission_and_fault_matrix", anchor, outcome, outcome,
+                                   7, log, self.gate.walk_scope()["reproCmd"])
+        self.gate.record_walk_event(events, row)
+        live = dict(eventsJsonl=str(events), stages=0, compiledRustTestsPassed=0,
+                    compiledRustSuitesPassed=0, bundleSha256=self.hash(b""))
+        with self.assertRaisesRegex(ValueError, "fault log"):
+            self.gate.verify_stages(self.root, "gate-010", self.run, live, {}, anchor,
+                                    self.constitution, decision_digest=self.hash(b"decision"))
+
+    def test_publication_requires_distinct_refusal_reasons_and_exact_final_event(self):
+        gate = self.gate
+        decision = self.hash(b"decision")
+        anchor = self.identity["sourceAnchor"]
+        outcome = "passed:nominal_plus_4_faults"
+        faults = [(k, [v]) for k, v in gate.WALK_FAULTS.items()]
+        self.assertEqual(len(faults), 4)
+        log = gate.walk_fault_log(faults, decision)
+        event = gate.walk_event("g010-07-decision-verify", "decision_emission_and_fault_matrix",
+                                anchor, outcome, outcome, 1, log, gate.walk_scope()["reproCmd"])
+        gate.verify_walk_publication(event, anchor, log, decision)
+        for invalid in (faults[:3], faults[::-1], faults[:1] * 4, [(k, ["other"]) for k, _ in faults]):
+            with self.subTest(faults=invalid), self.assertRaises(ValueError):
+                gate.walk_fault_log(invalid, decision)
+        for replacement in (log[:-1], log + b"extra\n", gate.walk_fault_log(faults, self.hash(b"other"))):
+            with self.subTest(log=replacement), self.assertRaisesRegex(ValueError, "fault log"):
+                gate.verify_walk_publication(dict(event, artifact_hash=self.hash(replacement)),
+                                             anchor, replacement, decision)
+        for drift in (dict(phase="other"), dict(duration_ms=True), dict(duration_ms=-1),
+                      dict(repro_cmd="other"), dict(failure_identity="expired"),
+                      dict(resource_vector=dict(event["resource_vector"], log_bytes=1)),
+                      dict(artifact_hash=self.hash(b"other")), dict(expected_outcome="other")):
+            with self.subTest(changed=drift), self.assertRaises(ValueError):
+                gate.verify_walk_publication(dict(event, **drift), anchor, log, decision)
+        writer = (ROOT / "scripts/e2e/gate_010_deterministic_walking_skeleton.sh").read_text()
+        record = writer.index("record_walk_event(events_jsonl, final)")
+        check = writer.index("verify_walk(root, decision, source,")
+        self.assertLess(record, check)
+        self.assertLess(check, writer.index("atomic_write_bytes(decision_path,"))
+
+    def test_routing_requires_all_original_selections(self):
+        # Only the runner that completed the six Rust suites may claim success.
+        self.assertNotIn("status", self.gate.routing_scope())
+        self.assertRegex(self.route(), "^sha256:[0-9a-f]{64}$")
+
+    def test_reordered_routing_with_new_aggregate(self):
+        with self.assertRaises(ValueError):
+            self.route(reverse=True)
+
+    def test_short_routing_with_new_aggregate(self):
+        with self.assertRaises(ValueError):
+            self.route(truncated=True)
+
+    def test_missing_route_log(self):
+        with self.assertRaisesRegex(ValueError, "missing"):
+            self.route(lost="fss-core")
+
+    def test_nested_summary_cannot_replace_the_proofs_seen_at_stage_two(self):
+        # The outer summary and both current children may agree even when a
+        # replay was replaced after the work package admitted its inputs.
+        self.run.mkdir(parents=True)
+        path = self.run / "wpq010-02-retained-proofs.json"
+        children = {
+            name: {"path": f"{name}/summary_{self.stamp}.json", "sha256": self.hash(name.encode()),
+                   "eventsSha256": self.hash(b"events"), "bundleSha256": self.hash(b"bundle"),
+                   "compiledRustTestsPassed": 2, "compiledRustSuitesPassed": 1}
+            for name in ("doc-003", "test-replay-001")
+        }
+        doc, replay = children.values()
+        original = dict(head=self.identity["sourceAnchor"], cargoLockDigest=self.identity["cargoLockDigest"],
+                        closedChildCount=13, prereqProofs=children,
+                        doc003SummaryPath=doc["path"], doc003BundleSha256=doc["bundleSha256"],
+                        testReplay001SummaryPath=replay["path"], testReplay001BundleSha256=replay["bundleSha256"])
+        path.write_text(json.dumps(original))
+        self.gate.verify_wp_inputs(self.root, self.run, self.identity, children, 13)
+        for field, changed in (("path", "other"), ("sha256", self.hash(b"another")),
+                               ("eventsSha256", self.hash(b"more")), ("compiledRustSuitesPassed", True)):
+            alternate = dict(children)
+            alternate["test-replay-001"] = dict(replay, **{field: changed})
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "WPQ-010 inputs"):
+                self.gate.verify_wp_inputs(self.root, self.run, self.identity, alternate, 13)
+        with self.assertRaisesRegex(ValueError, "WPQ-010 inputs"):
+            self.gate.verify_wp_inputs(self.root, self.run, self.identity, children, 14)
+        with self.assertRaisesRegex(ValueError, "missing"):
+            self.gate.verify_wp_inputs(self.root, self.shared, self.identity, children, 13)
+
+    def test_python_constitution_proof_requires_actual_tests(self):
+        for damaged in (b"", b"OK\n", b"Ran 0 tests in 0.1s\n\nOK\n", self.py_log + b"FAILED\n",
+                        b"FAILED\n" + self.py_log, self.py_log * 2):
+            with self.subTest(log=damaged), self.assertRaises(ValueError):
+                self.gate.verify_python_tests(damaged)
+        self.gate.verify_python_tests(b"test_one ... ok\n\n" + self.py_log)
+
+    def test_register_all_source_fields_before_emission(self):
+        current = {**self.identity, "constitutionDigest": self.constitution}
+        original = {"generations": current, "closedBlockingDependencies": 2, "blockingDependencyIds": ["a", "b"],
+                    "prereqProofs": {"wpq-010": {"compiledRustSuitesPassed": 1}}}
+        self.run.mkdir(parents=True)
+        path = self.run / "g010-02-prereqs.json"
+        path.write_text(json.dumps({**current, **{k: v for k, v in original.items() if k != "generations"}}))
+        self.gate.verify_walk_inputs(self.root, self.run, original)
+        for field, value in (("generations", {**current, "manifestRoot": self.hash(b"changed")}),
+                             ("prereqProofs", {"wpq-010": {"compiledRustSuitesPassed": True}}),
+                             ("blockingDependencyIds", ["a", "c"]), ("closedBlockingDependencies", 3)):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "GATE-010 inputs"):
+                self.gate.verify_walk_inputs(self.root, self.run, dict(original, **{field: value}))
+
+    def test_gate_010_claims_cannot_be_widened_by_a_new_digest(self):
+        decision = self.gate.walk_scope()
+        self.assertEqual(decision["verdict"], "passed_narrow_with_exclusions")
+        self.assertEqual(len(decision["negativeEvidenceAndExclusions"]), 5)
+        self.assertIn("any direct or transitive GATE-010 prerequisite reopens", decision["expiryTriggers"])
+        self.assertIn("release readiness remain outside", decision["publicClaimConsequences"])
+        self.gate.verify_walk_scope(decision)
+        for drift in (dict(scope="qualified"), dict(negativeEvidenceAndExclusions=[]), dict(expiryTriggers=[]),
+                      dict(negativeEvidenceAndExclusions=decision["negativeEvidenceAndExclusions"][:-1]),
+                      dict(expiryTriggers=decision["expiryTriggers"][:-1]),
+                      dict(verdict="qualified"), dict(beadId="wrong"), dict(title="Final release"),
+                      dict(negativeEvidenceAndExclusions=["No remaining exclusions."]),
+                      dict(residualRisks=["None."]),
+                      dict(expiryTriggers=["Never."]),
+                      dict(publicClaimConsequences="Ready for release."),
+                      dict(safeNextAction="Publish now."),
+                      dict(reproCmd="true"),
+                      dict(enumeratedClaimCells=[*self.gate.WALK_CLAIMS, "gpu_inference_qualified"])):
+            with self.subTest(drift=drift), self.assertRaisesRegex(ValueError, "scope"):
+                self.gate.verify_walk_scope({**decision, **drift})
 
 
 if __name__ == "__main__":

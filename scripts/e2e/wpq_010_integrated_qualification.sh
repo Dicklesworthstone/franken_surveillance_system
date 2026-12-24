@@ -34,11 +34,14 @@ fi
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT_DIR="$ROOT/qualification-artifacts/wpq-010/run_${STAMP}"
-mkdir -p "$OUT_DIR"
+mkdir -p "$(dirname "$OUT_DIR")"
+mkdir "$OUT_DIR"
 EVENTS_JSONL="$OUT_DIR/wpq_010_events.jsonl"
 : > "$EVENTS_JSONL"
 
-ANCHOR_ROOT="git:$(git rev-parse HEAD 2>/dev/null || printf unknown00000000)"
+FSS_GATE_SOURCE="$(python3 -B -m scripts.gate_010_evidence)"
+export FSS_GATE_SOURCE
+ANCHOR_ROOT="git:$(git rev-parse HEAD)"
 TOTAL_RUST_TESTS=0
 TOTAL_RUST_SUITES=0
 
@@ -119,40 +122,30 @@ echo "[wpq-010] Stage 2/8: Verify all 13 blocking children closed + retained DOC
 t0="$(python3 -c 'import time; print(time.time_ns())')"
 br show fss-x4a.7.9 --format json > "$OUT_DIR/wpq010_bead_snapshot.json"
 python3 - "$ROOT" "$OUT_DIR/wpq010_bead_snapshot.json" "$OUT_DIR/wpq010-02-retained-proofs.json" > "$OUT_DIR/wpq010-02-retained-proofs.log" 2>&1 <<'PY'
-import hashlib, json, pathlib, subprocess, sys
+import json, pathlib, subprocess, sys
+from scripts.gate_010_evidence import blockers, constitution, prerequisites, recheck
 root = pathlib.Path(sys.argv[1])
 snap = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))[0]
 out_json = pathlib.Path(sys.argv[3])
-blocking = [d for d in snap.get("dependencies", []) if d.get("dependency_type") == "blocks"]
-open_blockers = [d["id"] for d in blocking if d.get("status") != "closed"]
-if open_blockers:
-    raise SystemExit(f"WPQ-010 has open blocking children: {open_blockers}")
+blocking = blockers(root, "fss-x4a.7.9", snap)
 head = "git:" + subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
-lock_digest = "sha256:" + hashlib.sha256((root / "Cargo.lock").read_bytes()).hexdigest()
-
-def latest_passing_summary(slug: str) -> tuple[pathlib.Path, dict]:
-    matches = []
-    for p in sorted((root / "qualification-artifacts" / slug).glob("summary_*.json")):
-        doc = json.loads(p.read_text(encoding="utf-8"))
-        if doc.get("status") == "passed":
-            matches.append((p, doc))
-    if not matches:
-        raise SystemExit(f"missing passing summary for {slug}")
-    return matches[-1]
-
-doc003_p, doc003 = latest_passing_summary("doc-003")
-replay_p, replay = latest_passing_summary("test-replay-001")
+source = recheck(root, head)
+schema = constitution((out_json.parent / "wpq010-01-static.log").read_bytes())
+children = prerequisites(root, source, schema, replay_only=True)
+doc003 = children["doc-003"]
+replay = children["test-replay-001"]
 proof = {
     "closedChildCount": len(blocking),
     "head": head,
-    "cargoLockDigest": lock_digest,
-    "doc003SummaryPath": str(doc003_p.relative_to(root)),
+    "prereqProofs": children,
+    "cargoLockDigest": source["cargoLockDigest"],
+    "doc003SummaryPath": doc003["path"],
     "doc003BundleSha256": doc003["bundleSha256"],
-    "testReplay001SummaryPath": str(replay_p.relative_to(root)),
+    "testReplay001SummaryPath": replay["path"],
     "testReplay001BundleSha256": replay["bundleSha256"],
 }
 out_json.write_text(json.dumps(proof, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-print(f"[PASS] Verified {len(blocking)} closed children + DOC-003 ({doc003_p.name}) + TEST-REPLAY-001 ({replay_p.name})")
+print(f"[PASS] Verified {len(blocking)} closed children + DOC-003 ({doc003['sha256']}) + TEST-REPLAY-001 ({replay['sha256']})")
 PY
 t1="$(python3 -c 'import time; print(time.time_ns())')"
 record_event "wpq010-02-retained-proofs" "child_and_prereq_closure" "passed" "passed" "$(( (t1 - t0) / 1000000 ))" \
@@ -203,9 +196,16 @@ python3 "$ROOT/scripts/secret_leak_scan.py" "$OUT_DIR"
 SUMMARY_PATH="$ROOT/qualification-artifacts/wpq-010/summary_${STAMP}.json"
 python3 - "$SUMMARY_PATH" "$EVENTS_JSONL" "$OUT_DIR/wpq010-02-retained-proofs.json" "$STAMP" "$ANCHOR_ROOT" "$TOTAL_RUST_TESTS" "$TOTAL_RUST_SUITES" <<'PY'
 import hashlib, json, os, pathlib, sys
+from scripts.gate_010_evidence import (blockers, constitution, prerequisites,
+                                      publish_summary, recheck, verify_wp_inputs)
 summary_path, events_jsonl, proof_json, stamp, anchor, total_tests, total_suites = sys.argv[1:8]
 events = [json.loads(line) for line in pathlib.Path(events_jsonl).read_text(encoding="utf-8").splitlines() if line.strip()]
-proof = json.loads(pathlib.Path(proof_json).read_text(encoding="utf-8"))
+root = pathlib.Path.cwd()
+source = recheck(root, anchor)
+run = pathlib.Path(proof_json).parent
+schema = constitution((run / "wpq010-01-static.log").read_bytes())
+children = prerequisites(root, source, schema, replay_only=True)
+proof = verify_wp_inputs(root, run, source, children, len(blockers(root, "fss-x4a.7.9")))
 agg = hashlib.sha256("".join(e["artifact_hash"] for e in events).encode("utf-8")).hexdigest()
 doc = {
     "wpqId": "WPQ-010",
@@ -215,6 +215,8 @@ doc = {
     "status": "passed",
     "timestampUtc": stamp,
     "anchorRoot": anchor,
+    "sourceBasis": source,
+    "prereqProofs": children,
     "cargoLockDigest": proof["cargoLockDigest"],
     "closedChildCount": proof["closedChildCount"],
     "doc003BundleSha256": proof["doc003BundleSha256"],
@@ -229,10 +231,6 @@ doc = {
         "Local deterministic virtual-time reference world only; does not claim live camera hardware, GPU, remote vendor clouds, or downstream release gates."
     ],
 }
-tmp = pathlib.Path(summary_path + ".tmp")
-tmp.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-with tmp.open("rb") as fh:
-    os.fsync(fh.fileno())
-os.replace(tmp, summary_path)
+publish_summary(root, "wpq-010", summary_path, doc, schema=schema, children=children)
 print(f"[wpq-010] PASS: {proof['closedChildCount']} closed children + {total_tests} Rust tests across {total_suites} suites; bundleSha256=sha256:{agg} -> {summary_path}")
 PY

@@ -497,6 +497,19 @@ tamper explanation can still make that action unsafe. Both rows remain visible a
 the observation grants no effect authority. Blocked and unavailable actions may be
 listed for explanation. Neither may appear in `SituationFrame.next`.
 
+Check the recommendation after the risk assessment. The assessment may
+remove a named world from a conditional action. The original observation
+still applies to the remaining compatible worlds. When the last one is
+removed the action is blocked, has no enabling observation and disappears
+from the recommended next steps. Its explanation remains in the capsule.
+
+Two independent observations may corroborate an event while the tail
+risk still calls for more information. In that case the planner prices
+the proposed review as a probe. The certified Brief ranks it under the
+same capability and budget checks as the other probes. A principal
+without the preparation grant can see the assessment without being
+directed to prepare the plan. These decisions grant no effect authority.
+
 The condition ID retains the prefix `condition:<predicate digest>` and appends
 `:worlds:<scope digest>`. Both digests use SHA-256. The first hashes the UTF-8 predicate.
 The second hashes the canonical sorted world ID set, beginning with its big-endian u64

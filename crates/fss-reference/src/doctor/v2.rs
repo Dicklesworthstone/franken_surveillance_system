@@ -9,11 +9,16 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use fss_core::ContentDigest;
-use fss_ledger::inspect_epochs_readonly;
+use fss_ledger::{EpochLedgerInspection, inspect_epochs_readonly};
 use fss_pack::{PACK_FOOTER_END_MAGIC, PackId, verify_sealed_pack};
 use fss_projection_store::{ProjectionSnapshot, inspect_wal_readonly};
 use fss_publication::{WriterDetectionOptions, detect_writers};
 
+use crate::agent_orient::MetadataReadBudget;
+use crate::deployment_backup::{
+    BackupError, FAMILY_RESTORE_FENCE, RESTORE_FENCE_OBJECT_ID, RESTORE_INCOMPLETE_FILENAME,
+    verify_restore_fence,
+};
 use crate::migration::{DeploymentLayoutV2, MIGRATE_INCOMPLETE_FILENAME};
 use crate::reference_deployment::DeploymentLimits;
 
@@ -67,6 +72,25 @@ pub(super) fn inspect_v2_deployment(
         );
     }
 
+    let marker = io
+        .fs
+        .symlink_metadata(&root.join(RESTORE_INCOMPLETE_FILENAME));
+    if !matches!(&marker, Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
+        layout_check.find(
+            if marker.is_ok() {
+                "restore_incomplete"
+            } else {
+                "restore_marker_unreadable"
+            },
+            DoctorSeverity::Attention,
+            None,
+            Some(DoctorAffordance::owner(
+                "owner_action",
+                "Keep the destination offline. Preserve this attempt and verify the original backup before restoring into a new directory.",
+            )),
+        );
+    }
+
     for (name, dir) in [
         ("objects", objects_dir.as_path()),
         ("objects.packs", packs_dir.as_path()),
@@ -97,7 +121,8 @@ pub(super) fn inspect_v2_deployment(
 
     // 3. Segmented Merkle epoch ledger verification (strictly read-only, zero locks)
     let mut epochs_check = DoctorCheck::new("ledger.epochs");
-    match inspect_epochs_readonly(&ledger_dir, &layout.site_lineage) {
+    let epochs = inspect_epochs_readonly(&ledger_dir, &layout.site_lineage);
+    match &epochs {
         Ok(inspected) => {
             epochs_check.field("epochs_verified", num64(inspected.epochs_verified));
             epochs_check.field("batches_verified", num64(inspected.batches.len() as u64));
@@ -136,8 +161,12 @@ pub(super) fn inspect_v2_deployment(
         }
     }
 
-    // 4. Sealed & active packfiles read-only verification
-    let packs_check = inspect_packs_readonly(&packs_dir);
+    // 4. Ordinary pack inspection verifies sealed files. A restored site
+    // can also depend on records that are still in the active pack.
+    let mut packs_check = inspect_packs_readonly(&packs_dir);
+    if let Ok(history) = epochs {
+        inspect_restore_fence(&mut packs_check, root, layout, &history, limits);
+    }
 
     // 5. Derived MVCC projection presence and scrub status
     let projection_check = inspect_projection_readonly(&projections_dir);
@@ -188,6 +217,49 @@ pub(super) fn inspect_v2_deployment(
         possibly_stale,
         limits,
         checks,
+    }
+}
+
+/// This is an observation of the same history used by the epoch check.
+/// A session must independently pin and revalidate its own authority.
+fn inspect_restore_fence(
+    check: &mut DoctorCheck,
+    root: &Path,
+    layout: &DeploymentLayoutV2,
+    history: &EpochLedgerInspection,
+    limits: DoctorLimits,
+) {
+    let Some(position) = history.batches.iter().rposition(|batch| {
+        batch.deltas.iter().any(|delta| {
+            delta.object_id.as_str() == RESTORE_FENCE_OBJECT_ID
+                || delta.family == FAMILY_RESTORE_FENCE
+        })
+    }) else {
+        return;
+    };
+    let budget = MetadataReadBudget::new(limits.max_journal_bytes, limits.max_sidecar_entries);
+    let result = verify_restore_fence(root, layout, history, position, &budget, &|| false);
+    let (bytes, reads) = budget.consumed();
+    check.count64("restore_bytes_admitted", bytes);
+    check.count64("restore_read_attempts", reads);
+    check.field("restore_fence_verified", DoctorValue::Bool(result.is_ok()));
+    match result {
+        Ok(fence) => check.evidence("restore_fence_digest", fence.digest()),
+        Err(error) => {
+            let limited = budget.exhausted() || matches!(error, BackupError::Limit(_));
+            if limited {
+                check.field("limit_name", text("restore_metadata"));
+            }
+            check.find(
+                if limited { "over_budget" } else { "restore_fence_unverified" },
+                DoctorSeverity::Attention,
+                None,
+                Some(DoctorAffordance::owner(
+                    "owner_action",
+                    "Keep this site offline. Compare its restore receipt with the independently verified backup. A partial check cannot authorize a restart.",
+                )),
+            );
+        }
     }
 }
 

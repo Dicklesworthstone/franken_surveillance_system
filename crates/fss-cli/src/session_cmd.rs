@@ -20,9 +20,7 @@ use fss_core::{
     AgentView, BudgetVector, CanonicalEncode, Completeness, ContentDigest, HandoffId,
     KnowledgeState, LedgerAnchor, PrincipalId, ResponseOutcome, ResponseSafeRetry, SessionId,
 };
-use fss_reference::agent_orient::{
-    DeploymentReadError, OrientError, OrientLimits, read_deployment,
-};
+use fss_reference::agent_orient::{OrientError, OrientLimits, read_deployment};
 use fss_reference::agent_session::checkpoint::journal::coordination::investigations::InvestigationError;
 use fss_reference::deployment_session::{
     DeploymentSessionError, HandoffRecord, HandoffRequest, MAX_MISSION_BYTES, MAX_NOTE_BYTES,
@@ -1202,6 +1200,15 @@ pub(crate) fn classify(error: DeploymentSessionError) -> Result<Refusal, Deploym
             recovery_class: "backoff",
             safe_retry: ResponseSafeRetry::YesSameRequest,
         },
+        DeploymentSessionError::ClockStorageReadOnly => Refusal {
+            error_id: fss_core::ERR_OP_EXECUTION_FAILED_001,
+            reason: error.to_string(),
+            guidance: "Live reads require an authorized session on writable storage. For history, \
+                       use fss-backup agent-inspect --root <DIR> --allow-originals only with \
+                       original-read permission.",
+            recovery_class: "operator_action_required",
+            safe_retry: ResponseSafeRetry::No,
+        },
         DeploymentSessionError::StoreInvalid(_) => Refusal {
             error_id: ERR_AGENT_SESSION_STORE_INVALID,
             reason: error.to_string(),
@@ -1766,10 +1773,9 @@ pub(crate) fn refuse_typed_with_boundary(
     };
     let snapshot = match read(&operation.root, &OrientLimits::default()) {
         Ok(snapshot) => snapshot,
-        Err(error @ DeploymentReadError::NotADeployment { .. }) => {
-            return read_refusal(operation.command, &operation.root, &error);
-        }
-        Err(_) => return internal_failure(operation.command, &operation.root),
+        // No reliable anchor exists for the refusal. Preserve the deployment
+        // reader's redacted reason and recovery advice in the CLI diagnostic.
+        Err(error) => return read_refusal(operation.command, &operation.root, &error),
     };
     rendered(
         refusal_response(
@@ -1952,5 +1958,30 @@ pub(crate) fn execute_session_with_time(
         SessionCommand::Open(args) => execute_open(args, clock),
         SessionCommand::Handoff(args) => execute_handoff(args, clock),
         SessionCommand::Resume(args) => execute_resume(args, clock),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DeploymentSessionError, ResponseSafeRetry, classify};
+
+    #[test]
+    fn clock_storage_refusal_directs_the_operator_to_historical_inspection()
+    -> Result<(), DeploymentSessionError> {
+        let row = classify(DeploymentSessionError::ClockStorageReadOnly)?;
+        assert_eq!(row.error_id, fss_core::ERR_OP_EXECUTION_FAILED_001);
+        assert_eq!(row.recovery_class, "operator_action_required");
+        assert!(matches!(row.safe_retry, ResponseSafeRetry::No));
+        assert_eq!(
+            row.reason,
+            "the live session clock cannot be recorded on read-only storage"
+        );
+        assert_eq!(
+            row.guidance,
+            "Live reads require an authorized session on writable storage. For history, \
+             use fss-backup agent-inspect --root <DIR> --allow-originals only with \
+             original-read permission."
+        );
+        Ok(())
     }
 }

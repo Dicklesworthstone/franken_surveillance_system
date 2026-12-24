@@ -31,11 +31,14 @@ else
 fi
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-ANCHOR_ROOT="git:$(git rev-parse HEAD 2>/dev/null || printf unknown00000000)"
+FSS_GATE_SOURCE="$(python3 -B -m scripts.gate_010_evidence)"
+export FSS_GATE_SOURCE
+ANCHOR_ROOT="git:$(git rev-parse HEAD)"
 
 # Shared Stage 0: Schema constitution & status surface honesty checks
 SHARED_DIR="$ROOT/qualification-artifacts/gate010-schemas-shared/run_${STAMP}"
-mkdir -p "$SHARED_DIR"
+mkdir -p "$(dirname "$SHARED_DIR")"
+mkdir "$SHARED_DIR"
 echo "[schemas] Shared Stage 0: schema_validate.py + test_schema_validate.py + test_status_surface_honesty.py"
 python3 "$ROOT/scripts/schema_validate.py" > "$SHARED_DIR/schema_validate.log" 2>&1
 python3 -m unittest tests/test_schema_validate.py tests/test_status_surface_honesty.py -v > "$SHARED_DIR/schema_python_tests.log" 2>&1
@@ -60,7 +63,8 @@ run_schema_target() {
   fi
 
   local out_dir="$ROOT/qualification-artifacts/${slug}/run_${STAMP}"
-  mkdir -p "$out_dir"
+  mkdir -p "$(dirname "$out_dir")"
+  mkdir "$out_dir"
   local jsonl="$out_dir/${slug}_events.jsonl"
   : > "$jsonl"
 
@@ -147,6 +151,7 @@ PY
   local summary_path="$ROOT/qualification-artifacts/${slug}/summary_${STAMP}.json"
   python3 - "$summary_path" "$schema_id" "$bead_id" "$schema_name" "$SHARED_DIGEST" "$jsonl" "$STAMP" "$ANCHOR_ROOT" "$total_tests" "$total_suites" <<'PY'
 import hashlib, json, os, pathlib, sys
+from scripts.gate_010_evidence import publish_summary, recheck
 summary_path, schema_id, bead_id, schema_name, shared_digest, jsonl, stamp, anchor, total_tests, total_suites = sys.argv[1:11]
 events = [json.loads(l) for l in pathlib.Path(jsonl).read_text(encoding="utf-8").splitlines() if l.strip()]
 agg = hashlib.sha256((shared_digest + "".join(e["artifact_hash"] for e in events)).encode("utf-8")).hexdigest()
@@ -157,6 +162,7 @@ doc = {
     "status": "passed",
     "timestampUtc": stamp,
     "anchorRoot": anchor,
+    "sourceBasis": recheck(pathlib.Path.cwd(), anchor),
     "sharedConstitutionDigest": shared_digest,
     "compiledRustTestsPassed": int(total_tests),
     "compiledRustSuitesPassed": int(total_suites),
@@ -165,11 +171,7 @@ doc = {
     "eventsJsonl": jsonl,
     "reproCmd": "bash scripts/e2e/gate010_schemas_realization.sh",
 }
-tmp = pathlib.Path(summary_path + ".tmp")
-tmp.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-with tmp.open("rb") as fh:
-    os.fsync(fh.fileno())
-os.replace(tmp, summary_path)
+publish_summary(pathlib.Path.cwd(), schema_id.lower(), summary_path, doc)
 print(f"[{schema_id}] PASS: {total_tests} Rust tests across {total_suites} suites + constitution verified; bundleSha256=sha256:{agg} -> {summary_path}")
 PY
 }

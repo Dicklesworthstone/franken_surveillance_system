@@ -1235,6 +1235,13 @@ def scan_unstable_features(root: Path, result: ValidationResult) -> int:
         text = read_text(path)
         if text is None:
             continue
+        # Inner attributes and comment doctests require the intact identifier
+        # "feature". Masking and splitting comments into lines cannot create
+        # that identifier. Attribute strings can decode escapes and includes
+        # can load other files, so always examine both forms and build flags.
+        if (path.name != "build.rs" and "feature" not in text
+                and not DOC_STRING_RE.search(text) and not DOC_INCLUDE_STR_RE.search(text)):
+            continue
         rel = path.relative_to(root).as_posix()
         masked, literals = dependency_audit.mask_rust_source(text)
         for offset, content in inner_attributes(masked):

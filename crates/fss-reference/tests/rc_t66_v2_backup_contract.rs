@@ -18,11 +18,10 @@ use fss_ledger::{
     EpochLedgerConfig, IncompleteTailPolicy, Journal, MerkleEpochLedger, inspect_epochs_readonly,
 };
 use fss_pack::{
-    PACK_KIND_RAW_PAYLOAD, PackConfig, PackObjectInput, PackStore, VirtualRootRecord,
+    PACK_KIND_METADATA, PACK_KIND_RAW_PAYLOAD, PackConfig, PackIndex, PackObjectInput, PackStore,
+    VirtualRootRecord,
 };
-use fss_projection_store::{
-    MvccProjectionStore, PackStorePayloadResolver, ProjectionStore,
-};
+use fss_projection_store::{MvccProjectionStore, PackStorePayloadResolver, ProjectionStore};
 use fss_reference::deployment_backup::{
     BACKUP_MANIFEST_FILENAME, BACKUP_PAYLOAD_DIRECTORY, BACKUP_PROFILE, BackupAccess,
     BackupAuthority, BackupError, BackupLimits, FAMILY_RESTORE_FENCE, NATIVE_V2_BACKUP_PROFILE,
@@ -46,10 +45,8 @@ impl TempRoot {
     fn new(label: &str) -> TestResult<Self> {
         static COUNTER: AtomicUsize = AtomicUsize::new(1);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "fss-rc-t66-{label}-{}-{n}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("fss-rc-t66-{label}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path)?;
         Ok(Self(path))
@@ -158,7 +155,10 @@ fn create_v2_site(root: &Path, populate: bool) -> TestResult<ContentDigest> {
     let projection =
         MvccProjectionStore::open_or_rebuild(root.join("projections/mvcc"), &ledger, &resolver)?;
     let proj_anchor = projection.head_anchor();
-    assert_eq!(proj_anchor.commit_sequence, ledger.head_anchor().commit_sequence);
+    assert_eq!(
+        proj_anchor.commit_sequence,
+        ledger.head_anchor().commit_sequence
+    );
     assert_eq!(proj_anchor.authority_root, ledger.head_anchor().state_root);
     drop(projection);
     drop(ledger);
@@ -188,9 +188,14 @@ fn create_v2_site(root: &Path, populate: bool) -> TestResult<ContentDigest> {
             terminal_predicate: "notification delivery independently reconciled".to_owned(),
             now: TimestampNs(1_700_000_000_000_000_000),
         };
-        let mut standing =
-            Journal::open(root.join("effects/standing_alerts.fssj"), IncompleteTailPolicy::Reject)?;
-        standing.append(EFFECT_TRANSITION_V3_RECORD_KIND, &step.try_canonical_bytes()?)?;
+        let mut standing = Journal::open(
+            root.join("effects/standing_alerts.fssj"),
+            IncompleteTailPolicy::Reject,
+        )?;
+        standing.append(
+            EFFECT_TRANSITION_V3_RECORD_KIND,
+            &step.try_canonical_bytes()?,
+        )?;
         drop(standing);
 
         // Add secret-free site.json referencing a secret_id and external webhook.
@@ -229,7 +234,8 @@ fn dir_contains_bytes(root: &Path, needle: &[u8]) -> TestResult<bool> {
 }
 
 #[test]
-fn v2_empty_and_populated_roundtrip_preserve_custody_exclude_vault_and_fence_restore() -> TestResult {
+fn v2_empty_and_populated_roundtrip_preserve_custody_exclude_vault_and_fence_restore() -> TestResult
+{
     let tmp = TempRoot::new("roundtrip")?;
     let cx = make_cx(tmp.path())?;
     let limits = DeploymentLimits::standard();
@@ -327,7 +333,14 @@ fn v2_empty_and_populated_roundtrip_preserve_custody_exclude_vault_and_fence_res
         );
         assert!(restored.join("LAYOUT").is_file());
         assert!(!restored.join(RESTORE_INCOMPLETE_FILENAME).exists());
-        assert!(restored.join("objects/index/pack-index.fssi").is_file());
+        // Capture the published snapshot before a writer can repair a stale index.
+        let index_path = restored.join("objects/index/pack-index.fssi");
+        let published = fs::read(&index_path)?;
+        let index = PackIndex::decode_snapshot(&published)?;
+        for digest in [planned.digest(), receipt.fence_digest()] {
+            let location = index.get(&digest).ok_or("missing restore metadata")?;
+            assert_eq!(location.object_kind, PACK_KIND_METADATA);
+        }
         assert!(restored.join("projections/mvcc/mvcc.snap").is_file());
         assert!(!dir_contains_bytes(&restored, VAULT_SECRET_CANARY)?);
 
@@ -347,6 +360,7 @@ fn v2_empty_and_populated_roundtrip_preserve_custody_exclude_vault_and_fence_res
         assert_eq!(fence_delta.payload_digest, receipt.fence_digest());
 
         let reopened_pack = PackStore::open(&restored, PackConfig::default())?;
+        assert_eq!(fs::read(&index_path)?, published);
         let fence_bytes = reopened_pack.read_verified(&receipt.fence_digest())?;
         let decoded_fence = RestoreFence::from_bytes(&fence_bytes, receipt.fence_digest())?;
         assert_eq!(decoded_fence.source_manifest(), planned.digest());
@@ -356,6 +370,24 @@ fn v2_empty_and_populated_roundtrip_preserve_custody_exclude_vault_and_fence_res
             assert_eq!(restored_payload, b"rc-t66-retained-camera-evidence-bytes");
         }
         drop(reopened_pack);
+
+        // A restore that copied no session authority still permits a fresh local
+        // session. It must travel through the same verified fence read.
+        let fresh = fss_reference::deployment_session::open_session(
+            &restored,
+            &fss_reference::deployment_session::OpenSessionRequest {
+                mission: "Inspect a recovered native installation".into(),
+                objective: "Establish a new session with independent authority".into(),
+                principal: fss_core::PrincipalId::parse("principal:after-restore")?,
+                view: fss_core::AgentView::Brief,
+                token_budget: 10_000,
+            },
+        )?;
+        assert_eq!(
+            fresh.session.principal_id.as_str(),
+            "principal:after-restore"
+        );
+        assert_eq!(fs::read(&index_path)?, published);
     }
 
     // Positive control: legacy v1 deployment still uses reference-core-local-v1 unchanged.
@@ -388,7 +420,10 @@ fn v2_layout_dispatch_and_failure_matrix_refuse_fail_closed() -> TestResult {
     // 2. Unknown LAYOUT refuses with Unsupported("unknown_layout").
     let unknown_dir = tmp.path().join("unknown-layout");
     fs::create_dir_all(&unknown_dir)?;
-    fs::write(unknown_dir.join("LAYOUT"), "schema=unknown.v99\nversion=99\n")?;
+    fs::write(
+        unknown_dir.join("LAYOUT"),
+        "schema=unknown.v99\nversion=99\n",
+    )?;
     assert!(matches!(
         prepare_backup(&unknown_dir, limits, backup_limits, &AllowAll, &cx),
         Err(BackupError::Unsupported("unknown_layout"))
@@ -539,7 +574,10 @@ fn v2_layout_dispatch_and_failure_matrix_refuse_fail_closed() -> TestResult {
         .is_err()
     );
     assert!(!deleted_child_dest.exists());
-    fs::write(good_bundle.join("payload/effects/journal.fssj"), &saved_effects)?;
+    fs::write(
+        good_bundle.join("payload/effects/journal.fssj"),
+        &saved_effects,
+    )?;
 
     // Replace site.json with foreign valid JSON -> inspect & restore refuse.
     let saved_site = fs::read(good_bundle.join("payload/site.json"))?;
@@ -557,7 +595,9 @@ fn v2_layout_dispatch_and_failure_matrix_refuse_fail_closed() -> TestResult {
     for stage in [STAGE_BACKUP_READ, STAGE_BACKUP_COPY, STAGE_BACKUP_PUBLISH] {
         let cancel_cx = make_cx(tmp.path())?;
         cancel_cx.set_cancel_at_checkpoint(stage);
-        let cancel_bundle = tmp.path().join(format!("cancel-bundle-{}", stage.replace(':', "_")));
+        let cancel_bundle = tmp
+            .path()
+            .join(format!("cancel-bundle-{}", stage.replace(':', "_")));
         let res = create_backup(
             &good_site,
             &cancel_bundle,
@@ -567,7 +607,10 @@ fn v2_layout_dispatch_and_failure_matrix_refuse_fail_closed() -> TestResult {
             &AllowAll,
             &cancel_cx,
         );
-        assert!(matches!(res, Err(BackupError::Cancelled)), "stage {stage}: {res:?}");
+        assert!(
+            matches!(res, Err(BackupError::Cancelled)),
+            "stage {stage}: {res:?}"
+        );
         assert!(
             !cancel_bundle.join(BACKUP_MANIFEST_FILENAME).exists(),
             "cancelled backup at {stage} must not publish MANIFEST"
@@ -581,7 +624,9 @@ fn v2_layout_dispatch_and_failure_matrix_refuse_fail_closed() -> TestResult {
     ] {
         let cancel_cx = make_cx(tmp.path())?;
         cancel_cx.set_cancel_at_checkpoint(stage);
-        let cancel_dest = tmp.path().join(format!("cancel-dest-{}", stage.replace(':', "_")));
+        let cancel_dest = tmp
+            .path()
+            .join(format!("cancel-dest-{}", stage.replace(':', "_")));
         let res = restore_backup(
             &good_bundle,
             &cancel_dest,
@@ -590,7 +635,10 @@ fn v2_layout_dispatch_and_failure_matrix_refuse_fail_closed() -> TestResult {
             &AllowAll,
             &cancel_cx,
         );
-        assert!(matches!(res, Err(BackupError::Cancelled)), "stage {stage}: {res:?}");
+        assert!(
+            matches!(res, Err(BackupError::Cancelled)),
+            "stage {stage}: {res:?}"
+        );
         assert!(
             !cancel_dest.join("LAYOUT").exists(),
             "cancelled restore at {stage} must not activate LAYOUT"

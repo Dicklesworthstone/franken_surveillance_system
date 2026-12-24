@@ -8,7 +8,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use fss_cli::event_counterfactual::{EventCounterfactual, EventCounterfactualRequest};
+use fss_cli::event_counterfactual::{
+    EventCounterfactual, EventCounterfactualRequest, MAX_COUNTERFACTUAL_REQUEST_BYTES,
+};
 use fss_cli::json_input::{Value, parse};
 use fss_core::{AgentView, ContentDigest, EvidenceEdgeRelation, PrincipalId};
 use fss_fusion::{Coverage, Observability, ScoreCalibration};
@@ -125,7 +127,8 @@ fn import(
 ) -> TestResult<String> {
     let input = temp.join(format!("{name}.mjpeg"));
     fs::write(&input, bytes)?;
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
+    let file = fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file");
+    let output = Command::new(file)
         .args(["import", "--root"])
         .arg(root)
         .args(["--site", SITE, "--input"])
@@ -179,7 +182,10 @@ fn published_corroborated(
         &recording(3, 80, -8, 8)?,
     )?;
     let run_corroborate = |extra: &[&str]| -> TestResult<Output> {
-        let mut cmd = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
+        let mut cmd = Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ));
         cmd.args(["corroborate", "--root"]).arg(&root).args([
             "--site",
             SITE,
@@ -604,6 +610,85 @@ fn exact_native_artifact_and_mcp_parity_preserve_all_deployment_bytes() -> TestR
         tree(&root)?,
         "explanation must not create directories or change retained bytes"
     );
+    Ok(())
+}
+
+#[test]
+fn normalized_counterfactual_outgrows_generic_tokens_but_still_replays() -> TestResult {
+    let (_directory, root, event_id) = published_corroborated("document", false)?;
+    let (revision, scores) = retained_inputs(&root, &event_id)?;
+    let mut input = request(&revision, &[scores[0].0.clone()], &scores)?;
+    let nodes = (0..54)
+        .map(|i| format!(r#"{{"id":"n{i}","unmeasured":false,"parents":[]}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(input.pop(), Some('}'));
+    input.push_str(&format!(
+        r#","causal_scm":{{"treatment":"n0","intervened_value":true,"outcome":"n1","nodes":[{nodes}]}}}}"#
+    ));
+    let expanded = EventCounterfactualRequest::parse(&input)?.canonical_request_json();
+    assert!(input.len() < fss_cli::MAX_ARG_TOKEN_BYTES);
+    assert!(expanded.len() > fss_cli::MAX_ARG_TOKEN_BYTES);
+    let before = tree(&root)?;
+    let initial = what_if(&root, &event_id, &input, 16_000, &[])?;
+    success(&initial);
+    let replay = what_if(&root, &event_id, &expanded, 16_000, &[])?;
+    success(&replay);
+    assert_eq!(initial.stdout, replay.stdout);
+    for document in [&input, &expanded] {
+        mcp_matches(&root, &event_id, document, 16_000, &initial)?;
+    }
+    let tight = what_if(&root, &event_id, &expanded, 1, &[])?;
+    refusal(&tight, "ERR-AGENT-CONTEXT-INCOMPLETE-001")?;
+    mcp_matches(&root, &event_id, &expanded, 1, &tight)?;
+    assert_eq!(before, tree(&root)?);
+    Ok(())
+}
+
+#[test]
+fn counterfactual_byte_allowance_only_applies_to_the_named_document() -> TestResult {
+    use fss_cli::{CliError, FssCommand, parse_fss_args, tokenize_os_args};
+    use std::ffi::OsString;
+
+    let revision = format!("sha256:{}", "a".repeat(64));
+    let input = request(&revision, &["a".into()], &[("a".into(), 900_000)])?;
+    let width = MAX_COUNTERFACTUAL_REQUEST_BYTES;
+    let exact = format!("{input:width$}");
+    let over = format!("{exact} ");
+    let prefix = [
+        "explain",
+        "--json",
+        "--root=site",
+        "--event-id=event:one",
+        "--question=what_if",
+    ];
+    let parse_args = |args: &[&str]| parse_fss_args(args.iter().map(OsString::from));
+    let oversized = |args: &[&str]| {
+        assert!(matches!(
+            parse_args(args),
+            Err(CliError::MalformedValue { option, .. }) if option == "argv"
+        ));
+    };
+    for document in [&exact, &over] {
+        let inline = format!("--counterfactual={document}");
+        for suffix in [vec![inline.as_str()], vec!["--counterfactual", document]] {
+            let args = [prefix.as_slice(), &suffix].concat();
+            assert!(tokenize_os_args(args.iter().map(OsString::from)).is_err());
+            if document.len() == width {
+                assert!(matches!(parse_args(&args), Ok(FssCommand::Explain(_))));
+            } else {
+                oversized(&args);
+            }
+        }
+    }
+    let inline = format!("--counterfactual={exact}");
+    oversized(&["status", "--counterfactual", &exact]);
+    oversized(&["status", &inline]);
+    oversized(&["explain", "--root", &inline]);
+    oversized(&["explain", "--root", "--counterfactual", &exact]);
+    oversized(&["explain", "--event-id", &exact]);
+    oversized(&["explain", "--counterfactual-extra", &exact]);
+    oversized(&["explain", "--counterfactual", &"x".repeat(width)]);
     Ok(())
 }
 

@@ -509,13 +509,10 @@ pub(super) struct AffordanceAssembly<'a> {
     pub(super) supervision_affordances: Vec<ActionAffordance>,
 }
 
-/// Sorted affordances, actionable next-affordance IDs, and optional heartbeat degradation note.
-pub(super) type CapsuleAffordances = (Vec<ActionAffordance>, Vec<String>, Option<String>);
-
-/// Builds the sorted affordance list, actionable next-affordance IDs, and any heartbeat degradation.
+/// Build the sorted candidates. Only the guarded list can yield next steps.
 pub(super) fn build_capsule_affordances(
     input: AffordanceAssembly<'_>,
-) -> Result<CapsuleAffordances, ContractError> {
+) -> Result<(Vec<ActionAffordance>, Option<String>), ContractError> {
     let mut affordances = vec![
         ListedAffordance {
             affordance_id: AFFORDANCE_REORIENT.to_owned(),
@@ -645,17 +642,7 @@ pub(super) fn build_capsule_affordances(
     }
     affordances.extend(input.supervision_affordances);
     affordances.sort_by(|left, right| left.affordance_id.cmp(&right.affordance_id));
-    let next: Vec<String> = affordances
-        .iter()
-        .filter(|candidate| {
-            !matches!(
-                candidate.class,
-                AffordanceClass::Blocked | AffordanceClass::Unavailable
-            )
-        })
-        .map(|candidate| candidate.affordance_id.clone())
-        .collect();
-    Ok((affordances, next, heartbeat_degradation))
+    Ok((affordances, heartbeat_degradation))
 }
 
 /// Dynamically classifies `affordance:orient:plan` against the exact retained events,
@@ -803,7 +790,7 @@ fn orient_plan_affordance(
             operation: "plan".to_owned(),
             target: format!("fss://event/{}", primary.id()),
             rationale: format!(
-                "Prepare alert plan for [{id_list}] (cognition-only; never grants effect authority; approval required)."
+                "Review the proposed alert plan for [{id_list}]. Review never grants effect authority. Approval is required."
             ),
             class,
             supported_worlds,

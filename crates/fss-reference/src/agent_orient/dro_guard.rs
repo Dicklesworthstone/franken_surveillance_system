@@ -44,7 +44,7 @@ pub struct OrientationDroGuard {
     pub input_worlds: Vec<DroWorldPoint>,
     /// Per-affordance exact DRO + CVaR classification certificates in canonical affordance order.
     pub certificates: Vec<DroTailCertificate>,
-    /// Affordance IDs downgraded out of `Robust` by the DRO/CVaR/hard-clamp guard.
+    /// Affordances downgraded from `Robust` or left with no eligible conditional branch.
     pub downgraded_affordance_ids: Vec<String>,
     /// Sorted protected world IDs preserved by the `WorldEnvelope` (never pruned).
     pub protected_world_ids: Vec<String>,
@@ -170,13 +170,10 @@ pub fn derive_world_points(
         .map(|((world, is_res), prob_bps)| {
             let sev = u64::from(world.consequence_severity).min(5);
             let loss = sev * 200;
-            // Metric coordinate in 0..=10_000 bp: benign alternatives sit near 0, protected high-loss
-            // residuals sit at 5_000 (d = 0.50) or scaled by severity so transport cost is explicit.
-            let metric_coord_bps = if is_res {
-                (sev * 1_000).max(5_000).min(PROB_BPS_SCALE)
-            } else {
-                sev * 1_000
-            };
+            // The severity cap makes the residual coordinate exactly 5,000 bp.
+            // A severity-five alternative shares it, so transport between them
+            // costs zero even when the losses differ.
+            let metric_coord_bps = if is_res { 5_000 } else { sev * 1_000 };
             DroWorldPoint {
                 world_id: world.world_id.clone(),
                 prob_bps,
@@ -208,6 +205,8 @@ pub(super) fn apply_world_envelope_dro_guard(
 /// (`classified_as != Robust`) is downgraded fail-closed to `cert.classified_as` (`Blocked` or
 /// `Probe`), with its unsafe retained worlds recorded in `unsafe_worlds` and removed from
 /// `supported_worlds` so `validate_against(world_envelope)` stays sound.
+/// Conditional actions can only lose support. Their predicate still applies
+/// to the remaining named worlds. If none survive there is no branch to offer.
 pub fn evaluate_world_envelope_with_config(
     world_envelope: &WorldEnvelope,
     config: DroGuardConfig,
@@ -250,15 +249,27 @@ pub fn evaluate_world_envelope_with_config(
         for wid in &cert.unsafe_world_ids {
             all_unsafe.insert(wid.clone());
         }
-        // Constitutional guard: Robust may NEVER survive a DRO, CVaR, or hard-clamp failure!
-        if aff.class == AffordanceClass::Robust && cert.classified_as != AffordanceClass::Robust {
-            aff.class = cert.classified_as;
+        let initial = aff.class;
+        let robust_refused =
+            initial == AffordanceClass::Robust && cert.classified_as != AffordanceClass::Robust;
+        if robust_refused || initial == AffordanceClass::Conditional {
             for wid in &cert.unsafe_world_ids {
                 if retained_ids.contains(wid) {
                     aff.supported_worlds.remove(wid);
                     aff.unsafe_worlds.insert(wid.clone());
                 }
             }
+            if robust_refused {
+                aff.class = cert.classified_as;
+            } else if aff.supported_worlds.is_empty() {
+                aff.class = AffordanceClass::Blocked;
+                aff.branch_predicate = None;
+                aff.rationale = "Blocked. No supporting world cleared the risk check. \
+                                 This assessment never grants effect authority."
+                    .to_owned();
+            }
+        }
+        if aff.class != initial {
             downgraded_affordance_ids.push(aff.affordance_id.clone());
         }
         certificates.push(cert);
@@ -360,8 +371,60 @@ mod tests {
     }
 
     #[test]
+    fn conditional_guard_removes_only_unsafe_branches_and_does_not_grant_new_support()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let env = test_envelope();
+        let low = "world:benign_wildlife".to_owned();
+        let high = "world:crawling_intruder".to_owned();
+        let branch = "observe:independent-source".to_owned();
+        let proposal = |name: &str, support| ActionAffordance {
+            affordance_id: name.to_owned(),
+            operation: "inspect".to_owned(),
+            target: "event:1".to_owned(),
+            rationale: "Review the independent source.".to_owned(),
+            class: AffordanceClass::Conditional,
+            supported_worlds: support,
+            unsafe_worlds: BTreeSet::new(),
+            required_capabilities: BTreeSet::from(["CAP-TEST".to_owned()]),
+            cost: BudgetVector::ZERO,
+            reversible: true,
+            branch_predicate: Some(branch.clone()),
+        };
+        let proposals = [
+            proposal("aff:some", BTreeSet::from([low.clone(), high.clone()])),
+            proposal("aff:none", BTreeSet::from([high.clone()])),
+        ];
+        let config = DroGuardConfig {
+            ambiguity_radius_bps: 500,
+            cvar_alpha_bps: 9_500,
+            dro_loss_budget: 50,
+            cvar_tail_budget: 100,
+        };
+        let mut actions = proposals.clone();
+        let proof = evaluate_world_envelope_with_config(&env, config, &mut actions)?;
+        assert_eq!(proof.downgraded_affordance_ids, ["aff:none"]);
+        for action in &actions {
+            action.validate_against(&env)?;
+            assert_eq!(action.unsafe_worlds, BTreeSet::from([high.clone()]));
+        }
+        assert_eq!(actions[0].class, AffordanceClass::Conditional);
+        assert_eq!(actions[0].supported_worlds, BTreeSet::from([low]));
+        assert_eq!(actions[0].branch_predicate.as_ref(), Some(&branch));
+        assert_eq!(actions[1].class, AffordanceClass::Blocked);
+        assert!(actions[1].supported_worlds.is_empty());
+        assert!(actions[1].branch_predicate.is_none());
+        let mut reversed = proposals;
+        reversed.reverse();
+        let replay = evaluate_world_envelope_with_config(&env, config, &mut reversed)?;
+        assert_eq!(proof, replay);
+        reversed.reverse();
+        assert_eq!(actions, reversed);
+        Ok(())
+    }
+
+    #[test]
     fn robust_dismissal_downgrades_under_protected_high_loss_residual_and_radius_shift_changes_digest()
-     {
+    -> Result<(), Box<dyn std::error::Error>> {
         let env = test_envelope();
         let make_aff = || {
             vec![ActionAffordance {
@@ -392,8 +455,7 @@ mod tests {
                 cvar_tail_budget: 100,
             },
             &mut affs_shifted,
-        )
-        .expect("shifted guard");
+        )?;
         assert_eq!(affs_shifted[0].class, AffordanceClass::Probe);
         assert!(
             affs_shifted[0]
@@ -417,9 +479,9 @@ mod tests {
                 cvar_tail_budget: 500,
             },
             &mut affs_zero,
-        )
-        .expect("zero-radius guard");
+        )?;
         assert_eq!(affs_zero[0].class, AffordanceClass::Robust);
         assert_ne!(g_zero.guard_digest, g_shifted.guard_digest);
+        Ok(())
     }
 }

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use fss_core::{CanonicalDecoder, CanonicalEncoder, ContentDigest, LedgerAnchor};
+use fss_core::{CanonicalDecoder, CanonicalEncoder, ContentDigest, LedgerAnchor, LedgerSnapshot};
 use fss_object::ObjectManifest;
 use fss_publication::WriterDetectionOptions;
 
@@ -15,7 +15,7 @@ use crate::agent_session::work_claims::WorkClaimLimits;
 use crate::deployment_session::{AgentRecoveryRecord, decode_recovery_record, publication_limits};
 
 use super::io::ReadIo;
-use super::manifest::{BackupFile, named_digest};
+use super::manifest::{BackupFile, BackupProfile, named_digest};
 use super::{BackupError, BackupLimits, Result};
 
 pub(super) const DIRECTORIES: &[&str] = &[
@@ -135,6 +135,7 @@ pub struct AgentPublicationState {
 /// No session clock is advanced, claim renewed, handoff resumed, or effect prepared.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentRecoveryState {
+    pub(super) profile: BackupProfile,
     /// Current authority anchor of the inspected copy.
     pub source_anchor: LedgerAnchor,
     /// True when the canonical restoration fence is present.
@@ -147,15 +148,25 @@ pub struct AgentRecoveryState {
     pub publications: Vec<AgentPublicationState>,
 }
 
+impl AgentRecoveryState {
+    /// Backup profile selected for this exact inspection, including its storage layout.
+    #[must_use]
+    pub const fn profile(&self) -> &'static str {
+        self.profile.as_str()
+    }
+}
+
 pub(super) fn inspect(
     root: &Path,
-    anchor: &LedgerAnchor,
-    restored: bool,
+    snapshot: &LedgerSnapshot,
+    profile: BackupProfile,
     files: &[BackupFile],
     deleted: &BTreeSet<ContentDigest>,
     limits: BackupLimits,
     io: &ReadIo<'_>,
 ) -> Result<AgentRecoveryState> {
+    let anchor = &snapshot.anchor;
+    let fence = fss_core::ObjectId::parse(super::RESTORE_FENCE_OBJECT_ID)?;
     let journal_bytes = io.read_exact(
         &root.join("agent/sessions/journal.fssj"),
         limits.max_journal_bytes as u64,
@@ -313,8 +324,9 @@ pub(super) fn inspect(
     };
     io.check()?;
     Ok(AgentRecoveryState {
+        profile,
         source_anchor: anchor.clone(),
-        restored,
+        restored: snapshot.objects.contains_key(&fence),
         summary,
         sessions,
         publications,

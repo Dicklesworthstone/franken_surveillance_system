@@ -5,7 +5,7 @@
 #   "deterministic_walking_skeleton_t0_narrow_with_exclusions"
 #
 # Verifies:
-#   1. All 24 blocking dependencies of GATE-010 (`fss-x4a.2.2`) are `closed`.
+#   1. Every blocking dependency of GATE-010 (`fss-x4a.2.2`) is `closed`.
 #   2. Retained passing proof bundles for WPQ-010, DOC-003, TEST-REPLAY-001, and all 8
 #      GATE-010 SCHEMA-* realizations exist with valid SHA-256 bundle digests and matching
 #      Cargo.lock / constitution identity.
@@ -35,40 +35,26 @@ fi
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT_DIR="$ROOT/qualification-artifacts/gate-010/run_${STAMP}"
-mkdir -p "$OUT_DIR"
+mkdir -p "$(dirname "$OUT_DIR")"
+mkdir "$OUT_DIR"
 EVENTS_JSONL="$OUT_DIR/gate_010_events.jsonl"
 : > "$EVENTS_JSONL"
 
-ANCHOR_ROOT="git:$(git rev-parse HEAD 2>/dev/null || printf unknown00000000)"
+FSS_GATE_SOURCE="$(python3 -B -m scripts.gate_010_evidence)"
+export FSS_GATE_SOURCE
+ANCHOR_ROOT="git:$(git rev-parse HEAD)"
 TOTAL_RUST_TESTS=0
 TOTAL_RUST_SUITES=0
 
 record_event() {
   local test_id="$1" phase="$2" expected="$3" actual="$4" dur_ms="$5" log_path="$6" repro="$7"
   python3 - "$EVENTS_JSONL" "$test_id" "$phase" "$ANCHOR_ROOT" "$expected" "$actual" "$dur_ms" "$log_path" "$repro" <<'PY'
-import hashlib, json, os, pathlib, sys
+import pathlib, sys
+from scripts.gate_010_evidence import record_walk_event, walk_event
 jsonl, test_id, phase, anchor, expected, actual, dur_ms, log_path, repro = sys.argv[1:10]
 data = pathlib.Path(log_path).read_bytes()
-rec = {
-    "test_id": test_id,
-    "phase": phase,
-    "seed": "0x6A7E0010",
-    "schedule_id": "gate-010-walking-skeleton-v1",
-    "anchor_root": anchor,
-    "authority_scope": "gate-010:deterministic-walking-skeleton-t0",
-    "generations": {"gate": "GATE-010", "toolchain": "pinned-nightly"},
-    "expected_outcome": expected,
-    "actual_outcome": actual,
-    "duration_ms": int(dur_ms),
-    "resource_vector": {"log_bytes": len(data), "network_calls": 0, "unsafe_blocks": 0},
-    "artifact_hash": "sha256:" + hashlib.sha256(data).hexdigest(),
-    "failure_identity": "none",
-    "repro_cmd": repro,
-}
-with pathlib.Path(jsonl).open("a", encoding="utf-8") as fh:
-    fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
-    fh.flush()
-    os.fsync(fh.fileno())
+event = walk_event(test_id, phase, anchor, expected, actual, int(dur_ms), data, repro)
+record_walk_event(pathlib.Path(jsonl), event)
 PY
 }
 
@@ -120,65 +106,25 @@ t1="$(python3 -c 'import time; print(time.time_ns())')"
 record_event "g010-01-constitutional" "constitutional_guards" "passed" "passed" "$(( (t1 - t0) / 1000000 ))" \
   "$OUT_DIR/g010-01-constitutional.log" "python3 scripts/semantic_plane_checker.py && python3 scripts/schema_validate.py"
 
-echo "[gate-010] Stage 2/7: Verify all 24 GATE-010 blocking prerequisites closed & retained proofs intact"
+echo "[gate-010] Stage 2/7: Verify all GATE-010 blocking prerequisites closed & retained proofs intact"
 t0="$(python3 -c 'import time; print(time.time_ns())')"
 br show fss-x4a.2.2 --format json > "$OUT_DIR/gate010_bead_snapshot.json"
 python3 - "$ROOT" "$OUT_DIR/gate010_bead_snapshot.json" "$OUT_DIR/g010-01-constitutional.log" "$OUT_DIR/g010-02-prereqs.json" > "$OUT_DIR/g010-02-prereqs.log" 2>&1 <<'PY'
-import hashlib, json, pathlib, re, subprocess, sys
+import json, pathlib, subprocess, sys
+from scripts.gate_010_evidence import blockers, constitution, prerequisites, recheck
 root = pathlib.Path(sys.argv[1])
 snap = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))[0]
-const_log = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8", errors="replace")
 out_json = pathlib.Path(sys.argv[4])
-
-blocking = [d for d in snap.get("dependencies", []) if d.get("dependency_type") == "blocks"]
-open_blockers = [f"{d['id']} ({d.get('status')})" for d in blocking if d.get("status") != "closed"]
-if open_blockers:
-    raise SystemExit(f"GATE-010 has open blocking dependencies: {open_blockers}")
-
-m_const = re.search(r"constitutionDigest=(sha256:[0-9a-f]{64})", const_log)
-if not m_const:
-    raise SystemExit("missing constitutionDigest in schema_validate output")
-constitution_digest = m_const.group(1)
-
-lock_digest = "sha256:" + hashlib.sha256((root / "Cargo.lock").read_bytes()).hexdigest()
+blocking = blockers(root, "fss-x4a.2.2", snap)
+constitution_digest = constitution(pathlib.Path(sys.argv[3]).read_bytes())
 head = "git:" + subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
-
-required_summaries = [
-    "wpq-010",
-    "doc-003",
-    "test-replay-001",
-    "schema-sensor-capsule-001",
-    "schema-event-hypothesis-001",
-    "schema-operation-receipt-001",
-    "schema-evidence-anchor-001",
-    "schema-evidence-delta-001",
-    "schema-capabilities-001",
-    "schema-doctor-001",
-    "schema-status-001",
-]
-prereq_proofs = {}
-for slug in required_summaries:
-    matches = []
-    for p in sorted((root / "qualification-artifacts" / slug).glob("summary_*.json")):
-        doc = json.loads(p.read_text(encoding="utf-8"))
-        if doc.get("status") == "passed":
-            matches.append((p, doc))
-    if not matches:
-        raise SystemExit(f"missing passing retained summary for prerequisite {slug}")
-    p, doc = matches[-1]
-    prereq_proofs[slug] = {
-        "path": str(p.relative_to(root)),
-        "sha256": "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest(),
-        "bundleSha256": doc.get("bundleSha256", ""),
-        "compiledRustTestsPassed": doc.get("compiledRustTestsPassed", 0),
-        "compiledRustSuitesPassed": doc.get("compiledRustSuitesPassed", 0),
-    }
+source = recheck(root, head)
+prereq_proofs = prerequisites(root, source, constitution_digest)
 
 payload = {
     "closedBlockingDependencies": len(blocking),
-    "blockingDependencyIds": sorted(d["id"] for d in blocking),
-    "sourceAnchor": head,
-    "cargoLockDigest": lock_digest,
+    "blockingDependencyIds": blocking,
+    **source,
     "constitutionDigest": constitution_digest,
     "prereqProofs": prereq_proofs,
 }
@@ -214,15 +160,20 @@ run_rust_stage "g010-06-cli-walking-skeleton" "cli_walking_skeleton_crash_cancel
 python3 "$ROOT/scripts/secret_leak_scan.py" "$OUT_DIR"
 
 DECISION_PATH="$ROOT/qualification-artifacts/gate-010/decision_${STAMP}.json"
-echo "[gate-010] Stage 7/7: Emit machine-readable GATE-010 decision & run standalone fail-closed fault matrix"
-t0="$(python3 -c 'import time; print(time.time_ns())')"
-python3 - "$ROOT" "$DECISION_PATH" "$EVENTS_JSONL" "$OUT_DIR/g010-02-prereqs.json" "$STAMP" "$TOOLCHAIN" "$TOTAL_RUST_TESTS" "$TOTAL_RUST_SUITES" > "$OUT_DIR/g010-07-decision-verify.log" 2>&1 <<'PY'
-import copy, hashlib, json, os, pathlib, sys
+echo "[gate-010] Stage 7/7: Verify all seven records before publishing the decision"
+python3 - "$ROOT" "$DECISION_PATH" "$EVENTS_JSONL" "$OUT_DIR/g010-02-prereqs.json" "$STAMP" "$TOOLCHAIN" "$TOTAL_RUST_TESTS" "$TOTAL_RUST_SUITES" <<'PY'
+import copy, hashlib, json, pathlib, sys, time
+from scripts.gate_010_evidence import (
+    decode, recheck, record_walk_event, verify_walk, verify_walk_scope,
+    walk_digest, walk_event, walk_fault_log, walk_scope,
+)
+from scripts.qualification_receipt import atomic_write_bytes
 
+started = time.monotonic_ns()
 root = pathlib.Path(sys.argv[1])
 decision_path = pathlib.Path(sys.argv[2])
 events_jsonl = pathlib.Path(sys.argv[3])
-prereqs = json.loads(pathlib.Path(sys.argv[4]).read_text(encoding="utf-8"))
+prereqs = decode(pathlib.Path(sys.argv[4]).read_bytes())
 stamp = sys.argv[5]
 toolchain = sys.argv[6] or "pinned-nightly"
 total_tests = int(sys.argv[7])
@@ -239,28 +190,13 @@ FORBIDDEN_OVERCLAIMS = (
     "cross_platform_release_qualified",
 )
 
-def canonical_decision_digest(doc: dict) -> str:
-    body = {k: v for k, v in doc.items() if k != "decisionDigest"}
-    raw = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    return "sha256:" + hashlib.sha256(raw).hexdigest()
-
 decision = {
-    "gateId": "GATE-010",
-    "beadId": "fss-x4a.2.2",
-    "title": "Deterministic walking skeleton",
-    "verdict": "passed_narrow_with_exclusions",
-    "scope": "deterministic_walking_skeleton_t0_narrow_with_exclusions",
-    "enumeratedClaimCells": [
-        "t0_virtual_source_to_capsule_to_event_to_prepared_alert_to_receipt",
-        "deterministic_replay_and_decision_fingerprints",
-        "root_last_publication_and_29_row_crash_cancellation_matrix",
-        "idempotent_duplicate_intent_and_commit_guard",
-        "read_only_doctor_detection_of_staged_orphaned_and_indeterminate_state",
-        "slo_quiescence_001_zero_residual_owned_tasks_and_descriptors",
-    ],
+    **walk_scope(),
     "timestampUtc": stamp,
     "generations": {
         "sourceAnchor": prereqs["sourceAnchor"],
+        "sourceTree": prereqs["sourceTree"],
+        "manifestRoot": prereqs["manifestRoot"],
         "cargoLockDigest": prereqs["cargoLockDigest"],
         "toolchainChannel": toolchain,
         "constitutionDigest": prereqs["constitutionDigest"],
@@ -275,28 +211,8 @@ decision = {
         "bundleSha256": bundle_sha,
         "eventsJsonl": str(events_jsonl.relative_to(root)),
     },
-    "negativeEvidenceAndExclusions": [
-        "No live UVC/RTSP/ONVIF/DJI camera hardware acquisition (deferred to GATE-020/GATE-030/GATE-100).",
-        "No real GPU or live VLM inference (deferred to GATE-050).",
-        "No remote S3/R2/B2 object-store credentialed archive soak (deferred to GATE-040).",
-        "No macOS or Windows native host qualification receipts (linux-x86_64 local proof only).",
-        "TLA+ TLC model checker jar absent on host; formal verification relies on live Lean 4.32.0 proofs + Rust differential replay.",
-    ],
-    "residualRisks": [
-        "Local clean-checkout qualification binds exact Cargo.lock and constitutionDigest; any workspace Cargo.lock or schema change requires re-running GATE-010.",
-        "Downstream real-hardware and multi-platform release gates remain open until their respective proofs pass.",
-    ],
-    "expiryTriggers": [
-        "Cargo.lock digest changes",
-        "schema constitutionDigest changes",
-        "rust-toolchain.toml pinned channel changes",
-        "any GATE-010 prerequisite bead reopens",
-    ],
-    "publicClaimConsequences": "Permits claiming T0 deterministic walking skeleton qualification on linux-x86_64 only; prohibits claiming live camera, GPU, cloud, or release-candidate readiness.",
-    "safeNextAction": "Proceed to downstream gates (GATE-040, GATE-050, GATE-060, GATE-070) after resolving REG-DECISION-CARDS-001 and their explicit prerequisites.",
-    "reproCmd": "bash scripts/e2e/gate_010_deterministic_walking_skeleton.sh",
 }
-decision["decisionDigest"] = canonical_decision_digest(decision)
+decision["decisionDigest"] = walk_digest(decision)
 
 def verify_gate010_decision(doc: dict, expected_lock: str) -> list[str]:
     errs = []
@@ -304,14 +220,16 @@ def verify_gate010_decision(doc: dict, expected_lock: str) -> list[str]:
         errs.append("wrong gateId")
     if doc.get("verdict") != "passed_narrow_with_exclusions":
         errs.append("verdict must be passed_narrow_with_exclusions")
-    if doc.get("decisionDigest") != canonical_decision_digest(doc):
+    if doc.get("decisionDigest") != walk_digest(doc):
         errs.append("decisionDigest mismatch (tamper detected)")
-    if doc.get("closedBlockingDependencies", 0) < 24:
+    if doc.get("closedBlockingDependencies") != len(prereqs["blockingDependencyIds"]):
         errs.append("incomplete blocking prerequisite closure")
     if doc.get("generations", {}).get("cargoLockDigest") != expected_lock:
         errs.append("Cargo.lock digest drift")
-    if not doc.get("negativeEvidenceAndExclusions"):
-        errs.append("missing explicit negativeEvidenceAndExclusions")
+    try:
+        verify_walk_scope(doc)
+    except ValueError as exc:
+        errs.append(str(exc))
     cells = set(doc.get("enumeratedClaimCells", []))
     over = sorted(c for c in FORBIDDEN_OVERCLAIMS if c in cells)
     if over:
@@ -334,8 +252,8 @@ faults.append(("tamper_detected", verify_gate010_decision(tampered, prereqs["car
 
 # Fault B: missing prerequisite closure
 missing_prereq = copy.deepcopy(decision)
-missing_prereq["closedBlockingDependencies"] = 23
-missing_prereq["decisionDigest"] = canonical_decision_digest(missing_prereq)
+missing_prereq["closedBlockingDependencies"] -= 1
+missing_prereq["decisionDigest"] = walk_digest(missing_prereq)
 faults.append(("missing_prereq_rejected", verify_gate010_decision(missing_prereq, prereqs["cargoLockDigest"])))
 
 # Fault C: Cargo.lock drift
@@ -344,22 +262,19 @@ faults.append(("cargo_lock_drift_rejected", verify_gate010_decision(decision, "s
 # Fault D: overclaimed readiness
 overclaimed = copy.deepcopy(decision)
 overclaimed["enumeratedClaimCells"].append("live_camera_hardware_qualified")
-overclaimed["decisionDigest"] = canonical_decision_digest(overclaimed)
+overclaimed["decisionDigest"] = walk_digest(overclaimed)
 faults.append(("overclaimed_readiness_rejected", verify_gate010_decision(overclaimed, prereqs["cargoLockDigest"])))
 
-for name, errs in faults:
-    if not errs:
-        raise SystemExit(f"fail-closed fault case {name} was unexpectedly accepted!")
-    print(f"[FAULT-OK] {name}: rejected with {errs}")
-
-tmp = pathlib.Path(str(decision_path) + ".tmp")
-tmp.write_text(json.dumps(decision, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-with tmp.open("rb") as fh:
-    os.fsync(fh.fileno())
-os.replace(tmp, decision_path)
+log = walk_fault_log(faults, decision["decisionDigest"])
+atomic_write_bytes(events_jsonl.parent / "g010-07-decision-verify.log", log)
+outcome = "passed:nominal_plus_4_faults"
+final = walk_event("g010-07-decision-verify", "decision_emission_and_fault_matrix",
+                   prereqs["sourceAnchor"], outcome, outcome, (time.monotonic_ns() - started) // 1_000_000,
+                   log, decision["reproCmd"])
+record_walk_event(events_jsonl, final)
+source = recheck(root, prereqs["sourceAnchor"])
+verify_walk(root, decision, source, prereqs["constitutionDigest"])
+atomic_write_bytes(decision_path, (json.dumps(decision, indent=2, sort_keys=True) + "\n").encode())
+print(log.decode(), end="")
 print(f"[gate-010] PASS: {prereqs['closedBlockingDependencies']} closed prereqs + {total_tests} live Rust tests ({total_suites} suites) + 4/4 fail-closed verifier faults; decisionDigest={decision['decisionDigest']} -> {decision_path}")
 PY
-t1="$(python3 -c 'import time; print(time.time_ns())')"
-record_event "g010-07-decision-verify" "decision_emission_and_fault_matrix" "passed:nominal_plus_4_faults" "passed:nominal_plus_4_faults" "$(( (t1 - t0) / 1000000 ))" \
-  "$OUT_DIR/g010-07-decision-verify.log" "bash scripts/e2e/gate_010_deterministic_walking_skeleton.sh"
-cat "$OUT_DIR/g010-07-decision-verify.log"

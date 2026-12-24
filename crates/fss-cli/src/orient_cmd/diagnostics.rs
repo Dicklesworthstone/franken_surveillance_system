@@ -153,7 +153,7 @@ pub(crate) fn read_refusal(
                 ExitIdentity::RUNTIME_FAILURE,
                 Some(&detail),
                 Some(
-                    "Inspect the deployment read-only with `fss doctor --root <DIR>` before retrying.",
+                    "Inspect the deployment read-only with `fss doctor --json --root <DIR>` before retrying.",
                 ),
             ),
             ExitIdentity::RUNTIME_FAILURE,
@@ -182,7 +182,7 @@ pub(crate) fn internal_failure_with_detail(
             ExitIdentity::RUNTIME_FAILURE,
             Some(detail),
             Some(
-                "Inspect the `detail` field and run `fss doctor --root <DIR>` to verify deployment integrity.",
+                "Inspect the `detail` field and run `fss doctor --json --root <DIR>` to verify deployment integrity.",
             ),
         ),
         ExitIdentity::RUNTIME_FAILURE,

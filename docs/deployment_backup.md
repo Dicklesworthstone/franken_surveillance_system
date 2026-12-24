@@ -16,6 +16,80 @@ the corresponding profile is `reference-native-with-agent-v2`. Both use the
 describe different things. Version 2 of the **manifest** below describes a V1 site
 with agent history.
 
+Compare the `profile`, `source_anchor` and `agent_state` from `agent-inspect`
+with the plan for **that same site at the same head**. Each restore advances
+the authority anchor. The historical sessions, workspace revisions and
+publication roots must still match the source. A native restore also saves
+the pack index with the manifest and fence records before activation. The
+index is derived. Check the bundle against the independently retained pin
+even if that index opens successfully.
+
+Use `agent-inspect` for historical sessions. An ordinary `session orient`
+can return `ERR-AGENT-SESSION-STORE-INVALID-001` for several reasons.
+Read the reason before proceeding. A verified restore with agent history
+reports `historical read-only` on either a writable or a read-only mount.
+If custody is invalid, stop and compare a separate copy with the pinned
+bundle. A locked store means another owner may still be active. Preserve
+the original in all three cases. None authorizes a resume.
+
+### A fresh live session on a read-only mount
+
+A site restored without agent history can admit a new session on writable
+storage. If the site is then mounted read-only, `session orient` and
+the first step of `cancel` (preview only) can verify the prefix but
+fail when opening the journal to record the live clock. The CLI and
+MCP report `ERR-OP-EXECUTION-FAILED-001` with
+`the live session clock cannot be recorded on read-only storage`.
+Check the reason as well as the ID. Keep the site unchanged. With
+original-read permission, use [historical inspection](#inspecting-recovered-agent-history).
+Only a separately authorized session on writable storage can resume live
+reads. Do not retry the request unchanged, transfer a grant or repair a
+pack on the strength of this message.
+
+This uses an existing error for `AOP-003` and `AOP-010` with recovery
+class `operator_action_required`. Older builds reported an invalid store.
+The distinction applies only to the read-only filesystem error on the
+clock writer open. A bad root, incomplete tail or uncertain append still
+requires the existing custody and recovery checks. The separate writer
+for an approved cancellation retains its original error handling.
+Restoring agent history grants no live authority.
+
+For `COST-ORIENT-001`, include the fence and session-prefix reads,
+the attempted journal open and the refusal in the measurement. A live
+success must also account for durable clock admission and the subsequent
+verification. The read-only refusal returns no payload and adds no retry,
+repair or extra inspection. The cost target and stored formats are unchanged.
+
+### When the deployment position is unavailable
+
+If the deployment position itself cannot be verified, the CLI can
+only return an execution diagnostic. For example, malformed migration
+metadata prevents the independent read needed for a session response.
+Check `detail` and run `fss doctor --json --root <DIR>` on the
+affected site. A valid migration receipt from a different installation
+also fails the fence check if the pinned source manifest omits it.
+Keep each receipt with its own source.
+
+For a V2 site with a restore record, session admission reads the latest
+fence at its position in the epoch history. It checks the site lineage,
+deployment limits, prior ledger root, exact source manifest and optional
+migration receipt. It checks the packed records against the published
+boundary, catalog, tombstones and deletion history. It uses shared locks
+on the existing storage files or the locks already held for cancellation.
+It never opens the pack writer or repairs the index to decide whether
+historical sessions can run. An absent or stale derived index cannot
+override a valid fence.
+
+The authority scan has a 64 MiB limit per pass. Rechecking after lock
+acquisition and reading the pack inventory count against the same
+metadata allowance. The default is 256 MiB and 65,536 read attempts.
+These limits apply to one verification. A caller may share a smaller
+allowance across several checks. Independent admission and pin checks
+can each receive a new allowance, so measure the entire command before
+claiming any bound on its total I/O. Large restores may therefore
+refuse ordinary session access even when offline inspection succeeds.
+Keep the inspection result and the admission failure separately.
+
 **A successful plan before starting the daemon does not prove that the running site's
 history can be recovered.** At `4d1162089` even a disconnected daemon that stopped
 cleanly added control history, notification outbox and their pin directories. The
@@ -51,7 +125,23 @@ canonical journals and sealed packs.
 ### Confirm the destination before launch
 
 First inspect the restored copy offline with `fss doctor --root /srv/fss/site-a-restored --json`
-and `fss status --root /srv/fss/site-a-restored --json`. Compare site lineage,
+and `fss status --root /srv/fss/site-a-restored --json`. On a restored
+V2 site look for `restore_fence_verified` in `objects.packs`. The
+doctor reads the latest restore record at its committed position, even
+when its pack is still active. Compare `evidence.restore_fence_digest`
+with the receipt from restore. A missing check, `restore_incomplete`,
+`restore_fence_unverified` or `over_budget` leaves recovery unverified.
+Keep the site offline and retain the result. The doctor never takes
+a writer lock. Repeat a stale observation after the writer stops.
+
+This additional read admits at most `max_journal_bytes` bytes across
+the restore inputs and `max_sidecar_entries` attempts, including
+directory probes. The defaults are 64 MiB and 4,096 attempts. Count
+the bytes admitted separately from the actual device traffic.
+The result covers the latest fence. It cannot certify every payload,
+replace `agent-inspect`, or authorize a restart.
+
+Compare site lineage,
 sequence, authority root and retained receipts with the reviewed snapshot. Check
 the manifest and service arguments separately. A copied absolute `deployment_root`
 may still name the original site. Older relative roots resolve against the
@@ -339,7 +429,7 @@ with-agent restore, session open/resume, workspace or case commands, claim mutat
 new plan/handoff/finding/feedback/episode publication refuse without modifying history.
 Existing pure plan and episode readers continue to inspect published history. Core-only
 v1 restores contain no copied agent state and retain their existing ability to create fresh
-sessions; their permanent alert fence remains active. Unknown or damaged fence policies
+sessions. Their permanent alert fence remains active. Unknown or damaged fence policies
 refuse agent writes, and no copied approval becomes effect authority.
 
 Writer admission refuses symlinked directory ancestors and shared hardlinked session

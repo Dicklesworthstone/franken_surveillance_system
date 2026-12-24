@@ -385,7 +385,8 @@ fn dynamic_orient_plan_affordance_tracks_real_deployment_corroboration() -> Test
     assert_eq!(plan_single.class, AffordanceClass::Blocked);
     assert!(plan_single.rationale.contains("corroboration"));
 
-    // 3. 2-camera independently corroborated event -> Conditional / Robust with decomposed frontier.
+    // 3. The earlier held event is still present. Corroboration of a new
+    // event cannot rescue a branch the risk certificate explicitly excludes.
     let corr_ev = EventHypothesis {
         schema: EventHypothesis::SCHEMA.to_owned(),
         event_id: EventId::parse("event:dyn:corr")?,
@@ -426,18 +427,30 @@ fn dynamic_orient_plan_affordance_tracks_real_deployment_corroboration() -> Test
         .iter()
         .find(|a| a.affordance_id == AFFORDANCE_PLAN)
         .ok_or("missing corr plan")?;
-    assert!(matches!(
-        plan_corr.class,
-        AffordanceClass::Conditional | AffordanceClass::Robust
-    ));
+    let cert = orient_corr
+        .dro_guard
+        .certificates
+        .iter()
+        .find(|c| c.action_id == AFFORDANCE_PLAN)
+        .ok_or("missing plan assessment")?;
+    assert_eq!(cert.classified_as, AffordanceClass::Blocked);
+    assert_eq!(plan_corr.class, cert.classified_as);
+    assert!(plan_corr.supported_worlds.is_empty());
+    assert!(plan_corr.unsafe_worlds.contains("world:events:present"));
+    assert!(plan_corr.branch_predicate.is_none());
+    assert_eq!(
+        plan_corr.unsafe_worlds.iter().cloned().collect::<Vec<_>>(),
+        cert.unsafe_world_ids
+    );
     assert_eq!(plan_corr.target, "fss://event/event:dyn:corr");
     assert!(
-        orient_corr
+        !orient_corr
             .capsule()
             .frame
             .next
             .contains(&AFFORDANCE_PLAN.to_owned())
     );
+    assert!(plan_corr.rationale.starts_with("Blocked."));
     assert!(
         plan_corr
             .rationale

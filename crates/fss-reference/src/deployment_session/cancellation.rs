@@ -96,9 +96,9 @@ fn authorize(authority: &ContextAuthority) -> Result<PrincipalId, SessionCancell
 
 // Never initialize storage to take a lock. A v2 pack writer, epoch writer and
 // notification writer can each operate independently, so exclude all three.
-struct DeploymentLocks {
+pub(super) struct DeploymentLocks<T = SpoolLock> {
     layout: Vec<u8>,
-    held: Vec<(PathBuf, fs::Metadata, SpoolLock)>,
+    held: Vec<(PathBuf, fs::Metadata, T)>,
 }
 
 fn deployment_layout(root: &Path) -> Result<Vec<u8>, DeploymentSessionError> {
@@ -138,11 +138,11 @@ fn check_owner(
     Ok(())
 }
 
-impl DeploymentLocks {
-    fn verify(&self, root: &Path) -> Result<(), DeploymentSessionError> {
+impl<T> DeploymentLocks<T> {
+    pub(super) fn verify(&self, root: &Path) -> Result<(), DeploymentSessionError> {
         if deployment_layout(root)? != self.layout {
             return Err(DeploymentSessionError::StoreInvalid(
-                "deployment layout changed during cancellation".into(),
+                "deployment layout changed while locked".into(),
             ));
         }
         for (path, admitted, _) in &self.held {
@@ -155,6 +155,21 @@ impl DeploymentLocks {
         }
         Ok(())
     }
+}
+
+/// Share existing lock files with other historical readers. Cancellation
+/// instead lends its existing exclusive guard to the same fence check.
+pub(super) fn lock_native_fence(
+    root: &Path,
+    layout: Vec<u8>,
+) -> Result<DeploymentLocks<File>, DeploymentSessionError> {
+    lock_files(root, layout, &["LOCK", "ledger/LOCK"], |file| {
+        match file.try_lock_shared() {
+            Ok(()) => Ok(file),
+            Err(TryLockError::WouldBlock) => Err(DeploymentSessionError::StoreLocked),
+            Err(TryLockError::Error(error)) => Err(lock_error(error)),
+        }
+    })
 }
 
 fn lock_deployment(root: &Path) -> Result<DeploymentLocks, DeploymentSessionError> {
@@ -176,6 +191,21 @@ fn lock_deployment(root: &Path) -> Result<DeploymentLocks, DeploymentSessionErro
             crate::reference_deployment::RELATIVE_PATH_EFFECTS,
         ]
     };
+    lock_files(root, layout, paths, |file| {
+        SpoolLock::try_acquire(file, Arc::new(HostSpoolIo)).map_err(|err| match err {
+            TryLockError::WouldBlock => DeploymentSessionError::StoreLocked,
+            TryLockError::Error(error) => lock_error(error),
+        })
+    })
+}
+
+fn lock_files<T>(
+    root: &Path,
+    layout: Vec<u8>,
+    paths: &[&str],
+    acquire: impl Fn(File) -> Result<T, DeploymentSessionError>,
+) -> Result<DeploymentLocks<T>, DeploymentSessionError> {
+    let invalid = || DeploymentSessionError::StoreInvalid("invalid deployment lock path".into());
     let mut locks = DeploymentLocks {
         layout,
         held: Vec::with_capacity(paths.len()),
@@ -189,11 +219,7 @@ fn lock_deployment(root: &Path) -> Result<DeploymentLocks, DeploymentSessionErro
             .open(&path)
             .map_err(lock_error)?;
         check_owner(&path, &admitted, &file.metadata().map_err(lock_error)?)?;
-        let guard =
-            SpoolLock::try_acquire(file, Arc::new(HostSpoolIo)).map_err(|err| match err {
-                TryLockError::WouldBlock => DeploymentSessionError::StoreLocked,
-                TryLockError::Error(error) => lock_error(error),
-            })?;
+        let guard = acquire(file)?;
         locks.held.push((path, admitted, guard));
     }
     locks.verify(root)?;
@@ -241,7 +267,7 @@ fn cancel_session_in(
     // This guard remains alive through the final ROOT pin write. Native external effects cannot
     // change the approval's complete authority/effect prefix while session revocation commits.
     let deployment_locks = lock_deployment(&root)?;
-    ensure_agent_writable(&root)?;
+    check_agent_access(&root, None, &|| false, Some(&deployment_locks))?;
     let pin_path = directory.join(SESSION_ROOT_PIN_FILE);
     let pin_bytes = read_bounded(&pin_path, MAX_PIN_BYTES)
         .map_err(|error| io_failure("session cancellation pin", &error))?
@@ -315,7 +341,8 @@ fn cancel_session_in(
                 report.last_root(),
                 limits,
                 WorkClaimLimits::default(),
-            )?;
+            )
+            .map_err(DeploymentSessionError::clock_writer_open)?;
             let mut journal = SessionJournal {
                 root: root.clone(),
                 directory: directory.clone(),
@@ -424,7 +451,7 @@ fn cancel_session_in(
         return Err(SessionCancellationError::ApprovalMismatch);
     }
     authorize(authority)?;
-    ensure_agent_writable(&root)?;
+    check_agent_access(&root, None, &|| false, Some(&deployment_locks))?;
     if read_bounded(&journal_path, MAX_SESSION_JOURNAL_BYTES)
         .map_err(|error| io_failure("session cancellation verification", &error))?
         .as_deref()

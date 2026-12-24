@@ -1054,10 +1054,24 @@ def mask_rust_source(text: str, mask_literals: bool = True) -> tuple[str, list[R
     ``include!``/``include_str!``, or evaluate ``concat!``/``stringify!``. An unterminated comment
     or literal masks to end of file (so it can hide, but never invent, code).
     """
+    literals: list[RustLiteral] = []
+    masked = _mask_rust(text, mask_literals, literals, None)
+    return masked, literals
+
+
+def production_source_views(text: str) -> tuple[str, str]:
+    """Produce the literal-preserving and code-only scans from the same token boundaries."""
+    preserved: list[str] = []
+    code = _mask_rust(text, True, None, preserved)
+    return "".join(preserved), code
+
+
+def _mask_rust(text: str, mask_literals: bool, literals: list[RustLiteral] | None,
+               preserved: list[str] | None) -> str:
     n = len(text)
     chunks: list[str] = []
-    literals: list[RustLiteral] = []
     cursor = 0
+    preserved_cursor = 0
     line_num = 1
     line_pos = 0
 
@@ -1068,16 +1082,24 @@ def mask_rust_source(text: str, mask_literals: bool = True) -> tuple[str, list[R
             line_pos = offset
         return line_num
 
-    def emit_blank(start: int, end: int) -> None:
-        nonlocal cursor
+    def emit_blank(start: int, end: int, *, comment: bool = False) -> None:
+        nonlocal cursor, preserved_cursor
         if start > cursor:
             chunks.append(text[cursor:start])
-        chunks.append(_blank_preserve_newlines(text[start:end]))
+        blank = _blank_preserve_newlines(text[start:end])
+        chunks.append(blank)
         cursor = end
+        # Leave strings and character literals in the original slice up to
+        # the next comment. Never rescan their contents for delimiters.
+        if comment and preserved is not None:
+            preserved.append(text[preserved_cursor:start])
+            preserved.append(blank)
+            preserved_cursor = end
 
     def record(start: int, body_start: int, body_end: int, end: int) -> None:
         nonlocal cursor
-        literals.append(RustLiteral(start=start, end=end, line=line_of(start), content=text[body_start:body_end]))
+        if literals is not None:
+            literals.append(RustLiteral(start=start, end=end, line=line_of(start), content=text[body_start:body_end]))
         if mask_literals:
             if start > cursor:
                 chunks.append(text[cursor:start])
@@ -1120,7 +1142,7 @@ def mask_rust_source(text: str, mask_literals: bool = True) -> tuple[str, list[R
         if token == "//":
             end = text.find("\n", start + 2)
             end = n if end < 0 else end
-            emit_blank(start, end)
+            emit_blank(start, end, comment=True)
             pos = end
             continue
         if token == "/*":
@@ -1135,7 +1157,7 @@ def mask_rust_source(text: str, mask_literals: bool = True) -> tuple[str, list[R
                 else:
                     depth -= 1
                 j = step.end()
-            emit_blank(start, j)
+            emit_blank(start, j, comment=True)
             pos = j
             continue
         if token == '"':
@@ -1174,11 +1196,13 @@ def mask_rust_source(text: str, mask_literals: bool = True) -> tuple[str, list[R
         record(start, match.end(), body_end, end)
         pos = end
 
+    if preserved is not None:
+        preserved.append(text[preserved_cursor:])
     if cursor == 0:
-        return text, literals
+        return text
     if cursor < n:
         chunks.append(text[cursor:])
-    return "".join(chunks), literals
+    return "".join(chunks)
 
 
 def source_line(text: str, offset: int) -> int:
@@ -2005,12 +2029,11 @@ def rust_source_audit(findings: list[Finding], root: Path = ROOT, manifests: lis
     }
     for path in rust_files:
         text = path.read_text(encoding="utf-8")
-        masked, _ = mask_rust_source(text, mask_literals=False)
+        masked, code_only = production_source_views(text)
         scan = masked.replace("#![forbid(unsafe_code)]", "")
         # Unsafe syntax and foreign media/model bindings are code constructs.
         # Preserve literals for rules about ABI names, loader symbols and
         # executable names, which may be supplied as string data.
-        code_only, _ = mask_rust_source(text, mask_literals=True)
         scan_code = code_only.replace("#![forbid(unsafe_code)]", "")
         for label, (pattern, words) in patterns.items():
             if label == "foreign production command" and ("tests" in path.parts or "examples" in path.parts):

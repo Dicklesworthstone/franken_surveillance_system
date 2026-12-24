@@ -31,6 +31,7 @@ QL-MACOS-001 verifies native macOS Apple Silicon / Linux parity across 7 checks:
   6. dashboard_snapshot_and_live_smoke  fss-dashboard snapshot + --live fallback + live daemon contract
   7. macos_unit_parity_tests            All 6 fixed upstream/macOS parity unit & integration tests
 
+The full run verifies manifest contents and the installed CLI's build identity.
 The qualifier retains the JSONL matrix, JSON report and logs in its lane bundle.
 For standalone runs, use an empty FSS_MACOS_PARITY_LOG_DIR or the new run
 directory under target/test-logs/macos-parity. FSS_MACOS_PARITY_KEEP_WORK=1
@@ -167,7 +168,12 @@ fi
 echo "[QL-MACOS-001] Building real CLI binaries (fss, fss-file, fss-backup, fss-dashboard)..."
 unset FSS_MULTICALL_ARGV0
 BIN_DIR="$WORK_BASE/bin"
-${RUN[@]+"${RUN[@]}"} python3 -B scripts/package_cli.py --build debug "$BIN_DIR" --alias fss-file --alias fss-backup --alias fss-dashboard
+package_args=(--build debug "$BIN_DIR" --alias fss-file --alias fss-backup --alias fss-dashboard)
+if [[ "$SKIP_CLIPPY" -eq 0 ]]; then
+  # The default packaging path deliberately omits manifest content verification.
+  package_args+=(--require-clean)
+fi
+${RUN[@]+"${RUN[@]}"} python3 -B scripts/package_cli.py "${package_args[@]}"
 FSS_BIN="$BIN_DIR/fss"
 FSS_FILE_BIN="$BIN_DIR/fss-file"
 FSS_BACKUP_BIN="$BIN_DIR/fss-backup"
@@ -190,14 +196,19 @@ check_fss_doctor_healthy() {
     --receive-time-ns 1000000000 \
     --chunk-bytes 64
 
-  local doctor_json status_json
+  local build_json doctor_json status_json
+  build_json="$("$FSS_BIN" doctor --json)"
   doctor_json="$("$FSS_BIN" doctor --json --root "$DEPLOY_ROOT")"
   status_json="$("$FSS_BIN" status --json --root "$DEPLOY_ROOT")"
 
-  python3 - "$doctor_json" "$status_json" <<'PY'
+  python3 - "$doctor_json" "$status_json" "$build_json" "$SKIP_CLIPPY" <<'PY'
 import json, sys
 doc = json.loads(sys.argv[1])
 st = json.loads(sys.argv[2])
+build = json.loads(sys.argv[3])["buildProvenance"]
+print("buildProvenance=" + json.dumps(build, sort_keys=True))
+if sys.argv[4] == "0":
+    assert build["clean_tree"] is True and build["binding_status"] in ("clean_git", "clean_archive"), build
 assert doc.get("verdict") == "healthy", f"doctor verdict != healthy: {doc}"
 assert st.get("doctor_verdict") == "healthy", f"status doctor_verdict != healthy: {st}"
 writer = st.get("writer") or {}

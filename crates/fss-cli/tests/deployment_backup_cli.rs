@@ -612,14 +612,47 @@ fn tampered_originals_refuse_inspection_and_restore_before_destination_reservati
 
 #[test]
 fn populated_agent_process_roundtrip_inspects_history_without_restoring_authority() -> TestResult {
+    let fixture = Fixture::with_extra("backup-cli-agent", 0)?;
+    agent_roundtrip(
+        &fixture.directory,
+        &fixture.root,
+        fss_reference::deployment_backup::AGENT_BACKUP_PROFILE,
+    )
+}
+
+#[test]
+fn native_agent_inspection_uses_the_planned_profile_before_and_after_restore() -> TestResult {
+    let fixture = Fixture::new("backup-cli-native")?;
+    let source = fixture.directory.join("native");
+    let manifest = fss_daemon::SiteManifest::parse_json(
+        r#"{
+            "schema":"fss.site_manifest.v1", "site_id":"site:backup-native",
+            "ring_cap_bytes":1048576, "retain_hot_ns":1000000000,
+            "soft_watermark_pct":75, "hard_watermark_pct":95,
+            "pack_target_bytes":65536, "scrub_budget_bytes_per_tick":1048576,
+            "cameras":[{
+                "sensor_id":"sensor:backup", "adapter":"synthetic",
+                "endpoint":"synthetic://backup", "secret_id":"secret:test:backup",
+                "priority_tier":"standard", "zone_id":"test", "dimensions":[32,32],
+                "failure_domains":["power:test"], "gop_frames":1
+            }]
+        }"#,
+    )?;
+    drop(fss_daemon::StorageEngine::open(&manifest, Some(&source))?);
+    agent_roundtrip(
+        &fixture.directory,
+        &source,
+        fss_reference::deployment_backup::NATIVE_V2_AGENT_BACKUP_PROFILE,
+    )
+}
+
+fn agent_roundtrip(directory: &Path, source: &Path, profile: &str) -> TestResult {
     use fss_core::{AgentView, PrincipalId};
-    use fss_reference::deployment_backup::AGENT_BACKUP_PROFILE;
     use fss_reference::deployment_session::{OpenSessionRequest, open_session};
 
-    let fixture = Fixture::with_extra("backup-cli-agent", 0)?;
     let mission = "Keep the unresolved case available after disk replacement";
     let opened = open_session(
-        &fixture.root,
+        source,
         &OpenSessionRequest {
             mission: mission.into(),
             objective: "Preserve exact uncertainty and custody".into(),
@@ -631,7 +664,7 @@ fn populated_agent_process_roundtrip_inspects_history_without_restoring_authorit
     let mut retained_sessions = vec![opened.session.session_id.clone()];
     for number in 1..5 {
         let additional = open_session(
-            &fixture.root,
+            source,
             &OpenSessionRequest {
                 mission: format!("{mission}; investigation {number}"),
                 objective: "Keep independently retained investigation context".into(),
@@ -642,25 +675,19 @@ fn populated_agent_process_roundtrip_inspects_history_without_restoring_authorit
         )?;
         retained_sessions.push(additional.session.session_id);
     }
-    let source_before = inventory(&fixture.root)?;
-    let planned_output = run(
-        &fixture.directory,
-        &arguments("plan", Some(&fixture.root), None, None),
-    )?;
+    let source_before = inventory(source)?;
+    let planned_output = run(directory, &arguments("plan", Some(source), None, None))?;
     let planned = report(&planned_output)?;
     assert!(planned_output.status.success(), "{planned:?}");
-    assert_eq!(
-        field(&planned, "profile")?.text(),
-        Some(AGENT_BACKUP_PROFILE)
-    );
+    assert_eq!(field(&planned, "profile")?.text(), Some(profile));
     assert_eq!(
         field(field(&planned, "agent_state")?, "session_count")?.integer(),
         Some(5)
     );
     assert!(!std::str::from_utf8(&planned_output.stdout)?.contains(mission));
     let source_output = run(
-        &fixture.directory,
-        &arguments("agent-inspect", Some(&fixture.root), None, None),
+        directory,
+        &arguments("agent-inspect", Some(source), None, None),
     )?;
     let source_state = agent_report(&source_output)?;
     assert!(
@@ -668,6 +695,10 @@ fn populated_agent_process_roundtrip_inspects_history_without_restoring_authorit
         "fixture must exceed the metadata report ceiling"
     );
     assert!(source_output.status.success(), "{source_state:?}");
+    assert_eq!(field(&source_state, "profile")?.text(), Some(profile));
+    for key in ["source_anchor", "agent_state"] {
+        assert_eq!(field(&source_state, key)?, field(&planned, key)?);
+    }
     assert_eq!(
         field(&source_state, "status")?.text(),
         Some("agent-inspected")
@@ -706,21 +737,21 @@ fn populated_agent_process_roundtrip_inspects_history_without_restoring_authorit
     );
     assert!(std::str::from_utf8(&source_output.stdout)?.contains(mission));
     let expected = pin(&planned)?;
-    let bundle = fixture.directory.join("agent-bundle");
-    let destination = fixture.directory.join("agent-restored");
+    let bundle = directory.join("agent-bundle");
+    let destination = directory.join("agent-restored");
     for (action, root, expected_status) in [
-        ("create", Some(fixture.root.as_path()), "created"),
+        ("create", Some(source), "created"),
         ("inspect", None, "verified"),
         ("restore", Some(destination.as_path()), "restored"),
     ] {
         let output = run(
-            &fixture.directory,
+            directory,
             &arguments(action, root, Some(&bundle), Some(&expected)),
         )?;
         let value = report(&output)?;
         assert!(output.status.success(), "{value:?}");
         assert_eq!(field(&value, "status")?.text(), Some(expected_status));
-        assert_eq!(field(&value, "profile")?.text(), Some(AGENT_BACKUP_PROFILE));
+        assert_eq!(field(&value, "profile")?.text(), Some(profile));
         same_snapshot(&planned, &value)?;
         if action == "restore" {
             assert_eq!(
@@ -729,15 +760,16 @@ fn populated_agent_process_roundtrip_inspects_history_without_restoring_authorit
             );
         }
     }
-    assert!(inventory(&fixture.root)? == source_before);
+    assert!(inventory(source)? == source_before);
     let before = inventory(&destination)?;
     let output = run(
-        &fixture.directory,
+        directory,
         &arguments("agent-inspect", Some(&destination), None, None),
     )?;
     let restored = agent_report(&output)?;
     assert!(output.stdout.len() > 16 * 1024);
     assert!(output.status.success(), "{restored:?}");
+    assert_eq!(field(&restored, "profile")?.text(), Some(profile));
     assert_eq!(
         field(&restored, "restore_fence_present")?.boolean(),
         Some(true)
@@ -764,10 +796,284 @@ fn populated_agent_process_roundtrip_inspects_history_without_restoring_authorit
     let mut denied = arguments("agent-inspect", Some(&destination), None, None);
     denied.retain(|value| value != "--allow-originals");
     refused(
-        &run(&fixture.directory, &denied)?,
+        &run(directory, &denied)?,
         fss_cli::ERR_CLI_MALFORMED_VALUE,
         2,
     )?;
+    assert!(inventory(&destination)? == before);
+
+    let orient = |root: &Path, error: &str, reason: &str| -> TestResult {
+        let saved = inventory(root)?;
+        let first = Command::new(env!("CARGO_BIN_EXE_fss"))
+            .current_dir(directory)
+            .args(["session", "orient", "--json", "--root"])
+            .arg(root)
+            .arg("--session")
+            .arg(opened.session.session_id.as_str())
+            .arg("--principal")
+            .arg(opened.session.principal_id.as_str())
+            .output()?;
+        assert!(inventory(root)? == saved, "refusal wrote to {root:?}");
+        assert!(first.stderr.is_empty());
+        let refusal = json_input::parse(std::str::from_utf8(&first.stdout)?)?;
+        if error == fss_cli::ERR_CLI_RUNTIME_FAILURE {
+            // A malformed receipt prevents an independent anchor read. Do
+            // not invent a session envelope to explain that second failure.
+            assert_eq!(first.status.code(), Some(1), "{root:?}");
+            assert_eq!(
+                field(&refusal, "schema")?.text(),
+                Some("fss.cli_diagnostic.v1")
+            );
+            assert_eq!(field(&refusal, "error_id")?.text(), Some(error));
+            assert_eq!(field(&refusal, "effect_started")?.boolean(), Some(false));
+            assert_eq!(field(&refusal, "retryable")?.boolean(), Some(false));
+            assert!(
+                field(&refusal, "detail")?
+                    .text()
+                    .is_some_and(|message| message.contains(reason))
+            );
+            assert!(
+                field(&refusal, "recovery_hint")?
+                    .text()
+                    .is_some_and(|hint| hint.contains("fss doctor --json --root <DIR>"))
+            );
+            return Ok(());
+        }
+        assert_eq!(first.status.code(), Some(5), "{root:?}");
+        assert_eq!(field(&refusal, "outcome")?.text(), Some("refused"));
+        assert_eq!(field(&refusal, "errorId")?.text(), Some(error));
+        assert!(
+            field(&refusal, "degradation")?
+                .array()
+                .ok_or("degradation array")?
+                .iter()
+                .filter_map(Value::text)
+                .any(|message| message.contains(reason)),
+            "{root:?}: {refusal:?}"
+        );
+        Ok(())
+    };
+    // A historical session must stay fenced on the very first ordinary read.
+    let invalid = fss_cli::ERR_AGENT_SESSION_STORE_INVALID;
+    let historical = "historical read-only";
+    orient(&destination, invalid, historical)?;
+    if profile == fss_reference::deployment_backup::NATIVE_V2_AGENT_BACKUP_PROFILE {
+        let doctor = |root: &Path, verified: bool| -> TestResult {
+            let saved = inventory(root)?;
+            let output = Command::new(env!("CARGO_BIN_EXE_fss"))
+                .current_dir(directory)
+                .args(["doctor", "--json", "--root"])
+                .arg(root)
+                .output()?;
+            assert!(inventory(root)? == saved, "doctor wrote to {root:?}");
+            assert!(output.stderr.is_empty());
+            let report = json_input::parse(std::str::from_utf8(&output.stdout)?)?;
+            assert_eq!(
+                output.status.code(),
+                Some(if verified { 0 } else { 3 }),
+                "{root:?}: {report:?}"
+            );
+            let checks = field(&report, "checks")?.array().ok_or("checks")?;
+            assert_eq!(checks.len(), 7);
+            let packs = checks
+                .iter()
+                .find(|check| {
+                    field(check, "id").ok().and_then(Value::text) == Some("objects.packs")
+                })
+                .ok_or("objects.packs")?;
+            assert_eq!(
+                field(packs, "restore_fence_verified")?.boolean(),
+                Some(verified),
+                "{root:?}"
+            );
+            if verified {
+                assert_eq!(field(&report, "verdict")?.text(), Some("healthy"));
+                assert_eq!(field(packs, "status")?.text(), Some("clean"));
+            } else {
+                assert_eq!(
+                    field(&report, "verdict")?.text(),
+                    Some("attention_required")
+                );
+                assert_eq!(
+                    field(packs, "status")?.text(),
+                    Some("restore_fence_unverified")
+                );
+            }
+            Ok(())
+        };
+        doctor(&destination, true)?;
+        // Neither a byte limit nor an observation limit is evidence of damage.
+        for limits in [
+            fss_reference::DoctorLimits {
+                max_journal_bytes: 1,
+                ..fss_reference::DoctorLimits::default()
+            },
+            fss_reference::DoctorLimits {
+                max_sidecar_entries: 1,
+                ..fss_reference::DoctorLimits::default()
+            },
+        ] {
+            let report = fss_reference::inspect_deployment_with(
+                &destination,
+                fss_reference::DoctorIo::host(),
+                limits,
+            );
+            assert_eq!(
+                report.verdict,
+                fss_reference::DoctorVerdict::AttentionRequired
+            );
+            let packs = report.check("objects.packs").ok_or("pack check")?;
+            assert_eq!(packs.status, "over_budget");
+            assert_eq!(
+                packs.fields.get("restore_fence_verified"),
+                Some(&fss_reference::DoctorValue::Bool(false))
+            );
+            assert!(packs.fields.contains_key("limit_name"));
+        }
+        // A refusal must not exercise recovery, even on a writable site. Start each
+        // observation from an independent copy, including the original empty files.
+        for case in [
+            "stale",
+            "missing",
+            "uncommitted",
+            "short",
+            "payload",
+            "interrupted",
+            "boundary",
+            "manifest_deleted",
+            "torn_deletion",
+            "busy",
+            "limits",
+            "malformed_migration",
+            "unlisted_migration",
+        ] {
+            let copy = directory.join(format!("observe-{case}"));
+            fs::create_dir(&copy)?;
+            let mut exercised = false;
+            for (path, original) in &before {
+                let relative = path.strip_prefix(&destination)?;
+                let target = copy.join(relative);
+                fs::create_dir_all(target.parent().ok_or("missing parent")?)?;
+                let mut bytes = original.clone();
+                match (case, relative.to_str().ok_or("fixture name")?) {
+                    ("limits", "LAYOUT") => {
+                        let mut layout =
+                            fss_reference::migration::DeploymentLayoutV2::parse_canonical_text(
+                                std::str::from_utf8(original)?,
+                            )?;
+                        layout.limits_digest = ContentDigest::sha256(b"changed limits");
+                        bytes = layout.to_canonical_text().into_bytes();
+                    }
+                    ("stale", "objects/index/pack-index.fssi") => {
+                        bytes = fss_pack::PackIndex::new().encode_snapshot()?;
+                    }
+                    ("missing", "objects/index/pack-index.fssi")
+                    | ("boundary", "objects/index/pack-boundary.fssb") => {
+                        exercised = true;
+                        continue;
+                    }
+                    ("short", name) if name.ends_with(".fssp") => {
+                        bytes.pop().ok_or("missing pack record")?;
+                    }
+                    ("payload", name) if name.ends_with(".fssp") => {
+                        // Change one payload byte without moving the record boundary.
+                        let index = bytes.len().checked_sub(5).ok_or("missing payload")?;
+                        bytes[index] ^= 1;
+                    }
+                    ("uncommitted", name) if name.ends_with(".fssp") => {
+                        bytes.extend_from_slice(b"FSSP");
+                    }
+                    ("manifest_deleted", "objects/roots/object-tombstones.fssr") => {
+                        let mut record = b"FSTD\0\x01\0\0".to_vec();
+                        record.extend(ContentDigest::parse(&expected)?.bytes());
+                        record.extend(ContentDigest::sha256(b"historical only").bytes());
+                        record.extend(fss_pack::crc32c(&record).to_be_bytes());
+                        bytes.extend(record);
+                    }
+                    ("torn_deletion", "objects/roots/object-tombstones.fssr") => {
+                        bytes.extend_from_slice(b"FST");
+                    }
+                    _ => {}
+                }
+                exercised |= bytes != *original;
+                fs::write(target, bytes)?;
+            }
+            if case == "interrupted" {
+                let path = copy.join(RESTORE_INCOMPLETE_FILENAME);
+                assert!(!path.exists());
+                fs::write(path, b"incomplete")?;
+                let saved = inventory(&copy)?;
+                let report = fss_reference::inspect_deployment(&copy);
+                assert_eq!(
+                    report.verdict,
+                    fss_reference::DoctorVerdict::AttentionRequired
+                );
+                let layout = report.check("deployment.layout").ok_or("layout check")?;
+                assert_eq!(layout.status, "restore_incomplete");
+                assert!(inventory(&copy)? == saved);
+                continue;
+            }
+            if case == "malformed_migration" {
+                let path = copy.join(fss_reference::migration::MIGRATION_RECEIPT_FILENAME);
+                assert!(!path.exists());
+                fs::write(path, b"{}")?;
+                doctor(&copy, false)?;
+                orient(
+                    &copy,
+                    fss_cli::ERR_CLI_RUNTIME_FAILURE,
+                    "migration receipt failed verification",
+                )?;
+                continue;
+            }
+            if case == "unlisted_migration" {
+                use fss_reference::agent_orient::{DeploymentHistory, OrientLimits};
+                use fss_reference::migration::{
+                    MIGRATION_RECEIPT_FILENAME, MigrationRequest, migrate_v1_to_v2,
+                };
+                // Even a genuine receipt for the same genesis cannot change
+                // the origin after a native restore. Prove that the ordinary
+                // snapshot reader can use it before testing the extra check.
+                let legacy = directory.join("empty-legacy");
+                let migrated = directory.join("empty-migrated");
+                let cx = fixture::context(directory)?;
+                drop(ReferenceDeployment::open(
+                    &legacy,
+                    "site:backup-native",
+                    &cx,
+                )?);
+                let req = MigrationRequest::new(&legacy, &migrated);
+                let receipt = migrate_v1_to_v2(&req, &|| false)?;
+                assert_eq!(receipt.batches_migrated, 0);
+                let target = copy.join(MIGRATION_RECEIPT_FILENAME);
+                assert!(!target.exists());
+                fs::copy(migrated.join(MIGRATION_RECEIPT_FILENAME), target)?;
+                let history =
+                    DeploymentHistory::read_metadata_bounded(&copy, &OrientLimits::default())?;
+                history.snapshot_at(history.head())?;
+                exercised = true;
+            }
+            if case == "busy" {
+                let lock = fs::File::open(copy.join("LOCK"))?;
+                lock.try_lock()?;
+                // The observer must still run with a live writer lock.
+                let report = fss_reference::inspect_deployment(&copy);
+                let packs = report.check("objects.packs").ok_or("pack check")?;
+                assert_eq!(
+                    packs.fields.get("restore_fence_verified"),
+                    Some(&fss_reference::DoctorValue::Bool(true))
+                );
+                orient(&copy, fss_cli::ERR_AGENT_SESSION_STORE_LOCKED, "held")?;
+            } else {
+                assert!(exercised, "unchanged fixture for {case}");
+                doctor(&copy, matches!(case, "stale" | "missing"))?;
+                let reason = match case {
+                    "stale" | "missing" => historical,
+                    _ => "deployment recovery fence custody is invalid",
+                };
+                orient(&copy, invalid, reason)?;
+            }
+        }
+    }
     assert!(inventory(&destination)? == before);
     Ok(())
 }

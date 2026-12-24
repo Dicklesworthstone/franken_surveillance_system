@@ -25,11 +25,14 @@ fi
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT_DIR="$ROOT/qualification-artifacts/test-replay-001/run_${STAMP}"
-mkdir -p "$OUT_DIR"
+mkdir -p "$(dirname "$OUT_DIR")"
+mkdir "$OUT_DIR"
 EVENTS_JSONL="$OUT_DIR/test_replay_001_events.jsonl"
 : > "$EVENTS_JSONL"
 
-ANCHOR_ROOT="git:$(git rev-parse HEAD 2>/dev/null || printf unknown00000000)"
+FSS_GATE_SOURCE="$(python3 -B -m scripts.gate_010_evidence)"
+export FSS_GATE_SOURCE
+ANCHOR_ROOT="git:$(git rev-parse HEAD)"
 TOTAL_RUST_TESTS=0
 TOTAL_RUST_SUITES=0
 
@@ -139,6 +142,7 @@ python3 "$ROOT/scripts/secret_leak_scan.py" "$OUT_DIR"
 SUMMARY_PATH="$ROOT/qualification-artifacts/test-replay-001/summary_${STAMP}.json"
 python3 - "$SUMMARY_PATH" "$EVENTS_JSONL" "$STAMP" "$ANCHOR_ROOT" "$TOTAL_RUST_TESTS" "$TOTAL_RUST_SUITES" <<'PY'
 import hashlib, json, os, pathlib, sys
+from scripts.gate_010_evidence import publish_summary, recheck
 summary_path, events_jsonl, stamp, anchor, total_tests, total_suites = sys.argv[1:7]
 events = [json.loads(line) for line in pathlib.Path(events_jsonl).read_text(encoding="utf-8").splitlines() if line.strip()]
 agg = hashlib.sha256("".join(e["artifact_hash"] for e in events).encode("utf-8")).hexdigest()
@@ -149,6 +153,7 @@ doc = {
     "status": "passed",
     "timestampUtc": stamp,
     "anchorRoot": anchor,
+    "sourceBasis": recheck(pathlib.Path.cwd(), anchor),
     "compiledRustTestsPassed": int(total_tests),
     "compiledRustSuitesPassed": int(total_suites),
     "stages": len(events),
@@ -159,10 +164,6 @@ doc = {
         "Local deterministic replay and decision-fingerprint proof family; does not claim aggregate GATE-010 completion until all remaining GATE-010 schema and work-package blockers close."
     ],
 }
-tmp = pathlib.Path(summary_path + ".tmp")
-tmp.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-with tmp.open("rb") as fh:
-    os.fsync(fh.fileno())
-os.replace(tmp, summary_path)
+publish_summary(pathlib.Path.cwd(), "test-replay-001", summary_path, doc)
 print(f"[test-replay-001] PASS: {total_tests} compiled Rust tests across {total_suites} suites + decision-fingerprint tests; bundleSha256=sha256:{agg} -> {summary_path}")
 PY

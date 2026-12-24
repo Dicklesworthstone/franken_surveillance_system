@@ -1621,6 +1621,17 @@ class TestRoundFourConstitutionFindings(ConstitutionCase):
         U = ERR_DEP_UNSTABLE_FEATURE
         self.assertEqual(self.uf(), sorted([(U, "crates/fss-core/DOCS.md", "line/4"), (U, "crates/fss-core/src/lib.rs", "line/2")]))
 
+    def test_unstable_scan_checks_indirect_docs_without_literal_feature_name(self) -> None:
+        # Neither source has the literal marker. The included file and the
+        # decoded attribute must each reach the ordinary doctest checks.
+        self.put("crates/fss-core/src/lib.rs", '#! [ doc = include_str! ("../NOTE.md") ]\n')
+        self.put("crates/fss-core/NOTE.md", "```rust\n#![feature(indirect)]\n```\n")
+        self.put("crates/fss-core/src/doc.rs", r'#[doc="```\n#![f\eature(hidden)]\n```"]')
+        self.assertEqual(self.uf(), sorted([
+            (ERR_DEP_UNSTABLE_FEATURE, "crates/fss-core/NOTE.md", "line/2"),
+            (ERR_DEP_UNSTABLE_FEATURE, "crates/fss-core/src/doc.rs", "line/1"),
+        ]))
+
     def test_ignore_and_text_blocks_are_not_doctests(self) -> None:
         body = "\n".join([
             "/// ```rust,ignore",

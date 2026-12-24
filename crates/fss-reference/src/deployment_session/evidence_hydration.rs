@@ -19,7 +19,7 @@ use fss_core::{
 use super::orient::{
     OrientSessionRequest, project_session_read, with_admitted_session_metadata_read,
 };
-use super::{DeploymentSessionError, SessionJournal, ensure_agent_writable, evidence_now};
+use super::{DeploymentSessionError, SessionJournal, check_agent_access, evidence_now};
 use crate::agent_event_hydration::{
     EventHydrationBuildError, MAX_EVENT_HYDRATION_READ_BYTES, MAX_EVENT_HYDRATION_READ_OBJECTS,
     build_event_hydration_catalog, event_hydration_cost,
@@ -355,13 +355,13 @@ pub fn hydrate_event_evidence(
     let result = (|| -> Result<EvidenceHydrationAnswer, EvidenceHydrationError> {
         let quote = request.validated_quote()?;
         cancelled_check(cancelled)?;
-        let root = ensure_agent_writable(context.root())?;
         // The initial authority snapshots and every later immutable payload read consume one
         // allowance. Existing session-journal/pin I/O keeps its independent bounded owner rules.
         let read_budget = MetadataReadBudget::new(
             MAX_EVENT_HYDRATION_READ_BYTES,
             MAX_EVENT_HYDRATION_READ_OBJECTS,
         );
+        let root = check_agent_access(context.root(), Some(&read_budget), cancelled, None)?;
         // This read never creates a missing session journal or grants a capability. All stored
         // session and workspace checks precede descriptor construction and the writer boundary.
         let (oriented, _, _) = with_admitted_session_metadata_read(
@@ -386,8 +386,7 @@ pub fn hydrate_event_evidence(
                         .all(|capability| read.session.capabilities.contains(*capability))
                 {
                     return Err(DeploymentSessionError::SessionStale(
-                        "exact hydration session, generation, grant or anchor refused"
-                            .into(),
+                        "exact hydration session, generation, grant or anchor refused".into(),
                     ));
                 }
                 // Only the authorized owner at this exact anchor may distinguish
@@ -452,7 +451,7 @@ pub fn hydrate_event_evidence(
             },
             &cx,
             cancelled,
-            read_budget,
+            read_budget.clone(),
         )?;
         let snapshot = owner.snapshot();
         let anchor_token = snapshot_anchor_token(snapshot);
@@ -549,7 +548,7 @@ pub fn hydrate_event_evidence(
         // Verify the exclusively owned session journal afterward without caller callbacks.
         owner.revalidate()?;
         journal.store.verify_storage()?;
-        ensure_agent_writable(&root)?;
+        check_agent_access(&root, Some(&read_budget), cancelled, None)?;
         let charge = committed.as_ref().ok_or_else(|| {
             EvidenceHydrationError::Session(DeploymentSessionError::Internal(
                 "missing committed native disclosure receipt".into(),

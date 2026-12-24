@@ -29,6 +29,46 @@ type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 const SITE: &str = "site:session-unit";
 
+#[test]
+fn only_read_only_clock_writer_open_has_a_storage_refusal() {
+    use std::io::ErrorKind;
+
+    use fss_ledger::{AppendPhase, JournalError};
+
+    use super::DurableSessionError;
+
+    let read_only = || std::io::Error::from(ErrorKind::ReadOnlyFilesystem);
+    for error in [
+        DurableSessionError::Io(read_only()),
+        DurableSessionError::Journal(JournalError::Io(read_only())),
+    ] {
+        assert!(matches!(
+            DeploymentSessionError::clock_writer_open(error),
+            DeploymentSessionError::ClockStorageReadOnly
+        ));
+    }
+    for error in [
+        DurableSessionError::RootMismatch,
+        DurableSessionError::Journal(JournalError::IncompleteTail { offset: 0 }),
+        DurableSessionError::Journal(JournalError::Io(ErrorKind::PermissionDenied.into())),
+        DurableSessionError::Journal(JournalError::AppendIndeterminate {
+            sequence: 1,
+            phase: AppendPhase::CommitSync,
+            source: read_only(),
+        }),
+    ] {
+        assert!(matches!(
+            DeploymentSessionError::clock_writer_open(error),
+            DeploymentSessionError::StoreInvalid(_)
+        ));
+    }
+    // The same OS error outside this narrow open path cannot rule out partial writes.
+    assert!(matches!(
+        DeploymentSessionError::from(DurableSessionError::Journal(JournalError::Io(read_only()))),
+        DeploymentSessionError::StoreInvalid(_)
+    ));
+}
+
 struct Fixture {
     root: PathBuf,
     cx: ReplayCx,
@@ -707,6 +747,183 @@ fn tree_snapshot(root: &Path) -> TestResult<Vec<(PathBuf, Vec<u8>)>> {
     }
     entries.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(entries)
+}
+
+#[test]
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn native_fence_observation_is_bounded_cancellable_and_read_only() -> TestResult {
+    use crate::agent_orient::MetadataReadBudget;
+    use crate::deployment_backup::{
+        BackupAccess, BackupAuthority, BackupLimits, create_backup, prepare_backup, restore_backup,
+    };
+    use crate::migration::{
+        DeploymentLayoutV2, MIGRATION_RECEIPT_FILENAME, MigrationRequest, migrate_v1_to_v2,
+    };
+    use crate::{DeploymentLimits, DurableEffectJournal};
+    use fss_ledger::{EpochLedgerConfig, IncompleteTailPolicy, MerkleEpochLedger};
+    use fss_pack::{PACK_KIND_RAW_PAYLOAD, PackConfig, PackObjectInput, PackStore};
+    use fss_projection_store::{MvccProjectionStore, PackStorePayloadResolver};
+    use std::cell::Cell;
+
+    struct Allow;
+    impl BackupAuthority for Allow {
+        fn permit(&self, _: BackupAccess<'_>) -> bool {
+            true
+        }
+    }
+    let site = Fixture::new("packed-restoration", SITE)?;
+    let limits = DeploymentLimits::standard();
+    let restore_with_session = |root: &Path, name: &str| -> TestResult<PathBuf> {
+        let bundle = site.root.join(format!("bundle-{name}"));
+        let destination = site.root.join(format!("target-{name}"));
+        open_session(root, &open_request()?)?;
+        let bounds = BackupLimits::default();
+        let manifest = prepare_backup(root, limits, bounds, &Allow, &site.cx)?;
+        assert!(manifest.agent_state().is_some());
+        create_backup(
+            root,
+            &bundle,
+            manifest.digest(),
+            limits,
+            bounds,
+            &Allow,
+            &site.cx,
+        )?;
+        restore_backup(
+            &bundle,
+            &destination,
+            manifest.digest(),
+            bounds,
+            &Allow,
+            &site.cx,
+        )?;
+        Ok(destination)
+    };
+    let root = site.root.join("native");
+    fs::create_dir_all(root.join("effects"))?;
+    fs::create_dir_all(root.join("forwarded-requests"))?;
+    {
+        let packs = PackStore::open(&root, PackConfig::default())?;
+        let ledger = MerkleEpochLedger::open(
+            root.join("ledger"),
+            SITE,
+            EpochLedgerConfig::default(),
+            IncompleteTailPolicy::Reject,
+        )?;
+        let resolver = PackStorePayloadResolver::new(&packs);
+        drop(MvccProjectionStore::open_or_rebuild(
+            root.join("projections/mvcc"),
+            &ledger,
+            &resolver,
+        )?);
+        drop(DurableEffectJournal::open(
+            root.join("effects/journal.fssj"),
+            IncompleteTailPolicy::Reject,
+        )?);
+        let layout = DeploymentLayoutV2::new(SITE, limits.canonical_digest()?);
+        fs::write(root.join("LAYOUT"), layout.to_canonical_text())?;
+    }
+    let destination = restore_with_session(&root, "native")?;
+
+    // The writer is only used to construct the next case. The frozen region
+    // covers the ordinary active pack, a sealed pack, then a new active pack.
+    for pass in 0..3 {
+        if pass != 0 {
+            let packs = PackStore::open(&destination, PackConfig::default())?;
+            if pass == 1 {
+                assert!(packs.seal_active_pack()?.is_some());
+            } else {
+                packs.append_batch(&[PackObjectInput {
+                    expected_digest: None,
+                    object_kind: PACK_KIND_RAW_PAYLOAD,
+                    flags: 0,
+                    payload: b"later unrelated payload",
+                }])?;
+            }
+        }
+        let before = tree_snapshot(&destination)?;
+        let read = |budget: &MetadataReadBudget, cancelled: &dyn Fn() -> bool| {
+            super::check_agent_access(&destination, Some(budget), cancelled, None)
+        };
+        let admitted = MetadataReadBudget::default();
+        assert!(matches!(
+            read(&admitted, &|| false),
+            Err(DeploymentSessionError::StoreInvalid(s)) if s.contains("historical read-only")
+        ));
+        let (bytes, calls) = admitted.consumed();
+        assert!(bytes > 0 && calls > 0);
+        let bytes = usize::try_from(bytes)?;
+        let calls = usize::try_from(calls)?;
+        for (max_bytes, max_calls) in [(bytes - 1, calls), (bytes, calls - 1)] {
+            let short = MetadataReadBudget::new(max_bytes, max_calls);
+            assert!(read(&short, &|| false).is_err());
+            assert!(short.exhausted());
+            let usage = short.consumed();
+            assert!(read(&short, &|| false).is_err());
+            assert_eq!(short.consumed(), usage);
+        }
+        let exact = MetadataReadBudget::new(bytes, calls);
+        assert!(matches!(
+            read(&exact, &|| false),
+            Err(DeploymentSessionError::StoreInvalid(s)) if s.contains("historical read-only")
+        ));
+        let cut = MetadataReadBudget::default();
+        let signalled = Cell::new(false);
+        let cancel = || cut.consumed().0 == bytes as u64 && !signalled.replace(true);
+        assert!(matches!(
+            read(&cut, &cancel),
+            Err(DeploymentSessionError::Time(
+                super::SessionTimeError::Cancelled
+            ))
+        ));
+        assert!(signalled.get() && cut.was_cancelled());
+        assert!(read(&cut, &|| false).is_err());
+        assert!(tree_snapshot(&destination)? == before);
+    }
+
+    // The verified migration prefix belongs to this manifest. A missing or
+    // damaged receipt must not silently switch the origin back to native.
+    let mut legacy = Fixture::new("origin-for-migration", SITE)?;
+    legacy.commit(SITE)?;
+    let migrated = site.root.join("migrated");
+    let request = MigrationRequest::new(&legacy.root, &migrated);
+    let receipt = migrate_v1_to_v2(&request, &|| false)?;
+    assert_eq!(receipt.batches_migrated, 1);
+    let restored = restore_with_session(&migrated, "migrated")?;
+    let original = tree_snapshot(&restored)?;
+    let access = |root: &Path| super::check_agent_access(root, None, &|| false, None);
+    assert!(matches!(
+        access(&restored),
+        Err(DeploymentSessionError::StoreInvalid(s)) if s.contains("historical read-only")
+    ));
+    assert!(tree_snapshot(&restored)? == original);
+    for variant in ["absent", "truncated"] {
+        let copy = site.root.join(variant);
+        let mut exercised = false;
+        for (path, bytes) in &original {
+            let file = copy.join(path);
+            fs::create_dir_all(file.parent().ok_or("missing parent")?)?;
+            if path == Path::new(MIGRATION_RECEIPT_FILENAME) {
+                exercised = true;
+                if variant == "truncated" {
+                    fs::write(file, b"{")?;
+                }
+            } else {
+                fs::write(file, bytes)?;
+            }
+        }
+        assert!(exercised);
+        let frozen = tree_snapshot(&copy)?;
+        assert!(matches!(
+            access(&copy),
+            Err(DeploymentSessionError::StoreInvalid(s)) if s.contains("fence custody is invalid")
+        ));
+        assert!(tree_snapshot(&copy)? == frozen);
+    }
+    Ok(())
 }
 
 #[test]

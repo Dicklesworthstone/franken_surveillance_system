@@ -66,7 +66,7 @@ use crate::session_cmd::{SessionCommand, parse_handoff, parse_session_args};
 use crate::site_cmd::{SiteCommand, execute_site, parse_site_args};
 use crate::sources_query_cmd::{SourcesQueryArgs, execute_sources_query_with_control};
 use crate::status_cmd::{StatusArgs, execute_status_with_control, parse_status_args};
-use crate::token::{ArgToken, tokenize_os_args};
+use crate::token::{ArgToken, MAX_ARG_TOKEN_BYTES, tokenize_with_limit};
 use crate::tracks_query_cmd::{TracksQueryArgs, execute_tracks_query_with_control};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -292,12 +292,50 @@ fss-archive (RTSP/HTTP capture archives), fss-lab (deterministic scenarios).
 Nothing is release-qualified. The capabilities command lists what is implemented."
 }
 
+/// The explain owner bounds both the submitted and the normalized scenario.
+/// MCP uses the inline spelling, so the flag itself cannot consume document bytes.
+fn argument_limit(prefix: &[ArgToken], raw: &str) -> usize {
+    use crate::event_counterfactual::MAX_COUNTERFACTUAL_REQUEST_BYTES;
+
+    const INLINE: &str = "--counterfactual=";
+    if raw.len() <= MAX_ARG_TOKEN_BYTES || prefix.first().map(ArgToken::as_str) != Some("explain") {
+        return MAX_ARG_TOKEN_BYTES;
+    }
+    let value = raw.strip_prefix(INLINE).unwrap_or(raw);
+    if !value.trim_ascii_start().starts_with('{') {
+        return MAX_ARG_TOKEN_BYTES;
+    }
+    // Only --json is a switch. Skip complete name/value pairs so a literal
+    // flag consumed as e.g. a root path cannot change the following bound.
+    let mut prior = prefix[1..].iter().map(ArgToken::as_str);
+    while let Some(name) = prior.next() {
+        if name == "--counterfactual" {
+            return if prior.next().is_none() && !raw.starts_with(INLINE) {
+                MAX_COUNTERFACTUAL_REQUEST_BYTES
+            } else {
+                MAX_ARG_TOKEN_BYTES
+            };
+        }
+        if !name.starts_with("--") || name.starts_with(INLINE) {
+            return MAX_ARG_TOKEN_BYTES;
+        }
+        if name != "--json" && !name.contains('=') && prior.next().is_none() {
+            return MAX_ARG_TOKEN_BYTES;
+        }
+    }
+    if raw.starts_with(INLINE) {
+        MAX_COUNTERFACTUAL_REQUEST_BYTES + INLINE.len()
+    } else {
+        MAX_ARG_TOKEN_BYTES
+    }
+}
+
 /// Parses OS-native arguments for `fss` with total validation and exact grammar exhaustion.
 pub fn parse_fss_args<I>(args: I) -> Result<FssCommand, CliError>
 where
     I: IntoIterator<Item = OsString>,
 {
-    let tokens = tokenize_os_args(args)?;
+    let tokens = tokenize_with_limit(args, argument_limit)?;
     parse_fss_tokens(&tokens)
 }
 

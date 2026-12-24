@@ -934,21 +934,20 @@ pub(super) fn compile_capsule(
     let deployment_read = read_cost(snapshot.bytes_read, snapshot.files_read)?;
     let anchor_token = crate::agent_follow::snapshot_anchor_token(snapshot);
     let hydration = event_hydration(snapshot, &planned)?;
-    let (mut affordances, raw_next, heartbeat_degradation) =
-        build_capsule_affordances(AffordanceAssembly {
-            heartbeat,
-            deployment_handle: &deployment_handle,
-            deployment_read,
-            all_worlds,
-            planned: &planned,
-            memberships: &memberships,
-            cases,
-            plans,
-            claims,
-            findings,
-            indeterminate: &indeterminate,
-            supervision_affordances: supervision.affordances,
-        })?;
+    let (mut affordances, heartbeat_degradation) = build_capsule_affordances(AffordanceAssembly {
+        heartbeat,
+        deployment_handle: &deployment_handle,
+        deployment_read,
+        all_worlds,
+        planned: &planned,
+        memberships: &memberships,
+        cases,
+        plans,
+        claims,
+        findings,
+        indeterminate: &indeterminate,
+        supervision_affordances: supervision.affordances,
+    })?;
     let available_tokens = session
         .and_then(|binding| binding.available_tokens)
         .unwrap_or_else(|| match purpose {
@@ -964,18 +963,6 @@ pub(super) fn compile_capsule(
     let granted_capabilities = session
         .and_then(|binding| binding.capabilities.clone())
         .unwrap_or_else(|| voi_plan::default_granted_capabilities(session.is_some()));
-    let voi_plan = voi_plan::plan_orientation_probes(voi_plan::VoiPlanInput {
-        anchor: &anchor,
-        affordances: &affordances,
-        hydration: &hydration,
-        cases,
-        findings,
-        available_tokens,
-        session_spent_tokens,
-        granted_capabilities,
-        mode: voi_mode,
-    });
-    let next = voi_plan.select_next_affordances(&affordances, raw_next, heartbeat);
     if voi_mode == voi_plan::VoiPlannerMode::DisabledUncertified {
         degradation.push(
             "VOI probe planner disabled (uncertified baseline); probe affordances are unranked and lack primal/dual bounds."
@@ -1101,6 +1088,30 @@ pub(super) fn compile_capsule(
         &planned,
         &mut affordances,
     )?;
+    // A guard can block a conditional branch or turn a nominal action
+    // into a probe. Price and rank exactly the classes the reader will see.
+    let raw_next = affordances
+        .iter()
+        .filter(|candidate| {
+            !matches!(
+                candidate.class,
+                fss_core::AffordanceClass::Blocked | fss_core::AffordanceClass::Unavailable
+            )
+        })
+        .map(|candidate| candidate.affordance_id.clone())
+        .collect();
+    let voi_plan = voi_plan::plan_orientation_probes(voi_plan::VoiPlanInput {
+        anchor: &anchor,
+        affordances: &affordances,
+        hydration: &hydration,
+        cases,
+        findings,
+        available_tokens,
+        session_spent_tokens,
+        granted_capabilities,
+        mode: voi_mode,
+    });
+    let next = voi_plan.select_next_affordances(&affordances, raw_next, heartbeat);
     let built_world_envelope = world_absence::verify_world_envelope_contract(
         &world_envelope,
         &cells,

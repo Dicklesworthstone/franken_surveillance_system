@@ -330,10 +330,7 @@ pub(super) fn report(state: &AgentRecoveryState) -> Result<String, ContractError
     let report = object(&[
         ("format", string(super::FORMAT)),
         ("status", string("agent-inspected")),
-        (
-            "profile",
-            string(fss_reference::deployment_backup::AGENT_BACKUP_PROFILE),
-        ),
+        ("profile", string(state.profile())),
         ("source_anchor", evidence_anchor(&state.source_anchor)),
         ("historical_only", "true".to_owned()),
         ("restore_fence_present", state.restored.to_string()),
