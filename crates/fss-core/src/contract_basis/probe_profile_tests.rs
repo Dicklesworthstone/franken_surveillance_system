@@ -150,7 +150,7 @@ fn response(
         None,
         AgentView::Case,
         vec![],
-        "{}",
+        r#"{"purpose":"review","policyGenerationId":"policy:1","allowedDomains":[],"redactedDomains":[]}"#,
         ResponseOutcome::Ok,
         None,
         None,

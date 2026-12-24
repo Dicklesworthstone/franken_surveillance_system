@@ -209,7 +209,7 @@ fn response(
             "CAP-AGENT-QUERY-001".into(),
             "CAP-AGENT-EVIDENCE-HYDRATE-001".into(),
         ],
-        "{}",
+        r#"{"purpose":"review","policyGenerationId":"policy:1","allowedDomains":[],"redactedDomains":[]}"#,
         ResponseOutcome::Ok,
         None,
         None,

@@ -162,7 +162,7 @@ fn response(basis: ContractBasis) -> Result<AgentResponseEnvelope, ContractBasis
         Some(1),
         AgentView::Case,
         vec![],
-        "{}",
+        r#"{"purpose":"review","policyGenerationId":"policy:1","allowedDomains":[],"redactedDomains":[]}"#,
         ResponseOutcome::Ok,
         None,
         None,

@@ -12,6 +12,8 @@ use fss_core::{
     ResponseOutcome, ResponseSafeRetry, ResponseTaskState,
 };
 
+const PRIVACY: &str = r#"{"purpose":"orient","policyGenerationId":"privacy-epoch:1","allowedDomains":[],"redactedDomains":["media"]}"#;
+
 #[test]
 fn test_cognitive_envelope_binds_registered_operation_and_view()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -131,7 +133,7 @@ fn test_response_envelope_requires_error_identity_and_binds_operation()
         Some(3),
         AgentView::Case,
         vec!["capability:situation.read".to_owned()],
-        "{\"purpose\":\"orient\"}".to_owned(),
+        PRIVACY,
         ResponseOutcome::Error,
         None,
         Some(ResponseTaskState::None),
@@ -180,7 +182,7 @@ fn test_response_envelope_requires_error_identity_and_binds_operation()
         Some(3),
         AgentView::Case,
         vec!["capability:situation.read".to_owned()],
-        "{\"purpose\":\"orient\"}".to_owned(),
+        PRIVACY,
         ResponseOutcome::Error,
         None,
         Some(ResponseTaskState::None),
@@ -215,8 +217,13 @@ fn test_response_envelope_requires_error_identity_and_binds_operation()
     )?;
     assert_eq!(accepted.operation, AgentOperation::Query);
     assert!(accepted.validate().is_ok());
-    // Digest determinism and sensitivity.
-    let ok = AgentResponseEnvelope::new(
+    Ok(())
+}
+
+fn response_with_privacy(
+    privacy: &str,
+) -> Result<AgentResponseEnvelope, fss_core::ContractBasisError> {
+    AgentResponseEnvelope::new(
         reference_contract_basis(),
         "AOP-005",
         "request:test:0003",
@@ -230,7 +237,7 @@ fn test_response_envelope_requires_error_identity_and_binds_operation()
         None,
         AgentView::Case,
         vec![],
-        "{\"purpose\":\"orient\"}".to_owned(),
+        privacy,
         ResponseOutcome::Ok,
         None,
         Some(ResponseTaskState::None),
@@ -262,7 +269,54 @@ fn test_response_envelope_requires_error_identity_and_binds_operation()
             invalidated: vec![],
         },
         3_000,
-    )?;
+    )
+}
+
+#[test]
+fn response_privacy_is_checked_at_construction_and_after_public_mutation()
+-> Result<(), Box<dyn std::error::Error>> {
+    use fss_core::{ContractBasisError, ContractError};
+
+    let valid = response_with_privacy(PRIVACY)?;
+    valid.validate()?;
+    for malformed in [
+        "{}".to_owned(),
+        format!("{PRIVACY} trailing"),
+        PRIVACY.replace("orient", ""),
+        PRIVACY.replace("orient", &"é".repeat(1025)),
+        PRIVACY.replace("privacy-epoch:1", "invalid id"),
+        PRIVACY.replace("privacy-epoch:1", "/invalid"),
+        PRIVACY.replace("privacy-epoch:1", &"p".repeat(257)),
+        PRIVACY.replace("[]", "[null]"),
+        PRIVACY.replace("media", ""),
+        PRIVACY.replace("media", &"x".repeat(1025)),
+        PRIVACY.replace("[]", &format!("[{}]", [r#""a""#; 257].join(","))),
+        PRIVACY.replace(r#""purpose":"#, r#""purpose":"duplicate","purpose":"#),
+        PRIVACY.replace(r#""purpose":"#, r#""auditRequired":true,"purpose":"#),
+    ] {
+        assert!(matches!(
+            response_with_privacy(&malformed),
+            Err(ContractBasisError::Contract(
+                ContractError::InvalidIdentifier
+            ))
+        ));
+        let mut changed = valid.clone();
+        changed.effective_privacy_projection_json = malformed;
+        assert_eq!(changed.validate(), Err(ContractError::InvalidIdentifier));
+    }
+    let boundary = PRIVACY
+        .replace("orient", &"é".repeat(1024))
+        .replace("privacy-epoch:1", &"p".repeat(256))
+        .replace("[]", &format!("[{}]", [r#""a""#; 256].join(",")));
+    let changed = response_with_privacy(&boundary)?;
+    changed.validate()?;
+    assert_ne!(valid.envelope_digest(), changed.envelope_digest());
+    Ok(())
+}
+
+#[test]
+fn response_digest_binds_the_payload() -> Result<(), Box<dyn std::error::Error>> {
+    let ok = response_with_privacy(PRIVACY)?;
     let rebuilt = AgentResponseEnvelope::new(
         reference_contract_basis(),
         "AOP-005",
@@ -277,7 +331,7 @@ fn test_response_envelope_requires_error_identity_and_binds_operation()
         None,
         AgentView::Case,
         vec![],
-        "{\"purpose\":\"orient\"}".to_owned(),
+        PRIVACY,
         ResponseOutcome::Ok,
         None,
         Some(ResponseTaskState::None),

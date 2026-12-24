@@ -11,6 +11,7 @@ use crate::contract_basis::ContractBasisError;
 use crate::contract_basis::registered_operation;
 use crate::digest::ContentDigest;
 use crate::evidence::LedgerAnchor;
+use crate::json_input::{Value, parse};
 use crate::{Completeness, KnowledgeState};
 
 /// Snapshot of a session's token account at one journal admission. A view's
@@ -332,7 +333,7 @@ impl AgentResponseEnvelope {
         }
         check_str_public(&self.recovery_class, 64)?;
         check_str_public(&self.budgets_json, 65_536)?;
-        check_str_public(&self.effective_privacy_projection_json, 65_536)?;
+        check_privacy_json(&self.effective_privacy_projection_json)?;
         if matches!(
             self.payload_schema.as_str(),
             "fss.agent_cognitive_envelope.v2" | crate::contract_basis::HYDRATION_RESPONSE_SCHEMA
@@ -488,7 +489,7 @@ impl AgentResponseEnvelope {
         let budgets_json = budgets_json.into();
         check_str_public(&budgets_json, 65_536).map_err(ContractBasisError::Contract)?;
         let effective_privacy_projection_json = effective_privacy_projection_json.into();
-        check_str_public(&effective_privacy_projection_json, 65_536)
+        check_privacy_json(&effective_privacy_projection_json)
             .map_err(ContractBasisError::Contract)?;
         Ok(Self {
             contract_basis,
@@ -558,6 +559,44 @@ fn validate_hydration_profile_response(
         {
             return Err(ContractError::InvalidIdentifier);
         }
+    }
+    Ok(())
+}
+
+/// Checks the closed `effectivePrivacyProjection` in agent_response_envelope.v1.
+/// The wire schema counts Unicode characters. The pinned JSON string also has
+/// an independent byte limit on admission to the Rust envelope.
+#[must_use]
+pub fn valid_response_privacy_projection(value: &Value) -> bool {
+    let Some(fields) = value.object() else {
+        return false;
+    };
+    let text = |value: &Value| {
+        value
+            .text()
+            .is_some_and(|s| !s.is_empty() && s.chars().count() <= 1024)
+    };
+    let domains = |key: &str| {
+        fields
+            .get(key)
+            .and_then(Value::array)
+            .is_some_and(|items| items.len() <= 256 && items.iter().all(text))
+    };
+    fields.len() == 4
+        && fields.get("purpose").is_some_and(text)
+        && fields
+            .get("policyGenerationId")
+            .and_then(Value::text)
+            .is_some_and(crate::contract_basis::valid_basis_identifier)
+        && domains("allowedDomains")
+        && domains("redactedDomains")
+}
+
+fn check_privacy_json(json: &str) -> Result<(), ContractError> {
+    check_str_public(json, 65_536)?;
+    let value = parse(json).map_err(|_| ContractError::InvalidIdentifier)?;
+    if !valid_response_privacy_projection(&value) {
+        return Err(ContractError::InvalidIdentifier);
     }
     Ok(())
 }
