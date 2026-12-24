@@ -947,6 +947,26 @@ fn agent_roundtrip(
             Ok(())
         };
         doctor(&destination, true)?;
+        // The source admission shared by plan, create and historical inspection
+        // must check the restore evidence without opening or repairing a writer.
+        let check_source = |root: &Path, error: Option<&str>| -> TestResult {
+            let saved = inventory(root)?;
+            for command in ["agent-inspect", "plan"] {
+                let output = run(directory, &arguments(command, Some(root), None, None))?;
+                assert!(inventory(root)? == saved, "{command} wrote to {root:?}");
+                if let Some(error) = error {
+                    assert!(!output.status.success(), "{command} admitted {root:?}");
+                    refused(&output, error, 1)?;
+                } else if command == "plan" {
+                    success(&output, "planned", profile)?;
+                } else {
+                    assert!(output.status.success(), "{command} refused {root:?}");
+                    assert_eq!(agent_report(&output)?, restored);
+                }
+            }
+            Ok(())
+        };
+        check_source(&destination, None)?;
         // Neither a byte limit nor an observation limit is evidence of damage.
         for limits in [
             fss_reference::DoctorLimits {
@@ -985,6 +1005,9 @@ fn agent_roundtrip(
             "payload",
             "interrupted",
             "boundary",
+            "corrupt_boundary",
+            "wrong_prefix",
+            "pending_append",
             "manifest_deleted",
             "torn_deletion",
             "busy",
@@ -994,6 +1017,18 @@ fn agent_roundtrip(
         ] {
             let copy = directory.join(format!("observe-{case}"));
             fs::create_dir(&copy)?;
+            // The backup reader requires the entire layout, including empty
+            // directories. A missing directory would mask the fault under test.
+            let mut pending = vec![destination.clone()];
+            while let Some(parent) = pending.pop() {
+                for entry in fs::read_dir(parent)? {
+                    let entry = entry?;
+                    if entry.file_type()?.is_dir() {
+                        fs::create_dir(copy.join(entry.path().strip_prefix(&destination)?))?;
+                        pending.push(entry.path());
+                    }
+                }
+            }
             let mut exercised = false;
             for (path, original) in &before {
                 let relative = path.strip_prefix(&destination)?;
@@ -1016,6 +1051,20 @@ fn agent_roundtrip(
                     | ("boundary", "objects/index/pack-boundary.fssb") => {
                         exercised = true;
                         continue;
+                    }
+                    ("corrupt_boundary", "objects/index/pack-boundary.fssb") => {
+                        *bytes.last_mut().ok_or("missing boundary")? ^= 1;
+                    }
+                    ("wrong_prefix" | "pending_append", "objects/index/pack-boundary.fssb") => {
+                        let mut record = fss_pack::PackBoundaryRecord::decode(&bytes)?;
+                        if case == "wrong_prefix" {
+                            record.committed_prefix_sha256[0] ^= 1;
+                        } else {
+                            record.state = fss_pack::PackBoundaryState::IntentInFlight;
+                            record.intended_end_offset += 1;
+                            record.intended_batch_sha256 = ContentDigest::sha256(b"x").bytes();
+                        }
+                        bytes = record.encode()?.to_vec();
                     }
                     ("short", name) if name.ends_with(".fssp") => {
                         bytes.pop().ok_or("missing pack record")?;
@@ -1056,6 +1105,7 @@ fn agent_roundtrip(
                 let layout = report.check("deployment.layout").ok_or("layout check")?;
                 assert_eq!(layout.status, "restore_incomplete");
                 assert!(inventory(&copy)? == saved);
+                check_source(&copy, Some("ERR-BACKUP-RECOVERY-001"))?;
                 continue;
             }
             if case == "malformed_migration" {
@@ -1063,6 +1113,7 @@ fn agent_roundtrip(
                 assert!(!path.exists());
                 fs::write(path, b"{}")?;
                 doctor(&copy, false)?;
+                check_source(&copy, Some("ERR-BACKUP-VERIFY-001"))?;
                 orient(
                     &copy,
                     fss_cli::ERR_CLI_RUNTIME_FAILURE,
@@ -1108,9 +1159,17 @@ fn agent_roundtrip(
                     Some(&fss_reference::DoctorValue::Bool(true))
                 );
                 orient(&copy, fss_cli::ERR_AGENT_SESSION_STORE_LOCKED, "held")?;
+                check_source(&copy, Some("ERR-BACKUP-LOCKED-001"))?;
             } else {
                 assert!(exercised, "unchanged fixture for {case}");
                 doctor(&copy, matches!(case, "stale" | "missing"))?;
+                let error = match case {
+                    "stale" | "missing" => None,
+                    "limits" => Some("ERR-BACKUP-PROFILE-001"),
+                    "boundary" | "pending_append" => Some("ERR-BACKUP-RECOVERY-001"),
+                    _ => Some("ERR-BACKUP-VERIFY-001"),
+                };
+                check_source(&copy, error)?;
                 let reason = match case {
                     "stale" | "missing" => historical,
                     _ => "deployment recovery fence custody is invalid",

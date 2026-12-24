@@ -403,6 +403,55 @@ fn v2_empty_and_populated_roundtrip_preserve_custody_exclude_vault_and_fence_res
 }
 
 #[test]
+fn second_backup_requires_source_boundary_and_restores_without_source_index() -> TestResult {
+    let tmp = TempRoot::new("second-restore")?;
+    let cx = make_cx(tmp.path())?;
+    let limits = DeploymentLimits::standard();
+    let sizing = BackupLimits::default();
+    let source = tmp.path().join("source");
+    let payload = create_v2_site(&source, true)?;
+    let mut current = source;
+    let mut retained = vec![payload];
+    for generation in 1..=2 {
+        let bundle = tmp.path().join(format!("bundle-{generation}"));
+        let destination = tmp.path().join(format!("restore-{generation}"));
+        let plan = prepare_backup(&current, limits, sizing, &AllowAll, &cx)?;
+        let digest = plan.digest();
+        create_backup(&current, &bundle, digest, limits, sizing, &AllowAll, &cx)?;
+        let files = bundle.join(BACKUP_PAYLOAD_DIRECTORY);
+        assert!(!files.join("objects/index").exists());
+        assert_eq!(
+            inspect_backup(&bundle, digest, sizing, &AllowAll, &cx)?,
+            plan
+        );
+        let receipt = restore_backup(&bundle, &destination, digest, sizing, &AllowAll, &cx)?;
+        retained.extend([digest, receipt.fence_digest()]);
+        let index = PackIndex::decode_snapshot(&fs::read(
+            destination.join("objects/index/pack-index.fssi"),
+        )?)?;
+        for address in &retained {
+            assert!(index.get(address).is_some(), "lost {address}");
+        }
+        current = destination;
+    }
+    // Only the durable append record changes after approval. The canonical
+    // files and their manifest digests still agree. No copy may be staged.
+    let approved = prepare_backup(&current, limits, sizing, &AllowAll, &cx)?.digest();
+    let path = current.join("objects/index/pack-boundary.fssb");
+    let mut record = fss_pack::PackBoundaryRecord::decode(&fs::read(&path)?)?;
+    record.committed_entry_count += 1;
+    let altered = record.encode()?;
+    fs::write(&path, altered)?;
+    let refused = tmp.path().join("refused");
+    let outcome = create_backup(&current, &refused, approved, limits, sizing, &AllowAll, &cx);
+    assert_eq!(outcome.err(), Some(BackupError::Corrupt("pack_boundary")));
+    assert!(!refused.exists());
+    assert_eq!(fs::read(path)?, altered);
+    cx.drain_and_finalize();
+    Ok(())
+}
+
+#[test]
 fn v2_layout_dispatch_and_failure_matrix_refuse_fail_closed() -> TestResult {
     let tmp = TempRoot::new("failures")?;
     let cx = make_cx(tmp.path())?;

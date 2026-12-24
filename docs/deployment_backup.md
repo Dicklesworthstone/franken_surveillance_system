@@ -24,6 +24,21 @@ the pack index with the manifest and fence records before activation. The
 index is derived. Check the bundle against the independently retained pin
 even if that index opens successfully.
 
+On a restored V2 source, `plan`, `create` and `agent-inspect` check the
+latest restore at its original ledger position. Keep
+`objects/index/pack-boundary.fssb` with the source. It records the
+committed end of the last pack, including any footer. The reader compares
+the record on both inventory passes and checks the pack identity, length,
+entry count, seal state and prefix digest. A missing boundary or unfinished
+append requires recovery. A damaged record or mismatched prefix fails
+verification. Do not open a writer to make these checks pass.
+
+The reader can still use a site with a missing or stale
+`objects/index/pack-index.fssi`. A fresh empty site has no append to prove.
+The inert bundle excludes both files. The independently pinned manifest
+binds its exact pack bytes, and the restore writer publishes a new boundary
+and index when adding the next fence. The bundle format and pin are unchanged.
+
 Use `agent-inspect` for historical sessions. An ordinary `session orient`
 can return `ERR-AGENT-SESSION-STORE-INVALID-001` for several reasons.
 Read the reason before proceeding. A verified restore with agent history
@@ -65,9 +80,10 @@ establish journal damage. Use historical inspection where authorized.
 ### A fresh live session on a read-only mount
 
 A site restored without agent history can admit a new session on writable
-storage. If the site is then mounted read-only, `session orient` and
-the first step of `cancel` (preview only) can verify the prefix but
-fail when opening the journal to record the live clock. The CLI and
+storage. If the site is then mounted read-only, `session orient`, a live
+session-bound mask query and the first step of `cancel` (preview only)
+can verify the prefix and still fail when opening the journal to record
+the live clock. The CLI and
 MCP report `ERR-OP-EXECUTION-FAILED-001` with
 `the live session clock cannot be recorded on read-only storage`.
 Check the reason as well as the ID. Keep the site unchanged. With
@@ -76,13 +92,20 @@ Only a separately authorized session on writable storage can resume live
 reads. Do not retry the request unchanged, transfer a grant or repair a
 pack on the strength of this message.
 
-This uses an existing error for `AOP-003` and `AOP-010` with recovery
-class `operator_action_required`. Older builds reported an invalid store.
+This uses an existing error with recovery class `operator_action_required`.
+Earlier builds of `AOP-003` and `AOP-010` reported an invalid store.
+The operational `AOP-005` mask route previously reported a missing capability
+even with the required grant. Its separate payload and retry profile still
+need registration and compatibility verification under RC-156.
 The distinction applies only to the read-only filesystem error on the
 clock writer open. A bad root, incomplete tail or uncertain append still
 requires the existing custody and recovery checks. The separate writer
 for an approved cancellation retains its original error handling.
 Restoring agent history grants no live authority.
+
+For a mask inventory, use the same clock and custody checks on `fss privacy list`
+and `fss query --target privacy-masks`. The stateless inventory needs the query
+grant and a verified current head. It opens no session clock writer.
 
 For `COST-ORIENT-001`, include the fence and session-prefix reads,
 the attempted journal open and the refusal in the measurement. A live
