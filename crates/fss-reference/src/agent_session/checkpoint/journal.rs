@@ -388,6 +388,47 @@ impl DurableSessionStore {
         Self::open_with_coordination_ceiling(path.as_ref(), expected_root, limits, None)
     }
 
+    /// A retained metadata read has already admitted these exact bytes under the
+    /// session lock. Reserve the descriptor comparison and both possible clock
+    /// settlements (admission and refused release) before opening a writer.
+    pub(crate) fn open_clock_writer(
+        path: &Path,
+        expected_root: ContentDigest,
+        bytes: &[u8],
+        budget: &crate::agent_orient::MetadataReadBudget,
+    ) -> Result<Self, DurableSessionError> {
+        let limits = DurableSessionLimits::default();
+        if bytes.len() > limits.max_journal_bytes.min(MAX_SESSION_JOURNAL_BYTES) {
+            return Err(DurableSessionError::CapacityExceeded);
+        }
+        budget.reserve_read(bytes.len())?;
+        // Each session transaction checks the tail once in preflight and once
+        // immediately before appending. Unused reservations stay debited.
+        for _ in 0..4 {
+            budget.reserve_read(Journal::TAIL_READ_BYTES)?;
+        }
+        let (journal, report) = Journal::open_existing_exact(path, bytes)?;
+        if report.last_root() != expected_root || journal.committed_len() != report.committed_len()
+        {
+            return Err(DurableSessionError::RootMismatch);
+        }
+        if report.records().len() > limits.max_records {
+            return Err(DurableSessionError::CapacityExceeded);
+        }
+        let (memory, coordination) = replay(&report, limits, Some(WorkClaimLimits::default()))?;
+        let checkpoint_digest = memory.checkpoint(limits.max_checkpoint_bytes)?.digest();
+        Ok(Self {
+            journal,
+            memory,
+            checkpoint_digest,
+            limits,
+            records: report.records().len(),
+            fenced: false,
+            pending: None,
+            coordination,
+        })
+    }
+
     fn open_with_coordination_ceiling(
         path: &Path,
         expected_root: ContentDigest,

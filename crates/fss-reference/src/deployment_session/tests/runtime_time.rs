@@ -73,6 +73,166 @@ fn orient_request(session: &fss_core::SessionId) -> TestResult<OrientSessionRequ
     })
 }
 
+fn mask_cx(root: &Path, actor: &str) -> TestResult<ReplayCx> {
+    let authority = ContextAuthority::new_root(RootAuthoritySpec {
+        trace_id: "trace:mask-session".to_owned(),
+        operation_id: OperationId::parse("operation:mask-session")?,
+        principal: actor.to_owned(),
+        capabilities: vec![ADP_REPLAY_ROW_ID.to_owned()],
+        deadline: None,
+        priority: 10,
+        budgets: BudgetVector::default(),
+        privacy_scope: "private:property".to_owned(),
+        retention_scope: "retention:current-deletion-restrictions".to_owned(),
+        anchor_universe: ContentDigest::sha256(SITE.as_bytes()),
+        generation: 1,
+    })?;
+    Ok(ReplayCx::from_context_authority_read_only(
+        &authority, root,
+    )?)
+}
+
+#[test]
+fn live_mask_session_shares_one_allowance_and_never_borrows_the_launcher_grant() -> TestResult {
+    use crate::deployment_session::orient::with_live_mask_session;
+    use crate::retained_source::{ImmutableRetainedReadLimits, ImmutableRetainedSource};
+
+    let fixture = Fixture::new("runtime-mask-grant", SITE)?;
+    let root = &fixture.root;
+    let clock = Clock::new(root, START);
+    let opened = open_session(clock.context(), &open_request()?)?;
+    let actor = principal()?;
+    let id = &opened.session.session_id;
+    let before = tree_snapshot(root)?;
+    let limits = |max_read_bytes, max_read_objects| ImmutableRetainedReadLimits {
+        snapshot: OrientLimits::default(),
+        max_read_bytes,
+        max_read_objects,
+    };
+    let inspect = |cx: &ReplayCx, bounds| -> TestResult<_> {
+        let source = ImmutableRetainedSource::open(root, bounds, cx)?;
+        let compiled = Cell::new(false);
+        let result = with_live_mask_session(&source, &actor, id, &clock, || {
+            compiled.set(true);
+            37
+        });
+        Ok((result, compiled.get(), source.usage()))
+    };
+    let foreign = mask_cx(root, "principal:other")?;
+    let (result, compiled, _) = inspect(&foreign, limits(1 << 20, 1_000))?;
+    assert!(matches!(
+        result,
+        Err(DeploymentSessionError::SessionUnknown)
+    ));
+    assert!(!compiled);
+    foreign.drain_and_finalize();
+
+    // A constant clock leaves the site identical across exact and one-short reads.
+    let cx = mask_cx(root, actor.as_str())?;
+    let (result, compiled, usage) = inspect(&cx, limits(1 << 20, 1_000))?;
+    assert_eq!(result?, 37);
+    assert!(compiled);
+    let bytes = usize::try_from(usage.read_bytes)?;
+    let objects = usize::try_from(usage.read_objects)?;
+    assert!(bytes >= 4 * journal_bytes(root)?.len());
+    assert_eq!(inspect(&cx, limits(bytes, objects))?.0?, 37);
+    for bounds in [limits(bytes - 1, objects), limits(bytes, objects - 1)] {
+        let (answer, _, consumed) = inspect(&cx, bounds)?;
+        assert!(answer.is_err());
+        assert!(consumed.read_bytes <= usage.read_bytes);
+        assert!(consumed.read_objects <= usage.read_objects);
+    }
+    assert_eq!(tree_snapshot(root)?, before);
+
+    let mut capabilities = opened.session.capabilities.clone();
+    assert!(capabilities.remove("CAP-AGENT-QUERY-001"));
+    let mut journal = SessionJournal::open(root)?;
+    let narrowed = journal.store.refresh(
+        &actor,
+        id,
+        SessionRefresh {
+            expected_session_digest: opened.session.session_digest(),
+            current_anchor: opened.session.current_anchor.clone(),
+            capabilities,
+            privacy_scope: opened.session.privacy_scope.clone(),
+        },
+        TimestampNs(START),
+    )?;
+    journal.commit_pin()?;
+    drop(journal);
+    clock.set(START + 10);
+    let (result, compiled, _) = inspect(&cx, limits(1 << 20, 1_000))?;
+    assert!(matches!(
+        result,
+        Err(DeploymentSessionError::SessionStale(_))
+    ));
+    assert!(!compiled);
+    let after = retained(root)?;
+    assert_eq!(after.session, narrowed);
+    assert_eq!(after.spent_tokens, 0);
+    assert_eq!(after.last_observed_at, TimestampNs(START + 10));
+    cx.drain_and_finalize();
+    Ok(())
+}
+
+#[test]
+fn live_mask_expiry_at_release_survives_simultaneous_cancellation() -> TestResult {
+    use crate::deployment_session::orient::with_live_mask_session;
+    use crate::retained_source::{ImmutableRetainedReadLimits, ImmutableRetainedSource};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct ReleaseClock<'a> {
+        expiring: &'a AtomicBool,
+        expired: &'a AtomicBool,
+        expiry: i128,
+    }
+    impl SessionTimeAuthority for ReleaseClock<'_> {
+        fn observe(&self, _: &Path, _: &PrincipalId) -> Result<TimestampNs, SessionTimeError> {
+            if self.expiring.load(Ordering::Relaxed) {
+                self.expired.store(true, Ordering::Relaxed);
+                Ok(TimestampNs(self.expiry))
+            } else {
+                Ok(TimestampNs(START))
+            }
+        }
+    }
+    let fixture = Fixture::new("mask-expired-cancel", SITE)?;
+    let root = &fixture.root;
+    let opened = open_session(Clock::new(root, START).context(), &open_request()?)?;
+    let actor = principal()?;
+    let cx = mask_cx(root, actor.as_str())?;
+    let expiring = AtomicBool::new(false);
+    let expired = AtomicBool::new(false);
+    let cancelled = || expired.load(Ordering::Relaxed);
+    let source = ImmutableRetainedSource::open_cancellable(
+        root,
+        ImmutableRetainedReadLimits {
+            snapshot: OrientLimits::default(),
+            max_read_bytes: 1 << 20,
+            max_read_objects: 1_000,
+        },
+        &cx,
+        &cancelled,
+    )?;
+    let clock = ReleaseClock {
+        expiring: &expiring,
+        expired: &expired,
+        expiry: opened.session.expires_at_ns,
+    };
+    let result =
+        with_live_mask_session(&source, &actor, &opened.session.session_id, &clock, || {
+            expiring.store(true, Ordering::Relaxed);
+        });
+    assert!(result.is_err());
+    assert!(cancelled());
+    let persisted = retained(root)?;
+    assert!(persisted.closed);
+    assert_eq!(persisted.last_observed_at, TimestampNs(clock.expiry));
+    assert_eq!(persisted.spent_tokens, 0);
+    cx.drain_and_finalize();
+    Ok(())
+}
+
 #[test]
 fn refused_view_observes_the_admitted_head_only_after_request_validation() -> TestResult {
     let fixture = Fixture::new("runtime-shortfall-position", SITE)?;

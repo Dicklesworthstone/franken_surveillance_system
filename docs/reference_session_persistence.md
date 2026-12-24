@@ -45,13 +45,29 @@ retained opening, including retries after case or claim progress. A different re
 duration remains a conflict. New live feedback uses its admitted runtime creation time;
 an exact retained feedback retry preserves that original time and its review-case deadline.
 
-Live session-bound orientation and selected-learning reads may append a clock checkpoint and
+Live session-bound orientation, selected-learning and privacy mask reads may append a clock checkpoint and
 replace its ROOT pin. They do not rebase a workspace, renew grants, spend tokens or change the
 authority ledger, effect journal or retained evidence. A capability refusal after admission
 still retains the admitted watermark. The read owner verifies the complete prefix, admits a
 verified extension of an older pin, and checks fresh time again before releasing a projection.
 Unknown or foreign session refusals do not create replacement session state. Stateless reads
 and explicit deterministic path reads keep their existing immutable behavior.
+
+For `query --target privacy-masks --session ID`, the CLI and stdio MCP launcher must grant
+`CAP-AGENT-QUERY-001` independently of the existing session. The local `privacy list` alias
+uses the same reader with its ordinary local grant. The principal, session query permission,
+privacy scope, workspace and exact deployment position must all still match. A changed head
+requires a fresh orientation and an explicit rebase. A mask binding never authorizes an effect
+or certifies absence. Only the session clock can advance during this live inspection.
+
+The reader holds the existing session lock through assembly, a fresh clock sample, source
+revalidation and a final comparison of the journal and pin. Before writing it charges the
+retained read allowance for comparing the exact journal bytes and reserves four trailer
+checks for admission and potential expiry. A changed prefix, missing pin, unavailable clock,
+exhausted allowance or cancellation withholds the whole inventory. If another command owns
+the session store, retry the same request after it finishes. For read-only media use the
+stateless inventory with the required grant. H2 and H3 descriptor reads remain immutable
+and cannot use this clock writer.
 
 Durable follow rechecks time after every unlocked quiet wait. Native supervision and probe
 continuations retain exact evidence roots and native receipt adjacency while independently

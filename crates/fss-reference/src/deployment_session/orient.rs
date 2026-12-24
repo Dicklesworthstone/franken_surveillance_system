@@ -8,6 +8,7 @@
 use super::*;
 use crate::agent_orient::{orient_deployment_for_probe, orient_deployment_for_workspace};
 use crate::agent_session::checkpoint::journal::projection::SessionProjectionSnapshot;
+use crate::retained_source::{ImmutableRetainedSource, RetainedSource};
 
 /// One explicitly scoped read. View and budget affect this response, never the retained session.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -340,21 +341,21 @@ pub(super) fn with_admitted_session_metadata_read<T>(
 /// shared allowance, admitted before I/O. A plain path selects
 /// read-only evidence-clock admission, so no runtime watermark writer can be constructed.
 pub(crate) fn observe_session_metadata(
-    root: &Path,
+    source: &ImmutableRetainedSource<'_>,
     principal: &PrincipalId,
     session_id: &SessionId,
-    budget: &crate::agent_orient::MetadataReadBudget,
-    cancelled: &dyn Fn() -> bool,
 ) -> Result<crate::retained_source::RetainedSessionObservation, DeploymentSessionError> {
+    let budget = source.metadata_budget();
+    let cancelled = &|| source.context_cancelled();
     let (mut observation, read_bytes, read_objects) = with_admitted_session_history(
-        root,
+        source.root(),
         principal,
         session_id,
         |root, limits| {
             DeploymentHistory::read_metadata_cancellable(root, limits, budget, cancelled)
         },
         Some(budget),
-        Some(budget),
+        Some(source),
         cancelled,
         |_| {},
         |read| {
@@ -394,6 +395,71 @@ pub(crate) fn observe_session_metadata(
     Ok(observation)
 }
 
+/// Inspect current mask bindings under one existing live session and its retained lock.
+/// Only the native clock watermark or expiry can be settled. The caller must separately
+/// admit its launcher grant and keep the compiled result private until this returns.
+/// Immutable hydration continues to use evidence time and never opens this writer.
+pub fn with_live_mask_session<T>(
+    source: &ImmutableRetainedSource<'_>,
+    principal: &PrincipalId,
+    session_id: &SessionId,
+    clock: &dyn SessionTimeAuthority,
+    inspect: impl FnOnce() -> T,
+) -> Result<T, DeploymentSessionError> {
+    let budget = source.metadata_budget();
+    if source.principal() != principal.as_str() {
+        budget.fail();
+        return Err(DeploymentSessionError::SessionUnknown);
+    }
+    if source.admission_cancelled() {
+        return Err(SessionTimeError::Cancelled.into());
+    }
+    budget.ensure_valid().map_err(|_| {
+        DeploymentSessionError::StoreInvalid("retained mask read allowance is unavailable".into())
+    })?;
+    let result = with_admitted_session_history(
+        SessionContext::runtime(source.root(), clock),
+        principal,
+        session_id,
+        |root, limits| {
+            DeploymentHistory::read_metadata_cancellable(root, limits, budget, &|| {
+                source.admission_cancelled()
+            })
+        },
+        Some(budget),
+        Some(source),
+        &|| source.context_cancelled(),
+        |_| {},
+        |read| {
+            let snapshot = source.snapshot();
+            if read.head.ledger_tail_uncommitted
+                || read.head.effect_tail_uncommitted
+                || read.anchor_moved
+                || read.session.current_anchor != snapshot.anchor
+                || snapshot_anchor_token(read.head) != snapshot_anchor_token(snapshot)
+            {
+                return Err(DeploymentSessionError::SessionStale(
+                    "mask inventory requires the current verified session head".into(),
+                ));
+            }
+            if !read.session.capabilities.contains("CAP-AGENT-QUERY-001") {
+                return Err(
+                    DurableSessionError::Session(ReferenceSessionError::GrantEscalation).into(),
+                );
+            }
+            let answer = inspect();
+            if source.admission_cancelled() {
+                return Err(SessionTimeError::Cancelled.into());
+            }
+            Ok(answer)
+        },
+    );
+    if result.is_err() {
+        budget.fail();
+    }
+    result.map(|(answer, _, _)| answer)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn with_admitted_session_history<T>(
     root: impl SessionRoot,
@@ -401,7 +467,7 @@ fn with_admitted_session_history<T>(
     session_id: &SessionId,
     history: impl FnOnce(&Path, &OrientLimits) -> Result<DeploymentHistory, DeploymentReadError>,
     metadata_budget: Option<&crate::agent_orient::MetadataReadBudget>,
-    session_budget: Option<&crate::agent_orient::MetadataReadBudget>,
+    session_source: Option<&ImmutableRetainedSource<'_>>,
     cancelled: &dyn Fn() -> bool,
     observed: impl FnOnce(&DeploymentSnapshot),
     read: impl FnOnce(&AdmittedSessionRead<'_>) -> Result<T, DeploymentSessionError>,
@@ -416,6 +482,7 @@ fn with_admitted_session_history<T>(
     // The immutable retained-source adapter shares its actual remaining allowance with
     // every journal/pin read. Existing native session callers keep their established
     // accounting; none receive a fresh allowance through this optional adapter.
+    let session_budget = session_source.map(ImmutableRetainedSource::metadata_budget);
     let read_session_file = |path: &Path, maximum: usize| -> io::Result<Option<Vec<u8>>> {
         let Some(budget) = session_budget else {
             return read_bounded(path, maximum);
@@ -514,12 +581,26 @@ fn with_admitted_session_history<T>(
         // Open only the already verified existing prefix. Holding the original lock prevents
         // a competing writer between admission, its durable pin and the disclosed projection.
         let verified_tip = store.root();
-        let writer = DurableSessionStore::open_existing_with_coordination(
-            &journal_path,
-            verified_tip,
-            DurableSessionLimits::default(),
-            WorkClaimLimits::default(),
-        )
+        let writer = if let Some(budget) = session_budget {
+            // A clock callback can run arbitrary owner code. Recheck the fence and
+            // pin before settling, then compare every admitted byte on the writer.
+            admission(&root)?;
+            let current_pin = read_session_file(&pin_path, MAX_PIN_BYTES)
+                .map_err(|error| io_failure("runtime session pin", &error))?;
+            if current_pin.as_deref() != Some(pin_bytes.as_slice()) {
+                return Err(DeploymentSessionError::StoreInvalid(
+                    "session root pin changed during clock admission".into(),
+                ));
+            }
+            DurableSessionStore::open_clock_writer(&journal_path, verified_tip, &bytes, budget)
+        } else {
+            DurableSessionStore::open_existing_with_coordination(
+                &journal_path,
+                verified_tip,
+                DurableSessionLimits::default(),
+                WorkClaimLimits::default(),
+            )
+        }
         .map_err(DeploymentSessionError::clock_writer_open)?;
         let mut journal = SessionJournal {
             root: root.clone(),
@@ -650,6 +731,40 @@ fn with_admitted_session_history<T>(
             Err(error) => return Err(error),
         }
 
+        let sample_release = || -> Result<_, DeploymentSessionError> {
+            let observed = context.now_at(now, principal)?;
+            if observed < now {
+                return Err(SessionTimeError::Uncertain.into());
+            }
+            let admitted = store
+                .session_workspace(principal, session_id, observed)
+                .map(|_| ());
+            Ok((observed, admitted))
+        };
+        // The live mask reader has two owners that can call back into the transport.
+        // Finish both before the last session prefix check, with the session lock
+        // still held. Only the retained context may be polled after source verification.
+        let release = if let Some(source) = session_source.filter(|_| context.is_runtime()) {
+            let (observed, admitted) = sample_release()?;
+            // Once expiry has been observed, no more disclosure work is needed.
+            // Finish prefix verification and settle even if the transport stops.
+            if admitted.is_ok() {
+                source
+                    .revalidate_snapshot_metadata()
+                    .and_then(|()| source.revalidate())
+                    .map_err(|_| {
+                        if source.metadata_budget().was_cancelled() {
+                            return DeploymentSessionError::Time(SessionTimeError::Cancelled);
+                        }
+                        DeploymentSessionError::Read(DeploymentReadError::Unreadable {
+                            reason: "retained mask custody could not be revalidated".into(),
+                        })
+                    })?;
+            }
+            Some((observed, admitted))
+        } else {
+            None
+        };
         // A cooperating writer is excluded by the existing lock. Out-of-contract drift observed
         // during metadata/custody reads must still withhold the answer rather than mix prefixes.
         admission(&root)?;
@@ -669,14 +784,14 @@ fn with_admitted_session_history<T>(
             ));
         }
         if context.is_runtime() {
-            let observed = context.now_at(now, principal)?;
-            if observed < latest_now {
-                return Err(SessionTimeError::Uncertain.into());
-            }
+            let (observed, admitted) = match release {
+                Some(verified) => verified,
+                None => sample_release()?,
+            };
             latest_now = observed;
             // Preserve the captured proof root while checking the fresh release time.
             // Any refusal below persists this observation under the same retained lock.
-            store.session_workspace(principal, session_id, latest_now)?;
+            admitted?;
         }
         checkpoint()?;
         let bytes_read = (bytes.len() as u64 + pin_bytes.len() as u64) * 2 + admission_read_bytes;
@@ -686,7 +801,7 @@ fn with_admitted_session_history<T>(
             if runtime_journal.is_some() { 6 } else { 4 },
         ))
     })();
-    if result.is_err() && context.is_runtime() {
+    if result.is_err() && context.is_runtime() && (session_source.is_none() || latest_now != now) {
         // Sealed native continuations must keep their successful read at the native root.
         // A refusal still records the fresh clock/expiry under this same exclusive lock.
         if let Some(journal) = runtime_journal.as_mut() {

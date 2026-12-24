@@ -57,7 +57,7 @@ pub struct ImmutableRetainedReadLimits {
 /// Payload I/O consumed by an immutable owner, without filesystem framing or syscall claims.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RetainedReadUsage {
-    /// Payload bytes returned by successful native bounded reads.
+    /// Payload bytes debited, including reservations for bounded clock settlement.
     pub read_bytes: u64,
     /// Attempted payload reads, including metadata and final revalidation.
     pub read_objects: u64,
@@ -461,11 +461,7 @@ impl<'a> ImmutableRetainedSource<'a> {
             )
         })?;
         let observed = crate::deployment_session::orient::observe_session_metadata(
-            &self.root,
-            principal,
-            session_id,
-            &self.budget,
-            &|| self.cx.checkpoint(STAGE).is_err(),
+            self, principal, session_id,
         );
         if observed.is_err() {
             self.budget.fail();
@@ -473,7 +469,7 @@ impl<'a> ImmutableRetainedSource<'a> {
         observed
     }
 
-    /// Aggregate successful payload bytes and attempted payload reads.
+    /// Aggregate debited payload bytes and attempts, including clock reservations.
     #[must_use]
     pub fn usage(&self) -> RetainedReadUsage {
         let (read_bytes, read_objects) = self.budget.consumed();
@@ -499,12 +495,20 @@ impl<'a> ImmutableRetainedSource<'a> {
             .map_err(|_| budget_failure(&self.budget))
     }
 
-    fn admission_cancelled(&self) -> bool {
+    pub(crate) fn metadata_budget(&self) -> &MetadataReadBudget {
+        &self.budget
+    }
+
+    pub(crate) fn principal(&self) -> &str {
+        self.cx.io_authority().principal()
+    }
+
+    pub(crate) fn admission_cancelled(&self) -> bool {
         self.budget
             .observe_cancellation((self.cancelled)() || self.cx.checkpoint(STAGE).is_err())
     }
 
-    fn context_cancelled(&self) -> bool {
+    pub(crate) fn context_cancelled(&self) -> bool {
         self.budget
             .observe_cancellation(self.cx.checkpoint(STAGE).is_err())
     }
