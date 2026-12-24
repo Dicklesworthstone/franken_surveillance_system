@@ -104,6 +104,7 @@ pub(crate) fn execute_holds(
 /// Executes `query --target privacy-masks` and renders a registered `AgentResponseEnvelope`.
 pub(crate) fn execute_privacy_masks(
     req: &PrivacyMasksQueryRequest,
+    clock: crate::session_time::Clock<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> (String, ExitIdentity) {
     // A transport can signal cancellation just once. Never call it again during
@@ -116,7 +117,7 @@ pub(crate) fn execute_privacy_masks(
         }
         false
     };
-    let result = run_privacy_masks(req, &probe);
+    let result = run_privacy_masks(req, clock, &probe);
     let result = if stopped.load(Ordering::Relaxed) {
         Err(OpsError::Cancelled)
     } else {
@@ -292,6 +293,7 @@ fn run_holds<'a>(
 
 fn run_privacy_masks<'a>(
     req: &'a PrivacyMasksQueryRequest,
+    clock: crate::session_time::Clock<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<OpsEnvelopeParams<'a>, OpsError> {
     if cancelled() {
@@ -312,7 +314,7 @@ fn run_privacy_masks<'a>(
     )
     .map_err(|_| mask_read_refusal(false))?;
     let (_, cx) = build_readonly_context(&req.root, basis.site_lineage(), &req.principal, &[])?;
-    let result = inspect_privacy_masks(req, &basis, &cx, cancelled);
+    let result = inspect_privacy_masks(req, &basis, &cx, clock, cancelled);
     cx.drain_and_finalize();
     result
 }
@@ -397,6 +399,7 @@ fn inspect_privacy_masks<'a>(
     req: &'a PrivacyMasksQueryRequest,
     basis: &DeploymentHistory,
     cx: &ReplayCx,
+    clock: crate::session_time::Clock<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<OpsEnvelopeParams<'a>, OpsError> {
     let source = open_readonly_source(&req.root, cx, cancelled)
@@ -418,6 +421,26 @@ fn inspect_privacy_masks<'a>(
             "privacy query requires an unchanged, verified session owned by this principal".into(),
         )
     };
+    if let (Some(id), Some(clock)) = (&req.session_id, clock) {
+        use fss_reference::deployment_session::orient::with_live_mask_session;
+        use fss_reference::deployment_session::{DeploymentSessionError, SessionTimeError};
+
+        let result = with_live_mask_session(&source, &req.principal, id, clock, || {
+            compile_mask_inventory(req, &source, cancelled)
+        });
+        let mut answer = result.map_err(|error| match error {
+            DeploymentSessionError::Time(SessionTimeError::Cancelled) => OpsError::Cancelled,
+            DeploymentSessionError::SessionUnknown | DeploymentSessionError::SessionStale(_) => {
+                session_refusal()
+            }
+            other => OpsError::session_admission(other),
+        })??;
+        answer.boundary.preserved_truth.push(
+            "Live session clock admitted. Lease, grants, workspace and token balance unchanged."
+                .to_owned(),
+        );
+        return Ok(answer);
+    }
     let observe = || {
         req.session_id
             .as_ref()
@@ -426,6 +449,7 @@ fn inspect_privacy_masks<'a>(
                     .observe_session_metadata(&req.principal, id)
                     .map_err(|_| session_refusal())?;
                 if observed.anchor_moved
+                    || !observed.session.capabilities.contains(CAP_AGENT_QUERY)
                     || observed.session.current_anchor != snapshot.anchor
                     || observed.orientation.anchor_token != snapshot_anchor_token(snapshot)
                 {
@@ -441,7 +465,26 @@ fn inspect_privacy_masks<'a>(
             .transpose()
     };
     let session = observe()?;
-    let sensors = collect_mask_bindings(&source, req.sensor.as_ref(), cancelled)?;
+    let answer = compile_mask_inventory(req, &source, cancelled)?;
+    source
+        .revalidate_snapshot_metadata()
+        .and_then(|()| source.revalidate())
+        .map_err(|err| {
+            mask_read_refusal(matches!(err, FileIngestError::CancellationRequested { .. }))
+        })?;
+    if observe()? != session {
+        return Err(session_refusal());
+    }
+    Ok(answer)
+}
+
+fn compile_mask_inventory<'a>(
+    req: &'a PrivacyMasksQueryRequest,
+    source: &ImmutableRetainedSource<'_>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<OpsEnvelopeParams<'a>, OpsError> {
+    let snapshot = source.snapshot();
+    let sensors = collect_mask_bindings(source, req.sensor.as_ref(), cancelled)?;
 
     let mut rows = Vec::with_capacity(sensors.len());
     let mut fp_enc = CanonicalEncoder::new();
@@ -465,20 +508,6 @@ fn inspect_privacy_masks<'a>(
             .checked_sub(row.len())
             .ok_or_else(mask_inventory_too_large)?;
         rows.push(row);
-    }
-
-    let revalidated = match source.revalidate_snapshot_metadata() {
-        Ok(()) => source.revalidate(),
-        Err(err) => Err(err),
-    };
-    if let Err(err) = revalidated {
-        return Err(mask_read_refusal(matches!(
-            err,
-            FileIngestError::CancellationRequested { .. }
-        )));
-    }
-    if observe()? != session {
-        return Err(session_refusal());
     }
 
     let fingerprint = ContentDigest::sha256(&fp_enc.finish());

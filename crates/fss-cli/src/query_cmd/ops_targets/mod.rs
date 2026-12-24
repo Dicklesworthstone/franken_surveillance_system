@@ -112,6 +112,17 @@ pub enum OpsDispatch {
 pub enum OpsError {
     /// Required capability was not granted by the launcher or verified session.
     CapabilityDenied(String),
+    /// Native session-clock or custody refusal, without private storage details.
+    SessionAdmission {
+        /// Registered identity from the session owner.
+        error_id: &'static str,
+        /// Bounded, non-sensitive recovery instructions.
+        guidance: String,
+        /// Recovery class from the native session owner.
+        recovery_class: &'static str,
+        /// Whether the caller may repeat the same request.
+        safe_retry: ResponseSafeRetry,
+    },
     /// Mutating commit omitted its mandatory `approval_digest`.
     ApprovalRequired(String),
     /// Mutating commit supplied an approval digest that does not match the current preview.
@@ -142,11 +153,37 @@ pub enum OpsError {
 }
 
 impl OpsError {
+    fn session_admission(error: fss_reference::deployment_session::DeploymentSessionError) -> Self {
+        use fss_reference::deployment_session::DeploymentSessionError;
+        // Only fixed clock and lock messages can cross this boundary. Other
+        // session diagnostics may include path, slot or principal details.
+        let public_reason = matches!(
+            error,
+            DeploymentSessionError::ClockStorageReadOnly
+                | DeploymentSessionError::Time(_)
+                | DeploymentSessionError::StoreLocked
+        );
+        match crate::session_cmd::classify(error) {
+            Ok(refusal) => Self::SessionAdmission {
+                error_id: refusal.error_id,
+                guidance: if public_reason {
+                    format!("{}. {}", refusal.reason, refusal.guidance)
+                } else {
+                    refusal.guidance.to_owned()
+                },
+                recovery_class: refusal.recovery_class,
+                safe_retry: refusal.safe_retry,
+            },
+            Err(_) => Self::OperationFailed("cannot verify live session authority".into()),
+        }
+    }
+
     /// Registered stable machine error identity for this refusal.
     #[must_use]
     pub const fn error_id(&self) -> &'static str {
         match self {
             Self::CapabilityDenied(_) => ERR_CAPABILITY_DENIED,
+            Self::SessionAdmission { error_id, .. } => error_id,
             Self::ApprovalRequired(_) => ERR_APPROVAL_REQUIRED,
             Self::ApprovalMismatch(_) => ERR_APPROVAL_MISMATCH,
             Self::DaemonUnavailable(_) => ERR_DAEMON_OFFLINE,
@@ -182,6 +219,7 @@ impl fmt::Display for OpsError {
             | Self::NotFound(detail)
             | Self::OperationFailed(detail) => f.write_str(detail),
             Self::ControlOutcomeUncertain { detail, .. } => f.write_str(detail),
+            Self::SessionAdmission { guidance, .. } => f.write_str(guidance),
             Self::Cancelled => f.write_str("operational request cancelled before completion"),
         }
     }
@@ -565,6 +603,7 @@ pub(crate) fn render_refusal_envelope(
     );
     let payload_digest = ContentDigest::sha256(payload_json.as_bytes());
     let recovery = match error {
+        OpsError::SessionAdmission { recovery_class, .. } => *recovery_class,
         OpsError::DaemonUnavailable(_) => "backoff",
         OpsError::ControlOutcomeUncertain { .. } => "reconciliation_required",
         OpsError::ApprovalRequired(_) | OpsError::ApprovalMismatch(_) => "operator_action_required",
@@ -618,10 +657,10 @@ pub(crate) fn render_refusal_envelope(
         None,
         uncertain.map(|(key, _, _)| key.to_text()),
         recovery,
-        if uncertain.is_some() {
-            ResponseSafeRetry::YesSameRequest
-        } else {
-            ResponseSafeRetry::No
+        match error {
+            OpsError::ControlOutcomeUncertain { .. } => ResponseSafeRetry::YesSameRequest,
+            OpsError::SessionAdmission { safe_retry, .. } => *safe_retry,
+            _ => ResponseSafeRetry::No,
         },
         false,
         with_audit_requirement(if uncertain.is_some() {
@@ -637,7 +676,13 @@ pub(crate) fn render_refusal_envelope(
                 completed: vec![format!("Refused fail-closed ({}).", error.error_id())],
                 not_started: Vec::new(),
                 possibly_occurred: Vec::new(),
-                preserved_truth: vec!["This refusal asserts no operation receipt or semantic completion.".into()],
+                preserved_truth: if session_id.is_some()
+                    && payload_schema == holds_masks::PRIVACY_MASKS_PAYLOAD_SCHEMA
+                {
+                    vec!["No mask inventory was released. A live admission can persist clock or expiry even on refusal. No lease or grant is renewed.".into()]
+                } else {
+                    vec!["This refusal asserts no operation receipt or semantic completion.".into()]
+                },
                 invalidated: Vec::new(),
             }
         }),

@@ -1245,7 +1245,9 @@ fn execute_fss_with_clock_and_control(
         FssCommand::Follow(ref args) => {
             crate::follow_cmd::execute_follow_with_request_control(args, clock, control)
         }
-        FssCommand::Query(ref args) => crate::query_cmd::execute_query_with_control(args, control),
+        FssCommand::Query(ref args) => {
+            crate::query_cmd::execute_query_with_time_and_control(args, clock, control)
+        }
         FssCommand::FootageQuery(ref args) => execute_footage_query_with_control(args, control),
         FssCommand::OnvifQuery(ref args) => execute_onvif_query_with_control(args, control),
         FssCommand::QsrQuery(ref args) => execute_qsr_query_with_control(args, control),
@@ -1310,7 +1312,9 @@ fn execute_fss_with_clock_and_control(
         FssCommand::Search(ref args) => crate::search_memory_cmd::execute_search(args),
         FssCommand::Memory(ref cmd) => crate::search_memory_cmd::execute_memory(cmd),
         FssCommand::SubcommandHelp(text) => (text, ExitIdentity::SUCCESS),
-        FssCommand::Unified(ref cmd) => crate::unified::execute_unified_with_control(cmd, control),
+        FssCommand::Unified(ref cmd) => {
+            crate::unified::execute_unified_with_time_and_control(cmd, clock, control)
+        }
     }
 }
 

@@ -218,6 +218,14 @@ pub fn execute_unified_with_control(
     cmd: &UnifiedCommand,
     control: &crate::RequestControl<'_>,
 ) -> (String, ExitIdentity) {
+    execute_unified_with_time_and_control(cmd, None, control)
+}
+
+pub(crate) fn execute_unified_with_time_and_control(
+    cmd: &UnifiedCommand,
+    clock: crate::session_time::Clock<'_>,
+    control: &crate::RequestControl<'_>,
+) -> (String, ExitIdentity) {
     if control.is_cancelled() {
         return (
             "{\"error\":\"ERR-CLI-READ-CANCELLED-001\",\"message\":\"cancelled before dispatch\"}"
@@ -246,7 +254,7 @@ pub fn execute_unified_with_control(
         ),
         UnifiedBackend::InProcessHolds => execute_holds_in_process(&cmd.args, control),
         UnifiedBackend::InProcessPrivacyMasks => {
-            execute_privacy_list_in_process(&cmd.args, control)
+            execute_privacy_list_in_process(&cmd.args, clock, control)
         }
         UnifiedBackend::InProcessVault => {
             crate::vault_cmd::execute_vault_command(cmd.verb, &cmd.args, control)
@@ -520,6 +528,7 @@ fn execute_holds_in_process(
 
 fn execute_privacy_list_in_process(
     tokens: &[ArgToken],
+    clock: crate::session_time::Clock<'_>,
     control: &crate::RequestControl<'_>,
 ) -> (String, ExitIdentity) {
     let opts = match parse_in_process_opts("fss privacy list", tokens, &[CAP_AGENT_QUERY]) {
@@ -533,7 +542,7 @@ fn execute_privacy_list_in_process(
         sensor: opts.sensor,
         granted_capabilities: opts.capabilities,
     };
-    ops_targets::execute_with_control(&OpsDispatch::PrivacyMasks(req), control)
+    ops_targets::execute_with_time_and_control(&OpsDispatch::PrivacyMasks(req), clock, control)
 }
 
 fn execute_fusion_or_companion(

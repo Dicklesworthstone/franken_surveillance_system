@@ -461,6 +461,181 @@ fn dynamic_orient_plan_affordance_tracks_real_deployment_corroboration() -> Test
 }
 
 #[test]
+fn live_mask_inventory_matches_across_mcp_query_and_privacy_list() -> Test {
+    let fixture = OpsFixture::build("mask-live")?;
+    let opened = fixture.run_mcp_session(
+        ALL_CAPS,
+        &[(
+            2,
+            "session_open",
+            r#"{"mission":"Read active masks","objective":"Check inventory","budget_tokens":10000}"#
+                .to_owned(),
+        )],
+    )?;
+    let (failed, open) = extract_envelope(&opened[0])?;
+    assert!(!failed, "{open:?}");
+    let id = text(&open, "sessionId")?;
+    let request = format!(r#"{{"target":"privacy-masks","session":"{id}"}}"#);
+    let query = [(3, "query", request)];
+    let denied = fixture.run_mcp_session(&[], &query)?;
+    let (failed, refusal) = extract_envelope(&denied[0])?;
+    assert!(failed);
+    assert_eq!(text(&refusal, "errorId")?, ERR_CAPABILITY_DENIED);
+    assert!(!format!("{refusal:?}").contains("driveway-cam"));
+
+    let replies = fixture.run_mcp_session(&[CAP_AGENT_QUERY], &query)?;
+    let (failed, envelope) = extract_envelope(&replies[0])?;
+    assert!(!failed, "{envelope:?}");
+    assert_eq!(text(&envelope, "sessionId")?, id);
+    let payload = field(&envelope, "payload")?;
+    assert_eq!(field(payload, "sensorCount")?.integer(), Some(1));
+    assert!(!bool_field(payload, "effectsAuthorized")?);
+    for args in [
+        &[
+            "query",
+            "--target",
+            "privacy-masks",
+            "--capability",
+            CAP_AGENT_QUERY,
+        ][..],
+        &["privacy", "list"],
+    ] {
+        let reply = Command::new(env!("CARGO_BIN_EXE_fss"))
+            .args(args)
+            .arg("--root")
+            .arg(&fixture.root)
+            .args(["--principal", PRINCIPAL, "--session", id, "--json"])
+            .output()?;
+        assert!(reply.status.success(), "{reply:?}");
+        assert_eq!(
+            parse_mcp_reply(std::str::from_utf8(&reply.stdout)?)?,
+            envelope
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn live_mask_inventory_rechecks_the_clock_custody_and_expiry_before_disclosure() -> Test {
+    use fss_cli::error::ExitIdentity;
+    use fss_cli::{execute_fss_with_exit, execute_fss_with_time, parse_fss_args};
+    use fss_reference::deployment_session::{
+        OpenSessionRequest, SESSION_JOURNAL_FILE, SESSION_ROOT_PIN_FILE, SESSIONS_RELPATH,
+        SessionContext, SessionTimeAuthority, SessionTimeError, open_session,
+    };
+    use std::cell::Cell;
+
+    struct Clock<F>(F);
+    impl<F: Fn() -> Result<TimestampNs, SessionTimeError>> SessionTimeAuthority for Clock<F> {
+        fn observe(
+            &self,
+            _: &Path,
+            principal: &PrincipalId,
+        ) -> Result<TimestampNs, SessionTimeError> {
+            assert_eq!(principal.as_str(), PRINCIPAL);
+            (self.0)()
+        }
+    }
+    let refused = |(body, exit): (String, ExitIdentity)| {
+        assert_eq!(exit, ExitIdentity::AGENT_REFUSED, "{body}");
+        assert!(!body.contains("sensorCount") && !body.contains("driveway-cam"));
+    };
+    const NOW: i128 = 1_800_000_000_000_000_000;
+    for fault in ["expiry", "pin", "journal", "policy"] {
+        let fixture = OpsFixture::build(fault)?;
+        let opened = open_session(
+            SessionContext::runtime(&fixture.root, &Clock(|| Ok(TimestampNs(NOW)))),
+            &OpenSessionRequest {
+                mission: "Inspect current privacy masks".into(),
+                objective: "Bind inventory to the admitted owner and current head".into(),
+                principal: PrincipalId::parse(PRINCIPAL)?,
+                view: AgentView::Brief,
+                token_budget: 10_000,
+            },
+        )?;
+        let root = fixture.root.to_str().ok_or("expected UTF-8 fixture")?;
+        let command = || {
+            parse_fss_args(
+                [
+                    "privacy",
+                    "list",
+                    "--root",
+                    root,
+                    "--principal",
+                    PRINCIPAL,
+                    "--session",
+                    opened.session.session_id.as_str(),
+                    "--json",
+                ]
+                .map(Into::into),
+            )
+        };
+        let dir = fixture.root.join(SESSIONS_RELPATH);
+        let pin = dir.join(SESSION_ROOT_PIN_FILE);
+        let journal = dir.join(SESSION_JOURNAL_FILE);
+        let before = fs::read(&pin)?;
+        refused(execute_fss_with_exit(command()?));
+        for error in [SessionTimeError::Cancelled, SessionTimeError::Uncertain] {
+            refused(execute_fss_with_time(command()?, &Clock(|| Err(error))));
+        }
+        assert_eq!(fs::read(&pin)?, before);
+        let (body, exit) = execute_fss_with_time(command()?, &Clock(|| Ok(TimestampNs(NOW + 100))));
+        assert_eq!(exit, ExitIdentity::SUCCESS, "{body}");
+        assert!(body.contains("sensor:driveway-cam"));
+        let admitted = fs::read(&pin)?;
+        assert_ne!(admitted, before);
+        refused(execute_fss_with_time(
+            command()?,
+            &Clock(|| Ok(TimestampNs(NOW + 50))),
+        ));
+        assert_eq!(fs::read(&pin)?, admitted);
+
+        let calls = Cell::new(0);
+        let mutate = || -> Test {
+            let policy = PrivacyMaskPolicy::new(
+                SensorId::parse("sensor:driveway-cam")?,
+                [96, 64],
+                &[[0, 0, 16, 24]],
+            )?;
+            let (_, cx) = write_authority(&fixture.root)?;
+            let mut deployment = ReferenceDeployment::open(&fixture.root, SITE, &cx)?;
+            let preview = preview_mask(&deployment, &policy)?;
+            declare_mask(&mut deployment, &policy, preview.approval, &cx)?;
+            cx.drain_and_finalize();
+            Ok(())
+        };
+        let clock = Clock(|| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                let changed = match fault {
+                    "pin" => fs::write(&pin, b"changed").is_ok(),
+                    "journal" => fs::write(&journal, b"changed").is_ok(),
+                    "policy" => mutate().is_ok(),
+                    _ => return Ok(TimestampNs(opened.session.expires_at_ns)),
+                };
+                assert!(changed);
+            }
+            Ok(TimestampNs(NOW + 100))
+        });
+        refused(execute_fss_with_time(command()?, &clock));
+        assert_eq!(calls.get(), 2);
+        match fault {
+            "pin" => assert_eq!(fs::read(&pin)?, b"changed"),
+            "journal" => assert_eq!(fs::read(&journal)?, b"changed"),
+            "policy" => assert_eq!(fs::read(&pin)?, admitted),
+            _ => {
+                assert_ne!(fs::read(&pin)?, admitted);
+                refused(execute_fss_with_time(
+                    command()?,
+                    &Clock(|| Ok(TimestampNs(NOW + 101))),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn mask_inventory_withholds_rows_on_cancellation_and_last_probe_session_revocation() -> Test {
     use fss_cli::error::ExitIdentity;
     use fss_cli::query_cmd::ops_targets::holds_masks::PrivacyMasksQueryRequest;
