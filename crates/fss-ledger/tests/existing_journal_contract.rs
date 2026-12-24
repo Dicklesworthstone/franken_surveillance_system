@@ -30,6 +30,41 @@ impl Drop for TestDirectory {
 }
 
 #[test]
+fn clock_writer_requires_the_complete_verified_existing_prefix() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    let path = directory.0.join("session.fssj");
+    assert!(Journal::open_existing_exact(&path, &[]).is_err());
+    assert!(!path.exists());
+    let mut owner = Journal::open(&path, IncompleteTailPolicy::Reject)?;
+    owner.append(1, b"first")?;
+    let root = owner.last_root();
+    drop(owner);
+    let bytes = fs::read(&path)?;
+    let mut changed = bytes.clone();
+    changed[0] ^= 1;
+    let mut longer = bytes.clone();
+    longer.push(0);
+    for other in [&bytes[..bytes.len() - 1], &changed, &longer] {
+        assert!(Journal::open_existing_exact(&path, other).is_err());
+        assert_eq!(fs::read(&path)?, bytes);
+    }
+    let (mut owner, report) = Journal::open_existing_exact(&path, &bytes)?;
+    assert_eq!(report.last_root(), root);
+    assert_eq!(owner.last_root(), root);
+    owner.append(2, b"second")?;
+    drop(owner);
+    assert!(Journal::open_existing_exact(&path, &bytes).is_err());
+    let incomplete = directory.0.join("incomplete.fssj");
+    fs::write(&incomplete, b"F")?;
+    assert!(matches!(
+        Journal::open_existing_exact(&incomplete, b"F"),
+        Err(JournalError::IncompleteTail { .. })
+    ));
+    assert_eq!(fs::read(&incomplete)?, b"F");
+    Ok(())
+}
+
+#[test]
 fn existing_only_open_never_creates_a_missing_journal() -> Result<(), Box<dyn Error>> {
     let directory = TestDirectory::new()?;
     let path = directory.0.join("missing.fssj");

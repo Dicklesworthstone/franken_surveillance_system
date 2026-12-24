@@ -61,6 +61,10 @@ pub struct Journal {
 }
 
 impl Journal {
+    /// Upper bound on one successful committed-tail check, including the
+    /// check made immediately before an append.
+    pub const TAIL_READ_BYTES: usize = TRAILER_LEN;
+
     /// Opens or creates a journal after verifying its complete prefix.
     ///
     /// `Truncate` removes only a suffix already classified as incomplete. Corruption is never
@@ -69,7 +73,7 @@ impl Journal {
         path: impl AsRef<Path>,
         tail_policy: IncompleteTailPolicy,
     ) -> Result<Self, JournalError> {
-        Self::open_inner(path, tail_policy, false)
+        Self::open_inner(path, tail_policy, false, None).map(|(journal, _)| journal)
     }
 
     /// Opens or creates a journal while exclusively owning its actual file until this handle drops.
@@ -83,7 +87,18 @@ impl Journal {
         path: impl AsRef<Path>,
         tail_policy: IncompleteTailPolicy,
     ) -> Result<Self, JournalError> {
-        Self::open_inner(path, tail_policy, true)
+        Self::open_inner(path, tail_policy, true, None).map(|(journal, _)| journal)
+    }
+
+    /// Reopen a journal while its caller holds the external store lock.
+    /// Read at most the previously admitted length, compare every byte and
+    /// require a complete history. Never create, truncate or repair the file.
+    /// The owner must independently verify the returned root before appending.
+    pub fn open_existing_exact(
+        path: impl AsRef<Path>,
+        expected: &[u8],
+    ) -> Result<(Self, RecoveryReport), JournalError> {
+        Self::open_inner(path, IncompleteTailPolicy::Reject, false, Some(expected))
     }
 
     /// Opens only an existing regular file, exclusively locks its physical identity, and
@@ -199,7 +214,8 @@ impl Journal {
         path: impl AsRef<Path>,
         tail_policy: IncompleteTailPolicy,
         exclusive: bool,
-    ) -> Result<Self, JournalError> {
+        expected: Option<&[u8]>,
+    ) -> Result<(Self, RecoveryReport), JournalError> {
         let path = path.as_ref().to_path_buf();
         let existing_meta = match fs::symlink_metadata(&path) {
             Ok(meta) => {
@@ -212,7 +228,7 @@ impl Journal {
                 }
                 Some(meta)
             }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(err) if err.kind() == io::ErrorKind::NotFound && expected.is_none() => None,
             Err(err) => return Err(err.into()),
         };
         let mut file = if existing_meta.is_some() {
@@ -264,9 +280,39 @@ impl Journal {
             File::open(parent)?.sync_all()?;
         }
         file.seek(SeekFrom::Start(0))?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        let recovery = recover_bytes(&bytes)?;
+        let recovery = if let Some(prefix) = expected {
+            let expected_len =
+                u64::try_from(prefix.len()).map_err(|_| JournalError::LengthOverflow)?;
+            let check_length = |observed_len| {
+                if observed_len != expected_len {
+                    return Err(JournalError::ExternalMutation {
+                        expected_len,
+                        observed_len,
+                        kind: ExternalMutationKind::LengthDivergence,
+                    });
+                }
+                Ok(())
+            };
+            check_length(fd_meta.len())?;
+            let mut buffer = [0_u8; 8192];
+            for chunk in prefix.chunks(buffer.len()) {
+                let actual = &mut buffer[..chunk.len()];
+                file.read_exact(actual)?;
+                if actual != chunk {
+                    return Err(JournalError::ExternalMutation {
+                        expected_len,
+                        observed_len: expected_len,
+                        kind: ExternalMutationKind::ContentDivergence,
+                    });
+                }
+            }
+            check_length(file.metadata()?.len())?;
+            recover_bytes(prefix)?
+        } else {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            recover_bytes(&bytes)?
+        };
         let next_sequence = recovery.records.last().map_or(Ok(1_u64), |record| {
             record
                 .sequence
@@ -285,7 +331,7 @@ impl Journal {
             }
         }
         file.seek(SeekFrom::Start(recovery.committed_len))?;
-        Ok(Self {
+        let journal = Self {
             path,
             file,
             next_sequence,
@@ -293,7 +339,8 @@ impl Journal {
             committed_len: recovery.committed_len,
             pending: None,
             fail_after: None,
-        })
+        };
+        Ok((journal, recovery))
     }
 
     /// Path backing this journal.
