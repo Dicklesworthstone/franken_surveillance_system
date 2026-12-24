@@ -219,7 +219,7 @@ pub enum DeploymentSessionError {
     HandoffUnknown,
     /// The handoff is tampered, incomplete, expired, unauthorized, or foreign.
     HandoffInvalid(String),
-    /// Another command holds the session store.
+    /// Another command held the session store or initialized it during this request.
     StoreLocked,
     /// The verified session prefix cannot be opened to persist a live clock on read-only storage.
     ClockStorageReadOnly,
@@ -268,7 +268,9 @@ impl fmt::Display for DeploymentSessionError {
             }
             Self::HandoffUnknown => f.write_str("no handoff with that identity is published"),
             Self::HandoffInvalid(reason) => write!(f, "handoff refused: {reason}"),
-            Self::StoreLocked => f.write_str("the agent-session store is held by another command"),
+            Self::StoreLocked => f.write_str(
+                "another command held or initialized the agent-session store during this request",
+            ),
             Self::ClockStorageReadOnly => {
                 f.write_str("the live session clock cannot be recorded on read-only storage")
             }
@@ -842,6 +844,8 @@ struct SessionJournal {
 
 enum JournalAccess {
     Existing,
+    /// Only for an opening composed before a journal was present. If another
+    /// opener won, retry through normal authorization against its journal.
     StartSession,
 }
 
@@ -1229,9 +1233,24 @@ impl SessionJournal {
             path.try_exists()
                 .map_err(|error| io_failure("session store lookup", &error))
         };
+        // No session files may be created on a failed inventory check. A
+        // concurrent first opener publishes only after creating the journal,
+        // so its in-flight inventory can invalidate our empty-site snapshot.
+        if matches!(access, JournalAccess::StartSession)
+            && let Err(error) = learning::preflight_publication_inventory(&root, false)
+        {
+            if exists(&journal)? && exists(&lock_path)? {
+                return Err(DeploymentSessionError::StoreLocked);
+            }
+            return Err(error);
+        }
         let create_lock = !exists(&lock_path)?;
         if create_lock {
             if exists(&journal)? || exists(&pin_path)? || exists(&staged_pin)? {
+                // The owner may have appeared between the two lookups.
+                if exists(&lock_path)? {
+                    return Err(DeploymentSessionError::StoreLocked);
+                }
                 return Err(DeploymentSessionError::StoreInvalid(
                     "session data exists without its owner lock".to_owned(),
                 ));
@@ -1261,6 +1280,11 @@ impl SessionJournal {
             Err(TryLockError::Error(error)) => return Err(io_failure("session lock", &error)),
         };
         ensure_agent_writable(&root)?;
+        // A successful preflight can also lose the race. Never publish a
+        // second mission from an opening prepared without this history.
+        if matches!(access, JournalAccess::StartSession) && exists(&journal)? {
+            return Err(DeploymentSessionError::StoreLocked);
+        }
         let pin = read_bounded(&pin_path, MAX_PIN_BYTES)
             .map_err(|error| io_failure("session root pin", &error))?
             .map(|bytes| {
@@ -2296,11 +2320,11 @@ pub fn open_session(
         },
         &mission,
     )?;
-    // Validate existing agent/publications health before creating agent/sessions or staging
-    // mission custody so a refused open leaves disk byte-for-byte unchanged.
-    learning::preflight_publication_inventory(root, existing_journal.is_some())?;
     let mut journal = match existing_journal {
-        Some(journal) => journal,
+        Some(journal) => {
+            learning::preflight_publication_inventory(root, true)?;
+            journal
+        }
         None => SessionJournal::acquire(root, JournalAccess::StartSession)?,
     };
     let receipt = publish_record(

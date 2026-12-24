@@ -985,6 +985,79 @@ fn existing_session_lookup_cannot_create_a_missing_lock_or_journal() -> TestResu
 }
 
 #[test]
+fn first_open_retries_when_another_client_started_the_journal() -> TestResult {
+    use super::{JournalAccess, SessionJournal, learning};
+
+    let fixture = Fixture::new("competing-first-open", SITE)?;
+    let root = &fixture.root;
+    let path = root.join(SESSIONS_RELPATH).join(SESSION_JOURNAL_FILE);
+    // This client saw no journal. The other client gets there first.
+    assert!(!path.try_exists()?);
+    let request = open_request()?;
+    let first = open_session(root, &request)?;
+    let before = tree_snapshot(root)?;
+
+    // A publication in progress can make an unlocked inventory look corrupt.
+    // A new opening must start over even if the publisher finishes in time.
+    let held = fss_publication::LocalRootPublisher::open(
+        root.join(PUBLICATIONS_RELPATH),
+        super::publication_limits(),
+    )?;
+    assert!(matches!(
+        learning::preflight_publication_inventory(root, false),
+        Err(DeploymentSessionError::StoreInvalid(_))
+    ));
+    assert!(matches!(
+        SessionJournal::acquire(root, JournalAccess::StartSession),
+        Err(DeploymentSessionError::StoreLocked)
+    ));
+    drop(held);
+    learning::preflight_publication_inventory(root, false)?;
+    assert!(matches!(
+        SessionJournal::acquire(root, JournalAccess::StartSession),
+        Err(DeploymentSessionError::StoreLocked)
+    ));
+    assert_eq!(tree_snapshot(root)?, before);
+    assert_eq!(open_session(root, &request)?, first);
+    assert_eq!(tree_snapshot(root)?, before);
+    Ok(())
+}
+
+#[test]
+fn racing_start_cannot_hide_unowned_or_damaged_custody() -> TestResult {
+    use super::{JournalAccess, SessionJournal};
+
+    let fixture = Fixture::new("damaged-first-open", SITE)?;
+    let root = &fixture.root;
+    let directory = root.join(SESSIONS_RELPATH);
+    fs::create_dir_all(&directory)?;
+    fs::write(directory.join(SESSION_JOURNAL_FILE), b"damaged")?;
+    let before = tree_snapshot(root)?;
+    assert!(matches!(
+        SessionJournal::acquire(root, JournalAccess::StartSession),
+        Err(DeploymentSessionError::StoreInvalid(_))
+    ));
+    assert_eq!(tree_snapshot(root)?, before);
+    assert!(!directory.join(super::SESSION_LOCK_FILE).try_exists()?);
+
+    // A retry from a new snapshot must validate the competing journal.
+    drop(fs::File::create_new(
+        directory.join(super::SESSION_LOCK_FILE),
+    )?);
+    let before = tree_snapshot(root)?;
+    assert!(matches!(
+        SessionJournal::acquire(root, JournalAccess::StartSession),
+        Err(DeploymentSessionError::StoreLocked)
+    ));
+    assert!(matches!(
+        open_session(root, &open_request()?),
+        Err(DeploymentSessionError::StoreInvalid(_))
+    ));
+    assert_eq!(tree_snapshot(root)?, before);
+    Ok(())
+}
+
+#[test]
 fn open_session_preflight_refusal_leaves_agent_directory_byte_identical() -> TestResult {
     // Case 1: agent/publications is an invalid non-directory layout.
     {

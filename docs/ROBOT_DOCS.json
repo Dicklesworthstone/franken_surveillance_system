@@ -327,8 +327,8 @@
       "id": "ERR-AGENT-SESSION-STORE-INVALID-001"
     },
     {
-      "description": "another session command holds the deployment's agent-session store lock",
-      "guidance": "retry after the other command finishes; the store is never shared by two writers",
+      "description": "another command held the session store lock or initialized the store during this request",
+      "guidance": "retry after the other command finishes. Only one writer can hold the store at a time",
       "id": "ERR-AGENT-SESSION-STORE-LOCKED-001"
     },
     {

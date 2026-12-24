@@ -43,6 +43,13 @@ still have the same profile and manifest digest. With original-read
 permission, compare `fss backup plan --json` and `fss-backup plan` using
 the same `--root` and `--allow-originals`.
 
+When clients open the first session together, one may observe a new
+journal or a publication in progress. On `ERR-AGENT-SESSION-STORE-LOCKED-001`
+with `safeRetry=yes_same_request`, wait for the other command to finish
+and retry the same request. At the same head, an exact retry can return
+the original session with its original lease and remaining budget.
+An invalid store calls for inspection. Do not retry it as a lock conflict.
+
 Earlier builds could leave a sessions journal and pin without the
 corresponding publications after refusing such a request. If a later
 plan reports `ERR-BACKUP-RECOVERY-001` with `missing_required_file`,

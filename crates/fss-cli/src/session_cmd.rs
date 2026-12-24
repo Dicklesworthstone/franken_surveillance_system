@@ -48,7 +48,7 @@ pub const ERR_AGENT_HANDOFF_NOT_FOUND: &str = "ERR-AGENT-HANDOFF-NOT-FOUND-001";
 /// Registered error identity: the handoff is tampered, incomplete, expired, unauthorized, or
 /// foreign.
 pub const ERR_AGENT_HANDOFF_INVALID: &str = "ERR-AGENT-HANDOFF-INVALID-001";
-/// Registered error identity: another command holds the deployment's agent-session store.
+/// Another command held the session store or initialized it during this request.
 pub const ERR_AGENT_SESSION_STORE_LOCKED: &str = "ERR-AGENT-SESSION-STORE-LOCKED-001";
 /// Registered error identity: the agent-session store failed verification.
 pub const ERR_AGENT_SESSION_STORE_INVALID: &str = "ERR-AGENT-SESSION-STORE-INVALID-001";
