@@ -362,6 +362,87 @@ def validate_row_semantics(
         )
 
 
+OPERATIONAL_PROFILE = "architecture/agent_operational_profile.v1.json"
+OPERATIONAL_RUST = "crates/fss-core/src/contract_basis/operations.rs"
+OPERATIONAL_RESOURCES = (
+    "schemas/agent_operational_payload.v1.json",
+    "schemas/agent_operational_request.v1.json",
+    "schemas/daemon_control_outcome.v1.json",
+    "schemas/evidence_anchor.v1.json",
+    "schemas/graph_algorithm_witness.v1.json",
+)
+OPERATIONAL_BASIS = "sha256:1d24ffb723174c19781d0c3754c3ee64284c797938bd37c84b283c245879bba3"
+
+
+def validate_operational_projection(
+    root: Path, public: dict[str, dict[str, Any]], result: ValidationResult,
+) -> None:
+    """Rebuild the additive selector basis independently, including all referenced bytes."""
+    from agent_hydration_profile_checker import (
+        REFERENCE, basis_fixture, basis_payload, canonical_digest as digest,
+        canonical_text as text, closed_object, sha,
+    )
+
+    def report(code: str, path: str, message: str) -> None:
+        result.add_error(code, path, "#/operational", message)
+
+    try:
+        raw = (root / OPERATIONAL_PROFILE).read_bytes()
+        profile = json.loads(raw, object_pairs_hook=closed_object)
+        resources = {path: (root / path).read_bytes() for path in OPERATIONAL_RESOURCES}
+        operation = sha(
+            text("fss.agent_operational_profile.v1") + digest(REFERENCE["operation"])
+            + digest(sha(raw))
+        )
+        catalog = sha(
+            text("fss.agent_operational_schema_catalog.v1") + digest(REFERENCE["schema"])
+            + b"".join(text(name) + digest(sha(data)) for name, data in resources.items())
+        )
+        if sha(basis_fixture(basis_payload(catalog, operation))) != OPERATIONAL_BASIS:
+            report(ERR_OP_REGISTRY_DRIFT, OPERATIONAL_PROFILE,
+                   "operational selector or schema closure drifted from the admitted basis")
+        source = (root / OPERATIONAL_RUST).read_text(encoding="utf-8")
+        for name, value in (("OPERATION_DIGEST", operation), ("SCHEMA_DIGEST", catalog)):
+            if re.findall(rf'pub const {name}: &str =\s*"([^"]+)";', source) != [value]:
+                report(ERR_OP_RUST_DRIFT, OPERATIONAL_RUST, f"native {name} does not match")
+        rows = _canonical_row_literals(_rust_function_body(source, "row"))
+        if set(rows) != {row["id"] for row in profile["operations"]}:
+            report(ERR_OP_RUST_DRIFT, OPERATIONAL_RUST, "native operational row set differs")
+        schema = json.loads(resources[profile["responseDocument"]], object_pairs_hook=closed_object)
+        arguments = json.loads(resources[profile["requestDocument"]], object_pairs_hook=closed_object)
+        if {item["$ref"] for item in arguments["anyOf"]} != {"#/$defs/" + key for key in rows}:
+            report(ERR_OP_SEMANTIC_INVARIANT, OPERATIONAL_PROFILE, "missing operational request branch")
+        declarations = (root / "registries/SCHEMAS.md").read_text(encoding="utf-8")
+        capabilities = json.loads(
+            (root / "architecture/capabilities.json").read_bytes(), object_pairs_hook=closed_object,
+        )
+        grants = {entry["id"] for entry in capabilities["capabilities"]}
+        all_payloads: set[str] = set()
+        for row in profile["operations"]:
+            identity = row["id"]
+            expected = canonical_fields_from_json(public[identity])
+            expected["requestPayloadSchema"] = profile["requestPayloadSchema"]
+            for field in ("mode", "durable", "requiredCapabilities", "retryClasses"):
+                expected[field] = row[field]
+            names = list(dict.fromkeys(target["payload"] for target in row["targets"].values()))
+            expected["responsePayloadSchemas"] = names
+            if canonical_fields_from_text(rows.get(identity, "")) != expected:
+                report(ERR_OP_RUST_DRIFT, OPERATIONAL_RUST, f"{identity} operational row differs")
+            all_payloads.update(names)
+            for target in row["targets"].values():
+                if not grants.issuperset(row["requiredCapabilities"] + target["additional"]):
+                    report(ERR_OP_SEMANTIC_INVARIANT, OPERATIONAL_PROFILE,
+                           f"{identity} uses an unregistered capability")
+        if {entry["$ref"] for entry in schema["anyOf"]} != {
+            "#/$defs/" + name for name in all_payloads
+        } or any(name not in schema["$defs"] or f"| `{name}` |" not in declarations
+                 for name in all_payloads):
+            report(ERR_OP_SEMANTIC_INVARIANT, OPERATIONAL_PROFILE,
+                   "operational schemas do not match the registered selectors")
+    except (OSError, KeyError, TypeError, AttributeError, ValueError, RecursionError):
+        report(ERR_OP_CORRUPT_FILE, OPERATIONAL_PROFILE, "missing or malformed operational dependency")
+
+
 def validate_agent_operation_registry(repo_root: Path) -> ValidationResult:
     result = ValidationResult()
 
@@ -641,6 +722,7 @@ def validate_agent_operation_registry(repo_root: Path) -> ValidationResult:
                     "frozen retry classes changed in the persisted operation codec",
                 )
 
+    validate_operational_projection(repo_root, json_map, result)
     return result
 
 

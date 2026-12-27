@@ -38,6 +38,7 @@ use crate::agent::{
 use crate::canonical::{CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder};
 use crate::continuation::{ContinuationCursor, ContinuationError, ContinuationScope};
 use crate::contract::ContractError;
+use crate::contract_basis::operations as operational;
 use crate::contract_basis::{
     CompatibilityResult, ContractBasisError, check_compatibility, reference_contract_basis,
     registered_operation,
@@ -585,7 +586,18 @@ impl AgentOperation {
         }
     }
 
-    /// Returns the typed request payload schema of this operation.
+    /// Return a request schema only for a known operation and contract.
+    /// A selector is an input to compilation and has its own shape.
+    #[must_use]
+    pub fn request_payload_schema_for_basis(self, basis: &ContractBasis) -> Option<&'static str> {
+        if self.generation_for_basis(basis)? == operational::GENERATION {
+            Some(operational::REQUEST_SCHEMA)
+        } else {
+            Some(self.request_payload_schema())
+        }
+    }
+
+    /// Returns the reference request payload schema of this operation.
     #[must_use]
     pub const fn request_payload_schema(self) -> &'static str {
         match self {
@@ -651,6 +663,9 @@ impl AgentOperation {
         basis: &ContractBasis,
     ) -> Option<ResponseSchemaList> {
         let generation = self.generation_for_basis(basis)?;
+        if generation == operational::GENERATION {
+            return operational::schemas(self);
+        }
         if generation == crate::contract_basis::HYDRATION_OPERATION_REGISTRY_GENERATION
             && self == Self::Query
         {
@@ -806,7 +821,10 @@ impl AgentOperation {
     /// Explicit profile mode; legacy `mode()` and canonical row bytes remain frozen.
     #[must_use]
     pub fn mode_for_basis(self, basis: &ContractBasis) -> Option<OperationMode> {
-        self.generation_for_basis(basis)?;
+        if self.generation_for_basis(basis)? == operational::GENERATION && self == Self::Investigate
+        {
+            return Some(OperationMode::ReadCompute);
+        }
         Some(
             if self == Self::Query && crate::contract_basis::is_hydration_contract_basis(basis) {
                 OperationMode::CognitionWrite
@@ -826,7 +844,10 @@ impl AgentOperation {
     /// The presentation profile describes requirements; selecting it grants none of them.
     #[must_use]
     pub fn required_capabilities_for_basis(self, basis: &ContractBasis) -> Option<CapabilityList> {
-        self.generation_for_basis(basis)?;
+        if self.generation_for_basis(basis)? == operational::GENERATION && self == Self::Investigate
+        {
+            return Some(&["CAP-AGENT-INVESTIGATE-001"]);
+        }
         Some(
             if self == Self::Query && crate::contract_basis::is_hydration_contract_basis(basis) {
                 &["CAP-AGENT-QUERY-001", "CAP-AGENT-EVIDENCE-HYDRATE-001"]
@@ -839,7 +860,9 @@ impl AgentOperation {
     /// A response loss can leave a committed disclosure charge, so no free read retry is offered.
     #[must_use]
     pub fn retry_classes_for_basis(self, basis: &ContractBasis) -> Option<RetryClassList> {
-        self.generation_for_basis(basis)?;
+        if self.generation_for_basis(basis)? == operational::GENERATION {
+            return operational::retries(self);
+        }
         Some(
             if self == Self::Query && crate::contract_basis::is_hydration_contract_basis(basis) {
                 &[
@@ -866,11 +889,11 @@ impl AgentOperation {
         let frozen = self.retry_classes_for_basis(basis)?;
         // The paid hydration profile has an independent recovery vocabulary.
         // Do not inherit free read retries or duplicate its explicit classes.
-        let hydration =
-            self == Self::Query && crate::contract_basis::is_hydration_contract_basis(basis);
+        let explicit = operational::is_operational_contract_basis(basis)
+            || (self == Self::Query && crate::contract_basis::is_hydration_contract_basis(basis));
         let additions = RESPONSE_RECOVERY_ADDITIONS
             .iter()
-            .filter_map(move |&(id, class)| (!hydration && id == self.id()).then_some(class));
+            .filter_map(move |&(id, class)| (!explicit && id == self.id()).then_some(class));
         Some(frozen.iter().copied().chain(additions))
     }
 
@@ -907,6 +930,9 @@ impl AgentOperation {
     /// Explicit registry selection preserves the original reference universe and row bytes.
     #[must_use]
     pub fn generation_for_basis(self, basis: &ContractBasis) -> Option<&'static str> {
+        if operational::is_operational_contract_basis(basis) {
+            return operational::schemas(self).map(|_| operational::GENERATION);
+        }
         if crate::contract_basis::is_hydration_contract_basis(basis) {
             Some(crate::contract_basis::HYDRATION_OPERATION_REGISTRY_GENERATION)
         } else if crate::contract_basis::is_probe_contract_basis(basis) {
@@ -980,6 +1006,9 @@ impl AgentOperation {
     #[must_use]
     pub fn canonical_row_encoding_for_basis(self, basis: &ContractBasis) -> Option<&'static str> {
         let generation = self.generation_for_basis(basis)?;
+        if generation == operational::GENERATION {
+            return operational::row(self);
+        }
         if generation == crate::contract_basis::HYDRATION_OPERATION_REGISTRY_GENERATION
             && self == Self::Query
         {

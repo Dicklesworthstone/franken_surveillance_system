@@ -127,7 +127,7 @@ class TestLiveRepoConsistency(unittest.TestCase):
         # RC-95, RC-104 and RC-97 add review, declaration and authoring receipts.
         # RC-182/183 split supervision and policy refusals and unified validation.
         # RC-184 registers the standalone fss-daemon error already on the wire.
-        self.assertEqual(summary["schemas_count"], 270)
+        self.assertEqual(summary["schemas_count"], 272)
         rows = parse_markdown_table_rows((ROOT / "registries/SCHEMAS.md").read_text())
         for registry_id, name in [
             ("SCHEMA-DAEMON-ERROR-001", "daemon_error.v1"),

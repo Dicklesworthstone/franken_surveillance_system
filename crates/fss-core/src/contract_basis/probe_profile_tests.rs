@@ -203,3 +203,31 @@ fn v2_outer_response_refuses_old_basis_wrong_operation_and_post_construction_mut
     assert!(legacy.validate().is_ok());
     Ok(())
 }
+
+#[test]
+fn operational_payloads_require_their_own_basis_even_after_mutation() -> TestResult {
+    for &(op, schemas) in operations::OperationalReply::PAYLOADS {
+        for &schema in schemas {
+            for basis in [
+                reference_contract_basis(),
+                probe_contract_basis(),
+                hydration_contract_basis(),
+            ] {
+                assert!(
+                    response(basis.clone(), op.name(), schema).is_err(),
+                    "{schema}"
+                );
+                let mut old = response(
+                    reference_contract_basis(),
+                    "investigate",
+                    "fss.agent_cognitive_envelope.v1",
+                )?;
+                old.contract_basis = basis;
+                old.operation = op;
+                old.payload_schema = schema.to_owned();
+                assert!(old.validate().is_err(), "{schema}");
+            }
+        }
+    }
+    Ok(())
+}

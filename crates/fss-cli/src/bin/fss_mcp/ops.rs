@@ -11,6 +11,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use fss_cli::FssCommand;
+use fss_cli::envelope_dispatch::probe_input::parse_probe;
 use fss_cli::query_cmd::QueryArgs;
 use fss_cli::query_cmd::ops_targets::OpsDispatch;
 use fss_cli::query_cmd::ops_targets::cameras::CamerasQueryRequest;
@@ -20,11 +21,7 @@ use fss_cli::query_cmd::ops_targets::graph::{
 };
 use fss_cli::query_cmd::ops_targets::holds_masks::{HoldsQueryRequest, PrivacyMasksQueryRequest};
 use fss_cli::query_cmd::ops_targets::intents::{OpsIntentKind, OpsIntentRequest};
-use fss_cli::query_cmd::ops_targets::probes::{
-    CorroborateCameraSpec, CorroborateCorridorSpec, CorroborateObservationSpec,
-    MAX_PROBE_CORROBORATE_CAMERAS, MAX_PROBE_CORROBORATE_OBSERVATIONS, MAX_PROBE_DETECT_FRAMES,
-    ProbeCorroborateRequest, ProbeDetectRequest,
-};
+use fss_core::json_input::Value as Input;
 use fss_core::{ContentDigest, DigestAlgorithm, EventId, PrincipalId, SensorId, SessionId};
 use fss_ipc::BoundedControlOp;
 use fss_reference::agent_query::{DEFAULT_QUERY_ENTRIES, EventQueryFilter, EventQueryRequest};
@@ -153,6 +150,25 @@ pub(super) fn query_command(
     Ok(wrap_dispatch(root_path, principal_id, dispatch))
 }
 
+// The bounded MCP decoder rejects duplicate keys and excessive depth before
+// this conversion. Preserve the number lexeme for exact i128 validation.
+fn probe_value(value: &Value) -> Input {
+    match value {
+        Value::Null => Input::Null,
+        Value::Boolean(boolean) => Input::Bool(*boolean),
+        Value::Text(text) => Input::Text(text.clone()),
+        Value::Number(number) => Input::Number(number.clone()),
+        Value::Array(items) => Input::Array(items.iter().map(probe_value).collect()),
+        Value::Object(fields) => Input::Object(probe_fields(fields)),
+    }
+}
+
+fn probe_fields(args: &BTreeMap<String, Value>) -> BTreeMap<String, Input> {
+    args.iter()
+        .map(|(key, value)| (key.clone(), probe_value(value)))
+        .collect()
+}
+
 /// Translates an MCP `investigate` discriminating probe call into an admitted [`FssCommand`].
 pub(super) fn investigate_command(
     root: &OsStr,
@@ -160,18 +176,11 @@ pub(super) fn investigate_command(
     granted_capabilities: &[String],
     args: &BTreeMap<String, Value>,
 ) -> Result<FssCommand, Refusal> {
-    let transition = args
-        .get("transition")
-        .and_then(Value::text)
-        .ok_or((-32602, "Expected investigation transition"))?;
     let root_path = PathBuf::from(root);
     let principal_id = parse_principal(principal)?;
     let grants: BTreeSet<String> = granted_capabilities.iter().cloned().collect();
-    let dispatch = match transition {
-        "probe-detect" => parse_probe_detect(&root_path, &principal_id, grants, args)?,
-        "probe-corroborate" => parse_probe_corroborate(&root_path, &principal_id, grants, args)?,
-        _ => return Err((-32602, "Unsupported probe transition")),
-    };
+    let dispatch = parse_probe(&root_path, &principal_id, grants, &probe_fields(args))
+        .map_err(|detail| (-32602, detail))?;
     Ok(wrap_dispatch(root_path, principal_id, dispatch))
 }
 
@@ -363,187 +372,6 @@ fn parse_fusion_evidence_item(val: &Value) -> Result<FusionEvidenceInput, Refusa
         observability: optional_clean_text(obj, "observability", 32)?
             .unwrap_or_else(|| "observed".to_owned()),
     })
-}
-
-fn parse_probe_detect(
-    root: &std::path::Path,
-    principal: &PrincipalId,
-    grants: BTreeSet<String>,
-    args: &BTreeMap<String, Value>,
-) -> Result<OpsDispatch, Refusal> {
-    allow_only(
-        args,
-        &[
-            "transition",
-            "session",
-            "case_id",
-            "hypothesis_id",
-            "event_id",
-            "import_id",
-            "max_frames",
-        ],
-    )?;
-    let event_id = optional_clean_text(args, "event_id", 128)?
-        .map(|v| EventId::parse(v).map_err(|_| (-32602, "Invalid event_id")))
-        .transpose()?;
-    let import_id = args.get("import_id").map(parse_sha256_value).transpose()?;
-    if event_id.is_none() && import_id.is_none() {
-        return Err((-32602, "probe-detect requires event_id or import_id"));
-    }
-    Ok(OpsDispatch::ProbeDetect(ProbeDetectRequest {
-        root: root.to_path_buf(),
-        principal: principal.clone(),
-        session_id: required_session(args)?,
-        case_id: required_clean_text(args, "case_id", 128)?,
-        hypothesis_id: required_clean_text(args, "hypothesis_id", 128)?,
-        event_id,
-        import_id,
-        max_frames: optional_u64(args, "max_frames", 1, MAX_PROBE_DETECT_FRAMES as u64)?
-            .unwrap_or(4) as usize,
-        granted_capabilities: grants,
-    }))
-}
-
-fn parse_probe_corroborate(
-    root: &std::path::Path,
-    principal: &PrincipalId,
-    grants: BTreeSet<String>,
-    args: &BTreeMap<String, Value>,
-) -> Result<OpsDispatch, Refusal> {
-    allow_only(
-        args,
-        &[
-            "transition",
-            "session",
-            "case_id",
-            "hypothesis_id",
-            "cameras",
-            "corridors",
-            "observations",
-            "max_clock_uncertainty_ns",
-            "shared_zone_max_separation_ns",
-            "use_probe_calibration",
-        ],
-    )?;
-    let cam_arr = match args.get("cameras") {
-        Some(Value::Array(items)) if (2..=MAX_PROBE_CORROBORATE_CAMERAS).contains(&items.len()) => {
-            items
-        }
-        _ => return Err((-32602, "probe-corroborate requires 2..=8 camera objects")),
-    };
-    let mut cameras = Vec::with_capacity(cam_arr.len());
-    for item in cam_arr {
-        let obj = item
-            .object()
-            .ok_or((-32602, "camera entry must be an object"))?;
-        allow_only(obj, &["sensor_id", "failure_domains", "zones"])?;
-        cameras.push(CorroborateCameraSpec {
-            sensor_id: required_clean_text(obj, "sensor_id", 128)?,
-            failure_domains: optional_string_vec(obj, "failure_domains", 16, 128)?
-                .into_iter()
-                .collect(),
-            zones: optional_string_vec(obj, "zones", 16, 128)?
-                .into_iter()
-                .collect(),
-        });
-    }
-    let corridors = match args.get("corridors") {
-        None => Vec::new(),
-        Some(Value::Array(items)) if items.len() <= 8 => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                let obj = item
-                    .object()
-                    .ok_or((-32602, "corridor entry must be an object"))?;
-                allow_only(
-                    obj,
-                    &[
-                        "corridor_id",
-                        "from_camera",
-                        "from_zone",
-                        "to_camera",
-                        "to_zone",
-                        "min_transit_ns",
-                        "max_transit_ns",
-                        "bidirectional",
-                    ],
-                )?;
-                out.push(CorroborateCorridorSpec {
-                    corridor_id: required_clean_text(obj, "corridor_id", 128)?,
-                    from_camera: required_clean_text(obj, "from_camera", 128)?,
-                    from_zone: required_clean_text(obj, "from_zone", 128)?,
-                    to_camera: required_clean_text(obj, "to_camera", 128)?,
-                    to_zone: required_clean_text(obj, "to_zone", 128)?,
-                    min_transit_ns: required_u64(obj, "min_transit_ns", 0, u64::MAX)?,
-                    max_transit_ns: required_u64(obj, "max_transit_ns", 1, u64::MAX)?,
-                    bidirectional: optional_bool(obj, "bidirectional")?.unwrap_or(true),
-                });
-            }
-            out
-        }
-        _ => return Err((-32602, "corridors must be an array of at most 8 objects")),
-    };
-    let obs_arr = match args.get("observations") {
-        Some(Value::Array(items))
-            if (2..=MAX_PROBE_CORROBORATE_OBSERVATIONS).contains(&items.len()) =>
-        {
-            items
-        }
-        _ => {
-            return Err((
-                -32602,
-                "probe-corroborate requires 2..=16 observation objects",
-            ));
-        }
-    };
-    let mut observations = Vec::with_capacity(obs_arr.len());
-    for item in obs_arr {
-        let obj = item
-            .object()
-            .ok_or((-32602, "observation entry must be an object"))?;
-        allow_only(
-            obj,
-            &[
-                "sensor_id",
-                "zone_id",
-                "track_id",
-                "class_label",
-                "score_ppm",
-                "earliest_ns",
-                "latest_ns",
-            ],
-        )?;
-        observations.push(CorroborateObservationSpec {
-            sensor_id: required_clean_text(obj, "sensor_id", 128)?,
-            zone_id: required_clean_text(obj, "zone_id", 128)?,
-            track_id: required_u64(obj, "track_id", 0, u64::MAX)?,
-            class_label: required_clean_text(obj, "class_label", 64)?,
-            score_ppm: required_u64(obj, "score_ppm", 0, 1_000_000)? as u32,
-            earliest_ns: required_i128(obj, "earliest_ns")?,
-            latest_ns: required_i128(obj, "latest_ns")?,
-        });
-    }
-    Ok(OpsDispatch::ProbeCorroborate(ProbeCorroborateRequest {
-        root: root.to_path_buf(),
-        principal: principal.clone(),
-        session_id: required_session(args)?,
-        case_id: optional_clean_text(args, "case_id", 128)?,
-        hypothesis_id: optional_clean_text(args, "hypothesis_id", 128)?,
-        cameras,
-        corridors,
-        observations,
-        max_clock_uncertainty_ns: optional_u64(args, "max_clock_uncertainty_ns", 1, u64::MAX)?
-            .unwrap_or(500_000_000),
-        shared_zone_max_separation_ns: optional_u64(
-            args,
-            "shared_zone_max_separation_ns",
-            1,
-            u64::MAX,
-        )?
-        .unwrap_or(5_000_000_000),
-        use_probe_calibration: optional_bool(args, "use_probe_calibration")?.unwrap_or(true),
-        granted_capabilities: grants,
-    }))
 }
 
 fn parse_intent_privacy_mask(
@@ -742,10 +570,6 @@ fn optional_clean_text(
             .map(|s| Some(s.to_owned()))
             .ok_or((-32602, "Expected bounded control-free non-empty string")),
     }
-}
-
-fn required_session(args: &BTreeMap<String, Value>) -> Result<SessionId, Refusal> {
-    optional_session(args)?.ok_or((-32602, "Expected owning session identity"))
 }
 
 fn optional_session(args: &BTreeMap<String, Value>) -> Result<Option<SessionId>, Refusal> {

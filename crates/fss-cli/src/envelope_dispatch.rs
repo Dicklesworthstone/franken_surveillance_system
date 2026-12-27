@@ -38,6 +38,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 
+use fss_core::contract_basis::operations::{
+    self, is_operational_contract_basis, operational_contract_basis,
+};
 use fss_core::contract_basis::{
     ContractBasisError, is_hydration_contract_basis, is_probe_contract_basis,
     negotiate_basis_with_superseded, reference_contract_basis, refuse_stale_anchor,
@@ -85,7 +88,8 @@ use crate::finding_cmd::FindingArgs;
 use crate::fss_cmd::{FssCommand, execute_live_fss_with_control, parse_fss_args};
 use crate::investigate_cmd::{InvestigateArgs, decode_case_draft, decode_expansion};
 use crate::query_cmd::QueryArgs;
-use crate::query_cmd::ops_targets::OpsDispatch;
+use crate::query_cmd::ops_targets::{OpsDispatch, probes};
+pub mod probe_input;
 use crate::query_cmd::ops_targets::cameras::{
     CAMERAS_DISCLOSED_DOMAINS, CAMERAS_PAYLOAD_SCHEMA, CamerasQueryRequest,
 };
@@ -267,9 +271,9 @@ pub struct RequestEnvelopeSpec {
 }
 
 impl RequestEnvelopeSpec {
-    /// Builds a schema-valid request specification using `reference_contract_basis()`,
-    /// the operation's registered `default_view()`, `request_payload_schema()`, and
-    /// `required_capabilities()`.
+    /// Builds a request for the reference profile or, only for a registered
+    /// operational selector, the corresponding operational projection.
+    /// Requested capabilities never change the launcher's grant set.
     #[must_use]
     pub fn for_operation(
         operation: AgentOperation,
@@ -278,13 +282,27 @@ impl RequestEnvelopeSpec {
         payload_json: impl Into<String>,
     ) -> Self {
         let view = AgentView::from_id(operation.default_view()).unwrap_or(AgentView::Brief);
-        let requested_capabilities = operation
-            .required_capabilities()
-            .iter()
-            .map(|cap| (*cap).to_owned())
-            .collect();
+        let payload_json = payload_json.into();
+        let selected = operations::schemas(operation).and_then(|_| {
+            let value = fss_core::json_input::parse(&payload_json).ok()?;
+            operations::requested_grants(operation, value.object()?)
+        });
+        let (contract_basis, requested_capabilities) = match selected {
+            Some(grants) => (operational_contract_basis(), grants),
+            None => (
+                reference_contract_basis(),
+                operation
+                    .required_capabilities()
+                    .iter()
+                    .map(|cap| (*cap).to_owned())
+                    .collect(),
+            ),
+        };
+        let schema = operation
+            .request_payload_schema_for_basis(&contract_basis)
+            .unwrap_or_else(|| operation.request_payload_schema());
         Self {
-            contract_basis: reference_contract_basis(),
+            contract_basis,
             operation,
             request_id: request_id.into(),
             principal_id,
@@ -294,8 +312,8 @@ impl RequestEnvelopeSpec {
             expected_workspace_revision: None,
             view,
             target_uris: Vec::new(),
-            payload_schema: operation.request_payload_schema().to_owned(),
-            payload_json: payload_json.into(),
+            payload_schema: schema.to_owned(),
+            payload_json,
             budget: BudgetVector::ZERO,
             deadline_ns: None,
             requested_capabilities,
@@ -1107,24 +1125,20 @@ fn finish_dispatch(
         return withhold(ERR_BUDGET_EXHAUSTED);
     }
 
-    // Validate the emitted response envelope against the operation registry's response contract
-    // (or the exact operational sub-target payload schema when explicitly selected under AOP-005).
-    let expected_ops_schema =
-        operational_query_contract(validated.operation, &validated.payload_obj)
-            .map(|contract| contract.payload_schema);
+    // Check both the complete registry row and the caller's exact selector.
     match validate_response_envelope_for_target(
         &raw_response,
         validated.operation,
         &validated.effective_basis,
         &authority.principal,
-        expected_ops_schema,
+        Some(&validated.payload_obj),
         Some(exit_identity),
     ) {
         Ok(meta) => {
             // For read-only operations carrying expectedDecisionFingerprint, fail closed with
             // ERR-AGENT-SESSION-STALE-001 when the live decision fingerprint drifted.
             if let Some(expected_fp) = validated.expected_decision_fingerprint
-                && is_readonly_operation(validated.operation)
+                && is_readonly_operation(&validated)
                 && meta.decision_fingerprint != Some(expected_fp)
             {
                 return withhold(ERR_AGENT_SESSION_STALE);
@@ -1154,7 +1168,12 @@ fn finish_dispatch(
     }
 }
 
-const fn is_readonly_operation(op: AgentOperation) -> bool {
+fn is_readonly_operation(request: &ValidatedRequest) -> bool {
+    let op = request.operation;
+    if op == AgentOperation::Investigate && is_operational_contract_basis(&request.effective_basis)
+    {
+        return true;
+    }
     matches!(
         op,
         AgentOperation::SessionOrient
@@ -1171,8 +1190,8 @@ fn verify_workspace_and_decision_preconditions(
     validated: &ValidatedRequest,
 ) -> Result<(), Box<RefusalSpec>> {
     let need_rev = validated.expected_workspace_revision.is_some();
-    let need_pre_fp = validated.expected_decision_fingerprint.is_some()
-        && !is_readonly_operation(validated.operation);
+    let need_pre_fp =
+        validated.expected_decision_fingerprint.is_some() && !is_readonly_operation(validated);
     if !need_rev && !need_pre_fp {
         return Ok(());
     }
@@ -1311,7 +1330,7 @@ struct OperationalQueryContract {
 
 impl OperationalQueryContract {
     fn permitted_by(&self, privacy: &PrivacyProjection) -> bool {
-        // All five fixed-shape responses contain metadata. An explicit redaction takes
+        // All fixed-shape responses contain metadata. An explicit redaction takes
         // precedence even when the request also permits the broader metadata domain.
         let allows_metadata = privacy
             .allowed_domains
@@ -1354,6 +1373,17 @@ fn operational_query_contract(
                 disclosed_domains,
             })
         }
+        AgentOperation::Investigate => match payload.get("transition").and_then(Value::text)? {
+            "probe-detect" => Some(OperationalQueryContract {
+                payload_schema: probes::PROBE_DETECT_PAYLOAD_SCHEMA,
+                disclosed_domains: probes::PROBE_DETECT_DISCLOSED_DOMAINS,
+            }),
+            "probe-corroborate" => Some(OperationalQueryContract {
+                payload_schema: probes::PROBE_CORROBORATE_PAYLOAD_SCHEMA,
+                disclosed_domains: probes::PROBE_CORROBORATE_DISCLOSED_DOMAINS,
+            }),
+            _ => None,
+        },
         AgentOperation::Plan
             if payload
                 .get("intent")
@@ -1409,7 +1439,7 @@ fn validate_response_envelope_for_target(
     operation: AgentOperation,
     basis: &ContractBasis,
     expected_principal: &PrincipalId,
-    expected_ops_subtarget_schema: Option<&'static str>,
+    request: Option<&BTreeMap<String, Value>>,
     observed_exit: Option<ExitIdentity>,
 ) -> Result<ValidatedResponseMeta, String> {
     let parsed = parse_mcp_reply(raw_response_json.trim())
@@ -1573,21 +1603,26 @@ fn validate_response_envelope_for_target(
         .get("payloadSchema")
         .and_then(Value::text)
         .ok_or_else(|| "response envelope missing `payloadSchema`".to_owned())?;
-    if let Some(ops_schema) = expected_ops_subtarget_schema {
-        if payload_schema != ops_schema {
-            return Err(format!(
-                "operational sub-target response payloadSchema must be `{ops_schema}`"
-            ));
+    let allowlist = operation
+        .response_payload_schemas_for_basis(basis)
+        .ok_or_else(|| "operation has no response allowlist under active basis".to_owned())?;
+    if !allowlist.contains(&payload_schema) {
+        return Err(format!(
+            "response payloadSchema is not in {} allowlist {allowlist:?}",
+            operation.id()
+        ));
+    }
+    if let Some(request) = request
+        && is_operational_contract_basis(basis)
+    {
+        if operations::selected_schema(operation, request) != Some(payload_schema) {
+            return Err("response does not match the selected operational target".to_owned());
         }
-    } else {
-        let allowlist = operation
-            .response_payload_schemas_for_basis(basis)
-            .ok_or_else(|| "operation has no response allowlist under active basis".to_owned())?;
-        if !allowlist.contains(&payload_schema) {
-            return Err(format!(
-                "response payloadSchema is not in {} allowlist {allowlist:?}",
-                operation.id()
-            ));
+        if matches!(operation, AgentOperation::Plan | AgentOperation::Commit)
+            && let Some(body) = root.get("payload").and_then(Value::object)
+            && body.get("intent") != request.get("intent")
+        {
+            return Err("response does not match the selected operational intent".to_owned());
         }
     }
 
@@ -1822,10 +1857,13 @@ fn parse_and_validate_request(
     // Determine the exact server basis this request is allowed to negotiate against:
     // - baseline `authority.server_basis` (typically `reference_contract_basis()`),
     // - additive `probe_contract_basis()` ONLY when `operation == Investigate` and baseline has no custom nightly/overrides,
-    // - additive `hydration_contract_basis()` ONLY when `operation == Query` and baseline has no custom nightly/overrides.
+    // - additive hydration and operational profiles only for their registered operations.
+    // The exact operational selector and disclosure policy are checked before I/O below.
     let expected_basis = if authority.server_basis == reference_contract_basis()
         && ((operation == AgentOperation::Investigate && is_probe_contract_basis(&client_basis))
-            || (operation == AgentOperation::Query && is_hydration_contract_basis(&client_basis)))
+            || (operation == AgentOperation::Query && is_hydration_contract_basis(&client_basis))
+            || (operations::schemas(operation).is_some()
+                && is_operational_contract_basis(&client_basis)))
     {
         client_basis.clone()
     } else {
@@ -1878,7 +1916,7 @@ fn parse_and_validate_request(
         )
     })?;
 
-    // Validate payloadSchema against the operation row's owned request_payload_schema().
+    // The profile binds a typed selector, distinct from the plan it compiles.
     let payload_schema = root
         .get("payloadSchema")
         .and_then(Value::text)
@@ -1892,7 +1930,8 @@ fn parse_and_validate_request(
             )
         })?
         .to_owned();
-    if payload_schema != operation.request_payload_schema() {
+    let expected_schema = operation.request_payload_schema_for_basis(&effective_basis);
+    if Some(payload_schema.as_str()) != expected_schema {
         return Err(proto_err(
             operation,
             request_id,
@@ -1901,9 +1940,9 @@ fn parse_and_validate_request(
                 "Operation {} ({}) requires payloadSchema `{}`.",
                 operation.id(),
                 operation.name(),
-                operation.request_payload_schema()
+                expected_schema.unwrap_or("unknown")
             ),
-            "Set payloadSchema to the exact schema owned by this operation row in architecture/agent_operations.json.",
+            "Set payloadSchema to the request schema on the negotiated operation row.",
         ));
     }
 
@@ -2165,15 +2204,30 @@ fn parse_and_validate_request(
                 "Supply at most 256 CAP-* capability IDs.",
             )
         })?;
+    // Preserve the owner's existing error identity for a missing target
+    // prerequisite (e.g. hold inspection). Reject it at the launcher ceiling,
+    // before opening the site. Unrelated or expanded requests remain auth errors.
+    let target_grants = is_operational_contract_basis(&effective_basis)
+        .then(|| {
+            root.get("payload")
+                .and_then(Value::object)
+                .and_then(|args| operations::requested_grants(operation, args))
+        })
+        .flatten();
     for req_cap in &requested_capabilities {
         if !authority.granted_capabilities.contains(req_cap) {
+            let required_target_grant = target_grants.as_ref().is_some_and(|grants| {
+                grants.len() == requested_capabilities.len()
+                    && grants.iter().all(|g| requested_capabilities.contains(g))
+                    && grants.iter().skip(1).any(|grant| grant == req_cap)
+            });
             return Err(Box::new(RefusalSpec {
                 operation,
                 request_id,
                 session_id: session_id.as_ref().map(|s| s.as_str().to_owned()),
                 mission_id: mission_id.as_ref().map(|m| m.as_str().to_owned()),
                 view,
-                error_id: ERR_AUTH_DENIED,
+                error_id: if required_target_grant {crate::query_cmd::ops_targets::ERR_CAPABILITY_DENIED} else {ERR_AUTH_DENIED},
                 outcome: ResponseOutcome::Refused,
                 completeness: Completeness::Unauthorized,
                 recovery_class: "operator_action_required",
@@ -2400,11 +2454,38 @@ fn parse_and_validate_request(
         }
     }
 
+    let contract = operational_query_contract(operation, &payload_obj);
+    let selected = operations::selected_schema(operation, &payload_obj);
+    if contract.as_ref().map(|item| item.payload_schema) != selected
+        || (selected.is_some() && !operations::valid_request(operation, payload_val))
+        || selected.is_some() != is_operational_contract_basis(&effective_basis)
+    {
+        return Err(proto_err(
+            operation,
+            request_id,
+            payload_schema,
+            "Operational selector, disclosure policy and negotiated profile disagree.".to_owned(),
+            "Choose the registered projection for this selector and rebuild the request.",
+        ));
+    }
+    if let Some(expected) = target_grants
+        && (expected.len() != requested_capabilities.len()
+            || expected
+                .iter()
+                .any(|cap| !requested_capabilities.contains(cap)))
+    {
+        return Err(proto_err(
+            operation,
+            request_id,
+            payload_schema,
+            "Operational request does not name its exact required grants.".to_owned(),
+            "Request only the registered grants for this selector.",
+        ));
+    }
+
     // The target owners render one indivisible projection, including global digests and
     // proof pointers. Refuse the whole query before opening the deployment or its IPC.
-    if operational_query_contract(operation, &payload_obj)
-        .is_some_and(|contract| !contract.permitted_by(&privacy))
-    {
+    if contract.is_some_and(|contract| !contract.permitted_by(&privacy)) {
         return Err(Box::new(RefusalSpec {
             operation,
             request_id,
@@ -2868,6 +2949,20 @@ fn compile_operation_payload(
             })
         }
         AgentOperation::Query => compile_query_payload(authority, req, bad_payload),
+        AgentOperation::Investigate if is_operational_contract_basis(&req.effective_basis) => {
+            let mut payload = args.clone();
+            let session =
+                resolve_session(true)?.ok_or_else(|| bad_payload("probe requires a session"))?;
+            payload.insert("session".into(), Value::Text(session));
+            let dispatch = probe_input::parse_probe(
+                &authority.root,
+                &authority.principal,
+                authority.granted_capabilities.clone(),
+                &payload,
+            )
+            .map_err(bad_payload)?;
+            Ok(operational_command(authority, dispatch))
+        }
         AgentOperation::Investigate => {
             compile_investigate_payload(authority, req, resolve_session(true)?, bad_payload)
         }
@@ -3172,6 +3267,28 @@ fn compile_operation_payload(
     }
 }
 
+fn operational_command(authority: &DispatchAuthority, dispatch: OpsDispatch) -> FssCommand {
+    FssCommand::Query(QueryArgs {
+        root: authority.root.clone(),
+        at: None,
+        request: fss_reference::agent_query::EventQueryRequest {
+            filter: fss_reference::agent_query::EventQueryFilter {
+                event_id: None,
+                kind: None,
+                state: None,
+                zone: None,
+                from_ns: None,
+                through_ns: None,
+            },
+            principal: authority.principal.clone(),
+            max_entries: fss_reference::agent_query::DEFAULT_QUERY_ENTRIES,
+            expected_anchor: None,
+            continuation: None,
+        },
+        ops: Some(dispatch),
+    })
+}
+
 fn compile_query_payload<F>(
     authority: &DispatchAuthority,
     req: &ValidatedRequest,
@@ -3364,25 +3481,7 @@ where
             }
             _ => return Err(bad_payload("unsupported operational query target")),
         };
-        return Ok(FssCommand::Query(QueryArgs {
-            root: authority.root.clone(),
-            at: None,
-            request: fss_reference::agent_query::EventQueryRequest {
-                filter: fss_reference::agent_query::EventQueryFilter {
-                    event_id: None,
-                    kind: None,
-                    state: None,
-                    zone: None,
-                    from_ns: None,
-                    through_ns: None,
-                },
-                principal: authority.principal.clone(),
-                max_entries: fss_reference::agent_query::DEFAULT_QUERY_ENTRIES,
-                expected_anchor: None,
-                continuation: None,
-            },
-            ops: Some(dispatch),
-        }));
+        return Ok(operational_command(authority, dispatch));
     }
 
     // Standard read-only targets: `events`, `footage`, `sources`, `reports`, `localizations`.
@@ -4030,25 +4129,7 @@ where
             approval_digest,
             granted_capabilities: authority.granted_capabilities.clone(),
         });
-        return Ok(FssCommand::Query(QueryArgs {
-            root: authority.root.clone(),
-            at: None,
-            request: fss_reference::agent_query::EventQueryRequest {
-                filter: fss_reference::agent_query::EventQueryFilter {
-                    event_id: None,
-                    kind: None,
-                    state: None,
-                    zone: None,
-                    from_ns: None,
-                    through_ns: None,
-                },
-                principal: authority.principal.clone(),
-                max_entries: fss_reference::agent_query::DEFAULT_QUERY_ENTRIES,
-                expected_anchor: None,
-                continuation: None,
-            },
-            ops: Some(dispatch),
-        }));
+        return Ok(operational_command(authority, dispatch));
     }
     let mut argv: Vec<OsString> = vec![
         "plan".into(),
@@ -4202,25 +4283,7 @@ where
             approval_digest,
             granted_capabilities: authority.granted_capabilities.clone(),
         });
-        return Ok(FssCommand::Query(QueryArgs {
-            root: authority.root.clone(),
-            at: None,
-            request: fss_reference::agent_query::EventQueryRequest {
-                filter: fss_reference::agent_query::EventQueryFilter {
-                    event_id: None,
-                    kind: None,
-                    state: None,
-                    zone: None,
-                    from_ns: None,
-                    through_ns: None,
-                },
-                principal: authority.principal.clone(),
-                max_entries: fss_reference::agent_query::DEFAULT_QUERY_ENTRIES,
-                expected_anchor: None,
-                continuation: None,
-            },
-            ops: Some(dispatch),
-        }));
+        return Ok(operational_command(authority, dispatch));
     }
     let mut argv: Vec<OsString> = vec![
         "commit".into(),
@@ -4300,7 +4363,12 @@ fn build_dispatch_issue(
     // Native schemas may require a specific payload. Report a withheld
     // reply on the baseline dispatch row and bind the negotiated owner row
     // in both the diagnostic witness and the caller's dispatch receipt.
-    let basis = if observed.is_some() {
+    // The dispatcher's own errors are not responses from the operational
+    // or charged owners, including when the launcher pins their profile.
+    let basis = if observed.is_some()
+        || is_operational_contract_basis(&authority.server_basis)
+        || is_hydration_contract_basis(&authority.server_basis)
+    {
         reference_contract_basis()
     } else {
         authority.server_basis.clone()

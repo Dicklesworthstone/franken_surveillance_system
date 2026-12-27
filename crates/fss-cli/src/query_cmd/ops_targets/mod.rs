@@ -472,10 +472,23 @@ pub(crate) fn render_ok_envelope(
             ),
         );
     }
-    let tokens = (params.payload_json.len() as u64).div_ceil(4).max(1);
+    // This version binds the decoded object, including every nested row, using
+    // the same compact sorted-key encoding as the universal request digest.
+    let Ok(value) = fss_core::json_input::parse(&params.payload_json) else {
+        return render_refusal_envelope(
+            root,
+            params.operation,
+            params.principal,
+            params.session_id,
+            params.payload_schema,
+            &OpsError::OperationFailed("invalid operational payload".into()),
+        );
+    };
+    let payload_json = crate::json_output::render_canonical_json_value(&value);
+    let tokens = (payload_json.len() as u64).div_ceil(4).max(1);
     let consumed = BudgetVector::builder()
         .tokens(tokens)
-        .bytes(params.payload_json.len() as u64)
+        .bytes(payload_json.len() as u64)
         .build()
         .unwrap_or(BudgetVector::ZERO);
     let requested = BudgetVector::builder()
@@ -489,11 +502,11 @@ pub(crate) fn render_ok_envelope(
         params.allowed_domains,
         params.redacted_domains,
     );
-    let payload_digest = ContentDigest::sha256(params.payload_json.as_bytes());
+    let payload_digest = ContentDigest::sha256(payload_json.as_bytes());
     let fp_text = params.decision_fingerprint.to_text();
     let hex = fp_text.strip_prefix("sha256:").unwrap_or(&fp_text);
     let built = AgentResponseEnvelope::new(
-        fss_core::reference_contract_basis(),
+        fss_core::contract_basis::operations::operational_contract_basis(),
         params.operation,
         format!("request:{}:{hex}", params.operation),
         1,
@@ -512,7 +525,7 @@ pub(crate) fn render_ok_envelope(
         Some(ResponseTaskState::None),
         None,
         params.payload_schema,
-        params.payload_json,
+        payload_json,
         payload_digest,
         params.epistemic_state,
         params.completeness,
@@ -620,6 +633,20 @@ pub(crate) fn render_refusal_envelope(
             ])
         },
     );
+    let payload_json = match fss_core::json_input::parse(&payload_json) {
+        Ok(value) => crate::json_output::render_canonical_json_value(&value),
+        Err(_) => {
+            return (
+                crate::orient_cmd::execution_diagnostic(
+                    operation,
+                    root,
+                    error.error_id(),
+                    error.exit_identity(),
+                ),
+                error.exit_identity(),
+            );
+        }
+    };
     let payload_digest = ContentDigest::sha256(payload_json.as_bytes());
     let recovery = match error {
         OpsError::SessionAdmission { recovery_class, .. } => *recovery_class,
@@ -629,7 +656,7 @@ pub(crate) fn render_refusal_envelope(
         _ => "operator_action_required",
     };
     let built = AgentResponseEnvelope::new(
-        fss_core::reference_contract_basis(),
+        fss_core::contract_basis::operations::operational_contract_basis(),
         operation,
         format!("request:{operation}:{hex}"),
         1,

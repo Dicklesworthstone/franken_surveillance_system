@@ -59,6 +59,8 @@ type Test<T = ()> = Result<T, Box<dyn Error>>;
 mod dispatch_boundary;
 #[path = "operational_mcp_targets_contract/masks.rs"]
 mod masks;
+#[path = "operational_mcp_targets_contract/profile.rs"]
+mod profile;
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -325,6 +327,77 @@ fn checked_cli(output: &std::process::Output) -> Test<Value> {
         std::str::from_utf8(&output.stdout)?,
         ResponseStatus::Process(output.status.code()),
     )
+}
+
+fn stateless_inventory(granted: bool) -> Test<Value> {
+    let fixture = OpsFixture::build(if granted {
+        "profile-live"
+    } else {
+        "profile-deny"
+    })?;
+    let grants: &[&str] = if granted { &[CAP_AGENT_QUERY] } else { &[] };
+    let replies = fixture.run_mcp_session(
+        grants,
+        &[(2, "query", r#"{"target":"privacy-masks"}"#.to_owned())],
+    )?;
+    let (failed, reply) = extract_envelope(&replies[0])?;
+    assert_eq!(failed, !granted);
+    Ok(reply)
+}
+
+#[test]
+fn operational_profile_matches_selected_registry_without_a_transport_exception() -> Test {
+    for granted in [true, false] {
+        let reply = stateless_inventory(granted)?;
+        let basis = fss_core::ContractBasis::from_json_value(field(&reply, "contractBasis")?)?;
+        let operation = fss_core::contract_basis::registered_operation(&basis, "query")?;
+        let shape = text(&reply, "payloadSchema")?;
+        let recovery = text(&reply, "recoveryClass")?;
+        assert!(
+            operation
+                .response_payload_schemas_for_basis(&basis)
+                .is_some_and(|list| list.contains(&shape)),
+            "unregistered {shape} for {operation}"
+        );
+        assert!(
+            operation
+                .retry_classes_for_basis(&basis)
+                .is_some_and(|list| list.iter().any(|c| c.as_str() == recovery)),
+            "unregistered {recovery}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn operational_profile_rejects_a_different_valid_sibling_on_the_original_answer() -> Test {
+    let reply = stateless_inventory(true)?;
+    let mut body = reply.object().ok_or("expected answer")?.clone();
+    body.insert(
+        "payloadSchema".to_owned(),
+        Value::Text("fss.agent_ops_holds.v1".to_owned()),
+    );
+    assert!(validate_live_response(&body, Some(ResponseStatus::Process(Some(0)))).is_err());
+    Ok(())
+}
+
+#[test]
+fn operational_profile_rejects_underlying_grants_and_an_incompatible_retry() -> Test {
+    let reply = stateless_inventory(true)?;
+    let original = reply.object().ok_or("expected answer")?;
+    let mut body = original.clone();
+    body.insert(
+        "recoveryClass".to_owned(),
+        Value::Text("backoff".to_owned()),
+    );
+    assert!(validate_live_response(&body, None).is_err());
+    let mut body = original.clone();
+    let Value::Object(payload) = body.get_mut("payload").ok_or("missing result")? else {
+        return Err("expected result".into());
+    };
+    payload.insert("effectsAuthorized".to_owned(), Value::Bool(true));
+    assert!(validate_live_response(&body, None).is_err());
+    Ok(())
 }
 
 fn extract_envelope(reply: &Value) -> Test<(bool, Value)> {

@@ -1,0 +1,72 @@
+{
+  "schema": "fss.agent_operational_profile.v1",
+  "semanticProtocol": "fss/1",
+  "contractBasisGeneration": "gen:fss1:operational-v1",
+  "operationRegistryGeneration": "gen:fss1:operational-operations-v1",
+  "base": "gen:fss1:reference-v4",
+  "requestPayloadSchema": "fss.agent_operational_request.v1",
+  "requestDocument": "schemas/agent_operational_request.v1.json",
+  "responseDocument": "schemas/agent_operational_payload.v1.json",
+  "maxResponseBytes": 262144,
+  "projectionCost": {"encoding":"sorted-keys-compact-json","unit":"payload-bytes","tokenDivisor":4,"minimumRequestedTokens":1024,"onFailure":"no-result-charge"},
+  "proof": {"success":"nonempty-sha256-pointers","readRoot":"inputAnchor.authorityRoot","intent":["approvalDigest","idempotencyKey"],"failure":"no-completion-proof"},
+  "operations": [
+    {
+      "id": "AOP-005", "selector": "target",
+      "mode": "read_compile", "durable": false, "requiredCapabilities": ["CAP-AGENT-QUERY-001"],
+      "retryClasses": ["safe_read_retry","refresh_and_retry","rebase_required","backoff","operator_action_required","never_unchanged"],
+      "success": ["safe_read_retry","yes_same_request"],
+      "targets": {
+        "cameras": {"payload":"fss.agent_ops_cameras.v1","additional":["CAP-OBSERVE-STATUS-001"],"allowed":["live-daemon-camera-telemetry","retained-sensor-liveness","retained-coverage-summary"],"redacted":["media-payloads","camera-credentials","rtsp-secrets"]},
+        "graph": {"payload":"fss.agent_ops_graph.v1","additional":[],"allowed":["certified-graph-projections","graph-algorithm-witnesses"],"redacted":["media-payloads","raw-credentials"]},
+        "fusion": {"payload":"fss.agent_ops_fusion.v1","additional":[],"allowed":["derived-fusion-milliban-llr","counterfactual-ablation"],"redacted":["media-payloads","raw-credentials"]},
+        "holds": {"payload":"fss.agent_ops_holds.v1","additional":["CAP-RETENTION-PREPARE-001"],"allowed":["retained-evidence-holds","retained-retention-policies"],"redacted":["media-payloads","raw-credentials"]},
+        "privacy-masks": {"payload":"fss.agent_ops_privacy_masks.v1","additional":[],"allowed":["retained-privacy-mask-policies"],"redacted":["media-payloads","unmasked-pixels"]}
+      }
+    },
+    {
+      "id": "AOP-006", "selector": "transition",
+      "mode": "read_compute", "durable": false, "requiredCapabilities": ["CAP-AGENT-INVESTIGATE-001"],
+      "retryClasses": ["safe_read_retry","refresh_and_retry","rebase_required","backoff","operator_action_required","never_unchanged"],
+      "success": ["safe_read_retry","yes_same_request"],
+      "targets": {
+        "probe-detect": {"payload":"fss.agent_ops_probe_detect.v1","additional":[],"allowed":["uncalibrated-activity-probe-proposals","resident-model-receipt-metadata"],"redacted":["unmasked-pixels","raw-media-bytes"]},
+        "probe-corroborate": {"payload":"fss.agent_ops_probe_corroborate.v1","additional":[],"allowed":["derived-corroboration-decisions","failure-domain-clusters"],"redacted":["media-payloads","raw-credentials"]}
+      }
+    },
+    {
+      "id": "AOP-007", "selector": "intent",
+      "mode": "plan_prepare", "durable": true, "requiredCapabilities": ["CAP-AGENT-PLAN-PREPARE-001"],
+      "retryClasses": ["refresh_and_retry","rebase_required","backoff","operator_action_required","never_unchanged"],
+      "success": ["operator_action_required","no"],
+      "targets": {
+        "privacy-mask": {"payload":"fss.agent_ops_intent_plan.v1","additional":[],"allowed":["operational-intent-preview-and-commit-receipts"],"redacted":["media-payloads","raw-credentials"]},
+        "evidence-hold": {"payload":"fss.agent_ops_intent_plan.v1","additional":["CAP-RETENTION-PREPARE-001"],"allowed":["operational-intent-preview-and-commit-receipts"],"redacted":["media-payloads","raw-credentials"]},
+        "retention-policy": {"payload":"fss.agent_ops_intent_plan.v1","additional":["CAP-RETENTION-PREPARE-001"],"allowed":["operational-intent-preview-and-commit-receipts"],"redacted":["media-payloads","raw-credentials"]},
+        "camera-supervision": {"payload":"fss.agent_ops_intent_plan.v1","additional":["CAP-OBSERVE-STATUS-001"],"allowed":["operational-intent-preview-and-commit-receipts"],"redacted":["media-payloads","raw-credentials"]}
+      }
+    },
+    {
+      "id": "AOP-008", "selector": "intent",
+      "mode": "effect_commit", "durable": true, "requiredCapabilities": ["CAP-AGENT-PLAN-COMMIT-001"],
+      "retryClasses": ["never_unchanged","backoff","reconciliation_required","operator_action_required","refresh_and_retry","rebase_required"],
+      "success": ["reconciliation_required","yes_same_request"],
+      "targets": {
+        "privacy-mask": {"payload":"fss.agent_ops_intent_commit.v1","additional":[],"allowed":["operational-intent-preview-and-commit-receipts"],"redacted":["media-payloads","raw-credentials"]},
+        "evidence-hold": {"payload":"fss.agent_ops_intent_commit.v1","additional":["CAP-RETENTION-COMMIT-001"],"allowed":["operational-intent-preview-and-commit-receipts"],"redacted":["media-payloads","raw-credentials"]},
+        "retention-policy": {"payload":"fss.agent_ops_intent_commit.v1","additional":["CAP-RETENTION-COMMIT-001"],"allowed":["operational-intent-preview-and-commit-receipts"],"redacted":["media-payloads","raw-credentials"]},
+        "camera-supervision": {"payload":"fss.agent_ops_intent_commit.v1","additional":["CAP-OBSERVE-STATUS-001"],"allowed":["operational-intent-preview-and-commit-receipts"],"redacted":["media-payloads","raw-credentials"]}
+      }
+    }
+  ],
+  "refusal": {
+    "backoff": ["no", "yes_same_request"],
+    "never_unchanged": ["no"],
+    "operator_action_required": ["no"],
+    "refresh_and_retry": ["yes_after_refresh"],
+    "rebase_required": ["yes_after_refresh"]
+  },
+  "indeterminate": {
+    "operation": "AOP-008", "intent": "camera-supervision", "recovery": ["reconciliation_required","yes_same_request"]
+  }
+}

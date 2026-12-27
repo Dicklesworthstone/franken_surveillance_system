@@ -155,7 +155,9 @@ impl AgentRequestEnvelope {
         let operation = registered_operation(&params.contract_basis, &params.operation_name)?;
         let view = AgentView::from_id(&params.view_id)
             .map_err(|_| ContractBasisError::Contract(ContractError::InvalidIdentifier))?;
-        if params.payload_schema != operation.request_payload_schema() {
+        if Some(params.payload_schema.as_str())
+            != operation.request_payload_schema_for_basis(&params.contract_basis)
+        {
             return Err(ContractBasisError::Contract(
                 ContractError::InvalidIdentifier,
             ));
@@ -170,6 +172,15 @@ impl AgentRequestEnvelope {
         if params.payload_json.is_empty() {
             return Err(ContractBasisError::Contract(
                 ContractError::EvidenceRequired,
+            ));
+        }
+        if crate::contract_basis::operations::is_operational_contract_basis(&params.contract_basis)
+            && !crate::json_input::parse(&params.payload_json).is_ok_and(|payload| {
+                crate::contract_basis::operations::valid_request(operation, &payload)
+            })
+        {
+            return Err(ContractBasisError::Contract(
+                ContractError::InvalidIdentifier,
             ));
         }
         if params.target_uris.len() > 256

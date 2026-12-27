@@ -821,25 +821,67 @@ def assert_reviewed_inventory(test: unittest.TestCase, result: dict[str, Any]) -
     # RC-73 adds the stopped-daemon manifest, archived journals and archive heads.
     # RC-194 binds the offline report destination and approval independently of
     # original exports. RC-193 adds the linked advisory journal entry.
-    test.assertEqual(result["digestDomainCount"], 1578)
+    # RC-156 adds two versioned profile domains. Preserve the reviewed
+    # declarations for every other stable identity, including public v1/v2.
+    operational = {
+        "SCHEMA-DOMAIN-AGENT-OPERATIONAL-PROFILE-001",
+        "SCHEMA-DOMAIN-AGENT-OPERATIONAL-SCHEMA-CATALOG-001",
+    }
+    test.assertEqual(result["digestDomainCount"], 1580)
+    test.assertEqual(
+        inventory_digest([d for d in result["digestDomains"] if d["stableId"] not in operational]),
+        "4ee46c6b96d5e13898e5f3548e935101c580b07d98ab85caeb5448e2a450592a",
+    )
     test.assertEqual(
         inventory_digest(result["digestDomains"]),
-        "4ee46c6b96d5e13898e5f3548e935101c580b07d98ab85caeb5448e2a450592a",
+        "8d6fd000dab37d883777700bb077913e17ac72467d18941ea5ffaf2aaf23073c",
         "review the changed digest declarations before updating the inventory",
     )
     owners = sorted(
         (row["name"], row["owner"]["crate"], row["owner"]["type"], row["owner"]["file"])
         for row in result["schemas"] if row["status"] == "implemented"
     )
-    test.assertEqual(result["implementedCount"], 75)
+    # These eleven definitions were added together with their native reader.
+    # An unrelated owner cannot disappear behind a matching net count.
+    previous = [row for row in owners if row[3] != "crates/fss-core/src/contract_basis/operations.rs"]
+    test.assertEqual(len(previous), 75)
+    test.assertEqual(result["implementedCount"], 86)
+    test.assertEqual(
+        inventory_digest(previous),
+        "42405374346db8d908a6fa48abd404fed77705c5f1a0b98b7c79f1369a1c28eb",
+    )
     test.assertEqual(
         inventory_digest(owners),
-        "42405374346db8d908a6fa48abd404fed77705c5f1a0b98b7c79f1369a1c28eb",
+        "2dbe985fa716aa9dbc983747172f022980158dab66b99e18bf21d1bbad5ba7a8",
         "review the changed schema owner mapping (source line numbers are excluded)",
     )
 
 
 class TestSchemaConstitution(unittest.TestCase):
+    def test_operational_catalogs_require_all_registered_branches_and_nested_bodies(self) -> None:
+        validate = schema_validate.registered_identity_error
+        rows = schema_validate.parse_schemas_md(ROOT / "registries/SCHEMAS.md")
+        catalogs = [row for row in rows if row["rule"].startswith("Branch catalog")]
+        self.assertEqual(len(catalogs), 2)
+        for row in catalogs:
+            name, rule = row["schema"], row["rule"]
+            doc = json.loads((ROOT / row["file"]).read_bytes())
+            self.assertIsNone(validate(doc, name, rule))
+            self.assertIsNotNone(validate(doc, name, ""))
+            self.assertIsNotNone(validate(doc, "fss.other.v1", rule))
+            self.assertIsNotNone(validate(dict(doc, **{"$id": "wrong"}), name, rule))
+            for branch in doc["anyOf"]:
+                key = branch["$ref"].removeprefix("#/$defs/")
+                with self.subTest(catalog=name, definition=key):
+                    other = [entry for entry in doc["anyOf"] if entry != branch]
+                    self.assertIsNotNone(validate(dict(doc, anyOf=other), name, rule))
+                    self.assertIsNotNone(validate(dict(doc, anyOf=other + [other[0]]), name, rule))
+                    altered = json.loads(json.dumps(doc))
+                    altered["$defs"][key] = {}
+                    self.assertIsNotNone(validate(altered, name, rule))
+                    altered["$defs"].pop(key)
+                    self.assertIsNotNone(validate(altered, name, rule))
+
     def test_authoritative_constitution(self) -> None:
         validator = schema_validate.Validator()
         result = schema_validate.validate_schema_constitution(

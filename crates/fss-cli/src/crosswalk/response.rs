@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use fss_core::contract_basis::operations::{OperationalReply, is_operational_contract_basis};
 use fss_core::contract_basis::{
     is_hydration_contract_basis, reference_contract_basis, registered_operation,
 };
@@ -55,8 +56,8 @@ fn field<'a>(root: &'a Object, key: &str) -> Option<&'a str> {
     root.get(key).and_then(Value::text)
 }
 
-/// Fixed-shape reference subtargets. Dispatch additionally checks the exact
-/// shape requested by the caller.
+/// Historical crosswalk inventory. Active projection admission is based on
+/// the negotiated operation row, never on this list of old presentations.
 pub const OPERATIONAL_PAYLOADS: &[(AgentOperation, &[&str])] = &[
     (
         AgentOperation::Query,
@@ -198,11 +199,14 @@ pub fn validate_live_response(
         return Err("operation crosswalk conflicts with contractBasis");
     }
     let payload = field(root, "payloadSchema").ok_or("missing payloadSchema")?;
-    let operational = basis == reference_contract_basis()
-        && OPERATIONAL_PAYLOADS
-            .iter()
-            .any(|(op, schemas)| *op == operation && schemas.contains(&payload));
-    if !operational
+    let operational = is_operational_contract_basis(&basis);
+    let legacy_media = basis == reference_contract_basis()
+        && operation == AgentOperation::Query
+        && matches!(
+            payload,
+            H2_PAYLOAD_SCHEMA | NATIVE_H2_PAYLOAD_SCHEMA | H3_PAYLOAD_SCHEMA
+        );
+    if !legacy_media
         && !operation
             .response_payload_schemas_for_basis(&basis)
             .is_some_and(|allow| allow.contains(&payload))
@@ -238,7 +242,11 @@ pub fn validate_live_response(
         .response_recovery_classes_for_basis(&basis)
         .is_some_and(|mut classes| classes.any(|class| class.as_str() == recovery));
     if dispatch {
-        if !DISPATCH_RETRY.contains(&(recovery, retry)) || operational || error.is_none() {
+        if !DISPATCH_RETRY.contains(&(recovery, retry))
+            || operational
+            || legacy_media
+            || error.is_none()
+        {
             return Err("invalid dispatch refusal");
         }
     } else if !allowed {
@@ -265,8 +273,74 @@ pub fn validate_live_response(
     if operation == AgentOperation::Wait && !dispatch {
         validate_wait(root, outcome, error, recovery, retry)?;
     }
+    if operational {
+        validate_operational(root, operation, error)?;
+    }
     validate_exit(row, status, outcome, error, payload)?;
     Ok(basis)
+}
+
+fn validate_operational(
+    root: &Object,
+    operation: AgentOperation,
+    error: Option<&str>,
+) -> Result<(), &'static str> {
+    let malformed = "incomplete operational response";
+    let grants = root
+        .get("effectiveCapabilities")
+        .and_then(Value::array)
+        .filter(|g| g.len() <= 2)
+        .ok_or(malformed)?
+        .iter()
+        .map(Value::text)
+        .collect::<Option<Vec<_>>>()
+        .ok_or(malformed)?;
+    let proof = root
+        .get("proofPointers")
+        .and_then(Value::array)
+        .filter(|g| g.len() <= 4096)
+        .ok_or(malformed)?
+        .iter()
+        .map(Value::text)
+        .collect::<Option<Vec<_>>>()
+        .ok_or(malformed)?;
+    let input = root
+        .get("inputAnchor")
+        .and_then(Value::object)
+        .ok_or(malformed)?;
+    let payload = root.get("payload").ok_or(malformed)?;
+    let canonical = crate::json_output::render_canonical_json_value(payload);
+    let answer = OperationalReply {
+        payload_bytes: canonical.len(),
+        budgets: root.get("budgets").ok_or(malformed)?,
+        proof: &proof,
+        authority_root: field(input, "authorityRoot").ok_or(malformed)?,
+        lineage: field(input, "deploymentId").ok_or(malformed)?,
+        operation,
+        error,
+        grants: &grants,
+        outcome: field(root, "outcome").ok_or(malformed)?,
+        schema: field(root, "payloadSchema").ok_or(malformed)?,
+        recovery: field(root, "recoveryClass").ok_or(malformed)?,
+        retry: field(root, "safeRetry").ok_or(malformed)?,
+        payload,
+        privacy: root.get("effectivePrivacyProjection").ok_or(malformed)?,
+        key: match root.get("idempotencyKey") {
+            Some(Value::Null) => None,
+            Some(Value::Text(key)) => Some(key),
+            _ => return Err(malformed),
+        },
+    };
+    if canonical.len() > 256 * 1024
+        || ContentDigest::sha256(canonical.as_bytes()).to_text()
+            != field(root, "payloadDigest").ok_or(malformed)?
+    {
+        return Err("operational payload digest or size mismatch");
+    }
+    if !answer.valid() {
+        return Err("operational payload, recovery or scope mismatch");
+    }
+    Ok(())
 }
 
 fn validate_wait(

@@ -8,7 +8,7 @@ use crate::agent_view::AgentView;
 use crate::canonical::{CanonicalEncode, CanonicalEncoder};
 use crate::contract::ContractError;
 use crate::contract_basis::ContractBasisError;
-use crate::contract_basis::registered_operation;
+use crate::contract_basis::{operations, registered_operation};
 use crate::digest::ContentDigest;
 use crate::evidence::LedgerAnchor;
 use crate::json_input::{Value, parse};
@@ -313,6 +313,7 @@ impl AgentResponseEnvelope {
     pub fn validate(&self) -> Result<(), ContractError> {
         registered_operation(&self.contract_basis, self.operation.name())
             .map_err(|_| ContractError::InvalidIdentifier)?;
+        self.validate_operational_profile()?;
         if self.response_revision == 0 {
             return Err(ContractError::CountBoundExceeded);
         }
@@ -491,7 +492,7 @@ impl AgentResponseEnvelope {
         let effective_privacy_projection_json = effective_privacy_projection_json.into();
         check_privacy_json(&effective_privacy_projection_json)
             .map_err(ContractBasisError::Contract)?;
-        Ok(Self {
+        let response = Self {
             contract_basis,
             operation,
             request_id,
@@ -531,7 +532,65 @@ impl AgentResponseEnvelope {
             resnapshot_required,
             execution_boundary,
             created_at_ns,
-        })
+        };
+        response
+            .validate_operational_profile()
+            .map_err(ContractBasisError::Contract)?;
+        Ok(response)
+    }
+
+    fn validate_operational_profile(&self) -> Result<(), ContractError> {
+        if !operations::is_operational_contract_basis(&self.contract_basis) {
+            if operations::OperationalReply::PAYLOADS
+                .iter()
+                .any(|(_, schemas)| schemas.contains(&self.payload_schema.as_str()))
+            {
+                return Err(ContractError::InvalidIdentifier);
+            }
+            return Ok(());
+        }
+        if self.payload_json.len() > 256 * 1024
+            || ContentDigest::sha256(self.payload_json.as_bytes()) != self.payload_digest
+            || self.effective_capabilities.len() > 2
+            || self.proof_pointers.len() > 4096
+        {
+            return Err(ContractError::InvalidIdentifier);
+        }
+        let payload = parse(&self.payload_json).map_err(|_| ContractError::InvalidIdentifier)?;
+        let privacy = parse(&self.effective_privacy_projection_json)
+            .map_err(|_| ContractError::InvalidIdentifier)?;
+        let grants = self
+            .effective_capabilities
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let budgets = parse(&self.budgets_json).map_err(|_| ContractError::InvalidIdentifier)?;
+        let proof = self
+            .proof_pointers
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let answer = operations::OperationalReply {
+            payload_bytes: self.payload_json.len(),
+            budgets: &budgets,
+            proof: &proof,
+            authority_root: &self.input_anchor.state_root.to_text(),
+            lineage: &self.input_anchor.site_lineage,
+            operation: self.operation,
+            schema: &self.payload_schema,
+            outcome: self.outcome.as_str(),
+            error: self.error_id.as_deref(),
+            recovery: &self.recovery_class,
+            retry: self.safe_retry.as_str(),
+            payload: &payload,
+            privacy: &privacy,
+            grants: &grants,
+            key: self.idempotency_key.as_deref(),
+        };
+        if !answer.valid() {
+            return Err(ContractError::InvalidIdentifier);
+        }
+        Ok(())
     }
 }
 

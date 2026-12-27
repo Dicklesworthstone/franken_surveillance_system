@@ -59,6 +59,15 @@ pub const MAX_PROBE_CORROBORATE_CAMERAS: usize = 8;
 /// Maximum observations evaluated in a single bounded `probe-corroborate` call.
 pub const MAX_PROBE_CORROBORATE_OBSERVATIONS: usize = 16;
 
+/// Complete indivisible disclosure set for the probe result.
+pub const PROBE_DETECT_DISCLOSED_DOMAINS: &[&str] = &[
+    "uncalibrated-activity-probe-proposals",
+    "resident-model-receipt-metadata",
+];
+/// Complete indivisible disclosure set for the corroboration result.
+pub const PROBE_CORROBORATE_DISCLOSED_DOMAINS: &[&str] =
+    &["derived-corroboration-decisions", "failure-domain-clusters"];
+
 /// Request parameters for bounded cognition-only `probe-detect`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProbeDetectRequest {
@@ -413,7 +422,7 @@ fn run_probe_detect<'a>(
         anchor: snapshot.anchor.clone(), view: AgentView::Case,
         capabilities: vec![CAP_AGENT_INVESTIGATE.to_owned()],
         privacy_purpose: "cognition-only bounded activity detection probe over privacy-masked frames",
-        allowed_domains: &["uncalibrated-activity-probe-proposals", "resident-model-receipt-metadata"],
+        allowed_domains: PROBE_DETECT_DISCLOSED_DOMAINS,
         redacted_domains: &["unmasked-pixels", "raw-media-bytes"],
         payload_schema: PROBE_DETECT_PAYLOAD_SCHEMA, payload_json,
         epistemic_state: KnowledgeState::Estimated, completeness: Completeness::Bounded,
@@ -620,7 +629,7 @@ fn run_probe_corroborate<'a>(
         anchor: snapshot.anchor.clone(), view: AgentView::Case,
         capabilities: vec![CAP_AGENT_INVESTIGATE.to_owned()],
         privacy_purpose: "cognition-only bounded multi-camera geometric/temporal corroboration probe",
-        allowed_domains: &["derived-corroboration-decisions", "failure-domain-clusters"],
+        allowed_domains: PROBE_CORROBORATE_DISCLOSED_DOMAINS,
         redacted_domains: &["media-payloads", "raw-credentials"],
         payload_schema: PROBE_CORROBORATE_PAYLOAD_SCHEMA, payload_json,
         epistemic_state: KnowledgeState::Estimated, completeness: Completeness::Bounded,

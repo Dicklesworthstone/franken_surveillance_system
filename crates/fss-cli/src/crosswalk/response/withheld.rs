@@ -35,6 +35,12 @@ fn original(op: AgentOperation, basis: &ContractBasis, digest: &str) -> Option<C
     if digest == basis.basis_digest().to_text() {
         return Some(basis.clone());
     }
+    let operational = fss_core::contract_basis::operations::operational_contract_basis();
+    if operational.basis_digest().to_text() == digest
+        && fss_core::contract_basis::operations::schemas(op).is_some()
+    {
+        return Some(operational);
+    }
     let selected = match op {
         AgentOperation::Query => hydration_contract_basis(),
         AgentOperation::Investigate => probe_contract_basis(),

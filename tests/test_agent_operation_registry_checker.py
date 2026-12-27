@@ -37,6 +37,11 @@ from agent_operation_registry_checker import (
 )
 
 REGISTRY_FILES = {
+    agent_operation_registry_checker.OPERATIONAL_PROFILE,
+    agent_operation_registry_checker.OPERATIONAL_RUST,
+    *agent_operation_registry_checker.OPERATIONAL_RESOURCES,
+    "registries/SCHEMAS.md",
+    "architecture/capabilities.json",
     "architecture/agent_operations.json",
     "architecture/fss1_public_registry.json",
     "architecture/fss1_public_registry.v1.json",
@@ -77,6 +82,34 @@ class AgentOperationRegistryCheckerTests(unittest.TestCase):
     def error_codes(self):
         result = validate_agent_operation_registry(self.fake_root)
         return result, {error.code for error in result.errors}
+
+    def test_operational_profile_pins_the_exact_registry_and_nested_dependencies(self) -> None:
+        checker = agent_operation_registry_checker
+        for name in (checker.OPERATIONAL_PROFILE, *checker.OPERATIONAL_RESOURCES):
+            with self.subTest(resource=name):
+                path = self.fake_root / name
+                original = path.read_bytes()
+                path.write_bytes(original + b" ")
+                self.assertIn(ERR_OP_REGISTRY_DRIFT, self.error_codes()[1])
+                self.assertIn(ERR_OP_RUST_DRIFT, self.error_codes()[1])
+                path.write_bytes(original)
+        self.assertTrue(self.error_codes()[0].passed)
+
+    def test_operational_rows_and_grants_cannot_disappear_silently(self) -> None:
+        checker = agent_operation_registry_checker
+        for name, marker, code in (
+            (checker.OPERATIONAL_RUST, "AOP-005|query", ERR_OP_RUST_DRIFT),
+            (checker.OPERATIONAL_RUST, "SCHEMA_DIGEST", ERR_OP_RUST_DRIFT),
+            ("architecture/capabilities.json", "CAP-AGENT-INVESTIGATE-001", ERR_OP_SEMANTIC_INVARIANT),
+            ("registries/SCHEMAS.md", "fss.agent_ops_privacy_masks.v1", ERR_OP_SEMANTIC_INVARIANT),
+        ):
+            with self.subTest(marker=marker):
+                path = self.fake_root / name
+                original = path.read_text(encoding="utf-8")
+                self.assertIn(marker, original)
+                path.write_text(original.replace(marker, "absent"), encoding="utf-8")
+                self.assertIn(code, self.error_codes()[1])
+                path.write_text(original, encoding="utf-8")
 
     def test_live_repository_passes(self) -> None:
         result = validate_agent_operation_registry(self.fake_root)

@@ -208,6 +208,8 @@ const FILES: &[(&str, &str)] = resources![
     "agent_meaningful_delta.v2.json",
     "agent_mission.v1.json",
     "agent_objective_contract.v1.json",
+    "agent_operational_payload.v1.json",
+    "agent_operational_request.v1.json",
     "agent_operations.v1.json",
     "agent_qsr_query.v1.json",
     "agent_query_plan.v1.json",

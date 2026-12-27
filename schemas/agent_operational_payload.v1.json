@@ -1,0 +1,435 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://franken-surveillance-system.invalid/schemas/agent_operational_payload.v1.json",
+  "title": "Operational projections for Query, Investigate, Plan and Commit",
+  "description": "Select the named definition using the negotiated operation and payloadSchema. Refusals without a payload are represented in the outer envelope. No projection conveys a capability.",
+  "type": "object",
+  "anyOf": [
+    {"$ref":"#/$defs/fss.agent_ops_cameras.v1"},
+    {"$ref":"#/$defs/fss.agent_ops_graph.v1"},
+    {"$ref":"#/$defs/fss.agent_ops_fusion.v1"},
+    {"$ref":"#/$defs/fss.agent_ops_holds.v1"},
+    {"$ref":"#/$defs/fss.agent_ops_privacy_masks.v1"},
+    {"$ref":"#/$defs/fss.agent_ops_probe_detect.v1"},
+    {"$ref":"#/$defs/fss.agent_ops_probe_corroborate.v1"},
+    {"$ref":"#/$defs/fss.agent_ops_intent_plan.v1"},
+    {"$ref":"#/$defs/fss.agent_ops_intent_commit.v1"}
+  ],
+  "$defs": {
+    "id": {"type":"string","minLength":1,"maxLength":4096},
+    "ids": {"type":"array","items":{"$ref":"#/$defs/id"}},
+    "amount": {"type":"integer","minimum":0},
+    "ns": {"type":"string","pattern":"^-?(0|[1-9][0-9]{0,38})$"},
+    "digest": {"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},
+    "maybeId": {"anyOf":[{"type":"null"},{"$ref":"#/$defs/id"}]},
+    "maybeDigest": {"anyOf":[{"type":"null"},{"$ref":"#/$defs/digest"}]},
+    "maybeNs": {"anyOf":[{"type":"null"},{"$ref":"#/$defs/ns"}]},
+    "maybeNumber": {"type":["integer","null"]},
+    "interval": {"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer"}},
+    "ppm": {"type":"integer","minimum":0,"maximum":1000000},
+    "probability": {"type":"array","minItems":2,"maxItems":2,"items":{"$ref":"#/$defs/ppm"}},
+    "binding": {
+      "type":"object","additionalProperties":false,
+      "required":["binding","binding_digest","applied_redaction_transform","policy_digest","policy_generation","stream_resolution","masked_rectangles","fill","unmasked_access"],
+      "properties":{
+        "binding":{"enum":["sensor_policy","no_policy_declared"]},
+        "binding_digest":{"$ref":"#/$defs/digest"},
+        "applied_redaction_transform":{"enum":[null,"transform:bounding_box_redact"]},
+        "policy_digest":{"$ref":"#/$defs/maybeDigest"},
+        "policy_generation":{"anyOf":[{"type":"null"},{"$ref":"#/$defs/amount"}]},
+        "stream_resolution":{"anyOf":[{"type":"null"},{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1}}]},
+        "masked_rectangles":{"type":"array","items":{"type":"array","minItems":4,"maxItems":4,"items":{"$ref":"#/$defs/amount"}}},
+        "fill":{"const":{"luma":16,"chroma":128,"rgb":[16,16,16]}},
+        "unmasked_access":{"const":"refused"}
+      },
+      "if":{"properties":{"binding":{"const":"no_policy_declared"}}},
+      "then":{"properties":{"applied_redaction_transform":{"type":"null"},"policy_digest":{"type":"null"},"policy_generation":{"type":"null"},"stream_resolution":{"type":"null"},"masked_rectangles":{"maxItems":0}}},
+      "else":{"properties":{"applied_redaction_transform":{"type":"string"},"policy_digest":{"type":"string"},"policy_generation":{"type":"integer"},"stream_resolution":{"type":"array"}}}
+    },
+    "masked": {
+      "type":"object","additionalProperties":false,
+      "required":["framePixels","maskedPixels","outsideMaskPixels","maskedZoneState","outsideMaskCoverage","absenceAuthorized"],
+      "properties":{
+        "framePixels":{"$ref":"#/$defs/amount"},"maskedPixels":{"$ref":"#/$defs/amount"},"outsideMaskPixels":{"$ref":"#/$defs/amount"},
+        "maskedZoneState":{"const":"not_observable"},"outsideMaskCoverage":{"const":"unknown"},"absenceAuthorized":{"const":false}
+      }
+    },
+    "undeclared": {
+      "type":"object","additionalProperties":false,
+      "required":["coverageState","reason","absenceAuthorized"],
+      "properties":{"coverageState":{"const":"unknown"},"reason":{"const":"no_policy_declared"},"absenceAuthorized":{"const":false}}
+    },
+    "maskRow": {
+      "type":"object","additionalProperties":false,
+      "required":["sensorId","mask","coverageImpact"],
+      "properties":{"sensorId":{"$ref":"#/$defs/id"},"mask":{"$ref":"#/$defs/binding"},"coverageImpact":{"type":"object"}},
+      "if":{"properties":{"mask":{"properties":{"binding":{"const":"sensor_policy"}}}}},
+      "then":{"properties":{"coverageImpact":{"$ref":"#/$defs/masked"}}},
+      "else":{"properties":{"coverageImpact":{"$ref":"#/$defs/undeclared"}}}
+    },
+    "fss.agent_ops_privacy_masks.v1": {
+      "type":"object","additionalProperties":false,
+      "required":["schema","siteLineage","sensorCount","masks","effectsAuthorized"],
+      "properties":{
+        "schema":{"const":"fss.agent_ops_privacy_masks.v1"},"siteLineage":{"$ref":"#/$defs/id"},
+        "sensorCount":{"$ref":"#/$defs/amount"},"masks":{"type":"array","items":{"$ref":"#/$defs/maskRow"}},
+        "effectsAuthorized":{"const":false}
+      }
+    },
+    "hold": {
+      "type":"object","additionalProperties":false,
+      "required":["holdId","importIdentity","state","active","reason","principal","site","basis","recordDigest"],
+      "properties":{
+        "holdId":{"$ref":"#/$defs/id"},"importIdentity":{"$ref":"#/$defs/digest"},"state":{"$ref":"#/$defs/id"},
+        "active":{"type":"boolean"},"reason":{"type":"string"},"principal":{"$ref":"#/$defs/id"},"site":{"$ref":"#/$defs/id"},
+        "basis":{"$ref":"evidence_anchor.v1.json"},"recordDigest":{"$ref":"#/$defs/digest"},"notBeforeNs":{"$ref":"#/$defs/ns"},
+        "timeReadiness":{"$ref":"#/$defs/id"},"expired":{"const":true}
+      }
+    },
+    "retention": {
+      "type":"object","additionalProperties":false,
+      "required":["sensor","enabled","generation","retainForNs","maxRetainedSourceBytes","reason","principal","basis","recordDigest"],
+      "properties":{
+        "sensor":{"$ref":"#/$defs/id"},"enabled":{"type":"boolean"},"generation":{"$ref":"#/$defs/amount"},
+        "retainForNs":{"$ref":"#/$defs/ns"},"maxRetainedSourceBytes":{"$ref":"#/$defs/maybeNs"},
+        "reason":{"type":"string"},"principal":{"$ref":"#/$defs/id"},"basis":{"$ref":"evidence_anchor.v1.json"},
+        "recordDigest":{"$ref":"#/$defs/digest"}
+      }
+    },
+    "fss.agent_ops_holds.v1": {
+      "type":"object","additionalProperties":false,
+      "required":["schema","siteLineage","activeHoldCount","totalHoldCount","holds","retentionPolicyCount","retentionPolicies","deletionPerformed","effectsAuthorized"],
+      "properties":{
+        "schema":{"const":"fss.agent_ops_holds.v1"},"siteLineage":{"$ref":"#/$defs/id"},
+        "activeHoldCount":{"$ref":"#/$defs/amount"},"totalHoldCount":{"$ref":"#/$defs/amount"},
+        "holds":{"type":"array","items":{"$ref":"#/$defs/hold"}},"retentionPolicyCount":{"$ref":"#/$defs/amount"},
+        "retentionPolicies":{"type":"array","items":{"$ref":"#/$defs/retention"}},
+        "deletionPerformed":{"const":false},"effectsAuthorized":{"const":false}
+      }
+    },
+    "camera": {
+      "type":"object","additionalProperties":false,
+      "required":["cameraId","running","fpsMilli","reconnectCount","queueDepth","framesIngested","activeStreamGeneration"],
+      "properties":{
+        "cameraId":{"$ref":"#/$defs/id"},"running":{"type":"boolean"},"fpsMilli":{"$ref":"#/$defs/amount"},
+        "reconnectCount":{"$ref":"#/$defs/amount"},"queueDepth":{"$ref":"#/$defs/amount"},
+        "framesIngested":{"$ref":"#/$defs/amount"},"activeStreamGeneration":{"$ref":"#/$defs/id"}
+      }
+    },
+    "ring": {
+      "type":"object","additionalProperties":false,
+      "required":["usedBytes","capacityBytes","watermarkPercent","ringPressure"],
+      "properties":{"usedBytes":{"$ref":"#/$defs/amount"},"capacityBytes":{"$ref":"#/$defs/amount"},
+        "watermarkPercent":{"type":"integer","minimum":0,"maximum":100},"ringPressure":{"$ref":"#/$defs/id"}}
+    },
+    "scrub": {
+      "anyOf":[
+        {"const":{"state":"idle"}},
+        {"type":"object","required":["state","checkedObjects","totalObjects"],"additionalProperties":false,
+         "properties":{"state":{"const":"running"},"checkedObjects":{"$ref":"#/$defs/amount"},"totalObjects":{"$ref":"#/$defs/amount"}}},
+        {"type":"object","required":["state","checkedObjects","anomaliesFound"],"additionalProperties":false,
+         "properties":{"state":{"const":"completed"},"checkedObjects":{"$ref":"#/$defs/amount"},"anomaliesFound":{"$ref":"#/$defs/amount"}}},
+        {"type":"object","required":["state","errorId"],"additionalProperties":false,
+         "properties":{"state":{"const":"failed"},"errorId":{"$ref":"#/$defs/id"}}}
+      ]
+    },
+    "liveness": {
+      "type":"array","items":{
+        "type":"object","additionalProperties":false,
+        "required":["sensorId","receiptDigest","committedSequence","observedAtNs","reachable"],
+        "properties":{"sensorId":{"$ref":"#/$defs/id"},"receiptDigest":{"$ref":"#/$defs/digest"},
+          "committedSequence":{"$ref":"#/$defs/amount"},"observedAtNs":{"$ref":"#/$defs/ns"},"reachable":{"type":"boolean"}}
+      }
+    },
+    "coverage": {
+      "type":"array","items":{
+        "type":"object","additionalProperties":false,
+        "required":["sensorId","zoneCount","retainedWitnessCount"],
+        "properties":{"sensorId":{"$ref":"#/$defs/id"},"zoneCount":{"$ref":"#/$defs/amount"},"retainedWitnessCount":{"$ref":"#/$defs/amount"}}
+      }
+    },
+    "fss.agent_ops_cameras.v1": {
+      "anyOf":[
+        {
+          "type":"object","additionalProperties":false,
+          "required":["schema","siteLineage","daemonLive","daemonInstanceId","daemonPid","daemonUptimeMs","headCommitSequence","historyRoot","stateRoot","activeConnections","cameras","ring","scrub","retainedSensorLiveness","retainedCoverageSummary","effectsAuthorized"],
+          "properties":{
+            "schema":{"const":"fss.agent_ops_cameras.v1"},"siteLineage":{"$ref":"#/$defs/id"},"daemonLive":{"const":true},
+            "daemonInstanceId":{"$ref":"#/$defs/id"},"daemonPid":{"$ref":"#/$defs/amount"},"daemonUptimeMs":{"$ref":"#/$defs/amount"},
+            "headCommitSequence":{"$ref":"#/$defs/amount"},"historyRoot":{"$ref":"#/$defs/digest"},"stateRoot":{"$ref":"#/$defs/digest"},
+            "activeConnections":{"$ref":"#/$defs/amount"},"cameras":{"type":"array","items":{"$ref":"#/$defs/camera"}},
+            "ring":{"anyOf":[{"type":"null"},{"$ref":"#/$defs/ring"}]},"scrub":{"$ref":"#/$defs/scrub"},
+            "retainedSensorLiveness":{"$ref":"#/$defs/liveness"},"retainedCoverageSummary":{"$ref":"#/$defs/coverage"},
+            "effectsAuthorized":{"const":false}
+          }
+        },
+        {
+          "type":"object","additionalProperties":false,
+          "required":["schema","siteLineage","daemonLive","fallbackMode","fallbackReason","cameraFilter","headCommitSequence","cameras","ring","scrub","retainedSensorLiveness","retainedCoverageSummary","effectsAuthorized"],
+          "properties":{
+            "schema":{"const":"fss.agent_ops_cameras.v1"},"siteLineage":{"$ref":"#/$defs/id"},"daemonLive":{"type":"boolean"},
+            "fallbackMode":{"const":"readonly_mvcc_deployment_snapshot"},"fallbackReason":{"$ref":"#/$defs/id"},
+            "cameraFilter":{"$ref":"#/$defs/maybeId"},"headCommitSequence":{"$ref":"#/$defs/amount"},
+            "cameras":{"const":[]},"ring":{"type":"null"},"scrub":{"type":"null"},
+            "retainedSensorLiveness":{"$ref":"#/$defs/liveness"},"retainedCoverageSummary":{"$ref":"#/$defs/coverage"},
+            "effectsAuthorized":{"const":false}
+          }
+        }
+      ]
+    },
+    "edge": {"type":"array","minItems":2,"maxItems":2,"items":{"$ref":"#/$defs/id"}},
+    "bridge": {
+      "type":"object","additionalProperties":false,
+      "required":["root","articulationPoints","bridges","unreachableFromRoot","vertexSeparations","bridgeSeparations"],
+      "properties":{
+        "root":{"$ref":"#/$defs/maybeId"},"articulationPoints":{"$ref":"#/$defs/ids"},
+        "bridges":{"type":"array","items":{"$ref":"#/$defs/edge"}},"unreachableFromRoot":{"$ref":"#/$defs/ids"},
+        "vertexSeparations":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["node","separated"],
+          "properties":{"node":{"$ref":"#/$defs/id"},"separated":{"$ref":"#/$defs/ids"}}}},
+        "bridgeSeparations":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["edge","separated"],
+          "properties":{"edge":{"$ref":"#/$defs/edge"},"separated":{"$ref":"#/$defs/ids"}}}}
+      }
+    },
+    "coverageGraph": {
+      "type":"object","additionalProperties":false,
+      "required":["kind","recordsRead","singlePointSensors","zones","bridgeOutput"],
+      "properties":{
+        "kind":{"const":"coverage_single_points"},"recordsRead":{"$ref":"#/$defs/amount"},
+        "singlePointSensors":{"type":"array","items":{
+          "type":"object","additionalProperties":false,"required":["sensorId","zonesLost","uplinkIsBridge"],
+          "properties":{"sensorId":{"$ref":"#/$defs/id"},"zonesLost":{"$ref":"#/$defs/ids"},"uplinkIsBridge":{"type":"boolean"}}
+        }},
+        "zones":{"type":"array","items":{
+          "type":"object","additionalProperties":false,"required":["zoneScope","state","coveringSensors","singlePointsOfFailure","witnessCount"],
+          "properties":{"zoneScope":{"$ref":"#/$defs/id"},"state":{"$ref":"#/$defs/id"},"coveringSensors":{"$ref":"#/$defs/ids"},
+            "singlePointsOfFailure":{"$ref":"#/$defs/ids"},"witnessCount":{"$ref":"#/$defs/amount"}}
+        }},
+        "bridgeOutput":{"$ref":"#/$defs/bridge"}
+      }
+    },
+    "scc": {
+      "type":"object","additionalProperties":false,"required":["kind","componentCount","components","condensationArcs"],
+      "properties":{
+        "kind":{"const":"strongly_connected_components"},"componentCount":{"$ref":"#/$defs/amount"},
+        "components":{"type":"array","items":{
+          "type":"object","additionalProperties":false,"required":["label","cyclic","members"],
+          "properties":{"label":{"$ref":"#/$defs/amount"},"cyclic":{"type":"boolean"},"members":{"$ref":"#/$defs/ids"}}
+        }},
+        "condensationArcs":{"type":"array","items":{"$ref":"#/$defs/interval"}}
+      }
+    },
+    "clusters": {
+      "type":"object","additionalProperties":false,"required":["kind","communityCount","modularityPpb","passes","communities"],
+      "properties":{
+        "kind":{"const":"community_clusters"},"communityCount":{"$ref":"#/$defs/amount"},
+        "modularityPpb":{"type":"integer"},"passes":{"$ref":"#/$defs/amount"},
+        "communities":{"type":"array","items":{
+          "type":"object","additionalProperties":false,"required":["communityId","members"],
+          "properties":{"communityId":{"$ref":"#/$defs/amount"},"members":{"$ref":"#/$defs/ids"}}
+        }}
+      }
+    },
+    "fss.agent_ops_graph.v1": {
+      "type":"object","additionalProperties":false,
+      "required":["schema","projectionKind","projectionId","algorithmId","witnessDigest","witness","analysis","effectsAuthorized"],
+      "properties":{
+        "schema":{"const":"fss.agent_ops_graph.v1"},"projectionKind":{"$ref":"#/$defs/id"},"projectionId":{"$ref":"#/$defs/id"},
+        "algorithmId":{"$ref":"#/$defs/id"},"witnessDigest":{"$ref":"#/$defs/digest"},
+        "witness":{"$ref":"graph_algorithm_witness.v1.json"},
+        "analysis":{"anyOf":[{"$ref":"#/$defs/bridge"},{"$ref":"#/$defs/coverageGraph"},{"$ref":"#/$defs/scc"},{"$ref":"#/$defs/clusters"}]},
+        "effectsAuthorized":{"const":false}
+      }
+    },
+    "decision": {
+      "anyOf":[
+        {"type":"object","additionalProperties":false,"required":["kind"],
+         "properties":{"kind":{"enum":["alert","alert_degraded_coverage","alert_single_domain_unconfirmed","request_operator_confirmation","retain_silently","reject","hold_indeterminate"]}}},
+        {"type":"object","additionalProperties":false,"required":["kind","opportunity","deadlineNs","valueBound"],
+         "properties":{"kind":{"const":"wait_for_corroboration"},"opportunity":{"$ref":"#/$defs/id"},"deadlineNs":{"$ref":"#/$defs/ns"},"valueBound":{"type":"integer"}}},
+        {"type":"object","additionalProperties":false,"required":["kind","probe","valueBound"],
+         "properties":{"kind":{"const":"request_observation"},"probe":{"$ref":"#/$defs/id"},"valueBound":{"type":"integer"}}}
+      ]
+    },
+    "fusionCluster": {
+      "type":"object","additionalProperties":false,"required":["label","members","failureDomains","llrMillibans"],
+      "properties":{"label":{"$ref":"#/$defs/amount"},"members":{"$ref":"#/$defs/ids"},"failureDomains":{"$ref":"#/$defs/ids"},"llrMillibans":{"$ref":"#/$defs/interval"}}
+    },
+    "fusion": {
+      "type":"object","additionalProperties":false,
+      "required":["queryDigest","decisionDigest","policyGeneration","decision","reasons","knowledgeState","provenanceClass","posteriorLogOddsMillibans","probabilityPpm","sequentialAlertThreshold","supportingClusters","contradictingClusters","supportToAlert","reductionToRetain","clusters"],
+      "properties":{
+        "queryDigest":{"$ref":"#/$defs/digest"},"decisionDigest":{"$ref":"#/$defs/digest"},"policyGeneration":{"$ref":"#/$defs/id"},
+        "decision":{"$ref":"#/$defs/decision"},"reasons":{"$ref":"#/$defs/ids"},"knowledgeState":{"$ref":"#/$defs/id"},"provenanceClass":{"const":"derived"},
+        "posteriorLogOddsMillibans":{"$ref":"#/$defs/interval"},"probabilityPpm":{"$ref":"#/$defs/probability"},
+        "sequentialAlertThreshold":{"type":"integer"},"supportingClusters":{"$ref":"#/$defs/amount"},"contradictingClusters":{"$ref":"#/$defs/amount"},
+        "supportToAlert":{"$ref":"#/$defs/maybeNumber"},"reductionToRetain":{"$ref":"#/$defs/maybeNumber"},
+        "clusters":{"type":"array","items":{"$ref":"#/$defs/fusionCluster"}}
+      }
+    },
+    "ablation": {
+      "type":"object","additionalProperties":false,
+      "required":["schema","implementation","ablationDigest","decisionChanged","targets","unavailableEvidence","counterfactualOutcome"],
+      "properties":{
+        "schema":{"const":"fss.fusion_ablation.v1"},"implementation":{"$ref":"#/$defs/id"},"ablationDigest":{"$ref":"#/$defs/digest"},
+        "decisionChanged":{"type":"boolean"},
+        "targets":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["kind","identity"],
+          "properties":{"kind":{"$ref":"#/$defs/id"},"identity":{"$ref":"#/$defs/id"}}}},
+        "unavailableEvidence":{"$ref":"#/$defs/ids"},"counterfactualOutcome":{"$ref":"#/$defs/fusion"}
+      }
+    },
+    "fss.agent_ops_fusion.v1": {
+      "type":"object","additionalProperties":false,"required":["schema","implementation","baseline","ablation","effectsAuthorized"],
+      "properties":{
+        "schema":{"const":"fss.agent_ops_fusion.v1"},"implementation":{"$ref":"#/$defs/id"},"baseline":{"$ref":"#/$defs/fusion"},
+        "ablation":{"anyOf":[{"type":"null"},{"$ref":"#/$defs/ablation"}]},"effectsAuthorized":{"const":false}
+      }
+    },
+    "proposal": {
+      "type":"object","additionalProperties":false,
+      "required":["segmentIndex","stage1Decision","foregroundPixels","uncalibratedScorePpm","outputDigest","executedMacs","calibrated"],
+      "properties":{
+        "segmentIndex":{"$ref":"#/$defs/amount"},"stage1Decision":{"$ref":"#/$defs/id"},"foregroundPixels":{"$ref":"#/$defs/amount"},
+        "uncalibratedScorePpm":{"$ref":"#/$defs/ppm"},"outputDigest":{"$ref":"#/$defs/digest"},"executedMacs":{"$ref":"#/$defs/amount"},
+        "calibrated":{"const":false}
+      }
+    },
+    "fss.agent_ops_probe_detect.v1": {
+      "type":"object","additionalProperties":false,
+      "required":["schema","proposalDigest","caseId","hypothesisId","importId","sensorId","privacyMaskBinding","modelId","modelGeneration","residentDigest","framesEvaluated","stage1TriggeredFrames","maxUncalibratedScorePpm","totalExecutedMacs","proposals","calibrated","effectsAuthorized","policyMutated"],
+      "properties":{
+        "schema":{"const":"fss.agent_ops_probe_detect.v1"},"proposalDigest":{"$ref":"#/$defs/digest"},
+        "caseId":{"$ref":"#/$defs/id"},"hypothesisId":{"$ref":"#/$defs/id"},"importId":{"$ref":"#/$defs/digest"},
+        "sensorId":{"$ref":"#/$defs/id"},"privacyMaskBinding":{"enum":["sensor_policy","no_policy_declared"]},
+        "modelId":{"$ref":"#/$defs/id"},"modelGeneration":{"$ref":"#/$defs/id"},"residentDigest":{"$ref":"#/$defs/digest"},
+        "framesEvaluated":{"$ref":"#/$defs/amount"},"stage1TriggeredFrames":{"$ref":"#/$defs/amount"},
+        "maxUncalibratedScorePpm":{"$ref":"#/$defs/ppm"},"totalExecutedMacs":{"$ref":"#/$defs/amount"},
+        "proposals":{"type":"array","items":{"$ref":"#/$defs/proposal"}},
+        "calibrated":{"const":false},"effectsAuthorized":{"const":false},"policyMutated":{"const":false}
+      }
+    },
+    "corroboration": {
+      "type":"object","additionalProperties":false,
+      "required":["sequence","outcome","decisionDigest","topologyDigest","mechanism"],
+      "properties":{
+        "sequence":{"$ref":"#/$defs/amount"},"decisionDigest":{"$ref":"#/$defs/digest"},"topologyDigest":{"$ref":"#/$defs/digest"},
+        "outcome":{"enum":["corroborated","shared_failure_domain_held","clock_uncertainty_abstained","insufficient_evidence_held"]},
+        "mechanism":{"$ref":"#/$defs/maybeId"},"supportingClusters":{"$ref":"#/$defs/amount"},"posteriorMillibans":{"$ref":"#/$defs/interval"},
+        "probabilityPpm":{"$ref":"#/$defs/probability"},"fusionDecisionDigest":{"$ref":"#/$defs/digest"},
+        "eventId":{"$ref":"#/$defs/id"},"eventState":{"$ref":"#/$defs/id"},"alertEligible":{"type":"boolean"},
+        "sharedDomains":{"$ref":"#/$defs/ids"},"requiresOperatorConfirmation":{"type":"boolean"},"explanation":{"$ref":"#/$defs/id"},
+        "uncertaintyNs":{"$ref":"#/$defs/ns"},"maxAllowedNs":{"$ref":"#/$defs/ns"},"sensorIds":{"$ref":"#/$defs/ids"},
+        "fusionDecision":{"$ref":"#/$defs/id"}
+      },
+      "oneOf":[
+        {"properties":{"outcome":{"const":"corroborated"}},"maxProperties":12,
+         "required":["supportingClusters","posteriorMillibans","probabilityPpm","fusionDecisionDigest","eventId","eventState","alertEligible"]},
+        {"properties":{"outcome":{"const":"shared_failure_domain_held"}},"maxProperties":13,
+         "required":["supportingClusters","sharedDomains","requiresOperatorConfirmation","explanation","posteriorMillibans","fusionDecisionDigest","eventId","eventState"]},
+        {"properties":{"outcome":{"const":"clock_uncertainty_abstained"}},"maxProperties":9,
+         "required":["uncertaintyNs","maxAllowedNs","sensorIds","explanation"]},
+        {"properties":{"outcome":{"const":"insufficient_evidence_held"}},"maxProperties":12,
+         "required":["supportingClusters","posteriorMillibans","fusionDecision","fusionDecisionDigest","eventId","eventState","explanation"]}
+      ]
+    },
+    "fss.agent_ops_probe_corroborate.v1": {
+      "type":"object","additionalProperties":false,
+      "required":["schema","caseId","hypothesisId","topologyDigest","decisionCount","decisions","auditTraces","effectsAuthorized","policyMutated"],
+      "properties":{
+        "schema":{"const":"fss.agent_ops_probe_corroborate.v1"},"caseId":{"$ref":"#/$defs/maybeId"},"hypothesisId":{"$ref":"#/$defs/maybeId"},
+        "topologyDigest":{"$ref":"#/$defs/digest"},"decisionCount":{"$ref":"#/$defs/amount"},
+        "decisions":{"type":"array","items":{"$ref":"#/$defs/corroboration"}},"auditTraces":{"$ref":"#/$defs/ids"},
+        "effectsAuthorized":{"const":false},"policyMutated":{"const":false}
+      }
+    },
+    "maskIntent": {
+      "type":"object","additionalProperties":false,
+      "required":["intent","status","authorityChanged","sensorId","policyDigest","approvalDigest","idempotencyKey","generation","replaces"],
+      "properties":{
+        "intent":{"const":"privacy-mask"},"status":{"enum":["proposed","retained","already_current"]},
+        "authorityChanged":{"type":"boolean"},"sensorId":{"$ref":"#/$defs/id"},"policyDigest":{"$ref":"#/$defs/digest"},
+        "approvalDigest":{"$ref":"#/$defs/digest"},"idempotencyKey":{"$ref":"#/$defs/digest"},
+        "generation":{"anyOf":[{"type":"null"},{"$ref":"#/$defs/amount"}]},"replaces":{"$ref":"#/$defs/maybeDigest"}
+      }
+    },
+    "holdIntent": {
+      "type":"object","additionalProperties":false,
+      "required":["intent","status","authorityChanged","holdId","importId","holdState","recordDigest","approvalDigest","idempotencyKey","deletionPerformed"],
+      "properties":{
+        "intent":{"const":"evidence-hold"},"status":{"enum":["proposed","committed","already_current"]},"authorityChanged":{"type":"boolean"},
+        "holdId":{"$ref":"#/$defs/id"},"importId":{"$ref":"#/$defs/digest"},"holdState":{"$ref":"#/$defs/id"},
+        "recordDigest":{"$ref":"#/$defs/digest"},"approvalDigest":{"$ref":"#/$defs/digest"},
+        "idempotencyKey":{"$ref":"#/$defs/digest"},"deletionPerformed":{"const":false}
+      }
+    },
+    "retentionIntent": {
+      "type":"object","additionalProperties":false,
+      "required":["intent","status","authorityChanged","sensorId","enabled","generation","retainForNs","maxRetainedSourceBytes","recordDigest","approvalDigest","idempotencyKey","deletionPerformed"],
+      "properties":{
+        "intent":{"const":"retention-policy"},"status":{"enum":["proposed","committed","already_current"]},
+        "authorityChanged":{"type":"boolean"},"sensorId":{"$ref":"#/$defs/id"},"enabled":{"type":"boolean"},
+        "generation":{"$ref":"#/$defs/amount"},"retainForNs":{"$ref":"#/$defs/ns"},"maxRetainedSourceBytes":{"$ref":"#/$defs/maybeNs"},
+        "recordDigest":{"$ref":"#/$defs/digest"},"approvalDigest":{"$ref":"#/$defs/digest"},
+        "idempotencyKey":{"$ref":"#/$defs/digest"},"deletionPerformed":{"const":false}
+      }
+    },
+    "cameraPreview": {
+      "type":"object","additionalProperties":false,
+      "required":["intent","status","authorityChanged","deploymentId","op","cameraId","daemonLive","approvalDigest","idempotencyKey","semanticCompletionProved"],
+      "properties":{
+        "intent":{"const":"camera-supervision"},"status":{"const":"proposed"},"authorityChanged":{"const":false},
+        "deploymentId":{"$ref":"#/$defs/id"},"op":{"$ref":"#/$defs/id"},"cameraId":{"$ref":"#/$defs/maybeId"},
+        "daemonLive":{"type":"boolean"},"approvalDigest":{"$ref":"#/$defs/digest"},"idempotencyKey":{"$ref":"#/$defs/digest"},
+        "semanticCompletionProved":{"const":false},"activeManifestDigest":{"$ref":"#/$defs/digest"},"candidateManifestDigest":{"$ref":"#/$defs/digest"}
+      },
+      "if":{"required":["activeManifestDigest"]},
+      "then":{"required":["candidateManifestDigest"]},
+      "else":{"not":{"required":["candidateManifestDigest"]}}
+    },
+    "cameraCommit": {
+      "type":"object","additionalProperties":false,
+      "required":["intent","status","authorityChanged","deploymentId","op","cameraId","operationId","daemonLive","approvalDigest","idempotencyKey","replayed","progress","recovered","semanticOutcomeKnown","semanticCompletionProved","outcomeReceipt","outcomeReceiptDigest"],
+      "properties":{
+        "intent":{"const":"camera-supervision"},"status":{"enum":["queued","accepted","executing","completed","replayed"]},
+        "authorityChanged":{"type":"boolean"},"deploymentId":{"$ref":"#/$defs/id"},"op":{"$ref":"#/$defs/id"},
+        "cameraId":{"$ref":"#/$defs/maybeId"},"operationId":{"$ref":"#/$defs/id"},"daemonLive":{"const":true},
+        "approvalDigest":{"$ref":"#/$defs/digest"},"idempotencyKey":{"$ref":"#/$defs/digest"},"replayed":{"type":"boolean"},
+        "progress":{"$ref":"#/$defs/maybeId"},"recovered":{"type":"boolean"},"semanticOutcomeKnown":{"type":"boolean"},
+        "semanticCompletionProved":{"type":"boolean"},"outcomeReceipt":{"anyOf":[{"type":"null"},{"$ref":"daemon_control_outcome.v1.json"}]},
+        "outcomeReceiptDigest":{"$ref":"#/$defs/maybeDigest"}
+      },
+      "allOf":[
+        {"if":{"properties":{"semanticOutcomeKnown":{"const":true}}},
+         "then":{"properties":{"outcomeReceipt":{"type":"object"},"outcomeReceiptDigest":{"type":"string"},"replayed":{"const":true}}},
+         "else":{"properties":{"outcomeReceipt":{"type":"null"},"outcomeReceiptDigest":{"type":"null"},"semanticCompletionProved":{"const":false}}}},
+        {"if":{"properties":{"status":{"const":"replayed"}}},
+         "then":{"properties":{"replayed":{"const":true},"progress":{"type":"string"},"authorityChanged":{"const":false}}},
+         "else":{"properties":{"replayed":{"const":false},"progress":{"type":"null"},"authorityChanged":{"const":true},"recovered":{"const":false}}}}
+      ]
+    },
+    "indeterminate": {
+      "type":"object","additionalProperties":false,
+      "required":["intent","status","idempotencyKey","approvalDigest","operationId","semanticCompletionProved"],
+      "properties":{
+        "intent":{"const":"camera-supervision"},"status":{"const":"indeterminate"},"idempotencyKey":{"$ref":"#/$defs/digest"},
+        "approvalDigest":{"$ref":"#/$defs/digest"},"operationId":{"type":"null"},"semanticCompletionProved":{"const":false}
+      }
+    },
+    "fss.agent_ops_intent_plan.v1": {
+      "type":"object",
+      "anyOf":[{"$ref":"#/$defs/maskIntent"},{"$ref":"#/$defs/holdIntent"},{"$ref":"#/$defs/retentionIntent"},{"$ref":"#/$defs/cameraPreview"}],
+      "properties":{"authorityChanged":{"const":false},"status":{"enum":["proposed","already_current"]}}
+    },
+    "fss.agent_ops_intent_commit.v1": {
+      "type":"object",
+      "anyOf":[
+        {"$ref":"#/$defs/cameraCommit"},{"$ref":"#/$defs/indeterminate"},
+        {
+          "anyOf":[{"$ref":"#/$defs/maskIntent"},{"$ref":"#/$defs/holdIntent"},{"$ref":"#/$defs/retentionIntent"}],
+          "if":{"properties":{"status":{"const":"already_current"}}},
+          "then":{"properties":{"authorityChanged":{"const":false}}},
+          "else":{"properties":{"authorityChanged":{"const":true},"status":{"enum":["committed","retained"]}}}
+        }
+      ]
+    }
+  }
+}

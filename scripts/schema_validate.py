@@ -1345,6 +1345,36 @@ def extract_architecture_schema_references(architecture_dir: Path) -> list[tuple
 
 def registered_identity_error(doc: dict[str, Any], name: str, rule: str) -> tuple[str, str] | None:
     """Check the identity named by the owning registry row."""
+    # A branch catalog has no record-level discriminator of its own. The
+    # caller selects a definition by operationId or payloadSchema. Bind the
+    # entire parsed document, including all children, to its reviewed row.
+    # The operation checker independently pins the original file bytes.
+    catalogs = {
+        "fss.agent_operational_request.v1": 4,
+        "fss.agent_operational_payload.v1": 9,
+    }
+    if name in catalogs or rule.startswith("Branch catalog"):
+        marker = re.match(r"^Branch catalog sha256:([0-9a-f]{64})\. ", rule)
+        if name not in catalogs or not marker:
+            return "#", "unregistered branch catalog or missing catalog identity"
+        expected_id = f"https://franken-surveillance-system.invalid/schemas/{name.removeprefix('fss.')}.json"
+        if doc.get("$id") != expected_id or doc.get("type") != "object":
+            return "#/$id", f"branch catalog must identify '{expected_id}'"
+        choices, definitions = doc.get("anyOf"), doc.get("$defs")
+        if (not isinstance(choices, list) or len(choices) != catalogs[name]
+                or not isinstance(definitions, dict)):
+            return "#/anyOf", "missing or unexpected number of selector branches"
+        selected = set()
+        for item in choices:
+            ref = item.get("$ref") if isinstance(item, dict) else None
+            if (not isinstance(ref, str) or not ref.startswith("#/$defs/")
+                    or ref in selected or not isinstance(definitions.get(ref.removeprefix("#/$defs/")), dict)):
+                return "#/anyOf", "missing, duplicate or unresolved catalog branch"
+            selected.add(ref)
+        encoded = json.dumps(doc, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+        if hashlib.sha256(encoded).hexdigest() != marker[1]:
+            return "#", "branch catalog does not match its reviewed definition set"
+        return None
     props = doc.get("properties", {})
     if not isinstance(props, dict):
         return "#/properties", "schema properties must be an object"
