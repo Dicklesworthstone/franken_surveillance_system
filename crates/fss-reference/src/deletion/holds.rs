@@ -469,13 +469,16 @@ pub(super) struct HoldIndex {
 /// Validate exact retained hold authority through a caller-owned, read-only custody reader.
 /// The caller supplies one verified journal snapshot and its complete committed batches;
 /// no deployment is opened, no hold is released, and no missing record is treated as release.
-pub(crate) fn verify_retained_hold_history(
+pub(crate) fn verify_retained_hold_history<'a>(
     snapshot: &LedgerSnapshot,
-    batches: &[EvidenceDeltaBatch],
+    batches: impl IntoIterator<Item = &'a EvidenceDeltaBatch>,
     cx: &ReplayCx,
     read: impl FnMut(ContentDigest) -> Result<Vec<u8>, HoldError>,
-) -> Result<(), HoldError> {
-    HoldIndex::from_history(snapshot, batches, cx, read).map(|_| ())
+) -> Result<BTreeSet<String>, HoldError> {
+    // The V2 reader also checks that the separate daemon writer has never
+    // taken over one of these identities, including a released one.
+    HoldIndex::from_history(snapshot, batches, cx, read)
+        .map(|index| index.current.into_keys().collect())
 }
 
 /// Rebuild exact hold transitions through an immutable, bounded native custody owner.
@@ -514,9 +517,9 @@ impl HoldIndex {
         )
     }
 
-    fn from_history(
+    fn from_history<'a>(
         snapshot: &LedgerSnapshot,
-        batches: &[EvidenceDeltaBatch],
+        batches: impl IntoIterator<Item = &'a EvidenceDeltaBatch>,
         cx: &ReplayCx,
         mut read: impl FnMut(ContentDigest) -> Result<Vec<u8>, HoldError>,
     ) -> Result<Self, HoldError> {

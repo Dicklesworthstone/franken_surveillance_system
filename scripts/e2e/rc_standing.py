@@ -28,7 +28,9 @@ from rc_site import (
     commissioning_watch,
     disconnected,
     drain,
+    fingerprint,
     play,
+    reader_env,
     require,
     start,
     stop_child,
@@ -43,8 +45,9 @@ class ExecutableDrift(RuntimeError):
     """A competing build changed the test inputs during the incident."""
 
 
-def lab(*cmd, data=None):
-    return subprocess.run(cmd, input=data, capture_output=True, check=True, timeout=30).stdout
+def lab(tool, *args, data=None):
+    require(tool in ("ffmpeg", "openssl"), "unknown lab tool")
+    return subprocess.run([tool, *args], input=data, capture_output=True, check=True, timeout=30).stdout
 
 
 def make_pictures(rgb):
@@ -106,23 +109,23 @@ def receive(tls, signing_key):
             continue
         lines = bytes(header).split(b"\r\n")
         require(lines[0] == b"POST /check HTTP/1.1", "unexpected local route")
-        headers = {}
+        received = {}
         for line in lines[1:]:
             name, value = line.split(b":", 1)
-            require(name.lower() not in headers, "duplicate header")
-            headers[name.lower()] = value.strip()
-        if len(body) == int(headers[b"content-length"]):
+            require(name.lower() not in received, "duplicate header")
+            received[name.lower()] = value.strip()
+        if len(body) == int(received[b"content-length"]):
             break
     else:
         raise RuntimeError("oversized request")
-    delivery = headers[b"x-fss-delivery-id"]
-    signed = headers[b"x-fss-timestamp"] + b"." + delivery + b"." + body
+    delivery = received[b"x-fss-delivery-id"]
+    signed = received[b"x-fss-timestamp"] + b"." + delivery + b"." + body
     signature = b"sha256=" + hmac.digest(signing_key, signed, "sha256").hex().encode()
-    require(hmac.compare_digest(headers[b"x-fss-signature-256"], signature),
+    require(hmac.compare_digest(received[b"x-fss-signature-256"], signature),
             "invalid notification signature")
     payload = checked(body)
     require(payload["operation_id"].encode() == delivery
-            and payload["idempotency_key"].encode() == headers[b"idempotency-key"],
+            and payload["idempotency_key"].encode() == received[b"idempotency-key"],
             "wire identity drift")
     response = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX-Request-Id: local-test\r\nConnection: close\r\n\r\n"
     tls.sendall(response)
@@ -139,7 +142,7 @@ def mcp_reads(bins, root, queries, principal="principal:commission"):
     frames = [dict(jsonrpc="2.0", method=m, params=v, **({} if i == 1 else {"id": i}))
               for i, (m, v) in enumerate(calls)]
     peer = subprocess.run(
-        [bins / "fss-mcp", "--root", root, "--principal", principal],
+        ["fss-mcp", "--root", root, "--principal", principal], env=reader_env(bins),
         input="".join(json.dumps(f) + "\n" for f in frames).encode(),
         capture_output=True, timeout=45, check=True,
     )
@@ -282,8 +285,8 @@ def pulse_boundaries(bins, root, state, operation, proof):
     counts = {}
 
     def read(label, *args, code=0, who=principal):
-        proc = subprocess.run([bins / "fss", "orient", "--root", root, "--principal", who,
-                               "--json", *args], capture_output=True, timeout=30)
+        proc = subprocess.run(["fss", "orient", "--root", root, "--principal", who,
+                               "--json", *args], env=reader_env(bins), capture_output=True, timeout=30)
         if code == 0 and proc.returncode and "--view" in args and proc.stdout:
             raise OrientationRefusal(args[args.index("--view") + 1], proc.returncode, checked(proc.stdout))
         require(proc.returncode == code and b"FSS_SECRET_CANARY" not in proc.stderr,
@@ -399,6 +402,62 @@ def pulse_boundaries(bins, root, state, operation, proof):
                 * (1 if sys.platform == "darwin" else 1024))
 
 
+def recover_pending(bins, directory, source, standing, sink):
+    """Observe one unresolved delivery from a cold, permanently fenced copy."""
+    before = fingerprint(source)
+    original = cli(bins, "status", "--root", source)
+    started = time.monotonic_ns()
+    grant = ("--allow-originals",)
+    plan = cli(bins, "backup", "plan", "--root", source, *grant)
+    pin = plan["manifest_digest"]
+    history = plan["daemon_history"]
+    require(plan["profile"] == "reference-native-with-daemon-and-agent-v2"
+            and "vault" in plan["excluded_roots"] and (source / "vault").is_dir()
+            and history["dispatch_authorized"] is False and len(history["journals"]) == 4
+            and plan["agent_state"] is not None and plan["standing_effects_root"],
+            "incomplete recovery profile")
+    bundle, dest = directory / "backup", directory / "restored"
+    made = cli(bins, "backup", "create", "--root", source, "--bundle", bundle, "--approve", pin, *grant)
+    manifest = (bundle / "MANIFEST").read_bytes()
+    require("sha256:" + sha(manifest) == pin and os.fsencode(source) not in manifest
+            and not (bundle / "payload/vault").exists() and fingerprint(source) == before,
+            "wrong recovery pin, vault or source change")
+    offline = directory / "offline"
+    source.rename(offline)
+    try:
+        args = ("--bundle", bundle, "--expect", pin, *grant)
+        checked_bundle = cli(bins, "backup", "inspect", *args)
+        restored = cli(bins, "backup", "restore", "--root", dest, *args)
+        fence = restored["restoration"]
+        require(fence["alert_effects_disabled"] is True and fence["agent_mutations_disabled"] is True
+                and fence["effect_reconciliation_performed"] is False and not (dest / "vault").exists()
+                and not any((dest / name).exists() for name in history["journals"]),
+                "historical evidence acquired live authority")
+        status = cli(bins, "status", "--root", dest)
+        first_query_us = (time.monotonic_ns() - started) // 1000
+        cold = cli(bins, "backup", "plan", "--root", dest, *grant)
+        for result in (made, checked_bundle, restored, cold):
+            require(result["daemon_history"] == history
+                    and result["standing_effects_root"] == plan["standing_effects_root"],
+                    "stopped history or local receipt drifted")
+        require(status["anchor"]["commit_sequence"] == original["anchor"]["commit_sequence"] + 1
+                and status["standing_alerts"] == standing == original["standing_alerts"]
+                and standing["unresolved"] == 1
+                and all(status[k] == original[k] for k in (
+                    "events", "sensors", "native_coverage", "coverage_witness_sources",
+                    "imports", "effects", "obligations"))
+                and not select.select([sink], [], [], 0)[0],
+                "unresolved event, coverage, obligations or delivery changed")
+    finally:
+        offline.rename(source)
+    require(fingerprint(source) == before, "original changed during cold recovery")
+    return dict(manifest=pin, manifest_bytes=len(manifest), payload_bytes=plan["total_bytes"],
+                history=history["history_digest"], fence=fence["fence_digest"],
+                sequence=status["anchor"]["commit_sequence"], first_query_us=first_query_us,
+                unresolved=standing["unresolved"], receipt=standing["operations"][0]["receipt_digest"],
+                dispatch_authorized=history["dispatch_authorized"])
+
+
 def run(bins, directory, progress):
     os.umask(0o077)
     programs = commissioning_binaries(bins)
@@ -463,8 +522,8 @@ def run(bins, directory, progress):
                 require(receipt is not None, "missing authenticated notification")
                 progress.stage = "evidence"
                 while proc.poll() is None and time.monotonic() < deadline:
-                    live = subprocess.run([bins / "fss", "site", "status", "--root", root, "--json"],
-                                          capture_output=True, timeout=10)
+                    live = subprocess.run(["fss", "site", "status", "--root", root, "--json"],
+                                          env=reader_env(bins), capture_output=True, timeout=10)
                     if live.returncode == 0:
                         result = checked(live.stdout)
                         (row,) = result["cameras"]
@@ -519,6 +578,8 @@ def run(bins, directory, progress):
         require(not select.select([sink], [], [], 0)[0]
                 and cli(bins, "status", "--root", root)["standing_alerts"] == standing,
                 "resend or receipt drift on restart")
+        progress.stage = "recovery"
+        recovery = recover_pending(bins, directory, root, standing, sink)
         if programs != commissioning_binaries(bins):
             raise ExecutableDrift
         return dict(sensor=sensor, frames=row["frames_ingested"], packets=packets, binaries=programs,
@@ -531,13 +592,25 @@ def run(bins, directory, progress):
                     operation=payload["operation_id"], event_id=event["event_id"],
                     rule=event["rule_id"], event_root=payload["event_root"],
                     revision_digest=payload["event_revision_digest"],
-                    accepted_receipt=op["receipt_digest"])
+                    accepted_receipt=op["receipt_digest"], recovery=recovery)
+
+
+def fixture_directories(arguments):
+    """Resolve the two existing inputs once, before the local peer starts."""
+    require(len(arguments) == 2, "expected a binary directory and fixture directory")
+    binaries, directory = (Path(value).resolve(strict=True) for value in arguments)
+    require(binaries.is_dir() and directory.is_dir(), "invalid fixture directories")
+    for name in ("fss", "fss-mcp", "fss-daemon"):
+        require((binaries / name).is_file() and os.access(binaries / name, os.X_OK),
+                "missing executable")
+    return binaries, directory
 
 
 if __name__ == "__main__":
     progress = SimpleNamespace(stage="inputs")
     try:
-        print(json.dumps(run(Path(sys.argv[1]), Path(sys.argv[2]), progress), separators=(",", ":")))
+        binaries, directory = fixture_directories(sys.argv[1:])
+        print(json.dumps(run(binaries, directory, progress), separators=(",", ":")))
     except (OrientationRefusal, CommissioningRefusal) as error:
         print(error, file=sys.stderr)
         raise SystemExit(1) from None

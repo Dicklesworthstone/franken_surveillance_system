@@ -40,6 +40,26 @@ pub use selection::{
 };
 pub(crate) use snapshot::NotificationOutboxSnapshot;
 
+/// A missing successor remains a refusal. Only the live owner can resume it.
+pub(crate) fn archived_counts(
+    site: &str,
+    root_digest: ContentDigest,
+    history: &fss_object::effect_journal::ArchivedEffectJournal,
+) -> Result<(u64, u64), EffectPersistenceError> {
+    let scope = Scope {
+        deployment_id: site.to_owned(),
+        root_digest,
+        basis_digest: fss_core::reference_contract_basis().basis_digest(),
+    };
+    let outbox = DurableNotificationOutbox::replay(
+        scope,
+        Box::new(history.clone()),
+        ReplayAccess::Inspect,
+        |_, _, _, _, _| {},
+    )?;
+    Ok((outbox.len() as u64, outbox.review_required_count() as u64))
+}
+
 /// Versioned canonical notification bookkeeping domain, separate from evidence and effects.
 pub const NOTIFICATION_OUTBOX_DOMAIN: &str = "fss.daemon.notification_outbox.v1";
 /// Complete history bound, including the bootstrap and every meaningful event update.

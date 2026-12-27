@@ -25,6 +25,27 @@ mod tests;
 pub use files::inspect_control_history;
 pub use fss_ipc::RetainedControlProgress as ControlProgress;
 
+/// Replay a stopped prefix through the same admission and progress rules as
+/// cold open, without creating a writer or filling the command queue.
+pub(crate) fn archived_counts(
+    site: &str,
+    root_digest: ContentDigest,
+    history: &fss_object::effect_journal::ArchivedEffectJournal,
+) -> Result<(u64, u64), EffectPersistenceError> {
+    let scope = Scope {
+        deployment_id: site.to_owned(),
+        root_digest,
+        basis_digest: fss_core::reference_contract_basis().basis_digest(),
+    };
+    let journal = DurableControlJournal::from_store(scope, Box::new(history.clone()), false)?;
+    let without_outcome = journal
+        .entries
+        .iter()
+        .filter(|entry| entry.outcome.is_none())
+        .count();
+    Ok((journal.entries.len() as u64, without_outcome as u64))
+}
+
 /// Versioned canonical control bookkeeping domain. These records are not evidence-ledger facts.
 pub const CONTROL_JOURNAL_DOMAIN: &str = "fss.daemon.control_journal.v1";
 /// Maximum complete control-history records, including bootstrap and transition records.
@@ -247,7 +268,9 @@ impl DurableControlJournal {
                     entry.progress = progress;
                 }
                 codec::Record::Outcome(outcome) => {
-                    let index = indexes.get(&outcome.operation_id).copied()
+                    let index = indexes
+                        .get(&outcome.operation_id)
+                        .copied()
                         .ok_or_else(|| invalid("control outcome precedes admission"))?;
                     validate_outcome(&scope, &entries[index], &outcome)?;
                     entries[index].outcome = Some(outcome);
@@ -353,7 +376,8 @@ impl DurableControlJournal {
                 "control admission context differs from journal scope",
             ));
         }
-        if key.is_some_and(|key| !codec::digest_valid(key) || self.retry_indexes.contains_key(&key)) {
+        if key.is_some_and(|key| !codec::digest_valid(key) || self.retry_indexes.contains_key(&key))
+        {
             return Err(invalid("invalid or already retained control retry key"));
         }
         let sequence = self
@@ -395,9 +419,10 @@ impl DurableControlJournal {
                 ControlProgress::SubsystemReturned | ControlProgress::CancelledBeforeExecution => 0,
             })
             .sum();
-        self.store
-            .reserve_capacity(followups.saturating_add(3 + outcome_reservation(&entry)),
-                bytes.len().max(CONTROL_FOLLOWUP_RESERVATION_BYTES))?;
+        self.store.reserve_capacity(
+            followups.saturating_add(3 + outcome_reservation(&entry)),
+            bytes.len().max(CONTROL_FOLLOWUP_RESERVATION_BYTES),
+        )?;
         self.append(&bytes)?;
         self.live.insert(entry.command.operation_id.clone());
         self.indexes
@@ -423,7 +448,10 @@ impl DurableControlJournal {
         if !self.live.contains(&outcome.operation_id) {
             return Err(invalid("control outcome lacks original live owner"));
         }
-        let index = self.indexes.get(&outcome.operation_id).copied()
+        let index = self
+            .indexes
+            .get(&outcome.operation_id)
+            .copied()
             .ok_or_else(|| invalid("control outcome lacks admission"))?;
         validate_outcome(&self.scope, &self.entries[index], &outcome)?;
         let bytes = codec::encode(&self.scope, &codec::Record::Outcome(outcome.clone()))?;
@@ -498,11 +526,16 @@ impl DurableControlJournal {
 }
 
 fn outcome_reservation(entry: &ControlHistoryEntry) -> usize {
-    usize::from(entry.outcome.is_none() && (matches!(entry.command.op,
-        BoundedControlOp::ReloadManifest | BoundedControlOp::SnapshotCamera
-            | BoundedControlOp::StartCamera)
-        || (entry.command.op == BoundedControlOp::StopCamera
-            && entry.command.target_camera_id.as_deref() != Some(super::DAEMON_STOP_TARGET))))
+    usize::from(
+        entry.outcome.is_none()
+            && (matches!(
+                entry.command.op,
+                BoundedControlOp::ReloadManifest
+                    | BoundedControlOp::SnapshotCamera
+                    | BoundedControlOp::StartCamera
+            ) || (entry.command.op == BoundedControlOp::StopCamera
+                && entry.command.target_camera_id.as_deref() != Some(super::DAEMON_STOP_TARGET))),
+    )
 }
 
 fn validate_outcome(
@@ -511,10 +544,17 @@ fn validate_outcome(
     outcome: &ControlOutcomeReceipt,
 ) -> Result<(), EffectPersistenceError> {
     if entry.progress != ControlProgress::DispatchStarted || entry.outcome.is_some() {
-        return Err(invalid("control outcome outside original dispatch or repeated"));
+        return Err(invalid(
+            "control outcome outside original dispatch or repeated",
+        ));
     }
-    outcome.validate_for(&entry.command.operation_id, entry.command.op,
-        entry.command.target_camera_id.as_deref(), entry.command.approval_digest)
+    outcome
+        .validate_for(
+            &entry.command.operation_id,
+            entry.command.op,
+            entry.command.target_camera_id.as_deref(),
+            entry.command.approval_digest,
+        )
         .map_err(|_| invalid("control outcome differs from admitted command"))?;
     let generations = match &outcome.postcondition {
         ControlPostcondition::ManifestApplied { previous, active } => Some((*previous, *active)),
@@ -522,10 +562,16 @@ fn validate_outcome(
         _ => None,
     };
     if let Some((previous, active)) = generations
-        && crate::control::manifest_reload_approval_digest(&scope.deployment_id,
-            scope.root_digest, previous, active) != entry.command.approval_digest
+        && crate::control::manifest_reload_approval_digest(
+            &scope.deployment_id,
+            scope.root_digest,
+            previous,
+            active,
+        ) != entry.command.approval_digest
     {
-        return Err(invalid("manifest outcome does not prove the approved generation pair"));
+        return Err(invalid(
+            "manifest outcome does not prove the approved generation pair",
+        ));
     }
     Ok(())
 }

@@ -14,6 +14,7 @@ use fss_core::{ContentDigest, LedgerAnchor};
 use crate::{DeploymentLimits, ReplayCx};
 
 mod agent;
+mod daemon;
 mod io;
 mod manifest;
 mod native_v2;
@@ -24,6 +25,7 @@ pub use agent::{AgentBackupSummary, AgentPublicationState, AgentRecoveryState};
 pub(crate) use agent::{
     DIRECTORIES as AGENT_DIRECTORIES, HISTORY_LOCK, HISTORY_LOCKS, LOCKS as AGENT_LOCKS,
 };
+pub use daemon::{DaemonHistory, DaemonHistoryReader, DaemonHistorySummary, DaemonOrigin};
 pub use manifest::{BackupFile, BackupManifest, BackupScopeSummary, RestoreFence};
 pub(crate) use native_v2::verify_restore_fence;
 pub(crate) use transfer::PinnedAgentSource;
@@ -39,6 +41,12 @@ pub const AGENT_BACKUP_PROFILE: &str = "reference-local-with-agent-v1";
 pub const NATIVE_V2_BACKUP_PROFILE: &str = "reference-native-v2";
 /// Native v2 local deployment recovery profile with populated historical agent state.
 pub const NATIVE_V2_AGENT_BACKUP_PROFILE: &str = "reference-native-with-agent-v2";
+/// Source histories and their keepers survive as inert evidence in a v4 manifest.
+pub const NATIVE_V2_DAEMON_PROFILE: &str = "reference-native-with-daemon-v2";
+/// The same history with private historical agent state.
+pub const NATIVE_V2_DAEMON_AGENT_PROFILE: &str = "reference-native-with-daemon-and-agent-v2";
+/// A distinct domain keeps pre-daemon manifests byte-identical.
+pub const DAEMON_BACKUP_MANIFEST_DOMAIN: &str = "fss.deployment_backup_manifest.v4";
 /// Additive manifest domain for the native v2 recovery profile.
 pub const NATIVE_V2_BACKUP_MANIFEST_DOMAIN: &str = "fss.deployment_backup_manifest.v3";
 /// Additive manifest domain for the native agent recovery profile.
@@ -110,6 +118,12 @@ pub enum BackupAccess<'a> {
 pub trait BackupAuthority: Sync {
     /// Permit exactly the supplied access; implementations must not infer grants from filenames.
     fn permit(&self, access: BackupAccess<'_>) -> bool;
+
+    /// Access to the daemon's own inert replay codecs. No other profile needs
+    /// this dependency. Histories without their semantic reader are refused.
+    fn daemon_history_reader(&self) -> Option<&dyn DaemonHistoryReader> {
+        None
+    }
 }
 
 /// Bounds on the complete inventory and each bounded read; no file or object is truncated.

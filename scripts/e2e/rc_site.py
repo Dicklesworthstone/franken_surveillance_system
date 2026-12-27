@@ -20,6 +20,14 @@ def require(condition, reason):
         raise RuntimeError(reason)
 
 
+def reader_env(bins):
+    """Resolve fss and fss-mcp exclusively inside this build, including child readers."""
+    directory = Path(bins).resolve(strict=True)
+    require(directory.is_dir() and os.pathsep not in str(directory),
+            "expected one local binary directory")
+    return {**os.environ, "PATH": str(directory)}
+
+
 def checked(raw):
     require(b"FSS_SECRET_CANARY" not in raw, "secret in output")
     return json.loads(raw)

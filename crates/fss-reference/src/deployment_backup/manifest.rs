@@ -1,6 +1,10 @@
 #![forbid(unsafe_code)]
 //! Canonical, strictly bounded inventory and irreversible restore provenance.
 
+use super::{
+    DAEMON_BACKUP_MANIFEST_DOMAIN, DaemonHistory, NATIVE_V2_DAEMON_AGENT_PROFILE,
+    NATIVE_V2_DAEMON_PROFILE,
+};
 use fss_core::{
     CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder, ContentDigest,
     DigestAlgorithm, LedgerAnchor,
@@ -28,6 +32,8 @@ pub(super) enum BackupProfile {
     AgentV1,
     NativeV2,
     NativeV2WithAgent,
+    NativeV2WithDaemon,
+    NativeV2WithDaemonAndAgent,
 }
 
 impl BackupProfile {
@@ -37,15 +43,40 @@ impl BackupProfile {
             Self::AgentV1 => AGENT_BACKUP_PROFILE,
             Self::NativeV2 => NATIVE_V2_BACKUP_PROFILE,
             Self::NativeV2WithAgent => NATIVE_V2_AGENT_BACKUP_PROFILE,
+            Self::NativeV2WithDaemon => NATIVE_V2_DAEMON_PROFILE,
+            Self::NativeV2WithDaemonAndAgent => NATIVE_V2_DAEMON_AGENT_PROFILE,
         }
     }
 
     pub(super) const fn is_v2(self) -> bool {
-        matches!(self, Self::NativeV2 | Self::NativeV2WithAgent)
+        matches!(self, Self::NativeV2 | Self::NativeV2WithAgent) || self.has_daemon()
     }
 
     pub(super) const fn has_agent(self) -> bool {
-        matches!(self, Self::AgentV1 | Self::NativeV2WithAgent)
+        matches!(
+            self,
+            Self::AgentV1 | Self::NativeV2WithAgent | Self::NativeV2WithDaemonAndAgent
+        )
+    }
+
+    const fn has_daemon(self) -> bool {
+        matches!(
+            self,
+            Self::NativeV2WithDaemon | Self::NativeV2WithDaemonAndAgent
+        )
+    }
+
+    const fn fence_policy(self) -> &'static str {
+        match self {
+            Self::NativeV2WithDaemon => {
+                "all-alert-preparation-and-dispatch-disabled:daemon-history-inert:no-unfence:v1"
+            }
+            Self::NativeV2WithDaemonAndAgent => {
+                "all-alert-preparation-and-dispatch-disabled:daemon-history-inert:agent-state-historical-read-only:no-unfence:v1"
+            }
+            Self::NativeV2WithAgent | Self::AgentV1 => AGENT_FENCE_POLICY,
+            Self::NativeV2 | Self::CoreV1 => FENCE_POLICY,
+        }
     }
 }
 
@@ -271,6 +302,7 @@ pub struct BackupManifest {
     pub(super) effects_root: ContentDigest,
     pub(super) effects_bytes: u64,
     pub(super) standing_effects: Option<(ContentDigest, u64)>,
+    pub(super) daemon: Option<DaemonHistory>,
     pub(super) agent: Option<AgentBackupSummary>,
     pub(super) scope: BackupScopeSummary,
     pub(super) total_bytes: u64,
@@ -296,6 +328,11 @@ impl BackupManifest {
     /// Exact native agent recovery metadata, absent for the unchanged core-only profile.
     pub const fn agent_state(&self) -> Option<&AgentBackupSummary> {
         self.agent.as_ref()
+    }
+    /// Inert original daemon evidence. A manifest pin never grants permission
+    /// to append a new control or send a delivery.
+    pub const fn daemon_history(&self) -> Option<&DaemonHistory> {
+        self.daemon.as_ref()
     }
     /// Original site lineage; restoration does not rename historical authority.
     pub fn site(&self) -> &str {
@@ -357,6 +394,10 @@ impl BackupManifest {
                 e.text(NATIVE_V2_BACKUP_MANIFEST_DOMAIN);
                 e.u32(NATIVE_V2_VERSION);
             }
+            BackupProfile::NativeV2WithDaemon | BackupProfile::NativeV2WithDaemonAndAgent => {
+                e.text(DAEMON_BACKUP_MANIFEST_DOMAIN);
+                e.u32(4);
+            }
         }
         e.text(self.profile());
         e.text(&self.site);
@@ -378,6 +419,9 @@ impl BackupManifest {
         }
         if let Some(agent) = &self.agent {
             agent.encode(&mut e);
+        }
+        if let Some(daemon) = &self.daemon {
+            daemon.encode(&mut e);
         }
         if self.profile.is_v2() {
             self.scope.encode(&mut e);
@@ -412,6 +456,12 @@ impl BackupManifest {
                 NATIVE_V2_VERSION,
                 NATIVE_V2_AGENT_BACKUP_PROFILE,
             ) => BackupProfile::NativeV2WithAgent,
+            (DAEMON_BACKUP_MANIFEST_DOMAIN, 4, NATIVE_V2_DAEMON_PROFILE) => {
+                BackupProfile::NativeV2WithDaemon
+            }
+            (DAEMON_BACKUP_MANIFEST_DOMAIN, 4, NATIVE_V2_DAEMON_AGENT_PROFILE) => {
+                BackupProfile::NativeV2WithDaemonAndAgent
+            }
             _ => return Err(BackupError::Unsupported("manifest_version")),
         };
         let with_agent = profile.has_agent();
@@ -461,6 +511,11 @@ impl BackupManifest {
         } else {
             None
         };
+        let daemon = if profile.has_daemon() {
+            Some(DaemonHistory::decode(&mut d, limits)?)
+        } else {
+            None
+        };
         let scope = if is_v2 {
             BackupScopeSummary::decode(&mut d)?
         } else {
@@ -473,6 +528,20 @@ impl BackupManifest {
         let count = size(d.u64()?)?;
         if count > limits.max_files {
             return Err(BackupError::Limit("inventory_files"));
+        }
+        for name in super::daemon::ROOTS {
+            if scope.supported_roots.iter().any(|root| root == name) != profile.has_daemon()
+                || scope
+                    .excluded_roots
+                    .iter()
+                    .chain(&scope.rebuilt_derived_roots)
+                    .any(|root| root == name)
+            {
+                return Err(BackupError::Corrupt("daemon_history_scope"));
+            }
+        }
+        if let Some(history) = &daemon {
+            history.check_inventory(count, total_bytes, limits)?;
         }
         // Each BackupFile encodes text (>=8) + u64 (8) + digest (33) = at least 49 bytes.
         let mut files: Vec<BackupFile> = Vec::with_capacity(count.min(d.remaining() / 49));
@@ -594,6 +663,7 @@ impl BackupManifest {
             effects_root,
             effects_bytes,
             standing_effects,
+            daemon,
             agent,
             scope,
             total_bytes,
@@ -654,11 +724,7 @@ impl RestoreFence {
         self.source_anchor.encode_canonical(&mut e);
         e.digest(self.source_ledger_root);
         e.digest(self.source_effects_root);
-        e.text(if self.profile.has_agent() {
-            AGENT_FENCE_POLICY
-        } else {
-            FENCE_POLICY
-        });
+        e.text(self.profile.fence_policy());
         e.finish()
     }
     /// Exact content identity of the fence record.
@@ -679,6 +745,8 @@ impl RestoreFence {
             AGENT_BACKUP_PROFILE => BackupProfile::AgentV1,
             NATIVE_V2_BACKUP_PROFILE => BackupProfile::NativeV2,
             NATIVE_V2_AGENT_BACKUP_PROFILE => BackupProfile::NativeV2WithAgent,
+            NATIVE_V2_DAEMON_PROFILE => BackupProfile::NativeV2WithDaemon,
+            NATIVE_V2_DAEMON_AGENT_PROFILE => BackupProfile::NativeV2WithDaemonAndAgent,
             _ => return Err(BackupError::Unsupported("restore_fence_version")),
         };
         let value = Self {
@@ -688,11 +756,7 @@ impl RestoreFence {
             source_ledger_root: d.digest()?,
             source_effects_root: d.digest()?,
         };
-        let policy = if profile.has_agent() {
-            AGENT_FENCE_POLICY
-        } else {
-            FENCE_POLICY
-        };
+        let policy = profile.fence_policy();
         if value.source_anchor.site_lineage.len() > 256 || d.text()? != policy {
             return Err(BackupError::Corrupt("restore_fence_policy"));
         }

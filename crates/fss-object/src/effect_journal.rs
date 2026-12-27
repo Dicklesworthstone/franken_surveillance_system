@@ -30,6 +30,9 @@ use crate::{
     StagingSpool,
 };
 
+mod archive;
+pub use archive::ArchivedEffectJournal;
+
 /// Canonical envelope for one runtime-owned effect record in local custody.
 pub const EFFECT_JOURNAL_RECORD_DOMAIN: &str = "fss.runtime_effect_journal_record.v1";
 /// Original absolute path, directory, and lock identity of a local effect journal.

@@ -78,6 +78,90 @@ fn seed(root: &Path) -> Result<(FileEffectJournal, EffectJournalPin), Box<dyn st
 }
 
 #[test]
+fn inert_archive_proves_every_keeper_target_and_cannot_grow() -> Test {
+    use fss_core::{CanonicalDecoder, CanonicalEncoder};
+    use fss_object::RecordingSpoolIo;
+    use fss_object::effect_journal::ArchivedEffectJournal;
+    let directory = Directory::new()?;
+    let root = directory.0.join("history");
+    let pins = directory.0.join("pins");
+    let scope = ContentDigest::sha256(b"header");
+    let journal = FileEffectJournal::create(&root, limits(), Arc::new(HostSpoolIo))?;
+    let custody = FileEffectJournal::create(&pins, limits(), Arc::new(HostSpoolIo))?;
+    let (keeper, _) = JournalPinRetainer::create(Box::new(custody), scope)?;
+    let mut writer = PinRetainedEffectJournal::new(Box::new(journal), Box::new(keeper))?;
+    let first = writer.append(None, b"header")?;
+    let head = writer.append(Some(first), b"second")?;
+    drop(writer);
+    let io = RecordingSpoolIo::new(Arc::new(HostSpoolIo));
+    let lock = |root: &Path| -> std::io::Result<fs::File> {
+        let file = fs::File::open(root.join(SPOOL_LOCK_FILE))?;
+        file.try_lock()?;
+        Ok(file)
+    };
+    let held = lock(&root)?;
+    let custody = lock(&pins)?;
+    let capture = |root: &Path, file: &fs::File, limits| {
+        ArchivedEffectJournal::capture_locked(root, file, &io, limits)
+    };
+    let history = capture(&root, &held, limits())?;
+    let keeper = capture(&pins, &custody, limits())?;
+    history.verify_keeper(&keeper)?;
+    assert_eq!(history.head(), Some(head));
+    assert!(history.contains(first));
+    assert!(history.verify_keeper(&history).is_err());
+    assert!(capture(&root, &custody, limits()).is_err());
+    assert!(
+        capture(
+            &root,
+            &held,
+            EffectJournalLimits {
+                max_records: 1,
+                ..limits()
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        capture(
+            &root,
+            &held,
+            EffectJournalLimits {
+                max_read_bytes: history.source_bytes() - 1,
+                ..limits()
+            }
+        )
+        .is_err()
+    );
+    assert!(io.is_read_only());
+    let mut encoder = CanonicalEncoder::new();
+    history.encode(&mut encoder);
+    let mut encoded = encoder.finish_checked()?;
+    let mut decoder = CanonicalDecoder::new(&encoded);
+    let mut replay = ArchivedEffectJournal::decode(&mut decoder, limits())?;
+    decoder.ensure_finished()?;
+    assert_eq!(replay, history);
+    replay.verify_keeper(&keeper)?;
+    assert!(replay.reserve_capacity(1, 10).is_err());
+    assert!(replay.append(Some(head), b"no").is_err());
+    assert_eq!(replay.head(), Some(head));
+    let last = encoded.last_mut().ok_or("empty history")?;
+    *last ^= 1;
+    assert!(ArchivedEffectJournal::decode(&mut CanonicalDecoder::new(&encoded), limits()).is_err());
+    let marker = root.join(SPOOL_HOLDS_DIR).join(&head.root.to_text()[7..]);
+    fs::write(&marker, b"foreign")?;
+    assert!(capture(&root, &held, limits()).is_err());
+    fs::rename(&marker, directory.0.join("missing"))?;
+    assert!(capture(&root, &held, limits()).is_err());
+    fs::write(&marker, [])?;
+    let extra = root.join(SPOOL_STAGING_DIR).join("unexpected");
+    fs::write(&extra, [])?;
+    assert!(capture(&root, &held, limits()).is_err());
+    assert!(io.is_read_only());
+    Ok(())
+}
+
+#[test]
 fn separate_disk_keeper_reopens_and_identifies_the_exact_effect_prefix() -> Test {
     let directory = Directory::new()?;
     let effect_root = directory.0.join("effects");

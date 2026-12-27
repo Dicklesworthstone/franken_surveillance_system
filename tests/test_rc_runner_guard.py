@@ -396,6 +396,7 @@ class TestRcRunnerGuard(unittest.TestCase):
                 "deployment_backup_contract",
                 "deployment_backup_cli",
                 "test_rc_t66_native_v2_backup",
+                "test_rc_t66_stopped_daemon",
             ],
         )
         t66_text = (ROOT / "scripts/e2e/rc_t66_contract.sh").read_text(encoding="utf-8")

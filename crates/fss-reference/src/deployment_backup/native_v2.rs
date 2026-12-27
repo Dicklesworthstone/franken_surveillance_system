@@ -10,6 +10,9 @@
 //! restore rebuilds only certified derived stores from verified canonical history and
 //! appends an irreversible dispatch fence before activating `LAYOUT` last.
 
+mod holds;
+mod search;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, TryLockError};
 use std::io;
@@ -22,8 +25,8 @@ use fss_core::{
     ObjectRevision, Plane, TimestampNs,
 };
 use fss_ledger::{
-    DurableLedgerLimits, EpochLedgerConfig, IncompleteTailPolicy, MerkleEpochLedger,
-    inspect_epochs_readonly,
+    DurableLedgerLimits, EpochLedgerConfig, EpochLedgerInspection, IncompleteTailPolicy,
+    MerkleEpochLedger, inspect_epochs_readonly,
 };
 use fss_object::SpoolIo;
 use fss_pack::{
@@ -36,6 +39,7 @@ use fss_pack::{
 use fss_projection_store::{
     CanonicalBatchSource, MvccProjectionStore, PackStorePayloadResolver, ProjectionStore,
 };
+use fss_search::dbsp_provenance::LIVE_SEARCH_SUBDIR;
 
 use crate::deletion::{
     DeletionError, DeletionIndex, DeletionPublicationLimits, MAX_DELETION_RECORD_BYTES,
@@ -50,6 +54,7 @@ use crate::migration::{
 use crate::{DeploymentLayout, DeploymentLimits, DurableEffectJournal, ReplayCx};
 
 use super::agent::AgentRecoveryState;
+use super::daemon::{DaemonHistory, ROOTS as DAEMON_ROOTS};
 use super::io::{
     ReadIo, WriteTree, agent_present, checked_path, directory, open_file, regular, same_file,
 };
@@ -59,7 +64,7 @@ use super::manifest::{
 };
 use super::snapshot::{PAYLOAD_GUARD, SnapshotKind};
 use super::{
-    BackupError, BackupLimits, FAMILY_RESTORE_FENCE, RESTORE_FENCE_OBJECT_ID,
+    BackupAuthority, BackupError, BackupLimits, FAMILY_RESTORE_FENCE, RESTORE_FENCE_OBJECT_ID,
     RESTORE_INCOMPLETE_FILENAME, Result,
 };
 
@@ -181,12 +186,25 @@ fn lock_existing_file(path: &Path, require_empty: bool, cx: &ReplayCx) -> Result
     Ok(file)
 }
 
+type V2SourceLocks = (Vec<File>, bool, Option<[File; 4]>);
+
+/// The source can prove physical custody. Only the approved manifest can
+/// supply the inert history of a bundle without those physical directories.
+#[derive(Clone, Copy)]
+pub(super) enum V2Input<'a> {
+    Source {
+        agent: bool,
+        locks: Option<&'a [File; 4]>,
+    },
+    Bundle(&'a BackupManifest),
+}
+
 /// Exclusively lock all quiescent native v2 writer fences without mutating or creating files.
 pub(super) fn v2_source_locks(
     root: &Path,
     cx: &ReplayCx,
     gate: &dyn Fn() -> Result<()>,
-) -> Result<(Vec<File>, bool)> {
+) -> Result<V2SourceLocks> {
     gate()?;
     let run_dir = root.join("run");
     match fs::symlink_metadata(&run_dir) {
@@ -235,10 +253,28 @@ pub(super) fn v2_source_locks(
             locks.push(lock_existing_file(&root.join(relative), require_empty, cx)?);
         }
     }
+    let mut daemon = Vec::new();
+    for name in DAEMON_ROOTS {
+        gate()?;
+        let dir = root.join(name);
+        if path_exists_raw(&dir)? {
+            directory(&dir)?;
+            daemon.push(lock_existing_file(&dir.join("LOCK"), true, cx)?);
+        }
+    }
+    let daemon = if daemon.is_empty() {
+        None
+    } else {
+        Some(
+            daemon
+                .try_into()
+                .map_err(|_| BackupError::RecoveryRequired("incomplete_daemon_history"))?,
+        )
+    };
     if agent_present(root, gate)? != with_agent {
         return Err(BackupError::Changed);
     }
-    Ok((locks, with_agent))
+    Ok((locks, with_agent, daemon))
 }
 
 fn is_lower_hex(value: &str, exact_len: usize) -> bool {
@@ -311,6 +347,7 @@ pub(super) fn valid_v2_path(path: &str, with_agent: bool) -> Result<()> {
 
 struct V2Inventory {
     files: Vec<BackupFile>,
+    search: Option<search::Source>,
     // Source-only commit evidence. A bundle has its own independently pinned
     // inventory and must never need a local writer's transient index directory.
     boundary: Option<PackBoundaryRecord>,
@@ -335,6 +372,7 @@ fn scan_v2_inventory(
     limits: BackupLimits,
     io: &ReadIo<'_>,
     kind: SnapshotKind,
+    locked_daemon: bool,
 ) -> Result<V2Inventory> {
     directory(root)?;
     let with_agent = agent_present(root, &|| io.check())?;
@@ -350,6 +388,8 @@ fn scan_v2_inventory(
     let mut files = Vec::new();
     let mut total = 0_u64;
     let mut seen_locks = BTreeSet::new();
+    let mut daemon_roots = BTreeSet::new();
+    let mut search = None;
     let mut guard_seen = false;
 
     let mut dirs_to_scan: Vec<String> = vec![String::new()];
@@ -409,6 +449,21 @@ fn scan_v2_inventory(
             };
             let metadata = SpoolIo::symlink_metadata(io, &entry.path())?;
             if metadata.is_dir() {
+                if name == LIVE_SEARCH_SUBDIR && matches!(kind, SnapshotKind::Source { .. }) {
+                    search = Some(search::Source::read(&entry.path(), limits, io)?);
+                    excluded_roots.insert(name.clone());
+                    rebuilt_derived_roots.insert(name);
+                    continue;
+                }
+                if DAEMON_ROOTS.contains(&name.as_str()) {
+                    if !locked_daemon || !matches!(kind, SnapshotKind::Source { .. }) {
+                        return Err(BackupError::Unsupported("unexpected_daemon_history"));
+                    }
+                    // Read by the physical journal owner in both passes.
+                    // No spool or lock is copied into a bundle or destination.
+                    daemon_roots.insert(name);
+                    continue;
+                }
                 if V2_REQUIRED_DIRECTORIES.contains(&name.as_str())
                     || (with_agent && super::agent::DIRECTORIES.contains(&name.as_str()))
                 {
@@ -554,6 +609,9 @@ fn scan_v2_inventory(
         return Err(BackupError::Corrupt("missing_inert_payload_guard"));
     }
 
+    if locked_daemon && daemon_roots.len() != DAEMON_ROOTS.len() {
+        return Err(BackupError::Changed);
+    }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     for required in [
         "LAYOUT",
@@ -589,6 +647,7 @@ fn scan_v2_inventory(
     io.check()?;
     Ok(V2Inventory {
         files,
+        search,
         boundary,
         with_agent,
         migrated_history,
@@ -1144,7 +1203,7 @@ pub(crate) fn verify_restore_fence(
         check: &|| reader.check(),
     };
     verify_packed_restore(&inputs, layout, history, point, limits, &packs, &catalog)
-        .map(|(fence, _)| fence)
+        .map(|(fence, _, _)| fence)
 }
 
 fn verify_packed_restore(
@@ -1155,7 +1214,7 @@ fn verify_packed_restore(
     limits: BackupLimits,
     packs: &OfflinePackInventory,
     catalog: &ReadonlyCatalogSnapshot,
-) -> Result<(RestoreFence, DeletionIndex)> {
+) -> Result<(RestoreFence, DeletionIndex, Option<DaemonHistory>)> {
     let metadata = |digest, maximum| {
         (reader.check)()?;
         if !packs
@@ -1210,7 +1269,7 @@ fn verify_packed_restore(
         return Err(BackupError::RecoveryRequired("restore_deletion"));
     }
     (reader.check)()?;
-    Ok((fence, deletion))
+    Ok((fence, deletion, manifest.daemon))
 }
 
 fn build_snapshot(
@@ -1226,17 +1285,81 @@ fn build_snapshot(
     LedgerSnapshot { anchor, objects }
 }
 
+struct NativeReplay<'a> {
+    ledger: &'a EpochLedgerInspection,
+    packs: &'a OfflinePackInventory,
+    catalog: &'a ReadonlyCatalogSnapshot,
+    deleted: &'a BTreeSet<ContentDigest>,
+    limits: BackupLimits,
+}
+
+impl NativeReplay<'_> {
+    fn metadata(
+        &self,
+        digest: ContentDigest,
+        bound: usize,
+        remaining: &mut usize,
+        io: &ReadIo<'_>,
+    ) -> Result<Vec<u8>> {
+        io.check()?;
+        if self
+            .packs
+            .locations
+            .get(&digest)
+            .is_none_or(|l| l.object_kind != PACK_KIND_METADATA)
+        {
+            return Err(BackupError::Corrupt("native_metadata_kind"));
+        }
+        let raw =
+            self.packs
+                .read_verified_object(digest, bound.min(*remaining), self.catalog, None)?;
+        *remaining -= raw.len();
+        Ok(raw)
+    }
+
+    fn event_body(
+        summary: &fss_projection_store::EventRevisionPayload,
+        bytes: &[u8],
+    ) -> Result<fss_core::EventHypothesis> {
+        let event = fss_core::EventHypothesis::from_revision_bytes(bytes)
+            .map_err(|_| BackupError::Corrupt("event_body"))?;
+        if event.event_id != summary.event_id
+            || event.revision != summary.revision
+            || event.state != summary.state
+            || event.kind != summary.kind
+            || event.interval != summary.interval
+            || event.zone_ids != summary.zones
+            || event.supersedes != summary.supersedes
+            || summary.corroborated != (event.state == fss_core::EventState::Corroborated)
+        {
+            return Err(BackupError::Corrupt("event_binding"));
+        }
+        Ok(event)
+    }
+}
+
+pub(super) struct VerifiedSnapshot {
+    pub(super) manifest: BackupManifest,
+    pub(super) agent: Option<AgentRecoveryState>,
+    pub(super) search: Option<search::Rebuilt>,
+}
+
 /// Complete, read-only verification and canonical manifest construction for a native v2 root.
 pub(super) fn v2_snapshot_with_agent(
     root: &Path,
     deployment_limits: DeploymentLimits,
     limits: BackupLimits,
     io: &ReadIo<'_>,
-    kind: SnapshotKind,
-) -> Result<(BackupManifest, Option<AgentRecoveryState>)> {
+    input: V2Input<'_>,
+    authority: &dyn BackupAuthority,
+) -> Result<VerifiedSnapshot> {
     limits.validate()?;
     validate_deployment_limits(&deployment_limits, limits)?;
-    let first = scan_v2_inventory(root, limits, io, kind)?;
+    let (kind, locks) = match input {
+        V2Input::Source { agent, locks } => (SnapshotKind::Source { agent }, locks),
+        V2Input::Bundle(_) => (SnapshotKind::BundlePayload, None),
+    };
+    let first = scan_v2_inventory(root, limits, io, kind, locks.is_some())?;
 
     let layout_bytes = io.read_exact(&root.join("LAYOUT"), 4096)?;
     let layout = DeploymentLayoutV2::parse_canonical_text(
@@ -1249,6 +1372,14 @@ pub(super) fn v2_snapshot_with_agent(
     if layout.site_lineage.len() > 256 {
         return Err(BackupError::Limit("site_bytes"));
     }
+    let capture_histories = || {
+        locks
+            .map(|files| {
+                DaemonHistory::capture(root, &layout.site_lineage, files, limits, authority, io)
+            })
+            .transpose()
+    };
+    let physical = capture_histories()?;
 
     let mut external_dependencies = BTreeSet::new();
     let mut key_recovery_requirements = first.key_recovery_requirements.clone();
@@ -1401,13 +1532,13 @@ pub(super) fn v2_snapshot_with_agent(
     }
 
     // Verify canonical deletion history and guard against rollback through deletion.
-    let deletion = if let Some(position) = restore_position {
+    let (deletion, inherited) = if let Some(position) = restore_position {
         let reader = RestoreReader {
             root,
             read: &|path, size| io.read_exact(path, size),
             check: &|| io.check(),
         };
-        let (_, deletion) = verify_packed_restore(
+        let (_, deletion, archived) = verify_packed_restore(
             &reader,
             &layout,
             &inspected,
@@ -1416,16 +1547,62 @@ pub(super) fn v2_snapshot_with_agent(
             &packs,
             &catalog,
         )?;
-        deletion
+        (deletion, archived)
     } else {
-        DeletionIndex::from_batches::<BackupError>(&inspected.batches, |digest| {
+        let deletion = DeletionIndex::from_batches::<BackupError>(&inspected.batches, |digest| {
             packs.read_verified_object(
                 digest,
                 MAX_DELETION_RECORD_BYTES.min(deployment_limits.spool_object_max_bytes as usize),
                 &catalog,
                 None,
             )
-        })?
+        })?;
+        (deletion, None)
+    };
+    // A restore carries earlier history as evidence only. A daemon run in
+    // the destination establishes a separate physical writer generation.
+    // Older live evidence cannot stand in for that generation or require
+    // a new bootstrap on a never-launched restored site.
+    let ran_here = first.excluded_roots.contains("run")
+        || inspected
+            .batches
+            .iter()
+            .skip(restore_position.map_or(0, |position| position + 1))
+            .flat_map(|batch| &batch.deltas)
+            .any(|delta| {
+                delta.family == fss_projection_store::FAMILY_SENSOR_LIVENESS
+                    && delta.delta_id.starts_with("delta:live:")
+            });
+    let daemon = match input {
+        V2Input::Source { .. } => {
+            if ran_here && physical.is_none() {
+                return Err(BackupError::RecoveryRequired("missing_daemon_history"));
+            }
+            if let Some(history) = &inherited {
+                history.replay(&layout.site_lineage, authority, io)?;
+            }
+            match physical.clone() {
+                Some(current) => Some(current.append_to(inherited)?),
+                None => inherited,
+            }
+        }
+        V2Input::Bundle(manifest) => {
+            if manifest.daemon == inherited {
+                if ran_here {
+                    return Err(BackupError::RecoveryRequired("missing_daemon_history"));
+                }
+            } else if !manifest
+                .daemon
+                .as_ref()
+                .is_some_and(|h| h.follows(inherited.as_ref()))
+            {
+                return Err(BackupError::Corrupt("replaced_daemon_history"));
+            }
+            if let Some(history) = &manifest.daemon {
+                history.replay(&layout.site_lineage, authority, io)?;
+            }
+            manifest.daemon.clone()
+        }
     };
     if deletion.entries().iter().any(|entry| !entry.is_complete()) {
         return Err(BackupError::RecoveryRequired("deletion_incomplete"));
@@ -1437,29 +1614,57 @@ pub(super) fn v2_snapshot_with_agent(
         }
     }
 
-    // Verify retained hold history if present.
-    let holds = crate::deletion::holds::verify_retained_hold_history(
+    // A daemon event commit must not lose its only derived search projection by
+    // omitting the directory or striking a declaration from a bundle. Legacy
+    // deployments without the stopped-daemon profile retain their original scope.
+    let indexed = daemon.is_some()
+        && inspected
+            .batches
+            .iter()
+            .flat_map(|batch| &batch.deltas)
+            .any(|delta| {
+                delta.family == fss_projection_store::FAMILY_EVENT_REVISION
+                    && delta.delta_id.starts_with("delta:event:")
+            });
+    let declared = match input {
+        V2Input::Source { .. } => first.search.is_some(),
+        V2Input::Bundle(manifest) => {
+            let names_search =
+                |roots: &[String]| roots.iter().any(|name| name == LIVE_SEARCH_SUBDIR);
+            let scope = manifest.scope();
+            let rebuild = names_search(&scope.rebuilt_derived_roots);
+            if rebuild != names_search(&scope.excluded_roots)
+                || names_search(&scope.supported_roots)
+            {
+                return Err(BackupError::Corrupt("search_scope"));
+            }
+            rebuild
+        }
+    };
+    if indexed && !declared {
+        return Err(BackupError::RecoveryRequired("missing_search_checkpoint"));
+    }
+    let replay = NativeReplay {
+        ledger: &inspected,
+        packs: &packs,
+        catalog: &catalog,
+        deleted: &deleted,
+        limits,
+    };
+    let search = if declared {
+        if daemon.is_none() {
+            return Err(BackupError::Unsupported("search_profile"));
+        }
+        Some(replay.rebuild(first.search.as_ref(), io)?)
+    } else {
+        None
+    };
+
+    replay.verify_holds(
         &snapshot,
-        &inspected.batches,
-        io.cx(),
-        |digest| {
-            packs
-                .read_verified_object(
-                    digest,
-                    crate::deletion::holds::MAX_HOLD_RECORD_BYTES
-                        .min(deployment_limits.spool_object_max_bytes as usize),
-                    &catalog,
-                    None,
-                )
-                .map_err(|_| crate::deletion::holds::HoldError::InvalidRecord)
-        },
-    );
-    io.check()?;
-    holds.map_err(|error| match error {
-        crate::deletion::holds::HoldError::Cancelled => BackupError::Cancelled,
-        crate::deletion::holds::HoldError::Limit => BackupError::Limit("hold_history"),
-        _ => BackupError::Corrupt("hold_authority"),
-    })?;
+        deployment_limits.spool_object_max_bytes as usize,
+        io,
+    )?;
 
     let agent = if first.with_agent {
         Some(super::agent::inspect(
@@ -1475,10 +1680,13 @@ pub(super) fn v2_snapshot_with_agent(
         None
     };
 
-    let second = scan_v2_inventory(root, limits, io, kind)?;
+    let second = scan_v2_inventory(root, limits, io, kind, locks.is_some())?;
     if first.files != second.files
+        || first.search != second.search
         || first.boundary != second.boundary
         || first.migrated_history != second.migrated_history
+        || first.excluded_roots != second.excluded_roots
+        || capture_histories()? != physical
     {
         return Err(BackupError::Changed);
     }
@@ -1535,6 +1743,15 @@ pub(super) fn v2_snapshot_with_agent(
     if agent.is_some() {
         supported_roots.insert("agent".to_owned());
     }
+    if let Some(history) = &daemon {
+        let (extra_files, extra_bytes) = first.search.as_ref().map_or((0, 0), search::Source::cost);
+        history.check_inventory(
+            first.files.len() + extra_files,
+            total_bytes + extra_bytes,
+            limits,
+        )?;
+        supported_roots.extend(DAEMON_ROOTS.map(str::to_owned));
+    }
 
     let scope = BackupScopeSummary {
         supported_roots: supported_roots.into_iter().collect(),
@@ -1545,9 +1762,12 @@ pub(super) fn v2_snapshot_with_agent(
     };
 
     let manifest = BackupManifest {
-        profile: agent
-            .as_ref()
-            .map_or(BackupProfile::NativeV2, |state| state.profile),
+        profile: match (daemon.is_some(), agent.is_some()) {
+            (true, true) => BackupProfile::NativeV2WithDaemonAndAgent,
+            (true, false) => BackupProfile::NativeV2WithDaemon,
+            (false, true) => BackupProfile::NativeV2WithAgent,
+            (false, false) => BackupProfile::NativeV2,
+        },
         site: layout.site_lineage,
         deployment_limits,
         source_anchor: inspected.head_anchor,
@@ -1556,6 +1776,7 @@ pub(super) fn v2_snapshot_with_agent(
         effects_root: effect_report.last_root(),
         effects_bytes: effect_bytes.len() as u64,
         standing_effects,
+        daemon,
         agent: agent.as_ref().map(|state| state.summary.clone()),
         scope,
         total_bytes,
@@ -1564,7 +1785,11 @@ pub(super) fn v2_snapshot_with_agent(
     let encoded = manifest.to_bytes();
     BackupManifest::from_bytes(&encoded, ContentDigest::sha256(&encoded), limits)?;
     io.check()?;
-    Ok((manifest, agent))
+    Ok(VerifiedSnapshot {
+        manifest,
+        agent,
+        search,
+    })
 }
 
 /// Create the exact native v2 directory layout under a bundle payload or fresh restore root.
@@ -1582,6 +1807,15 @@ pub(super) fn create_v2_tree(
     };
     for &rel in base_dirs {
         writer.ensure_directory(&root.join(rel), gate)?;
+    }
+    if for_restore
+        && manifest
+            .scope()
+            .rebuilt_derived_roots
+            .iter()
+            .any(|name| name == LIVE_SEARCH_SUBDIR)
+    {
+        writer.ensure_directory(&root.join(LIVE_SEARCH_SUBDIR), gate)?;
     }
     if manifest.agent_state().is_some() {
         for &rel in super::agent::DIRECTORIES {

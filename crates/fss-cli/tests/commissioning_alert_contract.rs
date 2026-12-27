@@ -529,6 +529,7 @@ fn safe_receiver_failure(stderr: &[u8]) -> Option<String> {
                     | "pricing"
                     | "restart"
                     | "resumed"
+                    | "recovery"
             ) =>
         {
             ((*stage).to_owned(), *code, "UNCLASSIFIED")

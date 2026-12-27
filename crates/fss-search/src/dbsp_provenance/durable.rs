@@ -387,8 +387,7 @@ pub fn encode_checkpoint(index: &DbspSearchIndex) -> Result<Vec<u8>, ProvenanceE
     Ok(body)
 }
 
-/// Decodes and authenticates `FSSD` v1 checkpoint bytes, rebuilding postings deterministically.
-pub fn decode_checkpoint(bytes: &[u8]) -> Result<DbspSearchIndex, ProvenanceError> {
+fn checkpoint_body(bytes: &[u8]) -> Result<Cursor<'_>, ProvenanceError> {
     if bytes.len() < 4 + 2 + 32 || bytes.len() > MAX_CHECKPOINT_BYTES {
         return Err(ProvenanceError::CorruptCheckpoint {
             detail: format!("invalid FSSD checkpoint length: {} bytes", bytes.len()),
@@ -414,6 +413,22 @@ pub fn decode_checkpoint(bytes: &[u8]) -> Result<DbspSearchIndex, ProvenanceErro
             detail: format!("unsupported FSSD checkpoint version {version}"),
         });
     }
+    Ok(cur)
+}
+
+/// Read only the high water and frame count, without allocating postings. These are
+/// candidate replay coordinates. The caller must still compare the entire checkpoint
+/// to a canonical reconstruction before certifying it.
+pub fn checkpoint_position(bytes: &[u8]) -> Result<(u64, u64), ProvenanceError> {
+    let mut cur = checkpoint_body(bytes)?;
+    let generation_len = cur.u32()? as usize;
+    cur.take(generation_len)?;
+    Ok((cur.u64()?, cur.u64()?))
+}
+
+/// Decodes and authenticates `FSSD` v1 checkpoint bytes, rebuilding postings deterministically.
+pub fn decode_checkpoint(bytes: &[u8]) -> Result<DbspSearchIndex, ProvenanceError> {
+    let mut cur = checkpoint_body(bytes)?;
     let model_generation = cur.string()?;
     let search_high_water = cur.u64()?;
     let applied_frame_seq = cur.u64()?;
@@ -477,7 +492,7 @@ pub fn decode_checkpoint(bytes: &[u8]) -> Result<DbspSearchIndex, ProvenanceErro
             trauma_penalties.insert(key, (bps, poly));
         }
     }
-    if cur.pos != body.len() {
+    if cur.pos != cur.bytes.len() {
         return Err(ProvenanceError::CorruptCheckpoint {
             detail: "trailing unparsed bytes inside FSSD checkpoint body".to_owned(),
         });
@@ -498,7 +513,8 @@ pub fn decode_checkpoint(bytes: &[u8]) -> Result<DbspSearchIndex, ProvenanceErro
     })
 }
 
-fn encode_delta_frame(
+/// Encode a single canonical FSDL frame without writing it, for exact replay checks.
+pub fn encode_delta_frame(
     frame_seq: u64,
     batch: &SearchDeltaBatch,
     authority_root: ContentDigest,

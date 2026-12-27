@@ -37,6 +37,8 @@ use fss_reference::{
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+#[path = "rc_t66_v2_backup_contract/holds.rs"]
+mod holds;
 #[path = "rc_t66_v2_backup_contract/masks.rs"]
 mod masks;
 #[path = "rc_t66_v2_backup_contract/pack_replacement.rs"]

@@ -410,6 +410,7 @@ fn snapshot_inner(
         effects_root: effect_report.last_root(),
         effects_bytes: effect_bytes.len() as u64,
         standing_effects: None,
+        daemon: None,
         agent: agent.as_ref().map(|state| state.summary.clone()),
         scope: super::manifest::BackupScopeSummary::v1_default(agent.is_some()),
         total_bytes,

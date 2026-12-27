@@ -4,6 +4,7 @@
 //! are independent requirements; surviving pack bytes alone never authorize a frame.
 
 mod authority;
+pub(crate) use authority::matches_native_import;
 mod decode;
 mod event;
 mod h2;

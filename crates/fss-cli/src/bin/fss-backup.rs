@@ -16,8 +16,8 @@ use fss_core::{
 };
 use fss_reference::deployment_backup::{
     AgentBackupSummary, BackupAccess, BackupAuthority, BackupError, BackupLimits, BackupManifest,
-    RestoreReceipt, create_backup, inspect_agent_state, inspect_backup, prepare_backup,
-    restore_backup,
+    DaemonHistory, DaemonHistoryReader, RestoreReceipt, create_backup, inspect_agent_state,
+    inspect_backup, prepare_backup, restore_backup,
 };
 use fss_reference::{ADP_REPLAY_ROW_ID, DeploymentLimits, ReplayCx};
 
@@ -37,7 +37,10 @@ fss-backup inspect --bundle BUNDLE --expect sha256:HEX --allow-originals [BACKUP
 fss-backup restore --bundle BUNDLE --root NEW_DEPLOYMENT --expect sha256:HEX --allow-originals [BACKUP_LIMITS]\n\
 \n\
   Profiles: reference-core-local-v1, reference-local-with-agent-v1,\n\
-  reference-native-v2 and reference-native-with-agent-v2. Dispatches by\n\
+  reference-native-v2, reference-native-with-agent-v2,\n\
+  reference-native-with-daemon-v2 and reference-native-with-daemon-and-agent-v2.\n\
+  Preserves stopped daemon control and notification history as inert evidence.\n\
+  Compare daemon_history, including both retained pins, before launch. Dispatches by\n\
   authenticated LAYOUT before locking. Captures exact core or native v2\n\
   journals, packs, roots, holds, deletion, observer, standing effects, and\n\
   native agent state when populated. Excludes secret vaults and derived caches\n\
@@ -298,6 +301,10 @@ fn parse(args: &[OsString]) -> Result<Option<Request>, Error> {
 /// is scoped to this action, these paths and this independent pin; ReplayCx is a separate gate.
 struct LocalGrant<'a>(&'a Request);
 impl BackupAuthority for LocalGrant<'_> {
+    fn daemon_history_reader(&self) -> Option<&dyn DaemonHistoryReader> {
+        Some(&fss_daemon::deployment_backup::StoppedDaemonReader)
+    }
+
     fn permit(&self, access: BackupAccess<'_>) -> bool {
         let r = self.0;
         match access {
@@ -395,6 +402,45 @@ fn agent_summary(agent: &AgentBackupSummary) -> String {
     ])
 }
 
+fn daemon_summary(history: &DaemonHistory) -> String {
+    let summary = history.summary();
+    let journals = history
+        .journals()
+        .map(|(name, namespace, head, bytes)| {
+            (
+                name,
+                object(&[
+                    ("namespace", string(&namespace.to_text())),
+                    ("sequence", head.sequence.to_string()),
+                    ("head", string(&head.root.to_text())),
+                    ("source_bytes", bytes.to_string()),
+                ]),
+            )
+        })
+        .collect::<Vec<_>>();
+    object(&[
+        ("origin", string(&summary.origin.to_text())),
+        ("generations", history.generations().to_string()),
+        (
+            "history_digest",
+            string(&history.history_digest().to_text()),
+        ),
+        (
+            "previous_digest",
+            optional_string(history.previous_digest().map(|d| d.to_text()).as_deref()),
+        ),
+        ("journals", object(&journals)),
+        ("controls", summary.controls.to_string()),
+        (
+            "controls_without_outcome",
+            summary.controls_without_outcome.to_string(),
+        ),
+        ("notifications", summary.notifications.to_string()),
+        ("review_required", summary.review_required.to_string()),
+        ("dispatch_authorized", "false".to_owned()),
+    ])
+}
+
 fn report(
     r: &Request,
     status: &str,
@@ -447,6 +493,12 @@ fn report(
             manifest
                 .agent_state()
                 .map_or_else(|| "null".to_owned(), agent_summary),
+        ),
+        (
+            "daemon_history",
+            manifest
+                .daemon_history()
+                .map_or_else(|| "null".to_owned(), daemon_summary),
         ),
         ("file_count", manifest.file_count().to_string()),
         ("total_bytes", manifest.total_bytes().to_string()),

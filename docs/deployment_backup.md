@@ -16,6 +16,12 @@ the corresponding profile is `reference-native-with-agent-v2`. Both use the
 describe different things. Version 2 of the **manifest** below describes a V1 site
 with agent history.
 
+After a daemon run the native profiles are `reference-native-with-daemon-v2`
+and `reference-native-with-daemon-and-agent-v2`. They use
+`fss.deployment_backup_manifest.v4`. The extra data in the manifest includes
+private command and notification history. Give it the same protection as the
+original evidence. A V2 plan without this history still uses version 3.
+
 Compare the `profile`, `source_anchor` and `agent_state` from `agent-inspect`
 with the plan for **that same site at the same head**. Each restore advances
 the authority anchor. The historical sessions, workspace revisions and
@@ -149,13 +155,12 @@ claiming any bound on its total I/O. Large restores may therefore
 refuse ordinary session access even when offline inspection succeeds.
 Keep the inspection result and the admission failure separately.
 
-**A successful plan before starting the daemon does not prove that the running site's
-history can be recovered.** At `4d1162089` even a disconnected daemon that stopped
-cleanly added control history, notification outbox and their pin directories. The
-native inventory refused that site with `ERR-BACKUP-PROFILE-001` and
-`backup_profile_unsupported: populated_subtree`. This happened with zero frames and
-also after a verified loopback delivery. A healthy `status` alone cannot decide
-recoverability. See [the stopped-site trial](REALITY_CHECK_BRIDGE_PLAN.md#what-changes-after-the-first-daemon-run).
+### Recover a site after its first daemon run
+
+**Plan again after a complete drain and stop.** Even a disconnected daemon
+creates four stores. Earlier builds refused them as a populated subtree, as
+recorded in [the stopped-site trial](REALITY_CHECK_BRIDGE_PLAN.md#what-changes-after-the-first-daemon-run).
+A healthy status or a plan from before launch cannot establish recoverability.
 
 A raw directory copy can report a healthy ledger even when the daemon cannot reopen
 either journal. With the daemon stopped, inspect the original site's two histories
@@ -172,6 +177,37 @@ reports `ERR-OP-RECONCILIATION-REQUIRED-001`, preserve the original directories,
 lock files and pins for reconciliation. A changed physical namespace prevents a copy
 from silently taking over the original writer's history. Do not start a second daemon
 to try to clear this refusal.
+
+Use `fss-backup plan` on the original root. Check `daemon_history.journals`
+against the retained control and outbox heads. The entries for
+`control-history-pins` and `notification-outbox-pins` each have their own
+namespace, sequence, head and source byte count. Planning takes all four
+writer locks, verifies the original physical bindings, follows each pin
+through its predecessor chain and replays the commands and incidents.
+Refused or incomplete history needs reconciliation on the source. A library
+caller must supply a `DaemonHistoryReader` to handle this scope. The CLI
+uses the same codecs as the daemon.
+
+Compare the whole `daemon_history` report at create, inspect, restore and
+the first offline plan on the destination. Record the independent manifest
+pin before copying. The restore preserves the history in the fenced manifest
+and does not install old writer locks or send any notifications.
+`dispatch_authorized` stays false. Review `controls_without_outcome` and
+`review_required` with the original receipts and an independent delivery
+record. Never retry an effect from those counts.
+
+If separately authorized to start the restored daemon, expect a new set
+of physical journals. Offline daemon commands then describe the new writers.
+After another complete stop, verify that `generations` advanced by one and
+`previous_digest` matches the pre-launch `history_digest`. Counts and
+journal heads describe the latest generation. The history digest covers
+all of them. Keep each earlier manifest pin and its report for comparison.
+
+For sites using live search, the reader reconstructs the index from committed
+event revisions and deletion evidence. It verifies the checkpoint and the
+retained delta frames under the source locks. A stale, damaged or
+unreproducible projection can prevent backup. Restore rebuilds the derived
+checkpoint at the new fenced head. No search cache can grant access to media.
 
 Before depending on this workflow, stop the writers, rerun the plan on the actual
 site and prove an isolated restore. If the inventory refuses an unfamiliar root, keep

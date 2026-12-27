@@ -1058,6 +1058,216 @@ fn stopped_history_cli_preserves_an_intermediate_withdrawal_and_rejects_stale_pa
     Ok(())
 }
 
+/// RC-T66. Reopen both original writers under their own pins. A one-entry
+/// disclosure limit must never become the length of the exported history.
+fn verify_stopped_histories(root: &Path, controls: usize, notifications: usize) -> TestResult {
+    use fss_core::{BudgetVector, ContextAuthority, OperationId, RootAuthoritySpec};
+    use fss_daemon::control::journal::inspect_control_history;
+    use fss_daemon::deployment_backup::StoppedDaemonReader;
+    use fss_daemon::notification_outbox::inspect_notification_outbox;
+    use fss_object::HostSpoolIo;
+    use fss_reference::deployment_backup::{
+        BackupAccess, BackupAuthority, BackupError, BackupLimits, DaemonHistoryReader,
+        STAGE_BACKUP_PUBLISH, STAGE_RESTORE_ACTIVATE, create_backup, inspect_backup,
+        prepare_backup, restore_backup,
+    };
+    use fss_reference::{ADP_REPLAY_ROW_ID, DeploymentLimits, ReplayCx};
+    use fss_search::dbsp_provenance::{
+        LIVE_SEARCH_CHECKPOINT_FILE, LIVE_SEARCH_DEFAULT_MODEL_GEN, LIVE_SEARCH_DELTAS_FILE,
+        LIVE_SEARCH_SUBDIR,
+        durable::{decode_checkpoint, encode_checkpoint},
+        live_search_dir,
+    };
+
+    struct Local<'a>(&'a Path, &'a Path);
+    impl BackupAuthority for Local<'_> {
+        fn permit(&self, access: BackupAccess<'_>) -> bool {
+            match access {
+                BackupAccess::ReadDeployment { source } => {
+                    source == self.0 || source.starts_with(self.1)
+                }
+                BackupAccess::WriteBundle { source, bundle, .. } => {
+                    source == self.0 && bundle.starts_with(self.1)
+                }
+                BackupAccess::ReadBundle { bundle, .. } => bundle.starts_with(self.1),
+                BackupAccess::RestoreDeployment {
+                    bundle,
+                    destination,
+                    ..
+                } => bundle.starts_with(self.1) && destination.starts_with(self.1),
+            }
+        }
+
+        fn daemon_history_reader(&self) -> Option<&dyn DaemonHistoryReader> {
+            Some(&StoppedDaemonReader)
+        }
+    }
+
+    let site = "site-home-east";
+    let control = inspect_control_history(root, site, Arc::new(HostSpoolIo), 1)?;
+    let outbox = inspect_notification_outbox(root, site, Arc::new(HostSpoolIo), 1)?;
+    assert_eq!(
+        (control.total_entries, outbox.total_entries),
+        (controls, notifications)
+    );
+    let scratch = TempDirGuard::new("archive")?;
+    let grant = Local(root, scratch.path());
+    let context = || -> Result<ReplayCx, Box<dyn std::error::Error>> {
+        let authority = ContextAuthority::new_root(RootAuthoritySpec {
+            trace_id: "trace:t66".to_owned(),
+            operation_id: OperationId::parse("operation:t66-backup")?,
+            principal: "principal:fixture".to_owned(),
+            capabilities: vec![ADP_REPLAY_ROW_ID.to_owned()],
+            deadline: None,
+            priority: 10,
+            budgets: BudgetVector::builder()
+                .bytes(512 * 1024 * 1024)
+                .storage_operations(5_000_000)
+                .build()?,
+            privacy_scope: "privacy:synthetic".to_owned(),
+            retention_scope: "retention:synthetic".to_owned(),
+            anchor_universe: ContentDigest::sha256(b"rc-t66-histories"),
+            generation: 1,
+        })?;
+        Ok(ReplayCx::from_context_authority(
+            &authority,
+            scratch.path().to_owned(),
+        )?)
+    };
+    let cx = context()?;
+    let limits = BackupLimits::default();
+    let deployment = DeploymentLimits::standard();
+    let source = prepare_backup(root, deployment, limits, &grant, &cx)?;
+    let search = live_search_dir(root);
+    let has_search = search.exists();
+    assert_eq!(has_search, notifications > 0);
+    for list in [
+        &source.scope().excluded_roots,
+        &source.scope().rebuilt_derived_roots,
+    ] {
+        assert_eq!(list.iter().any(|p| p == LIVE_SEARCH_SUBDIR), has_search);
+    }
+    assert!(
+        !source
+            .files()
+            .iter()
+            .any(|file| file.relative_path().starts_with(LIVE_SEARCH_SUBDIR))
+    );
+    let history = source.daemon_history().ok_or("no stopped history")?;
+    let summary = history.summary();
+    assert_eq!(
+        (summary.controls, summary.notifications),
+        (controls as u64, notifications as u64)
+    );
+    let heads: BTreeMap<_, _> = history.journals().map(|(k, _, pin, _)| (k, pin)).collect();
+    assert_eq!(heads["control-history"], control.head);
+    assert_eq!(heads["notification-outbox"], outbox.head);
+    let pin = source.digest();
+    let partial = scratch.path().join("partial");
+    let cancelled = context()?;
+    cancelled.set_cancel_at_checkpoint(STAGE_BACKUP_PUBLISH);
+    assert!(matches!(
+        create_backup(root, &partial, pin, deployment, limits, &grant, &cancelled),
+        Err(BackupError::Cancelled)
+    ));
+    cancelled.drain_and_finalize();
+    assert!(!partial.join("MANIFEST").exists());
+    let bundle = scratch.path().join("bundle");
+    create_backup(root, &bundle, pin, deployment, limits, &grant, &cx)?;
+    let verified = inspect_backup(&bundle, pin, limits, &grant, &cx)?;
+    assert_eq!(verified.daemon_history(), Some(history));
+    assert!(
+        !live_search_dir(&bundle.join(fss_reference::deployment_backup::BACKUP_PAYLOAD_DIRECTORY))
+            .exists()
+    );
+    let aborted = scratch.path().join("aborted");
+    let cancelled = context()?;
+    cancelled.set_cancel_at_checkpoint(STAGE_RESTORE_ACTIVATE);
+    assert!(matches!(
+        restore_backup(&bundle, &aborted, pin, limits, &grant, &cancelled),
+        Err(BackupError::Cancelled)
+    ));
+    cancelled.drain_and_finalize();
+    assert!(aborted.join("RESTORE_INCOMPLETE").is_file());
+    assert!(!aborted.join("LAYOUT").exists());
+    let dest = scratch.path().join("restored");
+    let restored = restore_backup(&bundle, &dest, pin, limits, &grant, &cx)?;
+    assert_eq!(restored.manifest().daemon_history(), Some(history));
+    assert!(!heads.keys().any(|name| dest.join(name).exists()));
+    let cold = prepare_backup(&dest, deployment, limits, &grant, &cx)?;
+    assert_eq!(cold.daemon_history(), Some(history));
+    let regenerated = live_search_dir(&dest);
+    assert_eq!(regenerated.exists(), has_search);
+    if has_search {
+        let checkpoint = search.join(LIVE_SEARCH_CHECKPOINT_FILE);
+        let raw = std::fs::read(&checkpoint)?;
+        let before = decode_checkpoint(&raw).map_err(|_| "source checkpoint")?;
+        let after = decode_checkpoint(&std::fs::read(
+            regenerated.join(LIVE_SEARCH_CHECKPOINT_FILE),
+        )?)
+        .map_err(|_| "restored checkpoint")?;
+        assert!(!before.docs().is_empty());
+        assert_eq!(after.docs(), before.docs());
+        assert_eq!(after.model_generation(), LIVE_SEARCH_DEFAULT_MODEL_GEN);
+        assert_eq!(
+            after.search_high_water(),
+            restored.destination_anchor().commit_sequence
+        );
+        assert_eq!(
+            after.authority_root(),
+            restored.destination_anchor().state_root
+        );
+        assert_eq!(after.applied_frame_seq(), 0);
+        assert!(!regenerated.join(LIVE_SEARCH_DELTAS_FILE).exists());
+        // Real, self-consistent checkpoint bytes with the right high water but the wrong
+        // ledger pin must never certify a derived store.
+        let mut foreign = before.clone();
+        foreign.bind_anchor_metadata(
+            before.search_high_water(),
+            ContentDigest::sha256(b"foreign"),
+            1,
+            1,
+        );
+        std::fs::write(
+            &checkpoint,
+            encode_checkpoint(&foreign).map_err(|_| "foreign checkpoint")?,
+        )?;
+        assert!(matches!(
+            prepare_backup(root, deployment, limits, &grant, &cx),
+            Err(BackupError::Corrupt("search_checkpoint"))
+        ));
+        std::fs::write(&checkpoint, &raw)?;
+        let log = search.join(LIVE_SEARCH_DELTAS_FILE);
+        if log.exists() {
+            let frames = std::fs::read(&log)?;
+            assert!(!frames.is_empty());
+            std::fs::write(&log, &frames[..frames.len() - 1])?;
+            assert!(matches!(
+                prepare_backup(root, deployment, limits, &grant, &cx),
+                Err(BackupError::Corrupt("search_deltas"))
+            ));
+            std::fs::write(&log, frames)?;
+        }
+        let unknown = regenerated.join("unrecognized");
+        std::fs::write(&unknown, b"local only")?;
+        assert!(matches!(
+            prepare_backup(&dest, deployment, limits, &grant, &cx),
+            Err(BackupError::Unsupported("search_entry"))
+        ));
+    }
+    assert_eq!(
+        prepare_backup(root, deployment, limits, &grant, &cx)?.digest(),
+        pin
+    );
+    eprintln!(
+        "RC-T66 controls={controls} notifications={notifications} review={} manifest_bytes={} pin={pin}",
+        summary.review_required,
+        source.to_bytes().len()
+    );
+    cx.drain_and_finalize();
+    Ok(())
+}
+
 #[test]
 fn cold_outbox_cli_recovers_a_distinct_incident_under_rate_and_queue_pressure() -> TestResult {
     use fss_core::json_input::parse;
@@ -1372,6 +1582,7 @@ fn cold_outbox_cli_recovers_a_distinct_incident_under_rate_and_queue_pressure() 
         let shutdown = owner.shutdown_graceful()?;
         assert_eq!((shutdown.active_tasks, shutdown.leaked_obligations), (0, 0));
         assert_eq!(inspect()?.stdout, text.as_bytes());
+        verify_stopped_histories(dir.path(), 0, committed.len())?;
     }
     Ok(())
 }
@@ -1515,6 +1726,7 @@ fn graceful_ipc_stop_executes_request_drain_finalize_and_verifies_ledger() -> Te
     );
 
     // Re-open ledger strictly rejecting incomplete tails to prove zero incomplete tails on disk.
+    verify_stopped_histories(&root, 1, 0)?;
     let reopened = MerkleEpochLedger::open(
         root.join("ledger"),
         "site-home-east",
@@ -1528,19 +1740,19 @@ fn graceful_ipc_stop_executes_request_drain_finalize_and_verifies_ledger() -> Te
 
 #[test]
 fn plaintext_secret_in_site_manifest_refused_fail_closed() -> TestResult {
-    let secret = "SuperSecretPass99";
+    let canary = "manifest-redaction-canary";
     let cases = [
         // 1. Inline RTSP URL userinfo credentials.
         format!(
-            r#"{{"schema":"fss.site_manifest.v1","site_id":"site-1","cameras":[{{"sensor_id":"sensor:wyze-51","adapter":"rtsp","endpoint":"rtsp://admin:{secret}@192.168.1.51/stream1"}}]}}"#
+            r#"{{"schema":"fss.site_manifest.v1","site_id":"site-1","cameras":[{{"sensor_id":"sensor:wyze-51","adapter":"rtsp","endpoint":"rtsp://admin:{canary}@192.168.1.51/stream1"}}]}}"#
         ),
         // 2. Credential-bearing query parameter.
         format!(
-            r#"{{"schema":"fss.site_manifest.v1","site_id":"site-1","cameras":[{{"sensor_id":"sensor:onvif-1","adapter":"onvif_http","endpoint":"http://192.168.1.51/mjpg?password={secret}"}}]}}"#
+            r#"{{"schema":"fss.site_manifest.v1","site_id":"site-1","cameras":[{{"sensor_id":"sensor:onvif-1","adapter":"onvif_http","endpoint":"http://192.168.1.51/mjpg?password={canary}"}}]}}"#
         ),
         // 3. Forbidden plaintext password key.
         format!(
-            r#"{{"schema":"fss.site_manifest.v1","site_id":"site-1","cameras":[{{"sensor_id":"sensor:wyze-51","adapter":"rtsp","endpoint":"rtsp://192.168.1.51/stream1","password":"{secret}"}}]}}"#
+            r#"{{"schema":"fss.site_manifest.v1","site_id":"site-1","cameras":[{{"sensor_id":"sensor:wyze-51","adapter":"rtsp","endpoint":"rtsp://192.168.1.51/stream1","password":"{canary}"}}]}}"#
         ),
     ];
 
@@ -1552,8 +1764,8 @@ fn plaintext_secret_in_site_manifest_refused_fail_closed() -> TestResult {
         assert_eq!(err.error_id(), ERR_DAEMON_SECRET_IN_MANIFEST_001);
         assert!(matches!(err, DaemonError::SecretInManifest { .. }));
         assert!(
-            !err.to_string().contains(secret),
-            "error message leaked plaintext secret in case {idx}: {err}"
+            !err.to_string().contains(canary),
+            "error message disclosed the synthetic canary in case {idx}"
         );
     }
     Ok(())

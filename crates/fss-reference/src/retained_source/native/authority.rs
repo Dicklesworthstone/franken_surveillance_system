@@ -401,16 +401,21 @@ fn native_ordinal(import: &FootageImportPayload, object: &ObjectId) -> Option<u6
     )
 }
 
+/// Bind native stream generation and sensor naming to the committed footage row.
+pub(crate) fn matches_native_import(delta: &EvidenceDelta, import: &FootageImportPayload) -> bool {
+    delta.family == FAMILY_FOOTAGE_IMPORT
+        && delta.plane == Plane::Authority
+        && import.completed
+        && import.capsule_count > 0
+        && import.total_bytes > 0
+        && import.manifest_digest == import.import_id
+        && delta.witness_digest == Some(import.import_id)
+        && delta.validity == import.capture_interval
+        && native_ordinal(import, &delta.object_id).is_some()
+}
+
 fn admissible_native_declaration(declaration: &ImportDeclaration) -> bool {
-    declaration.delta.family == FAMILY_FOOTAGE_IMPORT
-        && declaration.delta.plane == Plane::Authority
-        && declaration.import.completed
-        && declaration.import.capsule_count > 0
-        && declaration.import.total_bytes > 0
-        && declaration.import.manifest_digest == declaration.import.import_id
-        && declaration.delta.witness_digest == Some(declaration.import.import_id)
-        && declaration.delta.validity == declaration.import.capture_interval
-        && native_ordinal(&declaration.import, &declaration.delta.object_id).is_some()
+    matches_native_import(&declaration.delta, &declaration.import)
 }
 
 impl NativeSourceOrder {

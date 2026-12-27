@@ -1,5 +1,7 @@
 """Bounded local regression runs on a git archive. Test programs only, no external endpoints."""
 
+import argparse
+from functools import partial
 import hashlib
 import json
 import os
@@ -15,18 +17,24 @@ import time
 import rc_site
 
 
-def output(*cmd):
-    return subprocess.check_output(cmd, text=True).strip()
+def output(program, *args):
+    if program not in ("git", "cargo", "rustc", "python3"):
+        raise ValueError("unexpected contract tool")
+    return subprocess.check_output([program, *args], text=True).strip()
 
 
-suite = sys.argv.pop(1)
+parser = argparse.ArgumentParser(allow_abbrev=False)
+parser.add_argument("suite", choices=tuple(f"t{i}" for i in (17, 20, *range(22, 34), 37, 38, 42)))
+parser.add_argument("revision", nargs="?", default="HEAD")
+arguments = parser.parse_args()
+suite = arguments.suite
 script = f"scripts/e2e/rc_{suite}_contract.sh"
 source = output(
     "git",
     "rev-parse",
     "--verify",
     "--end-of-options",
-    (sys.argv[1] if len(sys.argv) > 1 else "HEAD") + "^{}",
+    arguments.revision + "^{}",
 )
 tree = output("git", "rev-parse", "--verify", source + "^{tree}")
 
@@ -45,13 +53,28 @@ T22_REFUSAL = re.compile(
     r"orient (?:pulse|brief) -?[1-9][0-9]{0,9} (?:ERR-AGENT-CONTEXT-INCOMPLETE-001|UNCLASSIFIED)|"
     r"commission -?[1-9][0-9]{0,9} (?:ERR-CLI-MALFORMED-VALUE-001|"
     r"ERR-QUICKSTART-(?:IO|MODEL|SECRET|EXISTS)-001|UNCLASSIFIED)|"
-    r"(?:inputs|disconnected|receiver|evidence|pricing|restart|resumed) -?[1-9][0-9]{0,9} UNCLASSIFIED)"
+    r"(?:inputs|disconnected|receiver|evidence|pricing|restart|resumed|recovery) -?[1-9][0-9]{0,9} UNCLASSIFIED)"
 )
 
 
-def stage(name, run):
-    started = time.monotonic_ns()
-    record = dict(
+def record_command_failure(record, error):
+    """Retain a bounded diagnosis, never the command, endpoint or raw child output."""
+    record["exit"] = error.returncode
+    log = error.stdout if isinstance(error.stdout, bytes) else b""
+    record["failure"] = (
+        "offline_dependency"
+        if b"no matching package named" in log or b"failed to download" in log
+        else "command_failed"
+    )
+    if suite == "t22":
+        reasons = [line for line in log.decode(errors="replace").splitlines()
+                   if T22_REFUSAL.fullmatch(line)]
+        if len(reasons) == 1:
+            record["receiver_refusal"] = reasons[0]
+
+
+def stage_record(name):
+    return dict(
         case=name,
         tree=tree,
         seed=0,
@@ -61,6 +84,20 @@ def stage(name, run):
         replay=script + " " + source,
         **basis,
     )
+
+
+def publish_stage(record, started):
+    record["elapsed_ms"] = (time.monotonic_ns() - started) // 1000000
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    record["peak_child_bytes_so_far"] = usage.ru_maxrss * (
+        1 if sys.platform == "darwin" else 1024
+    )
+    print(json.dumps(record, sort_keys=True), flush=True)
+
+
+def stage(name, run):
+    started = time.monotonic_ns()
+    record = stage_record(name)
     try:
         record.update(run())
         record.update(observed="pass", exit=0)
@@ -77,26 +114,10 @@ def stage(name, run):
             raise RuntimeError("probe contract timeout") from None
         raise
     except subprocess.CalledProcessError as exc:
-        record["exit"] = exc.returncode
-        log = exc.stdout if isinstance(exc.stdout, bytes) else b""
-        record["failure"] = (
-            "offline_dependency"
-            if b"no matching package named" in log or b"failed to download" in log
-            else "command_failed"
-        )
-        if suite == "t22":
-            reasons = [line for line in log.decode(errors="replace").splitlines()
-                       if T22_REFUSAL.fullmatch(line)]
-            if len(reasons) == 1:
-                record["receiver_refusal"] = reasons[0]
+        record_command_failure(record, exc)
         raise
     finally:
-        record["elapsed_ms"] = (time.monotonic_ns() - started) // 1000000
-        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
-        record["peak_child_bytes_so_far"] = usage.ru_maxrss * (
-            1 if sys.platform == "darwin" else 1024
-        )
-        print(json.dumps(record, sort_keys=True), flush=True)
+        publish_stage(record, started)
 
 
 def cargo(action, *args, required=(), child_umask=-1):
@@ -147,6 +168,17 @@ def cargo(action, *args, required=(), child_umask=-1):
             int(n) for n in re.findall(r"test result: ok[.] (\d+) passed", transcript)
         ),
     )
+    check_commissioning(args, transcript, required, result)
+    check_pulse(args, transcript, result)
+    if suite == "t26" and "storage_retention_restart_contract" in args:
+        result["drains"] = drain_costs(transcript)
+    if suite == "t26" and "mcp_14_ops_adversarial_e2e" in args:
+        result.update(reader_costs(transcript))
+    check_pose_prices(args, transcript, result)
+    return result
+
+
+def check_commissioning(args, transcript, required, result):
     if suite == "t22" and "commissioning_alert_contract" in args:
         rc_site.verify_commissioning_results(transcript, required)
         reports = re.findall(r"(?m)^RC_T22_SITE (\{[^\n]+\})$", transcript)
@@ -165,6 +197,15 @@ def cargo(action, *args, required=(), child_umask=-1):
                         ("https://", "rtsp://", "passphrase", "signature", "secret", "body")),
                 "unsafe fixture result")
         sequence, permit, request, verified = terminal[0]
+        recovery = site["recovery"]
+        require(recovery["receipt"] == site["accepted_receipt"] != verified
+                and recovery["unresolved"] == 1 and recovery["dispatch_authorized"] is False
+                and recovery["sequence"] == site["restarted"]["sequence"] + 1
+                and all(type(recovery[k]) is int and recovery[k] > 0
+                        for k in ("manifest_bytes", "payload_bytes", "first_query_us"))
+                and all(re.fullmatch(r"sha256:[a-f0-9]{64}", recovery[k])
+                        for k in ("manifest", "history", "fence", "receipt")),
+                "cold recovery lost or acted on the pending delivery")
         samples = re.findall(
             r"(?m)^RC_T104_FLOOR (pending|verified) (loaded|unavailable) "
             r"(\d+) (\d+) (\d+) (\d+) (\d+) (sha256:[0-9a-f]{64}) (compression:sha256:[0-9a-f]{64}) "
@@ -185,6 +226,9 @@ def cargo(action, *args, required=(), child_umask=-1):
                                                     for k in ("streamed", "restarted")),
                       same_site_alert_chain=True, corroborated=False,
                       external_sends=0, local_deliveries=1, outstanding_obligations=0)
+
+
+def check_pulse(args, transcript, result):
     if suite == "t25" and "mcp_full_rehearsal_contract" in args:
         # Only numeric prices and registered operation identities leave the child.
         names = (
@@ -206,10 +250,9 @@ def cargo(action, *args, required=(), child_umask=-1):
         require(operations == [f"AOP-{i:03}" for i in range(1, 15)], "incomplete rehearsal")
         result.update(prices, operations=operations, explicit_retries=1,
                       model_generation=None, calibration_generation=None)
-    if suite == "t26" and "storage_retention_restart_contract" in args:
-        result["drains"] = drain_costs(transcript)
-    if suite == "t26" and "mcp_14_ops_adversarial_e2e" in args:
-        result.update(reader_costs(transcript))
+
+
+def check_pose_prices(args, transcript, result):
     if suite == "t37" and "site_calibration_cli_contract" in args:
         rows = re.findall(r"^POSE_COST (AVIEW-\d{3}) (\d+) (\d+)$", transcript, re.M)
         views = json.loads(pathlib.Path("architecture/agent_views.json").read_bytes())["views"]
@@ -234,7 +277,6 @@ def cargo(action, *args, required=(), child_umask=-1):
             metric = "budget_tokens" if decision == "refused" else "context_tokens"
             responses.append({"view": name, "decision": decision, metric: int(count)})
         result["direct_orientation"] = responses
-    return result
 
 
 def drain_costs(transcript):
@@ -331,15 +373,12 @@ def tests(package, target, cases):
 
 def retained_contract(name, package, target, cases, *, release=False, binary=False):
     """Require each named Rust assertion, even when a filter matches zero tests."""
-    def check():
-        target_flag = "--bin" if binary else "--test"
-        return cargo(
-            "test", *(["--release"] if release else []), "-p", package,
-            *([target_flag, target] if target else ["--lib"]),
-            "--", *cases, "--test-threads=1", required=cases,
-        )
-
-    stage(name, check)
+    target_flag = "--bin" if binary else "--test"
+    stage(name, partial(
+        cargo, "test", *(["--release"] if release else []), "-p", package,
+        *([target_flag, target] if target else ["--lib"]),
+        "--", *cases, "--test-threads=1", required=cases,
+    ))
 
 
 def discovery():
@@ -382,13 +421,14 @@ def discovery():
         ]
         out = subprocess.run(
             [
-                bins / "fss-mcp",
+                "fss-mcp",
                 "--root",
                 site,
                 "--principal",
                 "principal:t17",
                 *(["--inline-schemas"] if inline else []),
             ],
+            env=rc_site.reader_env(bins),
             input="".join(json.dumps(f) + "\n" for f in frames),
             text=True,
             capture_output=True,
@@ -445,11 +485,12 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
     os.chdir(src)
     # By default each run starts cold. Only private, caller-owned targets may be
     # supplied for iterative checks. Such runs are labeled and never count as cold.
-    target = pathlib.Path(os.environ.get("FSS_RC_TARGET", root / "target"))
-    require(target.is_absolute(), "FSS_RC_TARGET must be absolute")
+    target = root / "target"
     if "FSS_RC_TARGET" in os.environ:
         # Never let a newer build hide changes in a replay of an older snapshot.
-        target = target / source
+        parent = pathlib.Path(os.environ["FSS_RC_TARGET"])
+        require(parent.is_absolute(), "FSS_RC_TARGET must be absolute")
+        target = parent.resolve() / source
     os.environ["CARGO_TARGET_DIR"] = str(target)
     bins = target / "debug"
     registry = pathlib.Path("architecture/agent_operations.json").read_bytes()
@@ -1065,7 +1106,7 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
             for value in ("0x32", "32x0", "4097x128", "160x4097"):
                 site = root / value
                 cmd = [
-                    bins / "fss",
+                    "fss",
                     "quickstart",
                     "rtsp://127.0.0.1:8554/live",
                     "--root",
@@ -1075,7 +1116,7 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
                     "--no-model",
                     "--json",
                 ]
-                result = subprocess.run(cmd, capture_output=True, timeout=10)
+                result = subprocess.run(cmd, env=rc_site.reader_env(bins), capture_output=True, timeout=10)
                 require(
                     result.returncode == 2
                     and not site.exists()

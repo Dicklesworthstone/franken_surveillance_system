@@ -9,6 +9,7 @@ pub mod calibration;
 pub mod config_explain;
 pub mod control;
 mod control_client;
+pub mod deployment_backup;
 pub mod error;
 mod frame_rate;
 pub mod health;
@@ -49,9 +50,6 @@ pub mod telemetry;
 pub mod twin_handoff;
 
 pub use calibration::DetectorCalibrationProfile;
-pub use sensor_network::uvc_v4l2_handoff::{
-    UvcSupervisionConfig, open_live_v4l2_supervision_session,
-};
 pub use control::{
     ControlPlaneServer, ControlPlaneShared, ControlStatusSnapshot,
     DAEMON_RUNTIME_DESCRIPTOR_DOMAIN, DAEMON_RUNTIME_DESCRIPTOR_SCHEMA,
@@ -75,6 +73,10 @@ pub use health::{
     CameraHealthStatus, RegimeShiftEvent, SENSOR_HEALTH_CLEAR_FRAMES, SensorHealthPolicy,
     SensorHealthState, SensorRegimeKind, SensorRegimeMonitor,
 };
+pub use home_assistant::{
+    DEFAULT_HA_PUBLISH_TIMEOUT, HomeAssistantConfig, HomeAssistantEntityState, HomeAssistantError,
+    HomeAssistantPublishReceipt, HomeAssistantPublisher, HomeAssistantTransport,
+};
 pub use manifest::{
     CameraAdapterKind, CameraManifestEntry, DAEMON_SITE_MANIFEST_DOMAIN, DEFAULT_CAMERA_DIMENSIONS,
     DEFAULT_GOP_FRAMES, DEFAULT_RECONNECT_MAX_MS, DEFAULT_RECONNECT_MIN_MS, DEFAULT_RETAIN_HOT_NS,
@@ -83,11 +85,11 @@ pub use manifest::{
     SITE_MANIFEST_SCHEMA, SITE_MANIFEST_V2_SCHEMA, SiteManifest, SiteTopologyManifest,
     reject_secret_in_endpoint,
 };
-pub use standing_alerts::{
-    AlertPolicyBasis, DAEMON_STANDING_ALERT_RULE_DOMAIN, FeedbackActionPayload,
-    SINGLE_SENSOR_ALERT_PREFIX, StandingAlertDecision, StandingAlertEngine, StandingAlertIntent,
-    StandingAlertRule, StandingDeliveryOutcome, SuppressionReason, compute_retry_delay_ns,
-    dispatch_standing_alert_webhook,
+pub use metrics::{
+    CameraOpticalMetrics, DEFAULT_METRICS_SOCKET_TIMEOUT, MAX_METRICS_HTTP_REQUEST_BYTES,
+    MetricsSnapshot, MetricsStore, PrometheusMetricsConfig, PrometheusMetricsError,
+    PrometheusMetricsServer, escape_prometheus_label, read_process_rss_bytes,
+    render_prometheus_text,
 };
 pub use perception::{
     CoverageTopologyFault, CoverageTopologyInvalidation, CoverageTopologyReadState,
@@ -108,28 +110,6 @@ pub use sensor::{
     SyntheticCameraDriver, SyntheticDetectionHint, SyntheticFrameSpec, default_driver_for_camera,
     draw_rect_luma,
 };
-pub use storage::{
-    ATP_ARCHIVE_TLS_ALPN, ATP_OP_COMMIT_ROOT, ATP_OP_DELETE_OBJECT, ATP_OP_GET_CHUNK,
-    ATP_OP_GET_SYMBOLS, ATP_OP_POR_CHALLENGE, ATP_OP_PUT_CHUNK, ATP_OP_PUT_SYMBOL,
-    AtpArchiveReplicationCoordinator, MaintenanceTickReport, StorageCommitReceipt, StorageEngine,
-    StorageHeadSnapshot, StorageShutdownSummary, read_atp_frame, write_atp_frame,
-};
-pub use supervisor::{
-    CameraRuntimeView, DAEMON_CONTROL_DISPOSITION_DOMAIN, DAEMON_SHUTDOWN_RECEIPT_DOMAIN,
-    DaemonControlDisposition, DaemonShutdownReport, DaemonStartConfig, DaemonSupervisor,
-    TickReport,
-};
-pub use supervisor_notifications::NotificationOutboxStatus;
-pub use home_assistant::{
-    DEFAULT_HA_PUBLISH_TIMEOUT, HomeAssistantConfig, HomeAssistantEntityState, HomeAssistantError,
-    HomeAssistantPublishReceipt, HomeAssistantPublisher, HomeAssistantTransport,
-};
-pub use metrics::{
-    CameraOpticalMetrics, DEFAULT_METRICS_SOCKET_TIMEOUT, MAX_METRICS_HTTP_REQUEST_BYTES,
-    MetricsSnapshot, MetricsStore, PrometheusMetricsConfig, PrometheusMetricsError,
-    PrometheusMetricsServer, escape_prometheus_label, read_process_rss_bytes,
-    render_prometheus_text,
-};
 pub use sensor_network::onvif_network::{
     DEFAULT_ONVIF_SOAP_TIMEOUT, OnvifLiveError, OnvifLivePtzController, OnvifMediaDiscoveryResult,
     OnvifSoapTransport, OnvifVendorClaimedEvent, discover_onvif_media_stream, execute_onvif_soap,
@@ -142,6 +122,27 @@ pub use sensor_network::tuya_network::{
     TuyaLoopbackSimServer, TuyaSessionHealth, TuyaTelemetryObservation,
 };
 pub use sensor_network::unifi_network::{UniFiBootstrapOutcome, bootstrap_unifi_protect_https};
+pub use sensor_network::uvc_v4l2_handoff::{
+    UvcSupervisionConfig, open_live_v4l2_supervision_session,
+};
+pub use standing_alerts::{
+    AlertPolicyBasis, DAEMON_STANDING_ALERT_RULE_DOMAIN, FeedbackActionPayload,
+    SINGLE_SENSOR_ALERT_PREFIX, StandingAlertDecision, StandingAlertEngine, StandingAlertIntent,
+    StandingAlertRule, StandingDeliveryOutcome, SuppressionReason, compute_retry_delay_ns,
+    dispatch_standing_alert_webhook,
+};
+pub use storage::{
+    ATP_ARCHIVE_TLS_ALPN, ATP_OP_COMMIT_ROOT, ATP_OP_DELETE_OBJECT, ATP_OP_GET_CHUNK,
+    ATP_OP_GET_SYMBOLS, ATP_OP_POR_CHALLENGE, ATP_OP_PUT_CHUNK, ATP_OP_PUT_SYMBOL,
+    AtpArchiveReplicationCoordinator, MaintenanceTickReport, StorageCommitReceipt, StorageEngine,
+    StorageHeadSnapshot, StorageShutdownSummary, read_atp_frame, write_atp_frame,
+};
+pub use supervisor::{
+    CameraRuntimeView, DAEMON_CONTROL_DISPOSITION_DOMAIN, DAEMON_SHUTDOWN_RECEIPT_DOMAIN,
+    DaemonControlDisposition, DaemonShutdownReport, DaemonStartConfig, DaemonSupervisor,
+    TickReport,
+};
+pub use supervisor_notifications::NotificationOutboxStatus;
 pub use telemetry::{
     DaemonTelemetrySnapshot, FlightRecordEntry, HindsightFlightRecorder,
     MAX_FLIGHT_RECORDER_ENTRIES, SensorTelemetryRecord, escape_json, render_camera_health,
