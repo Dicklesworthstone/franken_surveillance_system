@@ -1059,9 +1059,9 @@ fn declarations(
         (
             "live_twin_handoff_and_obj_glb_bridge",
             linked!(
-                fss_twin::asset_bridge::compile_obj_to_fsstwin1,
+                fss_twin::asset_bridge::compile_mesh,
                 "Bounded offline mesh with explicit coordinate frame",
-                "Compiled mesh bytes only. Live calibrated handoff remains unverified.",
+                "Source-pinned FSSTWIN1 geometry. Live calibrated handoff remains unverified.",
                 "Property twin importer",
                 "The importer rejects the compiled mesh or loses the changed geometry",
                 "crates/fss-daemon/tests/rc_t90_live_twin_handoff.rs"

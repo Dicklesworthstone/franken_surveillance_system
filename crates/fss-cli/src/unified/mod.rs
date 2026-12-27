@@ -25,6 +25,7 @@ pub mod help;
 pub mod linter;
 /// Uniform flag translation, canonical ID validation, and preview JSON normalization.
 pub mod normalize;
+mod twin;
 
 #[cfg(test)]
 mod tests;
@@ -193,6 +194,7 @@ pub fn parse_unified_tokens(tokens: &[ArgToken]) -> Result<UnifiedParseOutcome, 
         matches!(
             verb.backend,
             UnifiedBackend::InProcessCameras
+                | UnifiedBackend::InProcessTwin
                 | UnifiedBackend::InProcessGraph { .. }
                 | UnifiedBackend::InProcessHolds
                 | UnifiedBackend::InProcessPrivacyMasks
@@ -242,6 +244,7 @@ pub(crate) fn execute_unified_with_time_and_control(
 
     match verb.backend {
         UnifiedBackend::InProcessCameras => execute_camera_list(&cmd.args, control),
+        UnifiedBackend::InProcessTwin => twin::execute(&cmd.args, control),
         UnifiedBackend::InProcessGraph {
             default_projection,
             default_algorithm,

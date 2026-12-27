@@ -55,6 +55,31 @@ pub struct IndexedTriangle {
     pub opaque: bool,
 }
 
+impl IndexedTriangle {
+    /// Apply the mesh reader's coordinate, index and degeneracy checks to a
+    /// single source triangle before an authoring bridge publishes it.
+    pub fn validate_geometry(&self, vertices: &[[f64; 3]]) -> Result<(), GeometryError> {
+        if self.feature == 0 {
+            return Err(GeometryError::InvalidIndex);
+        }
+        let points = triangle_vertices(vertices, *self)?;
+        for point in points {
+            checked(point)?;
+        }
+        Self::validate_shape(points)
+    }
+
+    fn validate_shape([a, b, c]: [V3; 3]) -> Result<(), GeometryError> {
+        let e1 = sub(b, a);
+        let e2 = sub(c, a);
+        let product = norm(e1) * norm(e2);
+        if product <= 1e-24 || norm(cross(e1, e2)) <= 1e-12 * product {
+            return Err(GeometryError::Degenerate);
+        }
+        Ok(())
+    }
+}
+
 /// One exact scalar intersection with lineage into the imported triangle table.
 #[derive(Clone, Copy, PartialEq)]
 pub struct SurfaceHit {
@@ -63,6 +88,8 @@ pub struct SurfaceHit {
     /// Intersection point in property-world coordinates.
     pub point: V3,
     /// Weights corresponding to the triangle's three vertex indices.
+    /// Unit-scale roundoff is closed at the boundary. Larger excursions
+    /// admitted by the optical edge tolerance remain outside the simplex.
     pub barycentric: V3,
     /// Unit oriented normal; intersection itself is double-sided.
     pub normal: V3,
@@ -129,13 +156,7 @@ impl TriangleMesh {
             if triangle.feature == 0 {
                 return Err(GeometryError::InvalidIndex);
             }
-            let [a, b, c] = triangle_vertices(vertices, *triangle)?;
-            let e1 = sub(b, a);
-            let e2 = sub(c, a);
-            let product = norm(e1) * norm(e2);
-            if product <= 1e-24 || norm(cross(e1, e2)) <= 1e-12 * product {
-                return Err(GeometryError::Degenerate);
-            }
+            IndexedTriangle::validate_shape(triangle_vertices(vertices, *triangle)?)?;
         }
         let mut owned_vertices = Vec::new();
         owned_vertices
@@ -311,16 +332,43 @@ fn intersect(
     Ok(Some(SurfaceHit {
         distance,
         point: ray.at(distance)?,
-        barycentric: [1.0 - u - v, u, v],
+        barycentric: close_roundoff([1.0 - u - v, u, v]),
         normal: scale(normal, 1.0 / norm(normal)),
         feature: triangle.feature,
         triangle: index,
     }))
 }
 
+// The optical inclusion tolerance above is deliberately much larger than
+// floating-point roundoff. It is not a license to move a contact onto a
+// neighboring support. Preserve interior bytes and any larger excursions.
+fn close_roundoff(weights: V3) -> V3 {
+    const SLOP: f64 = 8.0 * f64::EPSILON;
+    if weights.iter().all(|w| (0.0..=1.0).contains(w))
+        || weights.iter().any(|w| !(-SLOP..=1.0 + SLOP).contains(w))
+    {
+        return weights;
+    }
+    let closed = weights.map(|w| w.clamp(0.0, 1.0));
+    let sum: f64 = closed.iter().sum();
+    closed.map(|w| w / sum)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optical_margin_cannot_create_a_navigation_contact() {
+        for outside in [1e-12, 1e-11, 1e-10] {
+            let weights = [0.5, -outside, 0.5 + outside];
+            assert_eq!(close_roundoff(weights), weights);
+        }
+        let vertex = [1.0 + f64::EPSILON, -f64::EPSILON, 0.0];
+        assert_eq!(close_roundoff(vertex), [1., 0., 0.]);
+        let interior = [0.1, 0.3, 0.6];
+        assert_eq!(close_roundoff(interior), interior);
+    }
 
     #[test]
     fn segment_occluded_handles_valid_wide_span_without_delta_overflow() -> Result<(), GeometryError>

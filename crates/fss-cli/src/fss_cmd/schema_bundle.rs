@@ -232,6 +232,7 @@ const FILES: &[(&str, &str)] = resources![
     "calibration_coverage_guard.v1.json",
     "calibration_coverage_proposal.v1.json",
     "cancellation_drain_certificate.v1.json",
+    "capability_evidence.v1.json",
     "cli_diagnostic.v1.json",
     "clock_alignment_query.v1.json",
     "clock_drift_query.v1.json",
@@ -309,6 +310,7 @@ const FILES: &[(&str, &str)] = resources![
     "onvif_vendor_zones_report.v1.json",
     "onvif_vendor_zones_report.v2.json",
     "operation_receipt.v1.json",
+    "package_proposal_review.v1.json",
     "package_zone_occupancy.v1.json",
     "package_zone_report.v1.json",
     "package_zone_report.v2.json",
@@ -397,6 +399,7 @@ const FILES: &[(&str, &str)] = resources![
     "supervisor_transcript_report.v1.json",
     "transfer_manifest.v1.json",
     "transfer_receipt.v1.json",
+    "twin_compile.v1.json",
     "unique_source_supervisor_report.v1.json",
     "webhook_event_metadata.v1.json",
 ];

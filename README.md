@@ -632,6 +632,19 @@ invalidates the certificate. NeRF/Gaussian-splat renderings are useful views, no
 
 See [`DIGITAL_TWIN_AND_CALIBRATION.md`](DIGITAL_TWIN_AND_CALIBRATION.md).
 
+For an evaluated, right-handed OBJ mesh in Z-up coordinates, create a local
+geometry package with a new output name. Omit a role to keep the mesh
+unclassified. The compiler assigns neither support nor opacity by default.
+
+```bash
+fss twin compile --input floor.obj --out floor.fsstwin --up z \
+  --handedness right --units relative --json
+```
+
+For GLB use `--up y`. The [single-mesh reference](docs/TWIN_IMPORT_REFERENCE.md#compile-one-evaluated-mesh)
+lists the supported subset, source pin, work bound and explicit roles.
+The compiler creates no camera rig and activates no site.
+
 `fss-scene-fuse retained-fuse` now connects retained native detector tracks to the
 property scene and declared camera rig for 3D point and constant-velocity reconstruction.
 It authenticates original observations, preserves full capture intervals, checks explicit

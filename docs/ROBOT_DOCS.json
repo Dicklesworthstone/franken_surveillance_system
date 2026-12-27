@@ -6412,6 +6412,13 @@
       "schema": "fss.transfer_receipt.v1"
     },
     {
+      "authority": "offline mesh compilation",
+      "compatibilityRule": "Create-only FSSTWIN1 publication. The receipt binds source and package bytes, declared frame and role, counts and consumed work. No activation, calibration or measured error claim. Changes to those meanings require a new schema.",
+      "file": "schemas/twin_compile.v1.json",
+      "id": "SCHEMA-TWIN-COMPILE-001",
+      "schema": "fss.twin_compile.v1"
+    },
+    {
       "authority": "caller-declared sources / derived cognition",
       "compatibilityRule": "Owner: fss-cli::supervisor::run_unique_source_supervisor. Explicit --plan --unique-sources N profile binds configuration even for zero transitions, exact raw detector facts before calibration binning, every core admission/reset receipt and bounded lifetime inventories. Aliases and resets cannot consume a source twice; conflict or capacity refusal exports no successful prefix. Separate from default and transcript-only reports; no physical custody, source independence, calibrated field quality or effect authority.",
       "file": "schemas/unique_source_supervisor_report.v1.json",

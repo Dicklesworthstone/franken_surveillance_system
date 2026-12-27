@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://franken-surveillance-system.dev/schemas/twin_compile.v1.json",
+  "title": "Offline single-mesh compilation",
+  "description": "The operator requested a new local FSSTWIN1 file. Its measured source and file hashes identify this compilation only. A role is an author declaration and gives no observation or activation grant.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "outcome", "format", "source_sha256", "twin_sha256", "input_bytes",
+    "output_bytes", "vertices", "triangles", "source_up", "coordinate_frame", "scale",
+    "geometry_error", "support", "opaque", "work_limit", "work_used", "activated", "calibrated"
+  ],
+  "properties": {
+    "schema": {"const": "fss.twin_compile.v1"},
+    "outcome": {"const": "published"},
+    "format": {"enum": ["obj", "glb"]},
+    "source_sha256": {"$ref": "#/$defs/digest"},
+    "twin_sha256": {"$ref": "#/$defs/digest"},
+    "input_bytes": {"type": "integer", "minimum": 1, "maximum": 67108864},
+    "output_bytes": {"type": "integer", "minimum": 1, "maximum": 67108864},
+    "vertices": {"type": "integer", "minimum": 3, "maximum": 65536},
+    "triangles": {"type": "integer", "minimum": 1, "maximum": 131072},
+    "source_up": {"enum": ["y", "z"]},
+    "coordinate_frame": {"const": "RH_Z_UP"},
+    "scale": {"enum": ["estimated", "relative"]},
+    "geometry_error": {"const": "unknown"},
+    "support": {"type": "boolean"},
+    "opaque": {"type": "boolean"},
+    "work_limit": {"$ref": "#/$defs/units"},
+    "work_used": {"$ref": "#/$defs/units"},
+    "activated": {"const": false},
+    "calibrated": {"const": false}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"format": {"const": "glb"}}},
+      "then": {"properties": {"source_up": {"const": "y"}}}
+    },
+    {
+      "if": {"properties": {"support": {"const": true}}},
+      "then": {"properties": {"triangles": {"maximum": 65536}}}
+    }
+  ],
+  "$defs": {
+    "digest": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$", "maxLength": 71},
+    "units": {"type": "integer", "minimum": 1, "maximum": 536870912}
+  }
+}

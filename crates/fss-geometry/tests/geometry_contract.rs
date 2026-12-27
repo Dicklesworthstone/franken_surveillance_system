@@ -109,6 +109,55 @@ fn ray_parameter_is_world_distance() -> TestResult {
 }
 
 #[test]
+fn exact_diagonal_yields_two_closed_support_simplices() -> TestResult {
+    let vertices = [[0., 0., 0.], [5., 0., 0.], [5., 3., 0.], [0., 3., 0.]];
+    let faces = [
+        triangle(3, 0),
+        IndexedTriangle {
+            vertices: [0, 2, 3],
+            ..triangle(4, 0)
+        },
+    ];
+    let basis = GeometryBasis::new(7, 2)?;
+    let mut work = WorkBudget::new(10_000);
+    let mesh =
+        TriangleMesh::from_indexed(basis, &vertices, &faces, MeshLimits::default(), &mut work)?;
+    let k = PinholeIntrinsics::new(640, 480, 600., 600., 320., 240.)?;
+    let pose = RigidPose::new(
+        [[1., 0., 0.], [0., -1., 0.], [0., 0., -1.]],
+        [-1.5, 1.5, 6.],
+    )?;
+    let ray = pose.ray(k, [420., 240.])?;
+    let hits = mesh.support_hits(basis, ray, 0., 10., 2, &mut work)?;
+    assert_eq!(hits.len(), 2);
+    assert_ne!(hits[0].triangle, hits[1].triangle);
+    for hit in hits {
+        assert!(
+            hit.barycentric.iter().all(|v| (0.0..=1.0).contains(v)),
+            "{:?}",
+            hit.barycentric
+        );
+        close(hit.barycentric.iter().sum(), 1.);
+        for (axis, expected) in [2.5, 1.5, 0.].into_iter().enumerate() {
+            let face = faces[hit.triangle as usize];
+            let rebuilt: f64 = face
+                .vertices
+                .into_iter()
+                .zip(hit.barycentric)
+                .map(|(index, weight)| vertices[index as usize][axis] * weight)
+                .sum();
+            assert!((rebuilt - expected).abs() <= 8.0 * f64::EPSILON);
+            assert!((rebuilt - hit.point[axis]).abs() <= 8.0 * f64::EPSILON);
+        }
+    }
+    for pixel in [[419.99, 240.], [420.01, 240.]] {
+        let hits = mesh.support_hits(basis, pose.ray(k, pixel)?, 0., 10., 2, &mut work)?;
+        assert_eq!(hits.len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
 fn support_layers_are_not_collapsed_to_nearest_ground() -> TestResult {
     let mesh = layers()?;
     let ray = Ray::new([0.0, 0.0, 3.0], [0.0, 0.0, -1.0])?;

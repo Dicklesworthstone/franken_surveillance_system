@@ -72,6 +72,8 @@ pub enum UnifiedBackend {
     InProcessPackArchive,
     /// In-process semantic observer credential CLI (`crate::observer_cmd`, `ADR-0017`).
     InProcessObserver,
+    /// Offline static mesh authoring with a create-only local destination.
+    InProcessTwin,
     /// Read-only in-process `fss-fusion` when `--root` is provided without `--query`/`--sequence`,
     /// otherwise delegates to the companion `fss-fuse` binary.
     InProcessFusionOrCompanion {
@@ -2134,12 +2136,111 @@ const OBSERVER_VERBS: &[VerbSpec] = &[
     OBSERVER_AUDIT_EGRESS,
 ];
 
-/// Complete static catalog of all 15 unified operational domains.
+const TWIN_VERBS: &[VerbSpec] = &[VerbSpec {
+    domain: "twin",
+    verb: "compile",
+    summary: "Compile one static OBJ or binary glTF 2.0 mesh into a new, inactive FSSTWIN1 file",
+    usage: "fss twin compile --input <mesh.obj|mesh.glb> --out <new.fsstwin> --units <relative|meters> --up <z|y> --handedness right [--source-sha256 <sha256:hex>] [--object <id> --feature <id> --epoch <text> --surface <kind> --support <true|false> --opaque <true|false>] [--work-units <n>] [--json] [--help]",
+    backend: UnifiedBackend::InProcessTwin,
+    mutating: true,
+    normalizes_preview: false,
+    accepts_root: false,
+    accepts_archive: false,
+    flags: &[
+        flag(
+            "--input",
+            Some("<file>"),
+            "Single static OBJ or self-contained GLB with one triangle primitive, at most 64 MiB",
+            true,
+        ),
+        flag(
+            "--out",
+            Some("<file>"),
+            "New local file. No overwrite, deployment activation or calibration",
+            true,
+        ),
+        flag(
+            "--units",
+            Some("<relative|meters>"),
+            "Meters records a declared estimate with unknown error",
+            true,
+        ),
+        flag(
+            "--up",
+            Some("<z|y>"),
+            "Use y for GLB. Rotate Y-up to right-handed Z-up",
+            true,
+        ),
+        flag(
+            "--handedness",
+            Some("right"),
+            "Source coordinates must be right-handed. Refuse reflections",
+            true,
+        ),
+        flag(
+            "--source-sha256",
+            Some("<sha256:hex>"),
+            "Require the exact source digest before compiling",
+            false,
+        ),
+        flag(
+            "--object",
+            Some("<id>"),
+            "Supply all six role fields together or leave the mesh unclassified",
+            false,
+        ),
+        flag(
+            "--feature",
+            Some("<id>"),
+            "One semantic feature for the whole mesh",
+            false,
+        ),
+        flag(
+            "--epoch",
+            Some("<text>"),
+            "Authoring observation epoch or unknown",
+            false,
+        ),
+        flag(
+            "--surface",
+            Some("<kind>"),
+            "unknown, pedestrian_path, grass, stairs, deck or structure",
+            false,
+        ),
+        flag(
+            "--support",
+            Some("<true|false>"),
+            "Allow nominal contact queries on this mesh",
+            false,
+        ),
+        flag(
+            "--opaque",
+            Some("<true|false>"),
+            "Treat this mesh as a nominal optical obstacle",
+            false,
+        ),
+        flag(
+            "--work-units",
+            Some("<n>"),
+            "Bound compilation to 1..=536870912 units",
+            false,
+        ),
+        F_JSON,
+        F_HELP,
+    ],
+}];
+
+/// Complete static catalog of unified operational domains.
 pub const UNIFIED_DOMAINS: &[DomainSpec] = &[
     DomainSpec {
         name: "site",
         summary: "Site manifest validation, probing, capture planning, and local daemon control",
         verbs: SITE_VERBS,
+    },
+    DomainSpec {
+        name: "twin",
+        summary: "Offline property mesh authoring without site activation",
+        verbs: TWIN_VERBS,
     },
     DomainSpec {
         name: "camera",
@@ -2228,7 +2329,7 @@ pub fn find_verb(domain: &str, verb: &str) -> Option<&'static VerbSpec> {
         .find(|entry| entry.verb == verb)
 }
 
-/// Returns `true` when `name` is one of the 13 routed unified operational domains handled via
+/// Returns `true` when `name` is one of the routed unified operational domains handled via
 /// `FssCommand::Unified` (excluding `site` and `migrate`, which keep their dedicated `FssCommand`
 /// variants for full backward compatibility).
 #[must_use]
@@ -2236,6 +2337,7 @@ pub fn is_routed_unified_domain(name: &str) -> bool {
     matches!(
         name,
         "camera"
+            | "twin"
             | "media"
             | "infer"
             | "event"

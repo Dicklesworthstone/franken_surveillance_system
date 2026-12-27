@@ -43,7 +43,7 @@ const DEFAULT_SITE_ID: &str = "site:home";
 const DEFAULT_CAMERA_ID: &str = "source:front-door";
 const DEFAULT_ZONE_ID: &str = "zone:entry";
 const DEFAULT_TARGET_ID: &str = "hook:home";
-const DEFAULT_SECRET_ID: &str = "secret:webhook:home";
+const DEFAULT_WEBHOOK_HANDLE: &str = "secret:webhook:home";
 const DEFAULT_RULE_ID: &str = "rule:home:primary";
 const DEFAULT_MODEL_CANDIDATES: &[&str] = &[
     "models/yolox-nano/yolox_nano.fmpk",
@@ -382,7 +382,7 @@ pub(crate) fn parse_quickstart_args_structured(
             dimensions: None,
             notify_url: None,
             target_id: DEFAULT_TARGET_ID.to_owned(),
-            secret_id: DEFAULT_SECRET_ID.to_owned(),
+            secret_id: DEFAULT_WEBHOOK_HANDLE.to_owned(),
             camera_secret_id: None,
             notify_secret_file: None,
             camera_secret_file: None,
@@ -411,7 +411,7 @@ pub(crate) fn parse_quickstart_args_structured(
     let mut dimensions: Option<[u32; 2]> = None;
     let mut notify_url: Option<String> = None;
     let mut target_id = DEFAULT_TARGET_ID.to_owned();
-    let mut secret_id = DEFAULT_SECRET_ID.to_owned();
+    let mut secret_id = DEFAULT_WEBHOOK_HANDLE.to_owned();
     let mut camera_secret_id: Option<String> = None;
     let mut notify_secret_file: Option<PathBuf> = None;
     let mut camera_secret_file: Option<PathBuf> = None;
@@ -905,7 +905,7 @@ fn run_ssrf_safe_probe(
     (false, None, last_err)
 }
 
-fn open_regular_nofollow(path: &Path) -> Result<fs::File, std::io::Error> {
+pub(crate) fn open_regular_nofollow(path: &Path) -> Result<fs::File, std::io::Error> {
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(std::io::Error::new(
@@ -1198,6 +1198,25 @@ fn write_file_atomic_nofollow(
     bytes: &[u8],
     force: bool,
 ) -> Result<(), std::io::Error> {
+    write_guarded(path, bytes, force, |_| Ok(()))
+}
+
+/// Share create-only publication with offline authoring. Revalidate the
+/// source, staged bytes and request while the final name is still absent.
+pub(crate) fn publish_new_artifact(
+    path: &Path,
+    bytes: &[u8],
+    before_link: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    write_guarded(path, bytes, false, before_link)
+}
+
+fn write_guarded(
+    path: &Path,
+    bytes: &[u8],
+    force: bool,
+    before_link: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -1232,10 +1251,29 @@ fn write_file_atomic_nofollow(
     }
     // A failed create_new never transfers ownership of an existing temporary name.
     let mut file = opts.open(&tmp_path)?;
+    #[cfg(unix)]
+    let owner = file.metadata()?;
+    let owns_file = |candidate: &Path| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            fs::symlink_metadata(candidate)
+                .is_ok_and(|m| m.is_file() && m.dev() == owner.dev() && m.ino() == owner.ino())
+        }
+        #[cfg(not(unix))]
+        {
+            fs::symlink_metadata(candidate).is_ok_and(|m| m.is_file())
+        }
+    };
     let write_res = (|| -> Result<(), std::io::Error> {
         file.write_all(bytes)?;
         file.sync_all()?;
-        drop(file);
+        before_link(&tmp_path)?;
+        if !owns_file(&tmp_path) {
+            return Err(std::io::Error::other(
+                "staged file changed before publication",
+            ));
+        }
         if force {
             match fs::symlink_metadata(path) {
                 Ok(meta) if meta.is_file() => {}
@@ -1249,14 +1287,20 @@ fn write_file_atomic_nofollow(
             fs::rename(&tmp_path, path)?;
         } else {
             fs::hard_link(&tmp_path, path)?;
+            if !owns_file(&tmp_path) || !owns_file(path) {
+                return Err(std::io::Error::other(
+                    "staged file changed after publication",
+                ));
+            }
             fs::remove_file(&tmp_path)?;
         }
         sync_root(
             path.parent()
-                .ok_or_else(|| std::io::Error::other("missing parent"))?,
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new(".")),
         )
     })();
-    if write_res.is_err() {
+    if write_res.is_err() && owns_file(&tmp_path) {
         let _ = fs::remove_file(&tmp_path);
     }
     write_res
@@ -1514,7 +1558,8 @@ fn store_or_verify_secret(
     if publication != Publication::Fresh {
         match vault.fetch(&cx, secret_id) {
             Ok(found) if found.secret().ct_eq(&secret_bytes) => return Ok(false),
-            Err(fss_vault::SecretError::NotFound { .. }) if publication == Publication::Resume => {}
+            Err(fss_vault::SecretError::NotFound { .. })
+                if matches!(publication, Publication::Resume) => {}
             _ => {
                 return Err(setup_error(
                     json,
@@ -2176,9 +2221,10 @@ fn execute_quickstart_inner(args: &QuickstartArgs) -> Result<String, (String, Ex
             ));
         }
     }
-    if alert_rule
-        .as_ref()
-        .is_some_and(|rule| Some(&rule.secret_id) == cam_secret.as_ref())
+    // Both public handles must exist before they can alias a single vault entry.
+    let webhook_handle = alert_rule.as_ref().map(|rule| &rule.secret_id);
+    if let (Some(webhook), Some(camera)) = (webhook_handle, cam_secret.as_ref())
+        && webhook == camera
     {
         return Err(setup_error(
             args.json,

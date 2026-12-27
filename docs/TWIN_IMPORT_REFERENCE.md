@@ -4,6 +4,56 @@ Source implementation of the geometry interchange portion of BTI-001. This is
 not completion of the full scene/atlas contract, camera registration, or any
 real-property qualification. It leaves the accepted `.blend` unchanged.
 
+## Compile one evaluated mesh
+
+Use `fss twin compile` when every triangle has the same role and all placements
+are already baked into its coordinates. This local Rust path creates a new
+`FSSTWIN1` file and a [JSON receipt](../schemas/twin_compile.v1.json).
+It leaves the source untouched and refuses an occupied output. For example,
+when the entire mesh represents a known walkable, opaque deck in meters,
+
+```bash
+fss twin compile --input deck.glb --up y --handedness right --units meters \
+  --object deck-floor --feature deck --epoch survey-1 --surface deck \
+  --support true --opaque true --work-units 10000000 \
+  --out deck.fsstwin --json
+```
+
+- Add `--source-sha256 sha256:HEX` with 64 lowercase digits to require exact
+  source bytes. The compiler rechecks the staged output and source before
+  linking the final name. If publication is indeterminate, inspect and verify
+  the destination before retrying. Use an existing, operator-controlled
+  directory and a new filename on a filesystem supporting hard links.
+- Supply all six role options together or omit them all. The default object
+  `mesh` has feature `unclassified`, epoch `unknown`, surface `unknown` and
+  neither support nor opacity. Other surfaces are `pedestrian_path`, `grass`,
+  `stairs`, `deck` and `structure`. Support requires valid navigation topology.
+  Declared meters give an estimated factor of one with unknown error.
+  `--units relative` gives no metric factor. Neither choice establishes
+  calibration, measured geometry error, camera authority or live activation.
+- OBJ accepts right-handed Y-up or Z-up vertices, positive or relative
+  position indices, triangles and strictly convex planar faces up to 256
+  vertices. Lines are bounded to 64 KiB. Material, grouping, normal and
+  texture declarations confer no role. No material or texture file is read.
+- GLB accepts one self-contained [glTF 2.0](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
+  mesh with one triangle primitive, float32 positions with matching bounds
+  and optional unsigned 8, 16 or 32 bit indices. A single identity root
+  node is optional. Positions and indices have separate views. Additional
+  attributes, transforms, sparse data, external buffers and extensions are
+  outside this path. JSON is bounded to 1 MiB. Use the
+  [scene importer](GLTF_SCENE_IMPORT.md) for richer authored scenes.
+- Input is bounded to 64 MiB, 65,536 vertices and 131,072 triangles
+  (65,536 for support). The default and maximum budget is 536,870,912 work
+  units. These units bound compilation work and do not measure elapsed time.
+
+The right-handed Y-up mapping is `(x, -z, y)`. Z-up is unchanged. The evaluation
+scope is `single-mesh/v1/RH_Z_UP/` followed by the tagged SHA-256 of the
+row-major binary64 little-endian transform with positive zeros. A rig must
+match this scope, the source hash and the exact package hash. Repeat compiles
+of a source and policy produce identical bytes. For equivalent OBJ and GLB
+with the same basis and ordering, the 32-byte source identity and the final
+checksum necessarily differ. Both identities remain verifiable.
+
 ## Working boundary
 
 `scripts/export_blender_twin.py` is a separate owner-run **authoring** tool. The

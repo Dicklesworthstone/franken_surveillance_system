@@ -24,6 +24,7 @@ Enforces that:
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -86,6 +87,19 @@ def create_mock_repo(tmp_path: Path) -> Path:
 class TestLiveRepoConsistency(unittest.TestCase):
     """Verifies that the actual repository passes all architecture/registry consistency checks."""
 
+    def test_static_offline_reader_includes_every_registered_json_resource(self) -> None:
+        # Catch registry additions before building an installed package. Preserve
+        # duplicates on each side and require the embedded order explicitly.
+        registry = (ROOT / "registries/SCHEMAS.md").read_text()
+        reader = (ROOT / "crates/fss-cli/src/fss_cmd/schema_bundle.rs").read_text()
+        expected = re.findall(r"`schemas/([a-zA-Z0-9_.-]+\.json)`", registry)
+        self.assertTrue(expected)
+        self.assertEqual(len(expected), len(set(expected)))
+        block = reader.split("= resources![", 1)[1].split("];", 1)[0]
+        embedded = re.findall(r'"([a-zA-Z0-9_.-]+\.json)"', block)
+        self.assertCountEqual(expected, embedded)
+        self.assertEqual(sorted(expected), embedded)
+
     def test_live_repo_passes(self) -> None:
         is_valid, findings, summary = validate_consistency(ROOT)
         self.assertTrue(
@@ -110,9 +124,13 @@ class TestLiveRepoConsistency(unittest.TestCase):
         self.assertEqual(summary["costs_count"], 41)
         # RC-158 names eleven existing CLI/MCP payloads. Native H2 v2 already
         # had its own row and must not be counted again.
-        # RC-95 adds proposal review and RC-104 adds the declaration lookup.
-        self.assertEqual(summary["schemas_count"], 265)
+        # RC-95, RC-104 and RC-97 add review, declaration and authoring receipts.
+        self.assertEqual(summary["schemas_count"], 266)
         rows = parse_markdown_table_rows((ROOT / "registries/SCHEMAS.md").read_text())
+        self.assertIn(
+            ["SCHEMA-TWIN-COMPILE-001", "fss.twin_compile.v1", "schemas/twin_compile.v1.json"],
+            [row[:3] for row in rows],
+        )
         self.assertIn(
             ["SCHEMA-CAPABILITY-EVIDENCE-001", "fss.capability_evidence.v1",
              "schemas/capability_evidence.v1.json"],

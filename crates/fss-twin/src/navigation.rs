@@ -14,6 +14,46 @@ type Point = [f64; 3];
 type PointKey = [u64; 3];
 type EdgeKey = [PointKey; 2];
 
+/// One coordinate-based rule for authoring and native navigation. A seam
+/// with distinct source indices can still describe the same physical edge.
+#[derive(Default)]
+pub(crate) struct SupportTopology {
+    faces: BTreeSet<[PointKey; 3]>,
+    edges: BTreeMap<EdgeKey, (usize, bool)>,
+}
+
+impl SupportTopology {
+    pub(crate) fn insert(
+        &mut self,
+        index: usize,
+        vertices: [Point; 3],
+    ) -> Result<[Option<usize>; 3], NavigationError> {
+        let mut face = vertices.map(point_key);
+        face.sort();
+        if !self.faces.insert(face) {
+            return Err(NavigationError::DuplicateFace);
+        }
+        let mut neighbors = [None; 3];
+        for (side, neighbor) in neighbors.iter_mut().enumerate() {
+            let mut key = [
+                point_key(vertices[side]),
+                point_key(vertices[(side + 1) % 3]),
+            ];
+            key.sort();
+            if let Some((prior, paired)) = self.edges.get_mut(&key) {
+                if *paired {
+                    return Err(NavigationError::NonManifold);
+                }
+                *paired = true;
+                *neighbor = Some(*prior);
+            } else {
+                self.edges.insert(key, (index, false));
+            }
+        }
+        Ok(neighbors)
+    }
+}
+
 /// Maximum source triangles admitted to this reference navigation compiler.
 pub const MAX_NAVIGATION_TRIANGLES: usize = 65_536;
 
@@ -244,8 +284,7 @@ impl SupportNetwork {
         nodes
             .try_reserve_exact(twin.triangles().len())
             .map_err(|_| NavigationError::Limit)?;
-        let mut faces = BTreeSet::new();
-        let mut edges: BTreeMap<EdgeKey, (usize, bool)> = BTreeMap::new();
+        let mut topology = SupportTopology::default();
         let mut support_count = 0;
         let mut portal_count = 0;
         for (index, triangle) in twin.triangles().iter().enumerate() {
@@ -255,11 +294,7 @@ impl SupportNetwork {
                 continue;
             }
             let vertices = triangle.vertices.map(|i| twin.vertices()[i as usize]);
-            let mut face = vertices.map(point_key);
-            face.sort();
-            if !faces.insert(face) {
-                return Err(NavigationError::DuplicateFace);
-            }
+            let neighbors = topology.insert(index, vertices)?;
             let a = subtract(vertices[1], vertices[0]);
             let b = subtract(vertices[2], vertices[0]);
             let normal = cross(a, b);
@@ -286,20 +321,15 @@ impl SupportNetwork {
                 degree: 0,
             }));
             support_count += 1;
-            for edge in [[0, 1], [1, 2], [2, 0]] {
-                let p = vertices[edge[0]];
-                let q = vertices[edge[1]];
-                let mut key = [point_key(p), point_key(q)];
-                key.sort();
-                if let Some((prior, paired)) = edges.get_mut(&key) {
-                    if *paired {
-                        return Err(NavigationError::NonManifold);
-                    }
+            for (side, neighbor) in neighbors.into_iter().enumerate() {
+                if let Some(prior) = neighbor {
+                    let p = vertices[side];
+                    let q = vertices[(side + 1) % 3];
                     let midpoint = std::array::from_fn(|axis| p[axis] / 2.0 + q[axis] / 2.0);
                     let width = length(subtract(p, q));
                     add_portal(
                         &mut nodes,
-                        *prior,
+                        prior,
                         Portal {
                             neighbor: index,
                             midpoint,
@@ -310,15 +340,12 @@ impl SupportNetwork {
                         &mut nodes,
                         index,
                         Portal {
-                            neighbor: *prior,
+                            neighbor: prior,
                             midpoint,
                             width,
                         },
                     )?;
-                    *paired = true;
                     portal_count += 1;
-                } else {
-                    edges.insert(key, (index, false));
                 }
             }
         }

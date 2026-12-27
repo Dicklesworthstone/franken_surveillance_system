@@ -274,6 +274,7 @@ UNIFIED OPERATIONAL DOMAINS (`fss <domain> <verb> [--help]`):
   fss infer   <activity|package-detect|profile>
   fss event   <watch|read|detect-osd|corroborate|alert|delete>
   fss fuse    <evaluate|ablate|profile|scene>
+  fss twin    <compile>
   fss graph   <coverage|claims|failures|obligations|atlas>
   fss hold    <list|place|release|policy>
   fss privacy <list|set-mask|review>
@@ -1050,6 +1051,7 @@ fn catalog_counts() -> Option<crate::capabilities_witness::CatalogCounts> {
             | UnifiedBackend::InProcessVault
             | UnifiedBackend::InProcessNotify
             | UnifiedBackend::InProcessPackArchive
+            | UnifiedBackend::InProcessTwin
             | UnifiedBackend::InProcessObserver => native += 1,
         }
     }

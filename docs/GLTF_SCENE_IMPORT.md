@@ -4,8 +4,13 @@
 scene into the same native property geometry and camera rig used by
 [`fss-scene-fuse`](SCENE_FUSION.md). This provides an authoring path for tools that
 export glTF or GLB, in addition to the [evaluated Blender exporter](TWIN_IMPORT_REFERENCE.md).
-It runs offline with Python's standard library. The native Rust process reads the
-resulting files and does not start Blender, parse glTF, or depend on Python.
+It runs offline with Python's standard library. The native fusion process reads
+the resulting files without starting Blender or Python.
+
+For a single, already evaluated mesh, the separate Rust command
+[`fss twin compile`](TWIN_IMPORT_REFERENCE.md#compile-one-evaluated-mesh)
+reads a bounded GLB subset or an OBJ file directly. Use the scene importer
+below when you need object transforms, distinct roles or camera placements.
 
 The importer reads **self-contained GLB 2.0** or **glTF with embedded base64
 buffers**. For a `.gltf` that references a separate `.bin`, export a GLB or an

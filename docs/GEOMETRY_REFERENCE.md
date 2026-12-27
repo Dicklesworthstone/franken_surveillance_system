@@ -19,6 +19,13 @@ uncalibrated is an evidence state, not a forbidden matrix.
 
 The scalar triangle path preserves support-layer alternatives and exact feature /
 triangle / barycentric lineage. It does not substitute object bounds for surfaces.
+When an admitted ray meets a shared edge, floating-point rounding can make
+one weight slightly negative on a valid face. For weights within eight
+binary64 epsilons of the unit interval, the kernel clamps the outlying weights
+and divides by the new sum. Interior weights and the ray point stay unchanged.
+Larger excursions inside the optical tolerance remain invalid for navigation.
+This keeps both alternatives at a shared edge without turning the optical
+tolerance into a license to move an observation onto another surface.
 Opaque segment intersection excludes an explicit endpoint margin, keeping optical
 occlusion separate from support. A negative mesh intersection is not evidence that
 an unknown or dynamic real-world occluder is absent. Coincident hits preserve

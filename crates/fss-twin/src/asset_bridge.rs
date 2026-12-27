@@ -1,10 +1,19 @@
 #![forbid(unsafe_code)]
-//! Pure-Rust deterministic Wavefront `.obj` and binary glTF 2.0 `.glb` to `FSSTWIN1`
-//! compiler with coordinate-reflection (`det < 0`) detection (`RC-97`, `RC-T90`).
-//!
-//! Zero external crates, zero Blender dependency, zero network, `#![forbid(unsafe_code)]`.
+//! Offline, single-mesh OBJ and binary glTF 2.0 authoring for FSSTWIN1.
+//! Every package pins its original source. Geometry alone supplies no
+//! camera calibration, ground support, opacity or metric evidence.
 
-use fss_core::{CanonicalEncoder, ContentDigest};
+use crate::SurfaceKind;
+use fss_core::ContentDigest;
+use fss_geometry::{GeometryError, WorkBudget};
+
+mod glb;
+mod package;
+
+/// Maximum input bytes, including any JSON metadata or comments.
+pub const MAX_ASSET_BYTES: usize = 64 * 1024 * 1024;
+/// Finite default work allowance for the two convenience entry points.
+pub const DEFAULT_ASSET_WORK: u64 = 512 * 1024 * 1024;
 
 /// Canonical magic header for compiled binary twin interchange packages.
 pub const FSSTWIN1_MAGIC: [u8; 8] = *b"FSSTWIN1";
@@ -41,6 +50,102 @@ pub enum AssetBridgeError {
     },
     /// Mesh contained zero triangles.
     EmptyMesh,
+    /// Imported triangle would fail the native geometry reader.
+    InvalidTriangle {
+        /// Zero-based triangle in evaluated order.
+        triangle_index: usize,
+        /// Shared geometry kernel failure.
+        cause: GeometryError,
+    },
+    /// Support would create a duplicate face or an ambiguous shared edge.
+    InvalidSupport {
+        /// Zero-based offending triangle in evaluated order.
+        triangle_index: usize,
+        /// Native support-network failure.
+        cause: crate::NavigationError,
+    },
+    /// A budget or cancellation check refused further work.
+    Work(GeometryError),
+}
+
+impl From<GeometryError> for AssetBridgeError {
+    fn from(error: GeometryError) -> Self {
+        Self::Work(error)
+    }
+}
+
+impl std::fmt::Display for AssetBridgeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NonFiniteVertex { vertex_index } => write!(f, "nonfinite vertex {vertex_index}"),
+            Self::OversizedMesh { count, limit } => write!(f, "mesh size {count} exceeds {limit}"),
+            Self::MalformedFormat(reason) => f.write_str(reason),
+            Self::MirroredCoordinateReflection { .. } => {
+                f.write_str("reflected or singular coordinates")
+            }
+            Self::EmptyMesh => f.write_str("no triangles"),
+            Self::InvalidTriangle {
+                triangle_index,
+                cause,
+            } => write!(f, "triangle {triangle_index} rejected ({cause})"),
+            Self::InvalidSupport {
+                triangle_index,
+                cause,
+            } => {
+                write!(f, "support triangle {triangle_index} rejected ({cause})")
+            }
+            Self::Work(error) => error.fmt(f),
+        }
+    }
+}
+impl std::error::Error for AssetBridgeError {}
+
+/// The selected representation is explicit. No fallback decoder is tried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeshFormat {
+    /// Wavefront text, UTF-8.
+    Obj,
+    /// Self-contained binary glTF 2.0.
+    Glb,
+}
+
+/// Owner declarations for a single evaluated mesh. They confer no live rights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeshPolicy<'a> {
+    /// Stable local object ID.
+    pub object: &'a str,
+    /// Semantic feature ID used by every triangle.
+    pub feature: &'a str,
+    /// Observation epoch or explicit unknown.
+    pub epoch: &'a str,
+    /// Declared surface class.
+    pub surface: SurfaceKind,
+    /// Whether the mesh can supply nominal contact points.
+    pub support: bool,
+    /// Whether this mesh blocks a nominal line of sight.
+    pub opaque: bool,
+    /// If true record estimated metres per unit of one, with unknown error.
+    pub declared_metres: bool,
+}
+
+impl Default for MeshPolicy<'_> {
+    fn default() -> Self {
+        Self {
+            object: "mesh",
+            feature: "unclassified",
+            epoch: "unknown",
+            surface: SurfaceKind::Unknown,
+            support: false,
+            opaque: false,
+            declared_metres: false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Mesh {
+    vertices: Vec<[f64; 3]>,
+    triangles: Vec<[u32; 3]>,
 }
 
 /// One validated 3D vertex in local right-handed Z-up meters.
@@ -91,255 +196,282 @@ pub fn verify_right_handed_basis(basis_3x3: [[f64; 3]; 3]) -> Result<(), AssetBr
     Ok(())
 }
 
-/// Compiles a Wavefront `.obj` UTF-8 text mesh into a canonical deterministic `FSSTWIN1` package.
+/// Compile an explicitly selected static mesh. The transform maps source
+/// coordinates to right-handed Z-up coordinates. For standard glTF use
+/// `[[1.,0.,0.], [0.,0.,-1.], [0.,1.,0.]]`.
+pub fn compile_mesh(
+    bytes: &[u8],
+    format: MeshFormat,
+    transform: [[f64; 3]; 3],
+    policy: MeshPolicy<'_>,
+    budget: &mut WorkBudget<'_>,
+) -> Result<CompiledTwinPackage, AssetBridgeError> {
+    budget.charge(0)?;
+    verify_right_handed_basis(transform)?;
+    limit(bytes.len(), MAX_ASSET_BYTES)?;
+    // Pay for the source hash, decoding and lexical walk before either parser.
+    budget.charge(3 * bytes.len() as u64)?;
+    let (kind, mesh) = match format {
+        MeshFormat::Obj => {
+            let text = std::str::from_utf8(bytes).map_err(|_| bad("OBJ is not UTF-8"))?;
+            ("obj", read_obj(text, transform, budget)?)
+        }
+        MeshFormat::Glb => ("glb", glb::read(bytes, transform, budget)?),
+    };
+    if mesh.triangles.is_empty() {
+        return Err(AssetBridgeError::EmptyMesh);
+    }
+    if policy.support {
+        limit(mesh.triangles.len(), crate::MAX_NAVIGATION_TRIANGLES)?;
+        let mut topology = crate::navigation::SupportTopology::default();
+        for (triangle_index, triangle) in mesh.triangles.iter().enumerate() {
+            budget.charge(128)?;
+            topology
+                .insert(triangle_index, triangle.map(|i| mesh.vertices[i as usize]))
+                .map_err(|cause| AssetBridgeError::InvalidSupport {
+                    triangle_index,
+                    cause,
+                })?;
+        }
+    }
+    budget.charge(0)?;
+    let source = ContentDigest::sha256(bytes);
+    package::encode(kind, source, transform, policy, &mesh, budget)
+}
+
+/// Compile OBJ geometry only. No physical roles are inferred.
 pub fn compile_obj_to_fsstwin1(
     obj_text: &str,
     basis_3x3: [[f64; 3]; 3],
 ) -> Result<CompiledTwinPackage, AssetBridgeError> {
-    verify_right_handed_basis(basis_3x3)?;
-    let mut vertices: Vec<BridgeVertex> = Vec::new();
-    let mut triangles: Vec<[u32; 3]> = Vec::new();
-
-    for (line_no, raw_line) in obj_text.lines().enumerate() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut parts = line.split_whitespace();
-        let Some(tag) = parts.next() else {
-            continue;
-        };
-        match tag {
-            "v" => {
-                if vertices.len() >= MAX_BRIDGE_VERTICES {
-                    return Err(AssetBridgeError::OversizedMesh {
-                        count: vertices.len() + 1,
-                        limit: MAX_BRIDGE_VERTICES,
-                    });
-                }
-                let coords: Vec<&str> = parts.take(3).collect();
-                if coords.len() != 3 {
-                    return Err(AssetBridgeError::MalformedFormat(format!(
-                        "OBJ line {}: expected 3 vertex coordinates",
-                        line_no + 1
-                    )));
-                }
-                let x = parse_finite_f32(coords[0], vertices.len())?;
-                let y = parse_finite_f32(coords[1], vertices.len())?;
-                let z = parse_finite_f32(coords[2], vertices.len())?;
-                let transformed = apply_basis(BridgeVertex { x, y, z }, basis_3x3);
-                if !transformed.x.is_finite()
-                    || !transformed.y.is_finite()
-                    || !transformed.z.is_finite()
-                {
-                    return Err(AssetBridgeError::NonFiniteVertex {
-                        vertex_index: vertices.len(),
-                    });
-                }
-                vertices.push(transformed);
-            }
-            "f" => {
-                let v_len = vertices.len() as i64;
-                let idxs: Vec<u32> = parts
-                    .map(|tok| {
-                        let first = tok.split('/').next().unwrap_or("");
-                        let raw: i64 = first.parse().map_err(|_| {
-                            AssetBridgeError::MalformedFormat(format!(
-                                "OBJ line {}: invalid face index `{tok}`",
-                                line_no + 1
-                            ))
-                        })?;
-                        let zero_based = if raw > 0 {
-                            raw - 1
-                        } else if raw < 0 {
-                            v_len + raw
-                        } else {
-                            -1
-                        };
-                        if zero_based < 0 || zero_based >= v_len {
-                            return Err(AssetBridgeError::MalformedFormat(format!(
-                                "OBJ line {}: out-of-range face index {raw}",
-                                line_no + 1
-                            )));
-                        }
-                        Ok(zero_based as u32)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                if idxs.len() < 3 {
-                    return Err(AssetBridgeError::MalformedFormat(format!(
-                        "OBJ line {}: face has fewer than 3 vertices",
-                        line_no + 1
-                    )));
-                }
-                // Deterministic fan triangulation for quads/ngons.
-                for i in 1..(idxs.len() - 1) {
-                    if triangles.len() >= MAX_BRIDGE_TRIANGLES {
-                        return Err(AssetBridgeError::OversizedMesh {
-                            count: triangles.len() + 1,
-                            limit: MAX_BRIDGE_TRIANGLES,
-                        });
-                    }
-                    triangles.push([idxs[0], idxs[i], idxs[i + 1]]);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    encode_fsstwin1("obj", &vertices, &triangles)
+    compile_mesh(
+        obj_text.as_bytes(),
+        MeshFormat::Obj,
+        basis_3x3,
+        MeshPolicy::default(),
+        &mut WorkBudget::new(DEFAULT_ASSET_WORK),
+    )
 }
 
-/// Compiles a binary glTF 2.0 `.glb` buffer into a canonical deterministic `FSSTWIN1` package.
-///
-/// Supports standard GLB v2 containers with JSON + BIN chunks containing packed little-endian
-/// `f32` `VEC3` positions and `u32` (or `u16`) triangle indices declared in JSON metadata.
+/// Compile a bounded static GLB with interleaved or packed positions and
+/// optional unsigned indices. The caller supplies the source-to-Z-up rotation.
 pub fn compile_glb_to_fsstwin1(
     glb_bytes: &[u8],
     basis_3x3: [[f64; 3]; 3],
 ) -> Result<CompiledTwinPackage, AssetBridgeError> {
-    verify_right_handed_basis(basis_3x3)?;
-    if glb_bytes.len() < 20 {
-        return Err(AssetBridgeError::MalformedFormat(
-            "truncated GLB header (<20 bytes)".to_owned(),
-        ));
+    compile_mesh(
+        glb_bytes,
+        MeshFormat::Glb,
+        basis_3x3,
+        MeshPolicy::default(),
+        &mut WorkBudget::new(DEFAULT_ASSET_WORK),
+    )
+}
+
+fn bad(reason: &str) -> AssetBridgeError {
+    AssetBridgeError::MalformedFormat(reason.to_owned())
+}
+
+fn limit(count: usize, limit: usize) -> Result<(), AssetBridgeError> {
+    if count > limit {
+        return Err(AssetBridgeError::OversizedMesh { count, limit });
     }
-    let magic = u32::from_le_bytes([glb_bytes[0], glb_bytes[1], glb_bytes[2], glb_bytes[3]]);
-    let version = u32::from_le_bytes([glb_bytes[4], glb_bytes[5], glb_bytes[6], glb_bytes[7]]);
-    let total_len =
-        u32::from_le_bytes([glb_bytes[8], glb_bytes[9], glb_bytes[10], glb_bytes[11]]) as usize;
-    if magic != GLB_MAGIC || version != 2 {
-        return Err(AssetBridgeError::MalformedFormat(format!(
-            "invalid GLB magic/version: {magic:#x} v{version}"
-        )));
-    }
-    if total_len != glb_bytes.len() {
-        return Err(AssetBridgeError::MalformedFormat(format!(
-            "truncated GLB buffer: header declares {total_len} bytes, got {}",
-            glb_bytes.len()
-        )));
+    Ok(())
+}
+
+impl Mesh {
+    fn vertex(
+        &mut self,
+        coordinates: [f64; 3],
+        basis: [[f64; 3]; 3],
+    ) -> Result<(), AssetBridgeError> {
+        limit(self.vertices.len() + 1, MAX_BRIDGE_VERTICES)?;
+        let transformed = basis.map(|axis| {
+            let value =
+                axis[0] * coordinates[0] + axis[1] * coordinates[1] + axis[2] * coordinates[2];
+            if value == 0.0 { 0.0 } else { value }
+        });
+        if transformed.iter().any(|x| !x.is_finite()) {
+            return Err(AssetBridgeError::NonFiniteVertex {
+                vertex_index: self.vertices.len(),
+            });
+        }
+        if transformed.iter().any(|x| x.abs() > 1e12) {
+            return Err(AssetBridgeError::MalformedFormat(format!(
+                "vertex {} exceeds the coordinate bound",
+                self.vertices.len()
+            )));
+        }
+        self.vertices
+            .try_reserve(1)
+            .map_err(|_| bad("vertex capacity"))?;
+        self.vertices.push(transformed);
+        Ok(())
     }
 
-    // Parse chunks sequentially.
-    let mut cursor = 12usize;
-    let mut json_chunk: Option<&str> = None;
-    let mut bin_chunk: Option<&[u8]> = None;
-    while cursor + 8 <= glb_bytes.len() {
-        let clen = u32::from_le_bytes([
-            glb_bytes[cursor],
-            glb_bytes[cursor + 1],
-            glb_bytes[cursor + 2],
-            glb_bytes[cursor + 3],
-        ]) as usize;
-        let ctype = u32::from_le_bytes([
-            glb_bytes[cursor + 4],
-            glb_bytes[cursor + 5],
-            glb_bytes[cursor + 6],
-            glb_bytes[cursor + 7],
-        ]);
-        cursor += 8;
-        let Some(chunk_end) = cursor.checked_add(clen) else {
-            return Err(AssetBridgeError::MalformedFormat(
-                "GLB chunk length overflow".to_owned(),
-            ));
+    fn triangle(&mut self, vertices: [u32; 3]) -> Result<(), AssetBridgeError> {
+        limit(self.triangles.len() + 1, MAX_BRIDGE_TRIANGLES)?;
+        fss_geometry::IndexedTriangle {
+            vertices,
+            feature: 1,
+            support: false,
+            opaque: false,
+        }
+        .validate_geometry(&self.vertices)
+        .map_err(|cause| AssetBridgeError::InvalidTriangle {
+            triangle_index: self.triangles.len(),
+            cause,
+        })?;
+        self.triangles
+            .try_reserve(1)
+            .map_err(|_| bad("triangle capacity"))?;
+        self.triangles.push(vertices);
+        Ok(())
+    }
+}
+
+fn read_obj(
+    source: &str,
+    transform: [[f64; 3]; 3],
+    budget: &mut WorkBudget<'_>,
+) -> Result<Mesh, AssetBridgeError> {
+    let mut mesh = Mesh::default();
+    for (line_number, line) in source.lines().enumerate() {
+        budget.charge(1)?;
+        limit(line.len(), 64 * 1024)?;
+        let mut parts = line
+            .split_once('#')
+            .map_or(line, |(prefix, _)| prefix)
+            .split_whitespace();
+        let Some(tag) = parts.next() else { continue };
+        let malformed = || {
+            AssetBridgeError::MalformedFormat(format!(
+                "invalid or unsupported OBJ record at line {}",
+                line_number + 1
+            ))
         };
-        if chunk_end > glb_bytes.len() {
-            return Err(AssetBridgeError::MalformedFormat(
-                "truncated GLB chunk payload".to_owned(),
-            ));
-        }
-        let payload = &glb_bytes[cursor..chunk_end];
-        cursor = chunk_end;
-        match ctype {
-            GLB_CHUNK_JSON => {
-                json_chunk = Some(std::str::from_utf8(payload).map_err(|_| {
-                    AssetBridgeError::MalformedFormat("non-UTF8 GLB JSON chunk".to_owned())
-                })?);
+        match tag {
+            "v" => {
+                let mut point = [0.; 3];
+                for value in &mut point {
+                    *value = parts
+                        .next()
+                        .ok_or_else(malformed)?
+                        .parse()
+                        .map_err(|_| malformed())?;
+                }
+                if parts.next().is_some() {
+                    return Err(malformed());
+                }
+                mesh.vertex(point, transform)?;
             }
-            GLB_CHUNK_BIN => {
-                bin_chunk = Some(payload);
+            "f" => {
+                let mut face = Vec::new();
+                for element in parts {
+                    limit(face.len() + 1, 256)?;
+                    let mut refs = element.split('/');
+                    let index: i64 = refs
+                        .next()
+                        .ok_or_else(malformed)?
+                        .parse()
+                        .map_err(|_| malformed())?;
+                    let texture = refs.next();
+                    let normal = refs.next();
+                    if refs.next().is_some()
+                        || texture.is_some_and(|t| {
+                            !(t.is_empty() && normal.is_some()) && !valid_reference(t)
+                        })
+                        || normal.is_some_and(|n| !valid_reference(n))
+                    {
+                        return Err(malformed());
+                    }
+                    let size = mesh.vertices.len() as i64;
+                    let offset = if index < 0 { size + index } else { index - 1 };
+                    if !(0..size).contains(&offset) {
+                        return Err(malformed());
+                    }
+                    face.push(offset as u32);
+                }
+                if face.len() < 3 {
+                    return Err(malformed());
+                }
+                if face.len() > 3 {
+                    budget.charge((face.len() * face.len()) as u64)?;
+                    if !convex_planar(&face, &mesh.vertices) {
+                        return Err(malformed());
+                    }
+                }
+                for pair in face[1..].windows(2) {
+                    budget.charge(1)?;
+                    mesh.triangle([face[0], pair[0], pair[1]])?;
+                }
             }
-            _ => {}
+            // Ignore shading, grouping and names for the one declared role.
+            // No referenced file is opened.
+            "o" | "g" | "s" | "vt" | "vn" | "usemtl" | "mtllib" => {}
+            _ => return Err(malformed()),
         }
     }
+    Ok(mesh)
+}
 
-    let json = json_chunk
-        .ok_or_else(|| AssetBridgeError::MalformedFormat("missing GLB JSON chunk".to_owned()))?;
-    let bin = bin_chunk
-        .ok_or_else(|| AssetBridgeError::MalformedFormat("missing GLB BIN chunk".to_owned()))?;
+fn valid_reference(text: &str) -> bool {
+    text.parse::<i64>().is_ok_and(|index| index != 0)
+}
 
-    let v_count = extract_json_usize(json, "\"vertexCount\":")
-        .ok_or_else(|| AssetBridgeError::MalformedFormat("missing vertexCount in GLB JSON".to_owned()))?;
-    let i_count = extract_json_usize(json, "\"indexCount\":")
-        .ok_or_else(|| AssetBridgeError::MalformedFormat("missing indexCount in GLB JSON".to_owned()))?;
-    if v_count > MAX_BRIDGE_VERTICES {
-        return Err(AssetBridgeError::OversizedMesh {
-            count: v_count,
-            limit: MAX_BRIDGE_VERTICES,
-        });
+// Fan triangulation is unambiguous only for a simple convex planar face.
+// Test every other vertex against each edge, including the closing edge.
+fn convex_planar(face: &[u32], vertices: &[[f64; 3]]) -> bool {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let point = |i: usize| vertices[face[i] as usize];
+    let normal = cross(sub(point(1), point(0)), sub(point(2), point(0)));
+    let squared = dot(normal, normal);
+    if squared == 0.0 {
+        return false;
     }
-    if i_count % 3 != 0 {
-        return Err(AssetBridgeError::MalformedFormat(format!(
-            "GLB indexCount {i_count} is not a multiple of 3"
-        )));
-    }
-    if i_count / 3 > MAX_BRIDGE_TRIANGLES {
-        return Err(AssetBridgeError::OversizedMesh {
-            count: i_count / 3,
-            limit: MAX_BRIDGE_TRIANGLES,
-        });
-    }
-
-    let v_bytes = v_count.saturating_mul(12);
-    let i_bytes = i_count.saturating_mul(4);
-    if bin.len() < v_bytes.saturating_add(i_bytes) {
-        return Err(AssetBridgeError::MalformedFormat(
-            "GLB BIN buffer smaller than declared vertex/index layout".to_owned(),
-        ));
-    }
-
-    let mut vertices = Vec::with_capacity(v_count);
-    for idx in 0..v_count {
-        let off = idx * 12;
-        let x = f32::from_le_bytes([bin[off], bin[off + 1], bin[off + 2], bin[off + 3]]);
-        let y = f32::from_le_bytes([bin[off + 4], bin[off + 5], bin[off + 6], bin[off + 7]]);
-        let z = f32::from_le_bytes([bin[off + 8], bin[off + 9], bin[off + 10], bin[off + 11]]);
-        if !x.is_finite() || !y.is_finite() || !z.is_finite() {
-            return Err(AssetBridgeError::NonFiniteVertex { vertex_index: idx });
+    for i in 0..face.len() {
+        let delta = sub(point(i), point(0));
+        if dot(normal, delta).abs() > 1e-10 * (squared * dot(delta, delta)).sqrt() {
+            return false;
         }
-        let transformed = apply_basis(BridgeVertex { x, y, z }, basis_3x3);
-        if !transformed.x.is_finite() || !transformed.y.is_finite() || !transformed.z.is_finite() {
-            return Err(AssetBridgeError::NonFiniteVertex { vertex_index: idx });
-        }
-        vertices.push(transformed);
-    }
-
-    let mut triangles = Vec::with_capacity(i_count / 3);
-    for t in 0..(i_count / 3) {
-        let mut tri = [0u32; 3];
-        for (k, slot) in tri.iter_mut().enumerate() {
-            let off = v_bytes + (t * 3 + k) * 4;
-            let idx = u32::from_le_bytes([bin[off], bin[off + 1], bin[off + 2], bin[off + 3]]);
-            if (idx as usize) >= v_count {
-                return Err(AssetBridgeError::MalformedFormat(format!(
-                    "GLB index {idx} out of bounds for {v_count} vertices"
-                )));
+        let next = (i + 1) % face.len();
+        let edge = sub(point(next), point(i));
+        for j in 0..face.len() {
+            if j != i && j != next && dot(cross(edge, sub(point(j), point(i))), normal) <= 0.0 {
+                return false;
             }
-            *slot = idx;
         }
-        triangles.push(tri);
     }
-
-    encode_fsstwin1("glb", &vertices, &triangles)
+    true
 }
 
 /// Builds a minimal valid binary glTF 2.0 `.glb` buffer from vertices & triangles (useful for
 /// deterministic self-contained fixtures with zero Blender dependency!).
 #[must_use]
 pub fn build_minimal_glb(vertices: &[BridgeVertex], triangles: &[[u32; 3]]) -> Vec<u8> {
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for v in vertices {
+        for (i, value) in [v.x, v.y, v.z].into_iter().enumerate() {
+            min[i] = min[i].min(value);
+            max[i] = max[i].max(value);
+        }
+    }
+    let vertex_bytes = vertices.len() * 12;
+    let index_bytes = triangles.len() * 12;
     let mut json = format!(
-        "{{\"asset\":{{\"version\":\"2.0\"}},\"extras\":{{\"vertexCount\":{},\"indexCount\":{}}}}}",
-        vertices.len(),
-        triangles.len() * 3
+        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1}}]}}],"buffers":[{{"byteLength":{size}}}],"bufferViews":[{{"buffer":0,"byteLength":{vertex_bytes},"target":34962}},{{"buffer":0,"byteOffset":{vertex_bytes},"byteLength":{index_bytes},"target":34963}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":{nv},"type":"VEC3","min":{min:?},"max":{max:?}}},{{"bufferView":1,"componentType":5125,"count":{ni},"type":"SCALAR"}}]}}"#,
+        size = vertex_bytes + index_bytes,
+        nv = vertices.len(),
+        ni = triangles.len() * 3
     );
     while json.len() % 4 != 0 {
         json.push(' ');
@@ -370,78 +502,4 @@ pub fn build_minimal_glb(vertices: &[BridgeVertex], triangles: &[[u32; 3]]) -> V
     out.extend_from_slice(&GLB_CHUNK_BIN.to_le_bytes());
     out.extend_from_slice(&bin);
     out
-}
-
-fn parse_finite_f32(raw: &str, vertex_index: usize) -> Result<f32, AssetBridgeError> {
-    let v: f32 = raw.parse().map_err(|_| {
-        AssetBridgeError::MalformedFormat(format!("invalid float `{raw}` at vertex {vertex_index}"))
-    })?;
-    if !v.is_finite() {
-        return Err(AssetBridgeError::NonFiniteVertex { vertex_index });
-    }
-    Ok(v)
-}
-
-fn apply_basis(v: BridgeVertex, m: [[f64; 3]; 3]) -> BridgeVertex {
-    let x = f64::from(v.x);
-    let y = f64::from(v.y);
-    let z = f64::from(v.z);
-    BridgeVertex {
-        x: (m[0][0] * x + m[0][1] * y + m[0][2] * z) as f32,
-        y: (m[1][0] * x + m[1][1] * y + m[1][2] * z) as f32,
-        z: (m[2][0] * x + m[2][1] * y + m[2][2] * z) as f32,
-    }
-}
-
-fn extract_json_usize(haystack: &str, needle: &str) -> Option<usize> {
-    let idx = haystack.find(needle)?;
-    let rest = &haystack[idx + needle.len()..];
-    let digits: String = rest
-        .chars()
-        .skip_while(|c| c.is_whitespace())
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    digits.parse().ok()
-}
-
-fn encode_fsstwin1(
-    source_format: &'static str,
-    vertices: &[BridgeVertex],
-    triangles: &[[u32; 3]],
-) -> Result<CompiledTwinPackage, AssetBridgeError> {
-    if triangles.is_empty() {
-        return Err(AssetBridgeError::EmptyMesh);
-    }
-    let mut enc = CanonicalEncoder::new();
-    enc.bytes(&FSSTWIN1_MAGIC);
-    enc.u32(1);
-    enc.text("right_handed_z_up");
-    enc.u64(vertices.len() as u64);
-    for v in vertices {
-        // Canonical quantized millimeter integers for exact cross-platform byte determinism!
-        enc.i128((f64::from(v.x) * 1000.0).round() as i128);
-        enc.i128((f64::from(v.y) * 1000.0).round() as i128);
-        enc.i128((f64::from(v.z) * 1000.0).round() as i128);
-    }
-    enc.u64(triangles.len() as u64);
-    for t in triangles {
-        enc.u32(t[0]);
-        enc.u32(t[1]);
-        enc.u32(t[2]);
-    }
-    let body = enc.finish();
-    let digest = ContentDigest::sha256(&body);
-    let mut bytes = Vec::with_capacity(body.len() + 32);
-    bytes.extend_from_slice(&body);
-    bytes.extend_from_slice(&digest.bytes());
-
-    let pkg_digest = ContentDigest::sha256(&bytes);
-    Ok(CompiledTwinPackage {
-        source_format,
-        vertex_count: vertices.len(),
-        triangle_count: triangles.len(),
-        right_handed_verified: true,
-        bytes,
-        digest: pkg_digest,
-    })
 }

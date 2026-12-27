@@ -89,6 +89,7 @@ declare_step "geo-03-geometry-core-and-bundle" "reprojection_and_bundle" \
 
 declare_step "geo-04-twin-localization-and-calibration" "twin_localization_and_drift" \
   "${CARGO_CMD[@]}" test --locked -p fss-twin \
+    --test asset_bridge_contract \
     --test atlas_archive_contract \
     --test calibration_gate_contract \
     --test calibration_monitor_contract \
@@ -188,7 +189,7 @@ declare_step "geo-07-ns5-shuttle-and-mask-reprojection" "shuttle_mask_and_cli_e2
 
 declare_step "geo-08-geometry-cli-e2e" "shuttle_mask_and_cli_e2e" \
   run_multi_cargo \
-    test --locked -p fss-cli --bin fss -- legacy_bins::fss_scene_fuse::world_forecast:: \
+    test --locked -p fss-cli --lib --bin fss -- unified::twin:: legacy_bins::fss_scene_fuse::world_forecast:: \
     :: \
     test --locked -p fss-cli \
     --test corroborate_stream_geometry_cli \

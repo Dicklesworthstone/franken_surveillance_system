@@ -107,7 +107,9 @@ def unique(pairs):
     return obj
 
 
-class WorldForecast(unittest.TestCase):
+class InstalledForecast(unittest.TestCase):
+    """Check both transports, publication, identity, coverage and mass."""
+
     @classmethod
     def setUpClass(cls):
         installed = Path(os.environ["FSS_BIN"]).absolute()
@@ -207,6 +209,8 @@ class WorldForecast(unittest.TestCase):
                          + sum(r["mass"] for r in routes if r["next"]["outcome"] == "predicted"))
         return handoff
 
+
+class WorldForecast(InstalledForecast):
     def test_limit_and_last_off_path_route(self):
         # Earlier valid output on a5dacd873, including a final stop at slot 64.
         report = self.forecast(strip_inputs(63),
@@ -221,8 +225,12 @@ class WorldForecast(unittest.TestCase):
         for count, category in [(64, "unknown"), (32, "person"), (65, "other_animal"), (75, "bear")]:
             for occupied in (False, True):
                 with self.subTest(count=count, category=category, occupied=occupied):
+                    # Destination preflight precedes all reads and route work.
                     detail = self.forecast(strip_inputs(count, category=category),
-                                           expected="LIMIT", occupied=occupied)
+                                           expected="OUTPUT" if occupied else "LIMIT", occupied=occupied)
+                    if occupied:
+                        self.assertEqual(detail, "report output already exists")
+                        continue
                     # The longest route reaches the 256-point navigation cap
                     # before motion assembly. Shorter paths exceed 64 branches.
                     self.assertIn("navigation" if count == 75 else "stops", detail)
