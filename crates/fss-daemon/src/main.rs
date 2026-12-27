@@ -9,6 +9,7 @@ mod event_holds_cli;
 mod event_review_cli;
 mod notification_cli;
 
+use std::collections::BTreeSet;
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -17,8 +18,8 @@ use std::time::Duration;
 
 use fss_core::PrincipalId;
 use fss_daemon::{
-    DaemonStartConfig, DaemonSupervisor, SensorHealthPolicy, SiteManifest, escape_json,
-    query_camera_health, query_camera_retention_forecast, query_live_daemon_status,
+    DaemonError, DaemonStartConfig, DaemonSupervisor, SensorHealthPolicy, SiteManifest,
+    escape_json, query_camera_health, query_camera_retention_forecast, query_live_daemon_status,
     render_camera_health, render_live_status_json, render_live_status_text,
     render_stop_accepted_json, request_live_daemon_stop,
 };
@@ -78,6 +79,30 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // Each of these routes accepts singleton flags only. Check before any
+    // manifest read or transport open. The other verbs own their grammars.
+    if matches!(
+        subcmd,
+        "run"
+            | "status"
+            | "camera-health"
+            | "retention-forecast"
+            | "stop"
+            | "control-history"
+            | "calibration-basis"
+    ) {
+        let mut seen = BTreeSet::new();
+        if rest
+            .iter()
+            .any(|arg| arg.starts_with("--") && !seen.insert(arg))
+        {
+            return fail_json(
+                json || subcmd == "calibration-basis",
+                "ERR-DAEMON-MANIFEST-INVALID-001",
+                "Each option may be supplied only once. Check the subcommand help.",
+            );
+        }
+    }
     match subcmd {
         "run" => run_cmd(rest),
         "status" => status_cmd(rest),
@@ -90,9 +115,13 @@ fn main() -> ExitCode {
         "event-review" => event_review_cli::run(rest),
         "alert" => alert_cli::run(rest),
         "calibration-basis" => calibration_basis_cmd(rest),
-        other => {
-            let safe = strip_inline_value(other);
-            eprintln!("ERR-DAEMON-MANIFEST-INVALID-001: unknown subcommand `{safe}`");
+        _ => {
+            emit_failure(
+                json,
+                "ERR-DAEMON-MANIFEST-INVALID-001",
+                "Unknown subcommand. See fss-daemon --help.",
+                None,
+            );
             ExitCode::from(2)
         }
     }
@@ -236,6 +265,27 @@ fn strip_inline_value(arg: &str) -> &str {
     prefix
 }
 
+fn option_value(args: &[String], index: usize) -> Option<&str> {
+    args.get(index)
+        .map(String::as_str)
+        .filter(|value| !value.is_empty() && !value.starts_with("--"))
+}
+
+fn tick_value(args: &[String], index: usize) -> Option<u64> {
+    let raw = option_value(args, index)?;
+    raw.parse::<u64>()
+        .ok()
+        .filter(|value| value.to_string() == raw)
+}
+
+fn unknown_option(arg: &str) -> &'static str {
+    if strip_inline_value(arg) == arg {
+        "Unknown option. Check the subcommand help."
+    } else {
+        "Unexpected argument. Supply options and their values as separate arguments."
+    }
+}
+
 fn calibration_basis_cmd(args: &[String]) -> ExitCode {
     let mut path = None;
     let mut perception_config = fss_daemon::PerceptionConfig::default();
@@ -244,7 +294,7 @@ fn calibration_basis_cmd(args: &[String]) -> ExitCode {
         match args[index].as_str() {
             "--manifest" => {
                 index += 1;
-                let Some(value) = args.get(index) else {
+                let Some(value) = option_value(args, index) else {
                     return fail_json(
                         true,
                         "ERR-DAEMON-MANIFEST-INVALID-001",
@@ -256,7 +306,7 @@ fn calibration_basis_cmd(args: &[String]) -> ExitCode {
             "--motion-sampling" | "--sentinel-frames" => {
                 let flag = args[index].as_str();
                 index += 1;
-                let Some(value) = args.get(index) else {
+                let Some(value) = option_value(args, index) else {
                     return fail_json(
                         true,
                         "ERR-DAEMON-MANIFEST-INVALID-001",
@@ -298,7 +348,11 @@ fn calibration_basis_cmd(args: &[String]) -> ExitCode {
             println!("{basis}");
             ExitCode::SUCCESS
         }
-        Err(error) => fail_json(true, error.error_id(), &error.to_string()),
+        Err(error) => fail_json(
+            true,
+            error.error_id(),
+            "Cannot determine the calibration basis. Check the manifest and sampling policy.",
+        ),
     }
 }
 
@@ -311,7 +365,7 @@ fn run_cmd(args: &[String]) -> ExitCode {
     let mut tick_ms: u64 = 50;
     let mut sensor_health_policy = None;
     let mut perception_config = fss_daemon::PerceptionConfig::default();
-    let mut json = false;
+    let json = args.iter().any(|arg| arg == "--json");
 
     let mut idx = 0_usize;
     while idx < args.len() {
@@ -325,7 +379,7 @@ fn run_cmd(args: &[String]) -> ExitCode {
         match args[idx].as_str() {
             "--manifest" => {
                 idx += 1;
-                let Some(val) = args.get(idx) else {
+                let Some(val) = option_value(args, idx) else {
                     return fail_json(
                         json,
                         "ERR-DAEMON-MANIFEST-INVALID-001",
@@ -336,7 +390,7 @@ fn run_cmd(args: &[String]) -> ExitCode {
             }
             "--root" => {
                 idx += 1;
-                let Some(val) = args.get(idx) else {
+                let Some(val) = option_value(args, idx) else {
                     return fail_json(
                         json,
                         "ERR-DAEMON-MANIFEST-INVALID-001",
@@ -347,14 +401,14 @@ fn run_cmd(args: &[String]) -> ExitCode {
             }
             "--vault-dir" => {
                 idx += 1;
-                let Some(val) = args.get(idx) else {
+                let Some(val) = option_value(args, idx) else {
                     return fail_json(json, "ERR-DAEMON-VAULT-001", "missing --vault-dir value");
                 };
                 vault_dir = Some(PathBuf::from(val));
             }
             "--passphrase-file" => {
                 idx += 1;
-                let Some(val) = args.get(idx) else {
+                let Some(val) = option_value(args, idx) else {
                     return fail_json(
                         json,
                         "ERR-DAEMON-VAULT-001",
@@ -365,18 +419,18 @@ fn run_cmd(args: &[String]) -> ExitCode {
             }
             "--once-ticks" => {
                 idx += 1;
-                let Some(val) = args.get(idx).and_then(|s| s.parse::<u64>().ok()) else {
+                let Some(val) = tick_value(args, idx).filter(|value| *value > 0) else {
                     return fail_json(
                         json,
                         "ERR-DAEMON-MANIFEST-INVALID-001",
-                        "invalid --once-ticks integer",
+                        "--once-ticks requires a positive decimal integer",
                     );
                 };
                 once_ticks = Some(val);
             }
             "--sensor-health" => {
                 idx += 1;
-                let Some(value) = args.get(idx) else {
+                let Some(value) = option_value(args, idx) else {
                     return fail_json(
                         json,
                         "ERR-DAEMON-MANIFEST-INVALID-001",
@@ -385,13 +439,19 @@ fn run_cmd(args: &[String]) -> ExitCode {
                 };
                 sensor_health_policy = match SensorHealthPolicy::parse(value) {
                     Ok(policy) => Some(policy),
-                    Err(error) => return fail_json(json, error.error_id(), &error.to_string()),
+                    Err(error) => {
+                        return fail_json(
+                            json,
+                            error.error_id(),
+                            "Choose conservative-v1 or conservative-optical-v1 for --sensor-health.",
+                        );
+                    }
                 };
             }
             "--motion-sampling" | "--sentinel-frames" => {
                 let flag = args[idx].as_str();
                 idx += 1;
-                let Some(value) = args.get(idx) else {
+                let Some(value) = option_value(args, idx) else {
                     return fail_json(
                         json,
                         "ERR-DAEMON-MANIFEST-INVALID-001",
@@ -404,7 +464,7 @@ fn run_cmd(args: &[String]) -> ExitCode {
             }
             "--tick-ms" => {
                 idx += 1;
-                let Some(val) = args.get(idx).and_then(|s| s.parse::<u64>().ok()) else {
+                let Some(val) = tick_value(args, idx) else {
                     return fail_json(
                         json,
                         "ERR-DAEMON-MANIFEST-INVALID-001",
@@ -413,13 +473,12 @@ fn run_cmd(args: &[String]) -> ExitCode {
                 };
                 tick_ms = val;
             }
-            "--json" => json = true,
+            "--json" => {}
             other => {
-                let safe_flag = strip_inline_value(other);
                 return fail_json(
                     json,
                     "ERR-DAEMON-MANIFEST-INVALID-001",
-                    &format!("unknown option `{safe_flag}`"),
+                    unknown_option(other),
                 );
             }
         }
@@ -435,7 +494,7 @@ fn run_cmd(args: &[String]) -> ExitCode {
     };
     let manifest = match SiteManifest::from_file(&path) {
         Ok(m) => m,
-        Err(err) => return fail_json(json, err.error_id(), &err.to_string()),
+        Err(err) => return fail_json(json, err.error_id(), err.manifest_guidance()),
     };
     let effective_root = root_override
         .clone()
@@ -450,7 +509,13 @@ fn run_cmd(args: &[String]) -> ExitCode {
     cfg.handle_os_signals = true;
     let supervisor = match DaemonSupervisor::start(cfg) {
         Ok(s) => s,
-        Err(err) => return fail_json(json, err.error_id(), &err.to_string()),
+        Err(err) => {
+            return fail_daemon(
+                json,
+                &err,
+                "Startup failed. Inspect the site and reconcile its state before restarting.",
+            );
+        }
     };
     let report = match supervisor.run_until_stopped_with_standing_alerts(
         once_ticks,
@@ -460,7 +525,13 @@ fn run_cmd(args: &[String]) -> ExitCode {
         vault_passphrase_file.as_deref(),
     ) {
         Ok(r) => r,
-        Err(err) => return fail_json(json, err.error_id(), &err.to_string()),
+        Err(err) => {
+            return fail_daemon(
+                json,
+                &err,
+                "Supervision failed. Reconcile retained evidence, effects and shutdown before restarting.",
+            );
+        }
     };
     if json {
         println!("{}", report.to_json());
@@ -509,7 +580,13 @@ fn status_cmd(args: &[String]) -> ExitCode {
     };
     let (desc, status) = match query_live_daemon_status(&root, site_id.as_deref(), principal) {
         Ok(v) => v,
-        Err(err) => return fail_json(json, err.error_id(), &err.to_string()),
+        Err(err) => {
+            return fail_daemon(
+                json,
+                &err,
+                "Cannot confirm status. Check the selected site and local daemon.",
+            );
+        }
     };
     if json {
         println!("{}", render_live_status_json(&desc, &status));
@@ -540,7 +617,13 @@ fn camera_health_cmd(args: &[String]) -> ExitCode {
     };
     let (desc, row) = match query_camera_health(&root, site_id.as_deref(), principal, camera_id) {
         Ok(v) => v,
-        Err(err) => return fail_json(json, err.error_id(), &err.to_string()),
+        Err(err) => {
+            return fail_daemon(
+                json,
+                &err,
+                "Cannot confirm camera health. Check the selected site, camera and local daemon.",
+            );
+        }
     };
     println!("{}", render_camera_health(&desc, &row, json));
     ExitCode::SUCCESS
@@ -565,7 +648,13 @@ fn retention_forecast_cmd(args: &[String]) -> ExitCode {
     let (desc, row) =
         match query_camera_retention_forecast(&root, site_id.as_deref(), principal, camera_id) {
             Ok(v) => v,
-            Err(err) => return fail_json(json, err.error_id(), &err.to_string()),
+            Err(err) => {
+                return fail_daemon(
+                    json,
+                    &err,
+                    "Cannot confirm retention. Check the selected site, camera and local daemon.",
+                );
+            }
         };
     let state = match &row.oldest {
         None => "no_recordings",
@@ -627,7 +716,13 @@ fn stop_cmd(args: &[String]) -> ExitCode {
     let (desc, op_id, state) = match request_live_daemon_stop(&root, site_id.as_deref(), principal)
     {
         Ok(v) => v,
-        Err(err) => return fail_json(json, err.error_id(), &err.to_string()),
+        Err(err) => {
+            return fail_daemon(
+                json,
+                &err,
+                "Stop was not confirmed. Check the site and its shutdown record before retrying.",
+            );
+        }
     };
     if json {
         println!("{}", render_stop_accepted_json(&desc, &op_id, state));
@@ -662,7 +757,11 @@ fn control_history_cmd(args: &[String]) -> ExitCode {
         Ok(report) => report,
         Err(error) => {
             let error = fss_daemon::DaemonError::ControlHistory(error);
-            return fail_json(json, error.error_id(), &error.to_string());
+            return fail_daemon(
+                json,
+                &error,
+                "Cannot confirm control history. Inspect the selected deployment and reconcile outstanding operations.",
+            );
         }
     };
     if json {
@@ -699,13 +798,13 @@ fn control_history_cmd(args: &[String]) -> ExitCode {
 fn parse_root_and_site(args: &[String]) -> Result<(PathBuf, Option<String>, bool), ExitCode> {
     let mut root: Option<PathBuf> = None;
     let mut site_id: Option<String> = None;
-    let mut json = false;
+    let json = args.iter().any(|arg| arg == "--json");
     let mut idx = 0_usize;
     while idx < args.len() {
         match args[idx].as_str() {
             "--root" => {
                 idx += 1;
-                let Some(val) = args.get(idx) else {
+                let Some(val) = option_value(args, idx) else {
                     return Err(fail_json(
                         json,
                         "ERR-DAEMON-MANIFEST-INVALID-001",
@@ -716,22 +815,21 @@ fn parse_root_and_site(args: &[String]) -> Result<(PathBuf, Option<String>, bool
             }
             "--site-id" => {
                 idx += 1;
-                let Some(val) = args.get(idx) else {
+                let Some(val) = option_value(args, idx) else {
                     return Err(fail_json(
                         json,
                         "ERR-DAEMON-MANIFEST-INVALID-001",
                         "missing --site-id value",
                     ));
                 };
-                site_id = Some(val.clone());
+                site_id = Some(val.to_owned());
             }
-            "--json" => json = true,
+            "--json" => {}
             other => {
-                let safe_flag = strip_inline_value(other);
                 return Err(fail_json(
                     json,
                     "ERR-DAEMON-MANIFEST-INVALID-001",
-                    &format!("unknown option `{safe_flag}`"),
+                    unknown_option(other),
                 ));
             }
         }
@@ -747,17 +845,43 @@ fn parse_root_and_site(args: &[String]) -> Result<(PathBuf, Option<String>, bool
     Ok((root, site_id, json))
 }
 
-fn fail_json(json: bool, error_id: &str, message: &str) -> ExitCode {
+fn fail_json(json: bool, error_id: &str, message: &'static str) -> ExitCode {
+    emit_failure(json, error_id, message, None);
+    ExitCode::FAILURE
+}
+
+fn fail_daemon(json: bool, error: &DaemonError, message: &'static str) -> ExitCode {
+    emit_failure(
+        json,
+        error.error_id(),
+        message,
+        error.control_evidence_json().as_deref(),
+    );
+    ExitCode::FAILURE
+}
+
+// Keep untrusted paths, routes, and manifest details out of both renderers.
+// A failure can still carry a verified shutdown or an indeterminate effect.
+fn emit_failure(json: bool, error_id: &str, message: &str, evidence: Option<&str>) {
     if json {
-        println!(
-            "{{\"schema\":\"fss.daemon_error.v1\",\"error_id\":\"{}\",\"reason\":\"{}\"}}",
-            escape_json(error_id),
-            escape_json(message),
-        );
+        println!("{}", refusal_json(error_id, message, evidence));
     } else {
         eprintln!("{error_id}: {message}");
+        if let Some(value) = evidence {
+            eprintln!("{value}");
+        }
     }
-    ExitCode::from(1)
+}
+
+fn refusal_json(error_id: &str, message: &str, evidence: Option<&str>) -> String {
+    let extra = evidence.map_or_else(String::new, |value| {
+        format!(",\"control_evidence\":{value}")
+    });
+    format!(
+        "{{\"schema\":\"fss.daemon_error.v1\",\"error_id\":\"{}\",\"reason\":\"{}\"{extra}}}",
+        escape_json(error_id),
+        escape_json(message),
+    )
 }
 
 const fn help_text() -> &'static str {
@@ -767,6 +891,35 @@ const fn help_text() -> &'static str {
 #[cfg(test)]
 mod sampling_cli_tests {
     use super::*;
+
+    #[test]
+    fn indeterminate_operation_survives_private_io_refusal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use fss_core::json_input::{Value, parse};
+        let err = DaemonError::ControlExecutionIndeterminate {
+            operation_id: fss_core::OperationId::parse("op:pending")?,
+            cause: Box::new(DaemonError::Io {
+                operation: "write",
+                detail: "/private/site".into(),
+            }),
+        };
+        let raw = refusal_json(
+            err.error_id(),
+            "Reconcile before retrying.",
+            err.control_evidence_json().as_deref(),
+        );
+        assert!(!raw.contains("/private"));
+        let doc = parse(&raw)?;
+        let fields = doc.object().ok_or("missing refusal")?;
+        assert_eq!(
+            fields.get("error_id").and_then(Value::text),
+            Some("ERR-EFFECT-INDETERMINATE-001")
+        );
+        let expected =
+            parse(r#"{"indeterminate_operation":"op:pending","cause_id":"ERR-DAEMON-IO-001"}"#)?;
+        assert_eq!(fields.get("control_evidence"), Some(&expected));
+        Ok(())
+    }
 
     #[test]
     fn sampling_options_select_exact_recipe_and_refuse_invalid_values() {

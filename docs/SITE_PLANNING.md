@@ -564,6 +564,25 @@ disposition. A verified shutdown receipt binds the process-local lists of
 cancelled and indeterminate operations. It does not prove durable settlement.
 Malformed inputs exit 2 and runtime failures exit 1.
 
+The separate `fss-daemon` executable keeps
+[`fss.daemon_error.v1`](../schemas/daemon_error.v1.json) for direct command
+refusals. With `--json`, read one object on stdout regardless of where the
+flag appears among the options. Unknown subcommands exit 2. Other refusals
+exit 1. Use `error_id` for branching. The bounded `reason` now gives operator
+guidance without echoing site paths or argument text. A failed stop alone
+cannot confirm shutdown. If `control_evidence` is present, the same receipt
+and reconciliation rules as for `fss site` apply. Its absence gives no
+permission to repeat a command. A committed outcome with a later cleanup
+failure can still return its own command-specific receipt and nonzero exit.
+Keep that receipt.
+
+Pass each recorder option once, with a separate nonempty value. Use positive
+decimal integers for `--once-ticks` and nonnegative integers for `--tick-ms`,
+without signs or leading zeros. Update clients to keep optional control
+evidence before upgrading the daemon. Retrieve both schemas together with
+`fss capabilities --json --schema-bundle`. If rolling back, keep older
+diagnostics private and verify site state before resuming operation.
+
 Rights and recorder retrieval check failures after inventory admission use
 [`fss.site_policy_diagnostic.v1`](../schemas/site_policy_diagnostic.v1.json).
 They preserve the exact check and up to 16 cited policy IDs with no started

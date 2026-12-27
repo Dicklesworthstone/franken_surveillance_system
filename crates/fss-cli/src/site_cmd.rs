@@ -2026,64 +2026,7 @@ enum DaemonStage {
     Stop,
 }
 
-// Supervision can fail independently of cleanup. Project the original typed
-// control evidence before redacting either error's private context. The
-// supervisor owns the queue bounds and the disposition receipt encoding.
-fn control_evidence(err: &DaemonError) -> String {
-    let mut evidence = Vec::new();
-    let (primary, cleanup) = match err {
-        DaemonError::RunWithControlDisposition { run, shutdown } => {
-            evidence.push((
-                "verified_disposition",
-                shutdown.control_disposition.to_json(),
-            ));
-            (run.as_ref(), None)
-        }
-        DaemonError::RunAndShutdown { run, shutdown } => (run.as_ref(), Some(shutdown.as_ref())),
-        DaemonError::ShutdownWithControlDisposition { .. } => (err, Some(err)),
-        _ => (err, None),
-    };
-    if let DaemonError::ControlExecutionIndeterminate {
-        operation_id,
-        cause,
-    } = primary
-    {
-        evidence.push(("indeterminate_operation", string(operation_id.as_str())));
-        evidence.push(("cause_id", string(cause.error_id())));
-    }
-    if let Some(failure) = cleanup {
-        evidence.push(("shutdown_error_id", string(failure.error_id())));
-        if let DaemonError::ShutdownWithControlDisposition {
-            cancelled_before_execution,
-            indeterminate,
-            ..
-        } = failure
-        {
-            evidence.push((
-                "unverified_disposition",
-                object(&[
-                    ("durable", "false".to_owned()),
-                    (
-                        "cancelled_before_execution",
-                        crate::json_output::strings(
-                            cancelled_before_execution
-                                .iter()
-                                .map(fss_core::OperationId::as_str),
-                        ),
-                    ),
-                    (
-                        "indeterminate",
-                        crate::json_output::strings(
-                            indeterminate.iter().map(fss_core::OperationId::as_str),
-                        ),
-                    ),
-                ]),
-            ));
-        }
-    }
-    object(&evidence)
-}
-
+// Preserve the daemon's typed control projection on both operator surfaces.
 fn daemon_error_response(
     err: &DaemonError,
     stage: DaemonStage,
@@ -2107,15 +2050,7 @@ fn daemon_error_response(
             },
             "manifest",
             "not_attempted",
-            match err {
-                DaemonError::SecretInManifest { .. } => {
-                    "Remove inline credentials and use a scoped vault reference."
-                }
-                DaemonError::InvalidManifest { .. } => {
-                    "Check the manifest schema, routes and source permissions. Recording requires retain_originals for every source."
-                }
-                _ => "Check the named manifest and its read permissions before starting.",
-            },
+            err.manifest_guidance(),
         ),
         DaemonStage::Start => (
             "site run",
@@ -2142,7 +2077,9 @@ fn daemon_error_response(
             "Stop was not confirmed. Check the site and its shutdown record before retrying.",
         ),
     };
-    let evidence = control_evidence(err);
+    let evidence = err
+        .control_evidence_json()
+        .unwrap_or_else(|| "{}".to_owned());
     if !json {
         let mut message = format!("{}: {reason}", err.error_id());
         if evidence != "{}" {

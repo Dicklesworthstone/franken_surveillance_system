@@ -1,8 +1,8 @@
-"""RC-T176 and RC-T177 exercise an installed fss against offline registered schemas.
+"""RC-T176 through RC-T179 exercise the installed site and daemon programs.
 
 Run FSS_BIN=/path/to/fss python3 -B -m unittest tests.test_rc_t177_site_diagnostics
 with FSS_RC_T177_TRACE=1 to retain one JSON line per process. Only a declined
-loopback inventory is ever passed to site run. No daemon or live peer is needed.
+loopback inventory is ever passed to site run. No running daemon or live peer is needed.
 """
 import hashlib
 import importlib
@@ -209,3 +209,198 @@ class SiteDiagnostics(unittest.TestCase):
                              "--stop-after-pictures", "2"], PLANNING, "ERR-SITE-SCHEMA-001",
                     command="site")
         self.assertEqual(list(self.directory.iterdir()), [self.bad])
+
+
+class StandaloneDiagnostics(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        main = Path(os.environ["FSS_BIN"]).resolve(strict=True)
+        cls.main = main
+        cls.binary = main.with_name("fss-daemon" + main.suffix)
+        cls.build = digest(cls.binary.read_bytes())
+        cls.validator = wire.InstanceValidator(ROOT / "schemas")
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="fss179-")
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.root = self.directory / "private-deployment"
+
+    def refusal(self, verb, args, expected, *, code=1, first=False):
+        argv = ["--json", *args] if first else [*args, "--json"]
+        before = time.monotonic_ns()
+        result = subprocess.run([self.binary, verb, *argv], cwd=self.directory, timeout=15,
+                                capture_output=True, stdin=subprocess.DEVNULL, check=False)
+        elapsed = time.monotonic_ns() - before
+        self.assertEqual(result.returncode, code)
+        self.assertEqual(result.stderr, b"")
+        self.assertFalse(self.root.exists())
+        self.assertLessEqual(len(result.stdout), 2048)
+        for private in (str(self.directory), "private-deployment", "private-camera",
+                        "127.0.0.1", "/live/main", "inventory.json", "private-argument"):
+            self.assertNotIn(private.encode(), result.stdout)
+        doc = wire.parse_strict_json(result.stdout.decode("utf-8"))
+        self.assertEqual(doc["error_id"], expected)
+        self.assertEqual(doc["schema"], "fss.daemon_error.v1")
+        name = "daemon_error.v1.json"
+        raw = (ROOT / "schemas" / name).read_bytes()
+        schema = wire.parse_strict_json(raw.decode("utf-8"))
+        self.validator.validate(schema, doc, name)
+        wrong = [dict(doc, schema=DAEMON), dict(doc, permission=True), dict(doc, error_id=""),
+                 dict(doc, reason=""), dict(doc, reason="x" * 513),
+                 dict(doc, control_evidence={}), dict(doc, error_id="private-argument"),
+                 dict(doc, control_evidence={"verified_disposition": {}}),
+                 dict(doc, control_evidence={"indeterminate_operation": "op:unknown"}),
+                 dict(doc, control_evidence={"cause_id": "ERR-DAEMON-IO-001"}),
+                 {k: v for k, v in doc.items() if k != "error_id"}]
+        for changed in wrong:
+            with self.assertRaises(wire.JsonInstanceValidationError):
+                self.validator.validate(schema, changed, name)
+        if os.environ.get("FSS_RC_T177_TRACE") == "1":
+            print(json.dumps({
+                "case": self._testMethodName, "verb": verb if code == 1 else "unknown",
+                "json_first": first, "bytes": len(result.stdout), "build": self.build,
+                "schema": doc["schema"], "schema_sha256": digest(raw), "error": expected,
+                "code": code, "reply": digest(result.stdout), "rejected": len(wrong),
+                "elapsed_ns": elapsed, "deployment_created": False,
+            }, sort_keys=True))
+        return doc
+
+    def test_offline_paths_with_both_flag_orders(self):
+        for command in ("status", "stop"):
+            for first in (False, True):
+                reply = self.refusal(command, ["--root", self.root], "ERR-DAEMON-OFFLINE-001",
+                                     first=first)
+                self.assertIn("confirm", reply["reason"])
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_private_human_guidance_and_success_aliases(self):
+        def invoke(code, *args):
+            result = subprocess.run([self.binary, *args], cwd=self.directory, timeout=15,
+                                    capture_output=True, stdin=subprocess.DEVNULL, check=False)
+            self.assertEqual(result.returncode, code)
+            self.assertNotIn(str(self.directory).encode(), result.stdout + result.stderr)
+            self.assertNotIn(b"private-argument", result.stdout + result.stderr)
+            if code:
+                self.assertEqual(result.stdout, b"")
+                self.assertIn(b"ERR-DAEMON-", result.stderr)
+            else:
+                self.assertEqual(result.stderr, b"")
+            return result
+
+        for alias in ("help", "--help", "-h"):
+            self.assertIn(b"fss-daemon status", invoke(0, alias).stdout)
+        self.assertIn(b"fss-daemon run", invoke(0, "run", "--help").stdout)
+        versions = [invoke(0, alias, "--json").stdout for alias in ("version", "--version", "-V")]
+        self.assertEqual(len(set(versions)), 1)
+        self.assertEqual(wire.parse_strict_json(versions[0].decode())["schema"],
+                         "fss.daemon_version.v1")
+        invoke(2, "private-argument")
+        self.assertIn(b"confirm", invoke(1, "stop", "--root", self.root).stderr)
+        self.assertIn(b"--manifest", invoke(1, "run", "--manifest").stderr)
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_offline_camera_outbox_and_review_commands(self):
+        for verb, args in [
+            ("camera-health", ["private-camera"]),
+            ("retention-forecast", ["private-camera"]),
+            ("notification-outbox", ["--live"]),
+        ]:
+            self.refusal(verb, [*args, "--root", self.root], "ERR-DAEMON-OFFLINE-001")
+        missing = self.directory / "inventory.json"
+        for verb, action, option, identity in [
+            ("alert", "status", "--operation-id", "op:absent"),
+            ("event-review", "show", "--event-id", "event:absent"),
+            ("event-holds", "preview", "--event-id", "event:absent"),
+        ]:
+            self.refusal(verb, [action, "--manifest", missing, option, identity],
+                         "ERR-DAEMON-IO-001")
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_installed_evidence_contract(self):
+        result = subprocess.run([self.main, "capabilities", "--json", "--schema-bundle"],
+                                cwd=self.directory, timeout=30, capture_output=True, check=True)
+        self.assertEqual(result.stderr, b"")
+        resources = wire.parse_strict_json(result.stdout.decode())["resources"]
+        for name in ("daemon_error.v1.json", "site_daemon_diagnostic.v1.json"):
+            raw = (ROOT / "schemas" / name).read_bytes()
+            matches = [item for item in resources if item["name"] == name]
+            self.assertEqual(len(matches), 1)
+            self.assertEqual(matches[0]["source"].encode(), raw)
+            self.assertEqual(matches[0]["digest"], digest(raw))
+        name = "daemon_error.v1.json"
+        schema = wire.parse_strict_json((ROOT / "schemas" / name).read_text())
+        evidence = {
+            "indeterminate_operation": "op:uncertain", "cause_id": "ERR-DAEMON-IO-001",
+            "shutdown_error_id": "ERR-DAEMON-SHUTDOWN-001",
+            "unverified_disposition": {"durable": False, "indeterminate": ["op:uncertain"],
+                                       "cancelled_before_execution": ["op:pending"]},
+        }
+        doc = {"schema": "fss.daemon_error.v1", "error_id": "ERR-EFFECT-INDETERMINATE-001",
+               "reason": "Reconcile before retrying.", "control_evidence": evidence}
+        self.validator.validate(schema, doc, name)
+        for wrong in (dict(evidence, verified_disposition={}), dict(evidence, permission=True),
+                      {k: v for k, v in evidence.items() if k != "shutdown_error_id"},
+                      dict(evidence, unverified_disposition=dict(evidence["unverified_disposition"],
+                                                                 durable=True))):
+            with self.assertRaises(wire.JsonInstanceValidationError):
+                self.validator.validate(schema, dict(doc, control_evidence=wrong), name)
+
+    def test_grammar_errors_do_not_consume_json_or_open_paths(self):
+        bad = "ERR-DAEMON-MANIFEST-INVALID-001"
+        cases = [
+            ("status", []), ("status", ["--root"]), ("stop", ["--site-id", "--root", self.root]),
+            ("run", ["--manifest"]), ("run", ["--manifest", self.root, "--once-ticks", "0"]),
+            ("run", ["--manifest", self.root, "--once-ticks", "zero"]),
+            ("run", ["--manifest", self.root, "--once-ticks", "+1"]),
+            ("run", ["--manifest", self.root, "--tick-ms", "01"]),
+            ("run", ["--manifest", self.root, "--tick-ms", "18446744073709551616"]),
+            ("run", ["--manifest", self.root, "--manifest", self.root]),
+            ("run", ["--manifest", self.root, "--root", ""]),
+            ("run", ["--manifest", self.root, "--sentinel-frames"]),
+            ("calibration-basis", ["--manifest"]),
+            ("run", ["--private-argument"]), ("status", ["--root", self.root, "--root", self.root]),
+            ("status", ["--root", self.root, "--site-id", ""]),
+            ("stop", ["--root", self.root, "--site-id"]),
+            ("control-history", ["--root", self.root]), ("control-history", ["--site-id"]),
+            ("status", ["--json", "--root", self.root]),
+            ("status", ["--private-argument=private-argument"]),
+            ("status", ["--private-argument"]),
+        ]
+        if os.name == "posix":
+            cases.append(("status", [b"private-argument" + bytes([255])]))
+        for verb, args in cases:
+            with self.subTest(verb=verb, arguments=len(args)):
+                self.assertEqual(self.refusal(verb, args, bad, first=True),
+                                 self.refusal(verb, args, bad))
+        self.refusal("private-argument", [], bad, code=2)
+        for flag in ("--passphrase-file", "--vault-dir"):
+            for first in (True, False):
+                self.refusal("run", ["--manifest", self.root, flag],
+                             "ERR-DAEMON-VAULT-001", first=first)
+        self.refusal("run", ["--help", "--password=private-argument"], "ERR-DAEMON-VAULT-001")
+        self.refusal("run", ["--manifest", self.root], "ERR-DAEMON-IO-001")
+        self.refusal("run", ["--manifest", self.root, "--tick-ms", "0"], "ERR-DAEMON-IO-001")
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_direct_retention_refusal_before_contact(self):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(2)
+            listener.setblocking(False)
+            manifest = wire.parse_strict_json(INVENTORY.read_text())
+            path = self.directory / "inventory.json"
+            for version in ("fss.site_camera_manifest.v1", "fss.site_manifest.v2"):
+                manifest["schema"] = version
+                for declined in range(2):
+                    for index, source in enumerate(manifest["sources"]):
+                        source["peer"] = source["authority"] = f"127.0.0.1:{listener.getsockname()[1]}"
+                        source["presentation"] = f"/live/main/{index}"
+                        source["retain_originals"] = index != declined
+                    path.write_text(json.dumps(manifest))
+                    doc = self.refusal("run", ["--manifest", path, "--root", self.root, "--once-ticks", "1"],
+                                       "ERR-DAEMON-MANIFEST-INVALID-001")
+                    self.assertIn("retain_originals", doc["reason"])
+                    with self.assertRaises(BlockingIOError):
+                        listener.accept()
+            self.assertEqual(list(self.directory.iterdir()), [path])

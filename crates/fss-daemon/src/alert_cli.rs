@@ -268,7 +268,35 @@ pub(crate) fn run(arguments: &[String]) -> ExitCode {
                 ExitCode::from(1)
             }
         }
-        Err(error) => crate::fail_json(options.json, error.error_id(), &error.to_string()),
+        Err(error) => {
+            let reason = match &error {
+                NativeNotificationError::Authority(cause) => {
+                    return crate::fail_daemon(
+                        options.json,
+                        cause,
+                        "Notification authority failed. Inspect the selected site and reconcile its outbox before retrying.",
+                    );
+                }
+                NativeNotificationError::Invalid(reason)
+                | NativeNotificationError::Custody(reason) => *reason,
+                NativeNotificationError::ApprovalMismatch => {
+                    "Approval does not match the exact current native alert plan."
+                }
+                NativeNotificationError::Journal(_) => {
+                    "Native notification journal failed. Reopen status and reconcile, never resend."
+                }
+                NativeNotificationError::RedispatchRefused(state) => {
+                    // The registered state is public. Keep it even when redispatch is refused.
+                    let guidance = format!(
+                        "Native notification is {}. Redispatch is refused. Inspect its retained obligation.",
+                        state.as_str()
+                    );
+                    crate::emit_failure(options.json, error.error_id(), &guidance, None);
+                    return ExitCode::FAILURE;
+                }
+            };
+            crate::fail_json(options.json, error.error_id(), reason)
+        }
     }
 }
 

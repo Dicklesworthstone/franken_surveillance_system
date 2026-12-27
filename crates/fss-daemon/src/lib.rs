@@ -10,6 +10,7 @@ pub mod config_explain;
 pub mod control;
 mod control_client;
 pub mod deployment_backup;
+mod diagnostic;
 pub mod error;
 mod frame_rate;
 pub mod health;

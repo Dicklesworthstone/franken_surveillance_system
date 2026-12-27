@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://franken-surveillance-system.dev/schemas/daemon_error.v1.json",
+  "title": "Standalone daemon refusal v1",
+  "description": "A failed command does not establish the absence of effects. Reconcile any uncertain operation with the selected site before retrying.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "error_id", "reason"],
+  "properties": {
+    "schema": { "const": "fss.daemon_error.v1" },
+    "error_id": { "$ref": "site_daemon_diagnostic.v1.json#/$defs/error" },
+    "reason": { "type": "string", "minLength": 1, "maxLength": 512 },
+    "control_evidence": {
+      "not": { "maxProperties": 0 },
+      "$ref": "site_daemon_diagnostic.v1.json#/properties/control_evidence"
+    }
+  }
+}

@@ -5292,6 +5292,13 @@
       "schema": "fss.daemon_control_outcome.v1"
     },
     {
+      "authority": "standalone daemon refusal",
+      "compatibilityRule": "A bounded reason and the stable error identity preserve optional control and shutdown evidence. Inspect the selected site before retrying an uncertain operation.",
+      "file": "schemas/daemon_error.v1.json",
+      "id": "SCHEMA-DAEMON-ERROR-001",
+      "schema": "fss.daemon_error.v1"
+    },
+    {
       "authority": "operator assertion and native canonical publication report",
       "compatibilityRule": "Owner: fss-daemon::event_review_cli. Closed show/preview/commit outcomes identify the exact event revision, lifecycle state, operator_asserted statement and original publication or immutable native approval. Successful writes retain their canonical receipt through projection or cleanup failure; exact duplicates report no new append. Historical evidence remains immutable, external_effects_dispatched and holds_released remain zero, and recovery_required preserves incomplete postcommit maintenance. JSON presentation grants no capability, sensor corroboration, provider truth or retention authority.",
       "file": "CLI output",

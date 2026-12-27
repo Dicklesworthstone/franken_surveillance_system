@@ -252,6 +252,7 @@ const FILES: &[(&str, &str)] = resources![
     "daemon_control_outcome.v1.json",
     "daemon_detector_calibration.v1.json",
     "daemon_detector_calibration_basis.v1.json",
+    "daemon_error.v1.json",
     "decision_card.v1.json",
     "device_identity.v1.json",
     "effect_intent.v1.json",

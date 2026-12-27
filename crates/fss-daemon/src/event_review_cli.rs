@@ -71,7 +71,44 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 ExitCode::SUCCESS
             }
         }
-        Err(error) => crate::fail_json(options.json, error.error_id(), &error.to_string()),
+        Err(NativeEventReviewError::Storage(error)) => crate::fail_daemon(
+            options.json,
+            &error,
+            "Review storage failed. Inspect the site and verify the current revision before retrying.",
+        ),
+        Err(error) => {
+            let reason = match &error {
+                NativeEventReviewError::Review(ReviewError::InvalidRequest(reason)) => *reason,
+                NativeEventReviewError::Review(ReviewError::StaleRevision) => {
+                    "The event revision is stale. Review the current revision."
+                }
+                NativeEventReviewError::Review(ReviewError::StaleApproval) => {
+                    "Review approval is stale or mismatched. Preview this exact request."
+                }
+                NativeEventReviewError::Review(ReviewError::OpenEffects) => {
+                    "Reconcile outstanding deployment effects through their owning effect API."
+                }
+                NativeEventReviewError::Review(ReviewError::Unauthorized) => {
+                    "Event review authority denied or mismatched."
+                }
+                NativeEventReviewError::Review(ReviewError::CustodyMismatch) => {
+                    "Review provenance or event history does not match retained authority."
+                }
+                NativeEventReviewError::Review(ReviewError::Limit) => {
+                    "Complete event review history or record exceeds its bound."
+                }
+                NativeEventReviewError::Review(ReviewError::Cancelled) => {
+                    "Event review cancelled before successor publication."
+                }
+                NativeEventReviewError::Effects(_) => {
+                    "Event review effect custody could not be verified."
+                }
+                _ => {
+                    "Cannot verify event review. Check authority, custody and the current revision."
+                }
+            };
+            crate::fail_json(options.json, error.error_id(), reason)
+        }
     }
 }
 

@@ -61,7 +61,11 @@ fn live(options: &NotificationOutboxArgs) -> ExitCode {
                 "ERR-PRECONDITION-STALE-001",
                 "The cursor does not match this filter or recovery changed. Restart without the cursor or head pins",
             ),
-            Err(error) => crate::fail_json(options.json, error.error_id(), &error.to_string()),
+            Err(error) => crate::fail_daemon(
+                options.json,
+                &error,
+                "Cannot confirm admissions. Check the selected site and local daemon.",
+            ),
         };
     }
     if options.admissions {
@@ -75,7 +79,11 @@ fn live(options: &NotificationOutboxArgs) -> ExitCode {
         ) {
             Ok(result) => result,
             Err(error) => {
-                return crate::fail_json(options.json, error.error_id(), &error.to_string());
+                return crate::fail_daemon(
+                    options.json,
+                    &error,
+                    "Cannot confirm admissions. Check the selected site and local daemon.",
+                );
             }
         };
         return match render_notification_admission_page(&page, options.json) {
@@ -85,7 +93,11 @@ fn live(options: &NotificationOutboxArgs) -> ExitCode {
             }
             Err(error) => {
                 let error = fss_daemon::DaemonError::from(error);
-                crate::fail_json(options.json, error.error_id(), &error.to_string())
+                crate::fail_daemon(
+                    options.json,
+                    &error,
+                    "Cannot verify the admissions page. Check its head and recovery state.",
+                )
             }
         };
     }
@@ -98,7 +110,13 @@ fn live(options: &NotificationOutboxArgs) -> ExitCode {
         options.expected_head,
     ) {
         Ok(result) => result,
-        Err(error) => return crate::fail_json(options.json, error.error_id(), &error.to_string()),
+        Err(error) => {
+            return crate::fail_daemon(
+                options.json,
+                &error,
+                "Cannot confirm the outbox. Check the selected site and local daemon.",
+            );
+        }
     };
     if options.json {
         println!("{}", render_notification_outbox_page_json(&page));
@@ -161,14 +179,18 @@ fn offline(options: &NotificationOutboxArgs) -> ExitCode {
                 println!("{}", rendered.trim_end());
                 ExitCode::SUCCESS
             }
-            Err(error @ NotificationHistoryError::Stale) => crate::fail_json(
+            Err(NotificationHistoryError::Stale) => crate::fail_json(
                 options.json,
                 "ERR-PRECONDITION-STALE-001",
-                &error.to_string(),
+                "Notification history head or cursor changed. Restart this query without a cursor or head pin.",
             ),
             Err(NotificationHistoryError::Persistence(error)) => {
                 let error = DaemonError::NotificationHistory(error);
-                crate::fail_json(options.json, error.error_id(), &error.to_string())
+                crate::fail_daemon(
+                    options.json,
+                    &error,
+                    "Cannot confirm notification history. Inspect the stopped site and reconcile the outbox.",
+                )
             }
         };
     }
@@ -181,7 +203,11 @@ fn offline(options: &NotificationOutboxArgs) -> ExitCode {
         Ok(report) => report,
         Err(error) => {
             let error = DaemonError::NotificationHistory(error);
-            return crate::fail_json(options.json, error.error_id(), &error.to_string());
+            return crate::fail_daemon(
+                options.json,
+                &error,
+                "Cannot confirm the outbox. Inspect the stopped site before retrying any notification.",
+            );
         }
     };
     if options.json {

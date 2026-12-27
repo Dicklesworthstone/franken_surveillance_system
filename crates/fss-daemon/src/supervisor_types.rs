@@ -267,6 +267,15 @@ pub struct DaemonControlDisposition {
     pub receipt_digest: ContentDigest,
 }
 
+pub(crate) fn operation_ids_json(operations: &[OperationId]) -> String {
+    let ids = operations
+        .iter()
+        .map(|operation| format!("\"{}\"", escape_json(operation.as_str())))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("[{ids}]")
+}
+
 impl DaemonControlDisposition {
     pub(crate) fn new(
         shutdown_receipt_digest: ContentDigest,
@@ -341,25 +350,18 @@ impl DaemonControlDisposition {
     /// Renders bounded operation IDs, terminal reasons, and the child proof identity.
     #[must_use]
     pub fn to_json(&self) -> String {
-        let ids = |operations: &[OperationId]| {
-            operations
-                .iter()
-                .map(|operation| format!("\"{}\"", escape_json(operation.as_str())))
-                .collect::<Vec<_>>()
-                .join(",")
-        };
         format!(
             concat!(
                 "{{\"schema\":\"fss.daemon_control_disposition.v1\",\"durable\":false,",
                 "\"shutdown_receipt_digest\":\"{}\",",
                 "\"cancellation_reason\":\"shutdown_before_execution\",",
-                "\"cancelled_before_execution\":[{}],\"indeterminate\":[{}],",
+                "\"cancelled_before_execution\":{},\"indeterminate\":{},",
                 "\"indeterminate_retry\":\"reconcile_before_retry\",",
                 "\"receipt_digest\":\"{}\"}}"
             ),
             self.shutdown_receipt_digest.to_text(),
-            ids(&self.cancelled_before_execution),
-            ids(&self.indeterminate),
+            operation_ids_json(&self.cancelled_before_execution),
+            operation_ids_json(&self.indeterminate),
             self.receipt_digest.to_text(),
         )
     }

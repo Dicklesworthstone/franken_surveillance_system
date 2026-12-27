@@ -61,7 +61,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 ExitCode::SUCCESS
             }
         }
-        Err(error) => crate::fail_json(options.json, error.error_id(), &error.to_string()),
+        Err(error) => crate::fail_daemon(
+            options.json,
+            &error,
+            "Cannot verify hold release. Inspect the selected site and current holds before approving a new preview.",
+        ),
     }
 }
 
