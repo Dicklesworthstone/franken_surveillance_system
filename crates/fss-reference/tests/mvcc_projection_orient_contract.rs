@@ -140,14 +140,10 @@ fn failed_canonical_rebuild_leaves_the_previous_projection_tree_intact() -> Test
     Ok(())
 }
 
-#[test]
-fn decoupled_mvcc_orient_preserves_epistemic_honesty_matches_full_replay_and_rebuilds_bit_exact()
--> TestResult {
-    let temp = TempRoot::new("parity")?;
-    let root = temp.0.join("deployment");
-    let cx = make_cx(&root)?;
-    let mut deployment = ReferenceDeployment::open(&root, SITE, &cx)?;
-    for idx in 0..6_u64 {
+fn publish_events(root: &std::path::Path, count: u64) -> TestResult {
+    let cx = make_cx(root)?;
+    let mut deployment = ReferenceDeployment::open(root, SITE, &cx)?;
+    for idx in 0..count {
         deployment.publish_event(
             &ReferencePolicyDecision {
                 event: make_event(idx)?,
@@ -158,6 +154,250 @@ fn decoupled_mvcc_orient_preserves_epistemic_honesty_matches_full_replay_and_reb
     }
     drop(deployment);
     cx.drain_and_finalize();
+    Ok(())
+}
+
+#[test]
+fn v1_layout_keeps_its_events_when_an_unowned_epochs_directory_exists() -> TestResult {
+    let temp = TempRoot::new("mixed-layout")?;
+    let root = temp.0.join("deployment");
+    publish_events(&root, 2)?;
+    let epochs = root.join("ledger/epochs");
+    fs::create_dir(&epochs)?;
+    let limits = OrientLimits::default();
+    for open in [
+        ProjectionBridge::open_or_catch_up,
+        ProjectionBridge::rebuild_from_canonical,
+    ] {
+        let bridge = open(&root, &limits)?;
+        assert_eq!(bridge.orient_summary().0.total_events, 2);
+        assert!(fs::read_dir(&epochs)?.next().is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn an_incomplete_deployment_cannot_supersede_a_projection() -> TestResult {
+    for marker in [
+        fss_reference::migration::MIGRATE_INCOMPLETE_FILENAME,
+        fss_reference::deployment_backup::RESTORE_INCOMPLETE_FILENAME,
+    ] {
+        let temp = TempRoot::new("incomplete-publication")?;
+        let root = temp.0.join("deployment");
+        publish_events(&root, 1)?;
+        let limits = OrientLimits::default();
+        drop(ProjectionBridge::open_or_catch_up(&root, &limits)?);
+        let dir = root.join(PROJECTION_SUBDIR);
+        fs::write(dir.join(".mvcc.snap.tmp"), b"interrupted")?;
+        fs::write(root.join(marker), b"pending")?;
+        for open in [
+            ProjectionBridge::open_or_catch_up,
+            ProjectionBridge::rebuild_from_canonical,
+        ] {
+            assert!(open(&root, &limits).is_err(), "ignored {marker}");
+            assert_eq!(fs::read(dir.join(".mvcc.snap.tmp"))?, b"interrupted");
+            assert!(!dir.join("quarantine").try_exists()?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn projection_recovery_does_not_traverse_an_aliased_deployment_directory() -> TestResult {
+    use fss_reference::agent_orient::DeploymentReadError;
+    use fss_reference::migration::{MigrationRequest, migrate_v1_to_v2};
+    use std::os::unix::fs::symlink;
+
+    let temp = TempRoot::new("projection-ownership")?;
+    let source = temp.0.join("source");
+    let native = temp.0.join("native");
+    publish_events(&source, 2)?;
+    migrate_v1_to_v2(&MigrationRequest::new(&source, &native), &|| false)?;
+    let limits = OrientLimits::default();
+    for site in [&source, &native] {
+        drop(ProjectionBridge::open_or_catch_up(site, &limits)?);
+        let path = site.join(PROJECTION_SUBDIR);
+        let original = fs::read(path.join("mvcc.snap"))?;
+        fs::write(path.join(".mvcc.snap.tmp"), b"preserve")?;
+        for name in ["projections", "objects", "ledger"] {
+            let owned = site.join(name);
+            let elsewhere = site.join(format!("{name}-offline"));
+            fs::rename(&owned, &elsewhere)?;
+            symlink(&elsewhere, &owned)?;
+            for open in [
+                ProjectionBridge::open_or_catch_up,
+                ProjectionBridge::rebuild_from_canonical,
+            ] {
+                assert!(
+                    matches!(
+                        open(site, &limits),
+                        Err(DeploymentReadError::Unreadable { .. })
+                    ),
+                    "accepted aliased {name}"
+                );
+                assert_eq!(fs::read(path.join(".mvcc.snap.tmp"))?, b"preserve");
+                assert_eq!(fs::read(path.join("mvcc.snap"))?, original);
+                assert!(!path.join("quarantine").try_exists()?);
+            }
+            fs::rename(&owned, site.join(format!("{name}-link")))?;
+            fs::rename(&elsewhere, &owned)?;
+        }
+        let retry = ProjectionBridge::rebuild_from_canonical(site, &limits)?;
+        assert_eq!(retry.orient_summary().0.total_events, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn v2_recovery_respects_descriptor_budget_and_the_native_pack_owner() -> TestResult {
+    use fss_pack::{PackConfig, PackStore};
+    use fss_reference::agent_orient::DeploymentReadError;
+    use fss_reference::migration::{MigrationRequest, migrate_v1_to_v2};
+
+    let temp = TempRoot::new("native-packs-busy")?;
+    let source = temp.0.join("source");
+    let root = temp.0.join("native");
+    publish_events(&source, 3)?;
+    migrate_v1_to_v2(&MigrationRequest::new(&source, &root), &|| false)?;
+    let dir = root.join(PROJECTION_SUBDIR);
+    let before = fs::read(dir.join("mvcc.snap"))?;
+    let wal = fs::read(dir.join("mvcc.wal"))?;
+    let stage = dir.join(".mvcc.snap.tmp");
+    fs::write(&stage, b"prior work")?;
+    let size = usize::try_from(fs::metadata(root.join("LAYOUT"))?.len())?;
+    let exact = OrientLimits {
+        max_layout_bytes: size,
+        ..OrientLimits::default()
+    };
+    let short = OrientLimits {
+        max_layout_bytes: size - 1,
+        ..exact
+    };
+    for open in [
+        ProjectionBridge::open_or_catch_up,
+        ProjectionBridge::rebuild_from_canonical,
+    ] {
+        assert!(
+            matches!(open(&root, &short), Err(DeploymentReadError::Unreadable { reason }) if reason == "LAYOUT exceeds maximum allowed bytes")
+        );
+        let owner = PackStore::open(&root, PackConfig::default())?;
+        assert!(
+            matches!(open(&root, &exact), Err(DeploymentReadError::Unreadable { reason }) if reason.contains("native projection pack store"))
+        );
+        drop(owner);
+        let writer = fss_ledger::MerkleEpochLedger::open_existing(
+            root.join("ledger"),
+            SITE,
+            fss_ledger::EpochLedgerConfig::default(),
+            fss_ledger::IncompleteTailPolicy::Reject,
+        )?;
+        assert!(
+            matches!(open(&root, &exact), Err(DeploymentReadError::Unreadable { reason }) if reason.contains("active writer"))
+        );
+        drop(writer);
+        assert_eq!(fs::read(dir.join("mvcc.snap"))?, before);
+        assert_eq!(fs::read(dir.join("mvcc.wal"))?, wal);
+        assert_eq!(fs::read(&stage)?, b"prior work");
+        assert!(!dir.join("quarantine").try_exists()?);
+    }
+    let recovered = ProjectionBridge::open_or_catch_up(&root, &exact)?;
+    assert_eq!(recovered.orient_summary().0.total_events, 3);
+    assert_eq!(
+        fs::read(dir.join("quarantine/.mvcc.snap.tmp.interrupted-0001"))?,
+        b"prior work"
+    );
+    drop(recovered);
+    assert_eq!(
+        ProjectionBridge::rebuild_from_canonical(&root, &exact)?
+            .orient_summary()
+            .0
+            .total_events,
+        3
+    );
+    Ok(())
+}
+
+#[test]
+fn v2_recovery_cannot_initialize_missing_authority_or_switch_to_a_flat_journal() -> TestResult {
+    use fss_reference::migration::{MigrationRequest, migrate_v1_to_v2};
+
+    let temp = TempRoot::new("missing-native-ledger")?;
+    let source = temp.0.join("source");
+    publish_events(&source, 2)?;
+    for empty in [true, false] {
+        let root = temp.0.join(if empty { "empty" } else { "absent" });
+        migrate_v1_to_v2(&MigrationRequest::new(&source, &root), &|| false)?;
+        let ledger = root.join("ledger");
+        let epochs = ledger.join("epochs");
+        let projection = root.join(PROJECTION_SUBDIR);
+        let before = fs::read(projection.join("mvcc.snap"))?;
+        fs::rename(&ledger, root.join("offline"))?;
+        fs::create_dir(&ledger)?;
+        fs::copy(
+            source.join("ledger/journal.fssj"),
+            ledger.join("journal.fssj"),
+        )?;
+        if empty {
+            fs::create_dir(&epochs)?;
+        }
+        let limits = OrientLimits::default();
+        for open in [
+            ProjectionBridge::open_or_catch_up,
+            ProjectionBridge::rebuild_from_canonical,
+        ] {
+            assert!(open(&root, &limits).is_err(), "empty epochs = {empty}");
+            assert_eq!(epochs.try_exists()?, empty);
+            if empty {
+                assert!(fs::read_dir(&epochs)?.next().is_none());
+            }
+            assert_eq!(fs::read(projection.join("mvcc.snap"))?, before);
+            assert!(!projection.join("quarantine").try_exists()?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cancellation_after_writer_admission_preserves_staging_and_allows_retry() -> TestResult {
+    let temp = TempRoot::new("stop-on-lease")?;
+    let root = temp.0.join("deployment");
+    publish_events(&root, 2)?;
+    let dir = root.join(PROJECTION_SUBDIR);
+    fs::create_dir_all(&dir)?;
+    let stage = dir.join(".mvcc.snap.tmp");
+    fs::write(&stage, b"interrupted")?;
+    let lease = dir.join("mvcc.snap.lock");
+    assert!(!lease.try_exists()?);
+    let limits = OrientLimits::default();
+    let stopped =
+        ProjectionBridge::open_or_catch_up_cancellable(&root, &limits, &|| lease.exists());
+    let err = stopped
+        .err()
+        .ok_or("projection committed after cancellation")?;
+    assert!(
+        err.to_string()
+            .contains("retained read authority cancelled")
+    );
+    assert_eq!(fs::read(&stage)?, b"interrupted");
+    for name in ["mvcc.snap", "mvcc.wal", "quarantine"] {
+        assert!(!dir.join(name).try_exists()?);
+    }
+    let retry = ProjectionBridge::open_or_catch_up(&root, &limits)?;
+    assert_eq!(retry.orient_summary().0.total_events, 2);
+    assert_eq!(
+        fs::read(dir.join("quarantine/.mvcc.snap.tmp.interrupted-0001"))?,
+        b"interrupted"
+    );
+    Ok(())
+}
+
+#[test]
+fn decoupled_mvcc_orient_preserves_epistemic_honesty_matches_full_replay_and_rebuilds_bit_exact()
+-> TestResult {
+    let temp = TempRoot::new("parity")?;
+    let root = temp.0.join("deployment");
+    publish_events(&root, 6)?;
 
     let limits = OrientLimits::default();
     let request = OrientRequest {

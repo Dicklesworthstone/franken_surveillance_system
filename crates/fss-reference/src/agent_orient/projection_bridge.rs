@@ -59,9 +59,9 @@ use crate::ingest::privacy_mask::PrivacyMaskPolicy;
 use crate::ingest::recorded_coverage::CoverageRecord;
 use crate::ingest::source_coverage::SourceCoverageRecord;
 use crate::migration::{
-    DeploymentLayoutV2, MigrationEquivalenceReceipt, MigrationError, VerifiedMigrationBasis,
+    DeploymentFormatVersion, MigrationEquivalenceReceipt, MigrationError, VerifiedMigrationBasis,
+    detect_deployment_format_bounded,
 };
-use crate::reference_deployment::{DEPLOYMENT_LAYOUT_FILENAME, DeploymentLayout};
 
 /// Default relative directory under a deployment root storing rebuildable derived MVCC state.
 pub const PROJECTION_SUBDIR: &str = "projections/mvcc";
@@ -189,19 +189,11 @@ struct DeploymentObjectPayloadResolver {
 
 impl DeploymentObjectPayloadResolver {
     fn new(
-        deployment_root: &Path,
+        pack_reader: Option<PackReader>,
         objects_dir: PathBuf,
         deleted_digests: BTreeSet<ContentDigest>,
         max_object_bytes: usize,
     ) -> Self {
-        let packs_dir = objects_dir.join(PACKS_SUBDIR);
-        let pack_reader = if packs_dir.is_dir() {
-            PackStore::open(deployment_root, PackConfig::default())
-                .ok()
-                .map(|store| store.reader())
-        } else {
-            None
-        };
         Self {
             objects_dir,
             pack_reader,
@@ -752,54 +744,79 @@ impl ProjectionBridge {
                 reason: "retained read authority cancelled".to_owned(),
             });
         }
-        let layout_path = root.join(DEPLOYMENT_LAYOUT_FILENAME);
-        let layout_bytes =
-            fs::read(&layout_path).map_err(|_| DeploymentReadError::NotADeployment {
-                reason: "missing LAYOUT in deployment root".to_owned(),
+        let format =
+            detect_deployment_format_bounded(root, limits.max_layout_bytes).map_err(|error| {
+                DeploymentReadError::Unreadable {
+                    reason: match error {
+                        MigrationError::InvalidLayout(reason) => reason,
+                        _ => "cannot determine deployment format".to_owned(),
+                    },
+                }
             })?;
-        if layout_bytes.len() > limits.max_layout_bytes {
-            return Err(DeploymentReadError::Unreadable {
-                reason: "LAYOUT exceeds maximum allowed bytes".to_owned(),
-            });
-        }
-        let layout_text =
-            String::from_utf8(layout_bytes).map_err(|_| DeploymentReadError::NotADeployment {
-                reason: "LAYOUT is not UTF-8".to_owned(),
-            })?;
-        let (site_lineage, objects_dir, ledger_path, ledger_dir) =
-            if let Ok(layout) = DeploymentLayout::parse_canonical_text(&layout_text) {
-                let objects_dir = root.join(&layout.objects_relpath);
-                let ledger_path = root.join(&layout.ledger_relpath);
-                let ledger_dir = ledger_path.parent().unwrap_or(root).to_path_buf();
-                (layout.site_lineage, objects_dir, ledger_path, ledger_dir)
-            } else if let Ok(layout_v2) = DeploymentLayoutV2::parse_canonical_text(&layout_text) {
-                let objects_dir = root.join(&layout_v2.objects_relpath);
-                let ledger_dir = root.join(&layout_v2.ledger_relpath);
-                let ledger_path = ledger_dir.join("journal.fssj");
-                (layout_v2.site_lineage, objects_dir, ledger_path, ledger_dir)
-            } else {
+        let (site_lineage, objects_dir, ledger_path, native) = match format {
+            DeploymentFormatVersion::V1 { layout } => (
+                layout.site_lineage,
+                root.join(layout.objects_relpath),
+                root.join(layout.ledger_relpath),
+                false,
+            ),
+            DeploymentFormatVersion::V2 { layout } => (
+                layout.site_lineage,
+                root.join(layout.objects_relpath),
+                root.join(layout.ledger_relpath),
+                true,
+            ),
+            DeploymentFormatVersion::MigrateIncomplete { .. } => {
                 return Err(DeploymentReadError::NotADeployment {
-                    reason: "LAYOUT does not parse as v1 or v2 deployment layout".to_owned(),
+                    reason: "incomplete migration marker present".to_owned(),
                 });
-            };
+            }
+            DeploymentFormatVersion::NotADeployment { reason } => {
+                return Err(DeploymentReadError::NotADeployment { reason });
+            }
+        };
         if cancelled() {
             return Err(DeploymentReadError::Corrupt {
                 reason: "retained read authority cancelled".to_owned(),
             });
         }
-
         let projection_dir = root.join(PROJECTION_SUBDIR);
-        let epochs_dir = ledger_dir.join(EPOCHS_SUBDIR);
-
-        if epochs_dir.is_dir() {
-            let epoch_ledger = MerkleEpochLedger::open(
-                &ledger_dir,
+        // The leaf lease can exclude another writer only within its actual
+        // directory. A deployment cannot borrow another root through a parent
+        // alias, even if the final snapshot and WAL are ordinary files.
+        for directory in [
+            projection_dir.parent().unwrap_or(root),
+            objects_dir.as_path(),
+            if native {
+                &ledger_path
+            } else {
+                ledger_path.parent().unwrap_or(root)
+            },
+        ] {
+            match fs::symlink_metadata(directory) {
+                Ok(meta) if meta.is_dir() => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                _ => {
+                    return Err(DeploymentReadError::Unreadable {
+                        reason: "invalid deployment directory for projection recovery".to_owned(),
+                    });
+                }
+            }
+        }
+        if native {
+            let epoch_ledger = MerkleEpochLedger::open_existing(
+                &ledger_path,
                 site_lineage.clone(),
                 fss_ledger::EpochLedgerConfig::default(),
                 fss_ledger::IncompleteTailPolicy::Reject,
             )
-            .map_err(|err| DeploymentReadError::Corrupt {
-                reason: format!("v2 epoch ledger open failed: {err}"),
+            .map_err(|err| match err {
+                fss_ledger::EpochLedgerError::WriterLocked => DeploymentReadError::Unreadable {
+                    reason: "native epoch ledger has an active writer".to_owned(),
+                },
+                other => DeploymentReadError::Corrupt {
+                    reason: format!("v2 epoch ledger open failed: {other}"),
+                },
             })?;
             let head_seq = epoch_ledger.head_anchor().commit_sequence;
             let config = ProjectionStoreConfig {
@@ -851,19 +868,30 @@ impl ProjectionBridge {
                     reason: "missing canonical history for deletion custody".to_owned(),
                 });
             }
+            if cancelled() {
+                return Err(DeploymentReadError::Corrupt {
+                    reason: "retained read authority cancelled".to_owned(),
+                });
+            }
+            // One native pack owner spans deletion proof and payload replay.
+            // A busy or unreadable pack store is not a flat-file deployment.
+            let packs = match fs::symlink_metadata(objects_dir.join(PACKS_SUBDIR)) {
+                Ok(meta) if meta.is_dir() => {
+                    Some(PackStore::open(root, PackConfig::default()).map_err(|err| {
+                        DeploymentReadError::Unreadable {
+                            reason: format!("cannot open native projection pack store: {err}"),
+                        }
+                    })?)
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                _ => {
+                    return Err(DeploymentReadError::Unreadable {
+                        reason: "invalid native projection pack directory".to_owned(),
+                    });
+                }
+            };
+            let reader = packs.as_ref().map(PackStore::reader);
             if !deletion_batches.is_empty() {
-                let packs_dir = objects_dir.join(PACKS_SUBDIR);
-                let reader = if packs_dir.is_dir() {
-                    Some(
-                        PackStore::open(root, PackConfig::default())
-                            .map_err(|err| DeploymentReadError::Corrupt {
-                                reason: format!("cannot open deletion record pack store: {err}"),
-                            })?
-                            .reader(),
-                    )
-                } else {
-                    None
-                };
                 let read_deletion_obj = |digest: ContentDigest| -> Result<Vec<u8>, DeletionError> {
                     let limit = limits.max_object_bytes.min(MAX_DELETION_RECORD_BYTES);
                     let pack_error = |err: fss_pack::PackError| DeletionError::Incomplete {
@@ -950,7 +978,7 @@ impl ProjectionBridge {
                 }
             }
             let resolver = DeploymentObjectPayloadResolver::new(
-                root,
+                reader,
                 objects_dir,
                 deleted_digests,
                 limits.max_object_bytes,
@@ -961,6 +989,7 @@ impl ProjectionBridge {
                 &resolver,
                 config,
                 force_replay,
+                cancelled,
             )?;
             let recovery = store.recovery_report().clone();
             return Ok(Self {
@@ -1007,7 +1036,7 @@ impl ProjectionBridge {
             BTreeSet::new()
         };
         let resolver = DeploymentObjectPayloadResolver::new(
-            root,
+            None,
             objects_dir,
             deleted_digests,
             limits.max_object_bytes,
@@ -1026,8 +1055,14 @@ impl ProjectionBridge {
             history_mode: HistoryChainMode::V1LedgerOracle,
             ..ProjectionStoreConfig::default()
         };
-        let store =
-            Self::recover_projection(&projection_dir, &source, &resolver, config, force_replay)?;
+        let store = Self::recover_projection(
+            &projection_dir,
+            &source,
+            &resolver,
+            config,
+            force_replay,
+            cancelled,
+        )?;
         let recovery = store.recovery_report().clone();
         Ok(Self {
             root: root.to_path_buf(),
@@ -1045,13 +1080,21 @@ impl ProjectionBridge {
         resolver: &dyn PayloadResolver,
         config: ProjectionStoreConfig,
         force_replay: bool,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<MvccProjectionStore, DeploymentReadError> {
         let result = if force_replay {
-            MvccProjectionStore::rebuild_from_canonical(dir, ledger, resolver, config)
+            MvccProjectionStore::rebuild_from_canonical_cancellable(
+                dir, ledger, resolver, config, cancelled,
+            )
         } else {
-            MvccProjectionStore::open_or_rebuild_with_config(dir, ledger, resolver, config)
+            MvccProjectionStore::open_or_rebuild_cancellable(
+                dir, ledger, resolver, config, cancelled,
+            )
         };
         result.map_err(|err| match err {
+            ProjectionError::Cancelled => DeploymentReadError::Corrupt {
+                reason: "retained read authority cancelled".to_owned(),
+            },
             ProjectionError::Io { source, .. }
                 if source.kind() == std::io::ErrorKind::WouldBlock =>
             {
@@ -1072,7 +1115,16 @@ impl ProjectionBridge {
         root: &Path,
         limits: &OrientLimits,
     ) -> Result<Self, DeploymentReadError> {
-        Self::open_with_replay(root, limits, &|| false, true)
+        Self::rebuild_from_canonical_cancellable(root, limits, &|| false)
+    }
+
+    /// Rebuild from canonical history with the same stop boundary as catch-up.
+    pub fn rebuild_from_canonical_cancellable(
+        root: &Path,
+        limits: &OrientLimits,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, DeploymentReadError> {
+        Self::open_with_replay(root, limits, cancelled, true)
     }
 
     /// Returns the underlying anchor-pinned [`MvccProjectionStore`].

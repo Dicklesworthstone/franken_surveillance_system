@@ -135,6 +135,149 @@ fn prepare_exact(
 }
 
 #[test]
+fn a_cancelled_wal_resolver_never_falls_back_to_rebuild() -> TestResult {
+    use fss_projection_store::PayloadResolver;
+
+    // An interruption can be a single observation. A second call would
+    // succeed, concealing the stop and mislabelling a healthy WAL as corrupt.
+    struct StopOnce<'a> {
+        packs: &'a PackStore,
+        calls: AtomicU64,
+    }
+    impl PayloadResolver for StopOnce<'_> {
+        fn resolve(&self, digest: &ContentDigest) -> Result<Option<Vec<u8>>, ProjectionError> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(ProjectionError::Cancelled);
+            }
+            PackStorePayloadResolver::new(self.packs).resolve(digest)
+        }
+    }
+
+    let dir = TempDir::new("wal-cancel")?;
+    let root = dir.0.join("projection");
+    let (sink, projection) = stores(&dir, 0, 0)?;
+    let combiner = CommitCombiner::new(sink, CommitCombinerConfig::default())?;
+    let first = combiner.submit(proposal(1)?)?;
+    let (ledger, packs, owned) = combiner.into_sink()?.into_parts();
+    drop(owned);
+    drop(projection);
+    let resolver = StopOnce {
+        packs: &packs,
+        calls: AtomicU64::new(0),
+    };
+    let wal = fs::read(root.join("mvcc.wal"))?;
+    assert!(!wal.is_empty());
+    let stop = MvccProjectionStore::open_or_rebuild(&root, &ledger, &resolver);
+    assert!(matches!(stop, Err(ProjectionError::Cancelled)));
+    assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fs::read(root.join("mvcc.wal"))?, wal);
+    assert!(!root.join("quarantine").try_exists()?);
+    let retry = MvccProjectionStore::open_or_rebuild(&root, &ledger, &resolver)?;
+    assert_eq!(retry.head_anchor().history_root, first.history_root);
+    assert_eq!(
+        retry.recovery_report().mode,
+        ProjectionRecoveryMode::LoadedCurrent
+    );
+    Ok(())
+}
+
+#[test]
+fn stopping_at_every_recovery_probe_leaves_all_evidence_for_a_cold_retry() -> TestResult {
+    use std::cell::Cell;
+
+    for (force, behind) in [(false, false), (false, true), (true, true)] {
+        let dir = TempDir::new("recover-stop")?;
+        let root = dir.0.join("projection");
+        let (sink, projection) = stores(&dir, 0, 0)?;
+        let combiner = CommitCombiner::new(sink, CommitCombinerConfig::default())?;
+        combiner.submit(proposal(1)?)?;
+        let sink = combiner.into_sink()?;
+        let second = if behind {
+            Some(prepare_exact(&sink, 2)?)
+        } else {
+            None
+        };
+        let (mut ledger, packs, owned) = sink.into_parts();
+        if let Some(batch) = second {
+            ledger.append_batch(batch)?;
+        }
+        drop(owned);
+        drop(projection);
+        let resolver = PackStorePayloadResolver::new(&packs);
+        let stage = root.join(".mvcc.snap.tmp");
+        fs::write(&stage, b"publication in progress")?;
+        let quarantine = root.join("quarantine");
+        fs::create_dir_all(&quarantine)?;
+        let occupied = quarantine.join(".mvcc.snap.tmp.interrupted-0001");
+        fs::write(&occupied, b"prior interruption")?;
+        let bytes = || -> std::io::Result<_> {
+            Ok([
+                fs::read(&stage)?,
+                fs::read(root.join("mvcc.snap"))?,
+                fs::read(root.join("mvcc.wal"))?,
+                fs::read(&occupied)?,
+            ])
+        };
+        let before = bytes()?;
+        let mut completed = false;
+        for at in 1..=256 {
+            let probes = Cell::new(0_u32);
+            let cancelled = || {
+                probes.set(probes.get() + 1);
+                probes.get() == at
+            };
+            let config = ProjectionStoreConfig::default();
+            let result = if force {
+                MvccProjectionStore::rebuild_from_canonical_cancellable(
+                    &root, &ledger, &resolver, config, &cancelled,
+                )
+            } else {
+                MvccProjectionStore::open_or_rebuild_cancellable(
+                    &root, &ledger, &resolver, config, &cancelled,
+                )
+            };
+            match result {
+                Err(ProjectionError::Cancelled) => {
+                    assert_eq!(probes.get(), at);
+                    assert_eq!(bytes()?, before);
+                    assert_eq!(fs::read_dir(&quarantine)?.count(), 1);
+                }
+                Err(err) => return Err(err.into()),
+                Ok(store) => {
+                    assert!(at > 10 && probes.get() < at);
+                    assert_eq!(store.head_anchor().history_root, ledger.history_root());
+                    let expected = if force {
+                        ProjectionRecoveryMode::RebuiltFromGenesis
+                    } else if behind {
+                        ProjectionRecoveryMode::CaughtUpFromSnapshot
+                    } else {
+                        ProjectionRecoveryMode::LoadedCurrent
+                    };
+                    assert_eq!(store.recovery_report().mode, expected);
+                    assert_eq!(fs::read(&occupied)?, b"prior interruption");
+                    assert_eq!(
+                        fs::read(quarantine.join(".mvcc.snap.tmp.interrupted-0002"))?,
+                        before[0]
+                    );
+                    let digest = store.snapshot_latest().state_digest();
+                    drop(store);
+                    let cold = MvccProjectionStore::open_or_rebuild(&root, &ledger, &resolver)?;
+                    assert_eq!(cold.snapshot_latest().state_digest(), digest);
+                    assert!(cold.recovery_report().quarantined_files.is_empty());
+                    completed = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            completed,
+            "recovery did not finish within the fixture's probe bound"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn live_writer_fences_a_second_wal_handle_until_its_last_owner_drops() -> TestResult {
     let dir = TempDir::new("second-writer")?;
     let root = dir.0.join("projection");
@@ -380,6 +523,41 @@ fn recovery_requires_successful_replay_before_disposing_of_staging() -> TestResu
         let current = MvccProjectionStore::open_or_rebuild(&root, &ledger, &resolver)?;
         assert_eq!(current.snapshot_latest().state_digest(), expected);
         assert!(current.recovery_report().quarantined_files.is_empty());
+        drop(current);
+
+        // Retry the original forced rebuild with the real packs. A matching
+        // digest alone would miss a stuck lease or an unusable replacement WAL.
+        let forced = Arc::new(MvccProjectionStore::rebuild_from_canonical(
+            &root,
+            &ledger,
+            &resolver,
+            ProjectionStoreConfig::default(),
+        )?);
+        assert_eq!(forced.snapshot_latest().state_digest(), expected);
+        assert_eq!(forced.head_anchor().history_root, committed.history_root);
+        assert_eq!(
+            forced.recovery_report().rebuild_reason,
+            Some(fss_projection_store::ProjectionRebuildReason::Requested)
+        );
+        let sink = LedgerPackProjectionSink::new(ledger, packs, Arc::clone(&forced));
+        let combiner = CommitCombiner::new(sink, CommitCombinerConfig::default())?;
+        let next = combiner.submit(proposal(2)?)?;
+        assert_eq!(next.commit_sequence, 2);
+        let advanced = forced.snapshot_latest().state_digest();
+        let (ledger, packs, owned) = combiner.into_sink()?.into_parts();
+        drop(owned);
+        drop(forced);
+        let cold = MvccProjectionStore::open_or_rebuild(
+            &root,
+            &ledger,
+            &PackStorePayloadResolver::new(&packs),
+        )?;
+        assert_eq!(cold.head_anchor().history_root, next.history_root);
+        assert_eq!(cold.snapshot_latest().state_digest(), advanced);
+        assert_eq!(
+            fs::read(root.join("quarantine/.mvcc.snap.tmp.interrupted-0001"))?,
+            b"partial"
+        );
     }
     Ok(())
 }

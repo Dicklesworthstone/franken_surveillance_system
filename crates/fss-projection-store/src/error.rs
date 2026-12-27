@@ -157,6 +157,14 @@ pub enum ProjectionError {
     Cancelled,
 }
 
+pub(crate) fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), ProjectionError> {
+    if cancelled() {
+        Err(ProjectionError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
 impl ProjectionError {
     /// Constructs a typed I/O error.
     #[must_use]

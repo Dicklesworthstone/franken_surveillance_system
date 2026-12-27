@@ -218,27 +218,48 @@ fn mixed_native_deletion_fallback_requires_receipt_bounds_and_cancellation() -> 
     fs::write(&receipt_path, original_receipt)?;
 
     let limits = OrientLimits::default();
-    let admitted = Cell::new(0_usize);
-    let bridge = ProjectionBridge::open_or_catch_up_cancellable(&destination, &limits, &|| {
-        admitted.set(admitted.get() + 1);
-        false
-    })?;
-    drop(bridge);
-    assert!(admitted.get() > 2);
-    // Stop at the last admitted proof checkpoint, after reconstructing the migrated basis.
-    // A warm projection must not turn a cancelled deletion proof into a successful query view.
-    let calls = Cell::new(0_usize);
-    let error = ProjectionBridge::open_or_catch_up_cancellable(&destination, &limits, &|| {
-        calls.set(calls.get() + 1);
-        calls.get() >= admitted.get()
-    })
-    .err()
-    .ok_or("cancelled mixed deletion proof accepted")?;
-    assert!(
-        error
-            .to_string()
-            .contains("retained read authority cancelled")
-    );
+    // Catch-up has extra validation and publication work. Sweep each path independently,
+    // including every migrated deletion checkpoint and the last warm recovery poll.
+    let projection =
+        destination.join(fss_reference::agent_orient::projection_bridge::PROJECTION_SUBDIR);
+    for warm in [false, true] {
+        let snap = fs::read(projection.join("mvcc.snap"))?;
+        let wal = fs::read(projection.join("mvcc.wal"))?;
+        let mut completed = false;
+        for stop in 1..=4096 {
+            let calls = Cell::new(0_usize);
+            match ProjectionBridge::open_or_catch_up_cancellable(&destination, &limits, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() == stop
+            }) {
+                Ok(bridge) => {
+                    assert_eq!(calls.get() + 1, stop, "missed stop {stop}, warm={warm}");
+                    assert!(calls.get() > 2);
+                    assert_eq!(
+                        bridge.store().recovery_report().mode
+                            == fss_projection_store::ProjectionRecoveryMode::LoadedCurrent,
+                        warm
+                    );
+                    completed = true;
+                    break;
+                }
+                Err(error) => {
+                    assert!(
+                        error
+                            .to_string()
+                            .contains("retained read authority cancelled"),
+                        "stop {stop}, warm={warm}: {error}"
+                    );
+                    assert_eq!(fs::read(projection.join("mvcc.snap"))?, snap);
+                    assert_eq!(fs::read(projection.join("mvcc.wal"))?, wal);
+                }
+            }
+        }
+        assert!(
+            completed,
+            "cancellation sweep did not terminate, warm={warm}"
+        );
+    }
     let bounded = OrientLimits {
         max_object_bytes: 1,
         ..limits

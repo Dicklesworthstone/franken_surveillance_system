@@ -17,7 +17,7 @@ use fss_core::{
     ObligationState, OperationId, Plane, SensorId, StreamId,
 };
 
-use crate::error::ProjectionError;
+use crate::error::{ProjectionError, check_cancelled};
 use crate::payloads::{
     DeletionTarget, PayloadResolver, ProjectionRecordPayload, is_projected_family,
 };
@@ -258,15 +258,27 @@ impl ProjectionTables {
         batch: &EvidenceDeltaBatch,
         payload_resolver: &dyn PayloadResolver,
     ) -> Result<FollowCommitSummary, ProjectionError> {
+        self.apply_batch_cancellable(batch, payload_resolver, &|| false)
+    }
+
+    /// Only use on a private candidate that will be discarded on any error.
+    pub(crate) fn apply_batch_cancellable(
+        &mut self,
+        batch: &EvidenceDeltaBatch,
+        payload_resolver: &dyn PayloadResolver,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<FollowCommitSummary, ProjectionError> {
         let seq = batch.new_anchor.commit_sequence;
         let mut acc = CommitAccumulator::default();
 
         for delta in &batch.deltas {
+            check_cancelled(cancelled)?;
             acc.families.insert(delta.family.clone());
             if !is_projected_family(&delta.family) {
                 continue;
             }
             let resolved = payload_resolver.resolve_record_for_delta(delta)?;
+            check_cancelled(cancelled)?;
             let Some((payload, payload_bytes)) = resolved else {
                 if delta.family == FAMILY_DELETION_TOMBSTONE {
                     self.apply_deletion(DeletionTarget::Object(delta.object_id.clone()), &mut acc)?;
@@ -284,6 +296,7 @@ impl ProjectionTables {
         if !acc.zset_raw.is_empty() {
             let outer = Arc::make_mut(&mut self.graph_edges_zset);
             for (key, total) in acc.zset_raw {
+                check_cancelled(cancelled)?;
                 let weight = i64::try_from(total)
                     .map_err(|_| ProjectionError::ArithmeticOverflow("zset_batch_delta"))?;
                 apply_zset_edge(outer, &mut self.counters, &key, weight)?;

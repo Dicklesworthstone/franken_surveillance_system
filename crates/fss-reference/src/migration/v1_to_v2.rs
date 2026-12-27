@@ -681,13 +681,20 @@ fn migrate_inner(
         history_mode: HistoryChainMode::V2MerkleEpoch,
         ..ProjectionStoreConfig::default()
     };
-    let proj_store = MvccProjectionStore::open_or_rebuild_with_config(
+    let proj_store = MvccProjectionStore::open_or_rebuild_cancellable(
         &proj_dir,
         &epoch_ledger,
         &resolver,
         proj_config,
+        cancelled,
     )
-    .map_err(|err| MigrationError::Projection(err.to_string()))?;
+    .map_err(|err| match err {
+        ProjectionError::Cancelled => MigrationError::Cancelled {
+            stage: "materialize_projections",
+        },
+        other => MigrationError::Projection(other.to_string()),
+    })?;
+    check_cancel(cancelled, "materialize_projections")?;
     let _snap_bytes = proj_store
         .compact_snapshot()
         .map_err(|err| MigrationError::Projection(err.to_string()))?;

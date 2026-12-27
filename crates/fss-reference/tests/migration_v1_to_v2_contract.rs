@@ -532,6 +532,34 @@ fn refuses_existing_destination_without_touching_it() -> TestResult {
 }
 
 #[test]
+fn cancellation_during_projection_replay_keeps_the_destination_unpublished() -> TestResult {
+    let ws = TempWorkspace::new("cancel-projection")?;
+    let fixture = build_rich_v1_deployment(&ws.0)?;
+    let before = directory_sha256_inventory(&fixture.v1_root)?;
+    let dest = ws.0.join("unpublished");
+    let dir = dest.join("projections/mvcc");
+    let result = migrate_v1_to_v2(&MigrationRequest::new(&fixture.v1_root, &dest), &|| {
+        dir.join("mvcc.snap.lock").exists()
+    });
+    assert!(matches!(
+        result,
+        Err(MigrationError::Cancelled {
+            stage: "materialize_projections"
+        })
+    ));
+    assert!(matches!(
+        detect_deployment_format(&dest)?,
+        DeploymentFormatVersion::MigrateIncomplete { .. }
+    ));
+    for name in ["mvcc.snap", "mvcc.wal", ".mvcc.snap.tmp"] {
+        assert!(!dir.join(name).try_exists()?);
+    }
+    assert!(!dest.join(MIGRATION_RECEIPT_FILENAME).try_exists()?);
+    assert_eq!(directory_sha256_inventory(&fixture.v1_root)?, before);
+    Ok(())
+}
+
+#[test]
 fn interrupted_migration_leaves_sentinel_and_is_strictly_refused() -> TestResult {
     let ws = TempWorkspace::new("cancelled")?;
     let fixture = build_rich_v1_deployment(&ws.0)?;

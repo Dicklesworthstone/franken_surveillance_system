@@ -412,6 +412,13 @@ fn default_suggested_v2_path(v1_root: &Path) -> PathBuf {
 /// `.migrate-incomplete` ALWAYS takes precedence over `LAYOUT` so an interrupted migration can
 /// never be mistaken for an active v2 deployment.
 pub fn detect_deployment_format(root: &Path) -> Result<DeploymentFormatVersion, MigrationError> {
+    detect_deployment_format_bounded(root, usize::MAX)
+}
+
+pub(crate) fn detect_deployment_format_bounded(
+    root: &Path,
+    max_layout_bytes: usize,
+) -> Result<DeploymentFormatVersion, MigrationError> {
     let meta = match fs::symlink_metadata(root) {
         Ok(meta) => meta,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -466,7 +473,13 @@ pub fn detect_deployment_format(root: &Path) -> Result<DeploymentFormatVersion, 
 
     let layout_path = root.join(DEPLOYMENT_LAYOUT_FILENAME);
     match fs::symlink_metadata(&layout_path) {
-        Ok(layout_meta) if layout_meta.is_file() && !layout_meta.file_type().is_symlink() => {}
+        Ok(layout_meta) if layout_meta.is_file() => {
+            if layout_meta.len() > max_layout_bytes as u64 {
+                return Err(MigrationError::InvalidLayout(
+                    "LAYOUT exceeds maximum allowed bytes".to_owned(),
+                ));
+            }
+        }
         Ok(_) => {
             return Ok(DeploymentFormatVersion::NotADeployment {
                 reason: "LAYOUT is not a regular file".to_owned(),
@@ -480,12 +493,13 @@ pub fn detect_deployment_format(root: &Path) -> Result<DeploymentFormatVersion, 
         Err(err) => return Err(MigrationError::io("stat_layout", err)),
     }
 
-    let layout_text = match read_bounded_utf8(&layout_path, MAX_DESCRIPTOR_BYTES) {
-        Ok(text) => text,
-        Err(reason) => {
-            return Ok(DeploymentFormatVersion::NotADeployment { reason });
-        }
-    };
+    let layout_text =
+        match read_bounded_utf8(&layout_path, max_layout_bytes.min(MAX_DESCRIPTOR_BYTES)) {
+            Ok(text) => text,
+            Err(reason) => {
+                return Ok(DeploymentFormatVersion::NotADeployment { reason });
+            }
+        };
 
     Ok(classify_layout(root, &layout_text).unwrap_or_else(|_| {
         DeploymentFormatVersion::NotADeployment {

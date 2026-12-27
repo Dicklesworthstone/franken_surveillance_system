@@ -98,6 +98,38 @@ fn open_single_batch_epochs(dir: &Path) -> Result<MerkleEpochLedger, EpochLedger
 }
 
 #[test]
+fn existing_only_recovery_cannot_replace_missing_authority() -> TestResult {
+    let dir = fresh_dir("existing-only")?.join("ledger");
+    let reopen =
+        || MerkleEpochLedger::open_existing(&dir, SITE, config(), IncompleteTailPolicy::Reject);
+    assert!(matches!(
+        reopen(),
+        Err(EpochLedgerError::MissingEpoch {
+            expected_epoch_id: 0
+        })
+    ));
+    assert!(!dir.try_exists()?);
+    let epochs = dir.join("epochs");
+    fs::create_dir_all(&epochs)?;
+    assert!(matches!(
+        reopen(),
+        Err(EpochLedgerError::MissingEpoch {
+            expected_epoch_id: 0
+        })
+    ));
+    assert!(fs::read_dir(&epochs)?.next().is_none());
+    assert!(!dir.join("checkpoints").try_exists()?);
+    let mut owner = open(&dir)?;
+    assert!(matches!(reopen(), Err(EpochLedgerError::WriterLocked)));
+    let committed = owner.append_batch(prepare(&owner, 1)?)?;
+    drop(owner);
+    let recovered = reopen()?;
+    assert_eq!(recovered.head_anchor(), &committed.anchor);
+    assert_eq!(recovered.verify_full_chain()?.batches_verified, 1);
+    Ok(())
+}
+
+#[test]
 fn missing_epochs_with_checkpoint_evidence_cannot_reinitialize_as_genesis() -> TestResult {
     for staged in [false, true] {
         let dir = fresh_dir(&format!("missing-epoch-with-checkpoint-{staged}"))?;

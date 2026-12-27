@@ -17,7 +17,7 @@ use fss_core::{CanonicalDecode, CanonicalEncode, EvidenceDeltaBatch};
 use fss_ledger::{decode_batch, encode_batch};
 use fss_pack::{DurabilityMode, crc32c};
 
-use crate::error::{ProjectionError, ProjectionIoOperation};
+use crate::error::{ProjectionError, ProjectionIoOperation, check_cancelled};
 use crate::schema::DoctorScrubReceipt;
 use crate::snapshot::{MAX_PROJECTION_SNAPSHOT_BYTES, ProjectionSnapshot};
 
@@ -565,7 +565,7 @@ impl SnapshotPublication {
             fs::rename(&tmp_path, &final_path)
                 .map_err(|err| ProjectionError::io(ProjectionIoOperation::Rename, err))
         }) {
-            self.retain_interrupted()?;
+            self.retain_interrupted(&|| false)?;
             return Err(failure);
         }
         sync_directory(&self.dir)?;
@@ -573,26 +573,38 @@ impl SnapshotPublication {
     }
 
     /// The staging file is never a load candidate, even when complete.
-    pub(crate) fn retain_interrupted(&self) -> Result<Vec<PathBuf>, ProjectionError> {
-        self.quarantine(&[(SNAPSHOT_STAGE, "interrupted")])
+    pub(crate) fn retain_interrupted(
+        &self,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<PathBuf>, ProjectionError> {
+        self.quarantine(&[(SNAPSHOT_STAGE, "interrupted")], cancelled)
     }
 
     pub(crate) fn quarantine_for_rebuild(
         &self,
         requested: bool,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<PathBuf>, ProjectionError> {
         let reason = if requested { "superseded" } else { "corrupt" };
-        self.quarantine(&[
-            (SNAPSHOT_STAGE, "interrupted"),
-            (SNAPSHOT_FILENAME, reason),
-            (WAL_FILENAME, reason),
-        ])
+        self.quarantine(
+            &[
+                (SNAPSHOT_STAGE, "interrupted"),
+                (SNAPSHOT_FILENAME, reason),
+                (WAL_FILENAME, reason),
+            ],
+            cancelled,
+        )
     }
 
-    fn quarantine(&self, files: &[(&str, &str)]) -> Result<Vec<PathBuf>, ProjectionError> {
+    fn quarantine(
+        &self,
+        files: &[(&str, &str)],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<PathBuf>, ProjectionError> {
         let quarantine_dir = self.dir.join(QUARANTINE_DIRNAME);
         let mut moves = Vec::new();
         for &(filename, reason) in files {
+            check_cancelled(cancelled)?;
             let src = self.dir.join(filename);
             if !regular_file_present(&src)? {
                 continue;
@@ -607,18 +619,41 @@ impl SnapshotPublication {
                 sync_file_mode(&stage, DurabilityMode::FullSync)?;
             }
             if moves.is_empty() {
-                fs::create_dir_all(&quarantine_dir)
-                    .map_err(|err| ProjectionError::io(ProjectionIoOperation::CreateDir, err))?;
-                let meta = fs::symlink_metadata(&quarantine_dir)
-                    .map_err(|err| ProjectionError::io(ProjectionIoOperation::Metadata, err))?;
-                if !meta.is_dir() {
-                    return Err(ProjectionError::InvalidRequest(
-                        "invalid projection quarantine directory",
-                    ));
+                match fs::symlink_metadata(&quarantine_dir) {
+                    Ok(meta) if meta.is_dir() => {}
+                    Ok(meta) if meta.is_file() => {
+                        return Err(ProjectionError::io(
+                            ProjectionIoOperation::CreateDir,
+                            std::io::ErrorKind::AlreadyExists.into(),
+                        ));
+                    }
+                    Ok(_) => {
+                        return Err(ProjectionError::InvalidRequest(
+                            "invalid projection quarantine directory",
+                        ));
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        return Err(ProjectionError::io(ProjectionIoOperation::Metadata, err));
+                    }
                 }
             }
-            let dst = next_quarantine_path(&quarantine_dir, filename, reason)?;
+            let dst = next_quarantine_path(&quarantine_dir, filename, reason, cancelled)?;
             moves.push((src, dst));
+        }
+        // Final cancellation point, including the case with no files to
+        // move. Drain quarantine and any following publication as one unit.
+        check_cancelled(cancelled)?;
+        if !moves.is_empty() {
+            fs::create_dir_all(&quarantine_dir)
+                .map_err(|err| ProjectionError::io(ProjectionIoOperation::CreateDir, err))?;
+            let meta = fs::symlink_metadata(&quarantine_dir)
+                .map_err(|err| ProjectionError::io(ProjectionIoOperation::Metadata, err))?;
+            if !meta.is_dir() {
+                return Err(ProjectionError::InvalidRequest(
+                    "invalid projection quarantine directory",
+                ));
+            }
         }
         let mut moved = Vec::new();
         for (src, dst) in moves {
@@ -643,7 +678,9 @@ impl Drop for SnapshotPublication {
 /// Reads and verifies `mvcc.snap` if present; returns `Ok(None)` when missing.
 pub(crate) fn load_snapshot_if_present(
     dir: &Path,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<ProjectionSnapshot>, ProjectionError> {
+    check_cancelled(cancelled)?;
     let path = dir.join(SNAPSHOT_FILENAME);
     if !path.exists() {
         return Ok(None);
@@ -662,9 +699,32 @@ pub(crate) fn load_snapshot_if_present(
             ),
         });
     }
+    check_cancelled(cancelled)?;
     let mut raw = Vec::with_capacity(len as usize);
-    file.read_to_end(&mut raw)
-        .map_err(|err| ProjectionError::io(ProjectionIoOperation::Read, err))?;
+    while (raw.len() as u64) < len {
+        check_cancelled(cancelled)?;
+        let remaining = len - raw.len() as u64;
+        let count = (&mut file)
+            .take(remaining.min(64 * 1024))
+            .read_to_end(&mut raw)
+            .map_err(|err| ProjectionError::io(ProjectionIoOperation::Read, err))?;
+        if count == 0 {
+            break;
+        }
+    }
+    check_cancelled(cancelled)?;
+    if raw.len() as u64 != len
+        || file
+            .metadata()
+            .map_err(|err| ProjectionError::io(ProjectionIoOperation::Metadata, err))?
+            .len()
+            != len
+    {
+        // A concurrent change cannot establish corruption or grant permission to rebuild.
+        return Err(ProjectionError::InvalidRequest(
+            "snapshot length changed during read",
+        ));
+    }
     ProjectionSnapshot::decode_snapshot_bytes(&raw).map(Some)
 }
 
@@ -672,8 +732,10 @@ fn next_quarantine_path(
     quarantine_dir: &Path,
     filename: &str,
     reason: &str,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<PathBuf, ProjectionError> {
     for attempt in 1_u64..=10_000 {
+        check_cancelled(cancelled)?;
         let candidate = quarantine_dir.join(format!("{filename}.{reason}-{attempt:04}"));
         match fs::symlink_metadata(&candidate) {
             Ok(_) => continue,

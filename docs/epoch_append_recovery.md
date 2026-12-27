@@ -99,6 +99,21 @@ and retain immutable snapshots for readers. An overlapping open returns
 `DeploymentReadError::Unreadable`. End the writer's ownership before
 opening a successor. A reader holding only a snapshot can stay open.
 
+Both bridge entrypoints select authority from the bounded canonical
+`LAYOUT`. A V1 deployment reads its journal even when a stray
+`ledger/epochs` exists. V2 recovery needs a published epoch, including
+the genesis header for a deployment with no commits. An empty directory
+or a V1 journal cannot supply it. A migration or restore marker blocks
+projection recovery. Check the root and the ledger, object and projection
+directories before retrying. Keep them under the same owner, without
+symlink aliases.
+
+The bridge performs writer recovery. Close the native epoch writer and
+the pack owner first. The bridge keeps these owners through deletion
+verification and payload replay, then releases them. Ordinary interrupted
+epoch or pack maintenance may run on open. The bridge cannot initialize
+missing epoch history. Use the read-only metadata APIs for observation.
+
 * Use `open_empty` only for a fresh directory. It refuses an existing
   `mvcc.snap`, `mvcc.wal` or `.mvcc.snap.tmp`, including a zero-length file.
 * Use `open_or_rebuild` with the canonical source and payload resolver for
@@ -110,6 +125,16 @@ opening a successor. A reader holding only a snapshot can stay open.
   successful replay, the writer moves the prior snapshot and WAL into
   `quarantine` with a `.superseded-0001` suffix and publishes the replacement.
   Rebuild starts without a scrub receipt. Run the scrub separately.
+
+For cancellable work, pass the caller's stop probe to
+`open_or_catch_up_cancellable` or `rebuild_from_canonical_cancellable`.
+Cancellation during validation leaves the prior projection files in place.
+The directory and its lease file may have been created. At the store the
+error is `ProjectionError::Cancelled`. Retained readers classify cancellation
+from the request's own stop authority. A stopped migration keeps its
+incomplete marker. After the last check before moving files, the writer
+drains publication and returns its actual result. A stop request is never
+evidence of rollback.
 
 Inspect `recovery_report().quarantined_files` on this open. Interrupted
 stages have an `.interrupted-0001` suffix even if their bytes could decode.

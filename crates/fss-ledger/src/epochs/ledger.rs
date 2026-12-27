@@ -127,16 +127,59 @@ impl MerkleEpochLedger {
         config: EpochLedgerConfig,
         tail_policy: IncompleteTailPolicy,
     ) -> Result<Self, EpochLedgerError> {
+        Self::open_inner(dir.as_ref(), site_lineage.into(), config, tail_policy, true)
+    }
+
+    /// Recover an existing ledger under the normal writer lease. A caller
+    /// rebuilding derived state cannot authorize creation of a new history.
+    /// Unlike [`Self::open`], an absent directory or empty epoch set is refused.
+    pub fn open_existing(
+        dir: impl AsRef<Path>,
+        site_lineage: impl Into<String>,
+        config: EpochLedgerConfig,
+        tail_policy: IncompleteTailPolicy,
+    ) -> Result<Self, EpochLedgerError> {
+        Self::open_inner(
+            dir.as_ref(),
+            site_lineage.into(),
+            config,
+            tail_policy,
+            false,
+        )
+    }
+
+    fn open_inner(
+        dir: &Path,
+        site_lineage: String,
+        config: EpochLedgerConfig,
+        tail_policy: IncompleteTailPolicy,
+        allow_initialize: bool,
+    ) -> Result<Self, EpochLedgerError> {
         config.validate()?;
-        let site_lineage = site_lineage.into();
         if site_lineage.is_empty() || site_lineage.len() > MAX_ORACLE_TEXT_BYTES {
             return Err(EpochLedgerError::InvalidConfig(
                 "site_lineage length outside 1..=MAX_ORACLE_TEXT_BYTES",
             ));
         }
 
-        let root_dir = dir.as_ref().to_path_buf();
-        fs::create_dir_all(&root_dir)?;
+        let root_dir = dir.to_path_buf();
+        if allow_initialize {
+            fs::create_dir_all(&root_dir)?;
+        } else {
+            for path in [&root_dir, &root_dir.join("epochs")] {
+                match fs::symlink_metadata(path) {
+                    Ok(meta) if meta.is_dir() => {}
+                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(err.into());
+                    }
+                    _ => {
+                        return Err(EpochLedgerError::MissingEpoch {
+                            expected_epoch_id: 0,
+                        });
+                    }
+                }
+            }
+        }
         let lock_file = OpenOptions::new()
             .create(true)
             .read(true)
@@ -151,8 +194,9 @@ impl MerkleEpochLedger {
         let writer_lock = EpochWriterLock { file: lock_file };
         let epochs_dir = root_dir.join("epochs");
         let checkpoints_dir = root_dir.join("checkpoints");
-        fs::create_dir_all(&epochs_dir)?;
-        fs::create_dir_all(&checkpoints_dir)?;
+        if allow_initialize {
+            fs::create_dir_all(&epochs_dir)?;
+        }
         if !fs::symlink_metadata(&epochs_dir)?.is_dir() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -160,6 +204,13 @@ impl MerkleEpochLedger {
             )
             .into());
         }
+        let (mut epoch_ids, mut staged_id) = epoch_files_for_open(&epochs_dir)?;
+        if !allow_initialize && epoch_ids.is_empty() {
+            return Err(EpochLedgerError::MissingEpoch {
+                expected_epoch_id: 0,
+            });
+        }
+        fs::create_dir_all(&checkpoints_dir)?;
         if !fs::symlink_metadata(&checkpoints_dir)?.is_dir() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -171,7 +222,6 @@ impl MerkleEpochLedger {
         let genesis = merkle_genesis_anchor(&site_lineage);
         let genesis_history = genesis_history_root_v2(&genesis)?;
 
-        let (mut epoch_ids, mut staged_id) = epoch_files_for_open(&epochs_dir)?;
         let checkpoints = checkpoint_files(&checkpoints_dir, true)?;
         let mut interrupted_epoch_header = None;
         if epoch_ids.is_empty() {
