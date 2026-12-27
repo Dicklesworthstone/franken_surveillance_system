@@ -52,22 +52,35 @@ impl Drop for Process {
         let _ = self.0.wait();
     }
 }
-fn binary(name: &str) -> Test<OsString> {
+fn binary(name: &str) -> Test<PathBuf> {
     let (variable, compiled) = match name {
         "capture" => (
             "FSS_CAPTURE_RTSP_BIN",
-            option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-capture-rtsp")),
+            option_env!("CARGO_BIN_EXE_fss")
+                .map(|f| fss_cli::multicall::test_shim_path(f, "fss-capture-rtsp")),
         ),
         "import" => (
             "FSS_IMPORT_RTSP_BIN",
-            option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-import-rtsp")),
+            option_env!("CARGO_BIN_EXE_fss")
+                .map(|f| fss_cli::multicall::test_shim_path(f, "fss-import-rtsp")),
         ),
-        "file" => ("FSS_FILE_BIN", option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-file"))),
+        "file" => (
+            "FSS_FILE_BIN",
+            option_env!("CARGO_BIN_EXE_fss")
+                .map(|f| fss_cli::multicall::test_shim_path(f, "fss-file")),
+        ),
         _ => return Err("unknown fixture binary".into()),
     };
-    std::env::var_os(variable)
-        .or_else(|| compiled.map(OsString::from))
-        .ok_or_else(|| format!("missing {variable}").into())
+    let path = std::env::var_os(variable)
+        .map(PathBuf::from)
+        .or(compiled)
+        .ok_or_else(|| format!("missing {variable}"))?;
+    // Keep the multicall alias in argv[0] and never search PATH for it.
+    let path = std::path::absolute(path)?;
+    if !path.metadata()?.is_file() {
+        return Err(format!("expected a fixture executable for {variable}").into());
+    }
+    Ok(path)
 }
 fn run(directory: &Directory, name: &str, args: &[OsString]) -> Test<Output> {
     let mut outputs = None;
@@ -89,8 +102,9 @@ fn run(directory: &Directory, name: &str, args: &[OsString]) -> Test<Output> {
             .create_new(true)
             .open(outputs.join(name))
     };
+    let executable = binary(name)?;
     let mut process = Process(
-        Command::new(binary(name)?)
+        Command::new(&executable)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::from(make("stdout")?))
@@ -297,6 +311,7 @@ fn response(peer: &mut TcpStream, cseq: u32, headers: &str, body: &str) -> Test 
 enum End {
     Reset,
     ProtocolFault,
+    PictureExpiry,
 }
 fn serve(listener: &TcpListener, count: usize, end: End) -> Test {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -332,10 +347,19 @@ fn serve(listener: &TcpListener, count: usize, end: End) -> Test {
     )?;
     let (method, cseq) = request(&mut peer)?.ok_or("missing SETUP")?;
     assert_eq!(method, "SETUP");
+    // Renewal is due halfway through the session timeout. A four-second
+    // timeout races renewal against the two-second HEVC assembly limit.
+    // Exercise each order separately, without changing the receiver limits.
+    let timeout = match end {
+        End::Reset | End::ProtocolFault => 2,
+        End::PictureExpiry => 10,
+    };
     response(
         &mut peer,
         cseq,
-        "Session: fixture;timeout=4\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1;ssrc=7\r\n",
+        &format!(
+            "Session: fixture;timeout={timeout}\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1;ssrc=7\r\n"
+        ),
         "",
     )?;
     let (method, cseq) = request(&mut peer)?.ok_or("missing PLAY")?;
@@ -362,18 +386,20 @@ fn serve(listener: &TcpListener, count: usize, end: End) -> Test {
     }
     // The native owner only prepares this request after earlier capture events
     // drained. Receiving its entire header also proves it is no longer a partial write.
-    let (method, cseq) = request(&mut peer)?.ok_or("expected keepalive after source drain")?;
+    let next = request(&mut peer)?;
+    if matches!(end, End::PictureExpiry) {
+        assert!(next.is_none(), "picture must expire before keepalive");
+        return Ok(());
+    }
+    let (method, cseq) = next.ok_or("expected keepalive after source drain")?;
     assert!(matches!(method.as_str(), "OPTIONS" | "GET_PARAMETER"));
-    match end {
-        End::Reset => {
-            peer.set_linger(Some(Duration::ZERO))?;
-            drop(peer); // real TCP RST, not shutdown(Write)/EOF
-        }
-        End::ProtocolFault => {
-            // Wrong CSeq is a native control fault, not a transport error eligible for sealing.
-            response(&mut peer, cseq + 1, "Session: fixture\r\n", "")?;
-            assert!(request(&mut peer)?.is_none());
-        }
+    if matches!(end, End::Reset) {
+        peer.set_linger(Some(Duration::ZERO))?;
+        drop(peer); // real TCP RST, not shutdown(Write)/EOF
+    } else {
+        // Wrong CSeq is a native control fault, not a transport error eligible for sealing.
+        response(&mut peer, cseq + 1, "Session: fixture\r\n", "")?;
+        assert!(request(&mut peer)?.is_none());
     }
     Ok(())
 }
@@ -576,6 +602,33 @@ fn a_control_protocol_fault_never_uses_the_read_failure_preservation_path() -> T
     assert!(details(&rows, "recording_interrupted")?.is_empty());
     assert!(details(&rows, "window_durable")?.is_empty());
     assert_eq!(number(unique(&rows, "terminal")?, "collected_pictures")?, 1);
+    Ok(())
+}
+#[test]
+fn an_expired_partial_picture_before_keepalive_cannot_publish_the_buffered_prefix() -> Test {
+    let directory = Directory::new()?;
+    let listener = listener()?;
+    let input = approve(&directory, &args(&directory, listener.local_addr()?))?;
+    let output = capture(&directory, &input, &listener, 5, End::PictureExpiry)?;
+    let rows = rows(&output)?;
+    for kind in [
+        "recording_interrupted",
+        "window_durable",
+        "catalog_published",
+    ] {
+        assert!(details(&rows, kind)?.is_empty(), "{kind}");
+    }
+    let terminal = unique(&rows, "terminal")?;
+    assert_eq!(text(terminal, "stop_cause")?, "protocol_failure");
+    assert_eq!(text(terminal, "error_id")?, "ERR-CAPTURE-RTSP-SOURCE-001");
+    assert_eq!(number(terminal, "collected_pictures")?, 1);
+    assert_eq!(number(terminal, "unsealed_pictures")?, 1);
+    assert_eq!(number(terminal, "durable_pictures")?, 0);
+    assert_eq!(number(terminal, "durable_windows")?, 0);
+    assert_eq!(number(terminal, "indexed_windows")?, 0);
+    assert!(!flag(terminal, "complete")?);
+    assert!(!flag(terminal, "peer_eof")?);
+    assert!(!flag(terminal, "coverage_certified")?);
     Ok(())
 }
 #[test]
