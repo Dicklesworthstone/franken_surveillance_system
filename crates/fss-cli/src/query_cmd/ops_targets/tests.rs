@@ -10,7 +10,6 @@ use std::path::PathBuf;
 
 use fss_core::{
     ContentDigest, ContextAuthority, OperationId, PrincipalId, RootAuthoritySpec, SensorId,
-    SessionId,
 };
 use fss_ipc::BoundedControlOp;
 use fss_reference::{ADP_REPLAY_ROW_ID, ReferenceDeployment, ReplayCx};
@@ -290,7 +289,18 @@ fn fusion_target_evaluates_llr_and_counterfactual_ablation() -> TestResult {
 fn probe_corroborate_distinguishes_independent_vs_shared_domain_vs_clock_abstain() -> TestResult {
     let dir = TempDeployment::create("probe-corr")?;
     let principal = PrincipalId::parse("principal:ops-unit")?;
-    let session_id = SessionId::parse("session:probe-unit")?;
+    let session_id = fss_reference::deployment_session::open_session(
+        &dir.0,
+        &fss_reference::deployment_session::OpenSessionRequest {
+            mission: "Review this deployment".into(),
+            objective: "Compare observations with known clock bounds".into(),
+            principal: principal.clone(),
+            view: fss_core::AgentView::Brief,
+            token_budget: 64_000,
+        },
+    )?
+    .session
+    .session_id;
 
     // 1. Two independent cameras in shared zone -> Corroborated
     let req_ok = OpsDispatch::ProbeCorroborate(ProbeCorroborateRequest {

@@ -87,6 +87,53 @@ fn post_reconstruction_policy_layout_and_committed_head_changes_withhold_the_res
         .record;
         let payload = writer.publisher().spool().object_path(record.digest());
         let cx = ReplayCx::from_context_authority_read_only(&authority, root.clone())?;
+        if change == "policy" {
+            // Use the native individual readers as independent record oracles.
+            let holds = inspect_holds(&root, &authority, limits, &cx, &|| false)?;
+            let policies = inspect_policies(&root, &authority, limits, &cx, &|| false)?;
+            let combined = |limits: ImmutableRetainedReadLimits, budget| {
+                inspect_inventory(&root, &authority, limits, &cx, &|| false, budget)
+            };
+            let budget = limits.metadata_budget();
+            let all = combined(limits, budget.clone())?;
+            assert_eq!(all.holds, holds.records);
+            assert_eq!(all.policies, policies.records);
+            assert_eq!(all.anchor, holds.anchor);
+            assert_eq!(all.anchor, policies.anchor);
+            let bytes = all.read_usage.read_bytes;
+            assert_eq!(budget.consumed(), (bytes, all.read_usage.read_objects));
+            assert!(
+                bytes > 0 && bytes < holds.read_usage.read_bytes + policies.read_usage.read_bytes
+            );
+            let tight = ImmutableRetainedReadLimits {
+                max_read_bytes: usize::try_from(bytes)?,
+                ..limits
+            };
+            let paid = tight.metadata_budget();
+            let exact = combined(tight, paid.clone())?;
+            assert_eq!(exact.read_usage, all.read_usage);
+            assert!(
+                combined(tight, paid).is_err(),
+                "the requested read replenished an exhausted budget"
+            );
+            let short = ImmutableRetainedReadLimits {
+                max_read_bytes: tight.max_read_bytes - 1,
+                ..tight
+            };
+            assert!(combined(short, short.metadata_budget()).is_err());
+            assert!(combined(short, limits.metadata_budget()).is_err());
+            assert!(matches!(
+                inspect_inventory(
+                    &root,
+                    &authority,
+                    limits,
+                    &cx,
+                    &|| true,
+                    limits.metadata_budget()
+                ),
+                Err(InventoryError::Cancelled)
+            ));
+        }
         let result = inspect(&root, &authority, limits, &cx, &|| false, |source| {
             let records = retained_policy_records(source, &cx)?;
             assert_eq!(records.as_slice(), std::slice::from_ref(&record));

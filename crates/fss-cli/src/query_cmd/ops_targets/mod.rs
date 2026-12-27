@@ -19,12 +19,7 @@ use fss_core::{
     ResponseTaskState, RootAuthoritySpec, SessionId,
 };
 use fss_reference::agent_orient::{MetadataReadBudget, OrientLimits};
-use fss_reference::agent_session::checkpoint::journal::{
-    DurableSessionLimits, inspect_session_bytes,
-};
-use fss_reference::agent_session::work_claims::WorkClaimLimits;
 use fss_reference::deletion::holds::{CAP_HOLD_COMMIT, CAP_HOLD_PREPARE};
-use fss_reference::deployment_session::{SESSION_JOURNAL_FILE, SESSIONS_RELPATH};
 use fss_reference::retained_source::{ImmutableRetainedReadLimits, ImmutableRetainedSource};
 use fss_reference::{ADP_REPLAY_ROW_ID, ReplayCx};
 
@@ -47,6 +42,7 @@ pub mod holds_masks;
 pub mod intents;
 /// Cognition-only bounded discriminating probes (`probe-detect`, `probe-corroborate`).
 pub mod probes;
+mod session;
 
 #[cfg(test)]
 mod tests;
@@ -242,56 +238,25 @@ pub(crate) fn execute_with_time_and_control(
     control: &crate::RequestControl<'_>,
 ) -> (String, ExitIdentity) {
     let cancelled = || control.is_cancelled();
+    let admission = fss_reference::deployment_session::orient::OperationalAdmission {
+        clock,
+        workspace: control.workspace,
+    };
     match dispatch {
-        OpsDispatch::Cameras(req) => cameras::execute(req, &cancelled),
-        OpsDispatch::Graph(req) => graph::execute(req, &cancelled),
-        OpsDispatch::Fusion(req) => fusion::execute(req, &cancelled),
-        OpsDispatch::Holds(req) => holds_masks::execute_holds(req, &cancelled),
+        OpsDispatch::Cameras(req) => cameras::execute(req, admission, &cancelled),
+        OpsDispatch::Graph(req) => graph::execute(req, admission, &cancelled),
+        OpsDispatch::Fusion(req) => fusion::execute(req, admission, &cancelled),
+        OpsDispatch::Holds(req) => holds_masks::execute_holds(req, admission, &cancelled),
         OpsDispatch::PrivacyMasks(req) => {
-            holds_masks::execute_privacy_masks(req, clock, &cancelled)
+            holds_masks::execute_privacy_masks(req, admission, &cancelled)
         }
-        OpsDispatch::ProbeDetect(req) => probes::execute_probe_detect(req, &cancelled),
-        OpsDispatch::ProbeCorroborate(req) => probes::execute_probe_corroborate(req, &cancelled),
-        OpsDispatch::PlanIntent(req) => intents::execute_plan(req, &cancelled),
-        OpsDispatch::CommitIntent(req) => intents::execute_commit(req, &cancelled),
-    }
-}
-
-/// Verifies optional retained session ownership (strictly read-only) and returns the explicit
-/// launcher/CLI capability grants without ever allowing a session record to escalate authority.
-pub(crate) fn resolve_effective_capabilities(
-    root: &Path,
-    principal: &PrincipalId,
-    session_id: Option<&SessionId>,
-    explicit: &BTreeSet<String>,
-) -> Result<BTreeSet<String>, OpsError> {
-    if let Some(session_id) = session_id {
-        let journal_path = root.join(SESSIONS_RELPATH).join(SESSION_JOURNAL_FILE);
-        if journal_path.exists() {
-            let bytes = fs::read(&journal_path).map_err(|_| {
-                OpsError::CapabilityDenied(
-                    "retained session journal is unreadable for session verification".into(),
-                )
-            })?;
-            let state = inspect_session_bytes(
-                &bytes,
-                DurableSessionLimits::default(),
-                WorkClaimLimits::default(),
-            )
-            .map_err(|_| {
-                OpsError::OperationFailed("retained session journal failed integrity check".into())
-            })?;
-            let owned = state.sessions.iter().any(|entry| {
-                entry.session.session_id == *session_id && entry.session.principal_id == *principal
-            });
-            if !owned {
-                return Err(OpsError::CapabilityDenied(
-                    "session is unknown or not owned by the requesting principal".into(),
-                ));
-            }
+        OpsDispatch::ProbeDetect(req) => probes::execute_probe_detect(req, admission, &cancelled),
+        OpsDispatch::ProbeCorroborate(req) => {
+            probes::execute_probe_corroborate(req, admission, &cancelled)
         }
+        OpsDispatch::PlanIntent(req) => intents::execute(req, false, admission, &cancelled),
+        OpsDispatch::CommitIntent(req) => intents::execute(req, true, admission, &cancelled),
     }
-    Ok(explicit.clone())
 }
 
 /// Verifies that every required capability ID is present in `effective`; fails closed otherwise.
@@ -726,6 +691,8 @@ pub(crate) fn render_refusal_envelope(
                     && payload_schema == holds_masks::PRIVACY_MASKS_PAYLOAD_SCHEMA
                 {
                     vec!["No mask inventory was released. A live admission can persist clock or expiry even on refusal. No lease or grant is renewed.".into()]
+                } else if session_id.is_some(){
+                    vec!["A live admission can persist clock or expiry even on refusal. No lease or grant is renewed. This response certifies no completed operation.".into()]
                 } else {
                     vec!["This refusal asserts no operation receipt or semantic completion.".into()]
                 },

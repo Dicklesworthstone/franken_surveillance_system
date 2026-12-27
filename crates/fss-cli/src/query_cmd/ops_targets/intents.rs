@@ -40,8 +40,6 @@ use fss_reference::{ADP_REPLAY_ROW_ID, ReplayCx, RetainedSource};
 use super::{
     CAP_AGENT_PLAN_COMMIT, CAP_AGENT_PLAN_PREPARE, CAP_OBSERVE_STATUS, CAP_RETENTION_COMMIT,
     CAP_RETENTION_PREPARE, OpsEnvelopeParams, OpsError, ensure_deployment_root, is_valid_sha256,
-    render_ok_envelope, render_refusal_envelope, require_capabilities,
-    resolve_effective_capabilities,
 };
 use crate::error::ExitIdentity;
 use crate::json_output::{object, string};
@@ -588,66 +586,50 @@ struct IntentOutcome {
     possibly_occurred: Vec<String>,
 }
 
-/// Executes an operational `plan` preview (read-only, zero mutations) and renders an envelope.
-pub(crate) fn execute_plan(
+/// Preserve the separate launcher and session ceilings across preview and submission.
+pub(crate) fn execute(
     req: &OpsIntentRequest,
+    is_commit: bool,
+    admission: super::session::OperationalAdmission<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> (String, ExitIdentity) {
-    match run_intent(req, false, cancelled) {
-        Ok(params) => render_ok_envelope(&req.root, params),
-        Err(err) => render_refusal_envelope(
-            &req.root,
-            "plan",
-            &req.principal,
-            req.session_id.as_ref(),
-            OPS_PLAN_PAYLOAD_SCHEMA,
-            &err,
-        ),
-    }
-}
-
-/// Executes an operational `commit` (approval-gated, capability-checked, idempotent).
-pub(crate) fn execute_commit(
-    req: &OpsIntentRequest,
-    cancelled: &(dyn Fn() -> bool + Sync),
-) -> (String, ExitIdentity) {
-    match run_intent(req, true, cancelled) {
-        Ok(params) => render_ok_envelope(&req.root, params),
-        Err(err) => render_refusal_envelope(
-            &req.root,
-            "commit",
-            &req.principal,
-            req.session_id.as_ref(),
+    use fss_core::AgentOperation;
+    let (operation, schema, label) = if is_commit {
+        (
+            AgentOperation::Commit,
             OPS_COMMIT_PAYLOAD_SCHEMA,
-            &err,
-        ),
+            "operational commit intent",
+        )
+    } else {
+        (
+            AgentOperation::Plan,
+            OPS_PLAN_PAYLOAD_SCHEMA,
+            "operational plan preview",
+        )
+    };
+    let required_caps = required_caps_for(&req.intent, is_commit);
+    super::session::Request {
+        root: &req.root,
+        principal: &req.principal,
+        session: req.session_id.as_ref(),
+        grants: &req.granted_capabilities,
+        operation,
+        schema,
     }
+    .execute(&required_caps, label, admission, cancelled, || {
+        run_intent(req, is_commit, &required_caps, cancelled)
+    })
 }
 
 fn run_intent<'a>(
     req: &'a OpsIntentRequest,
     is_commit: bool,
+    required_caps: &[&str],
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<OpsEnvelopeParams<'a>, OpsError> {
     if cancelled() {
         return Err(OpsError::Cancelled);
     }
-    let effective = resolve_effective_capabilities(
-        &req.root,
-        &req.principal,
-        req.session_id.as_ref(),
-        &req.granted_capabilities,
-    )?;
-    let required_caps = required_caps_for(&req.intent, is_commit);
-    require_capabilities(
-        &effective,
-        &required_caps,
-        if is_commit {
-            "operational commit intent"
-        } else {
-            "operational plan preview"
-        },
-    )?;
     let approval = if is_commit {
         let digest = req.approval_digest.ok_or_else(|| {
             OpsError::ApprovalRequired(
@@ -736,7 +718,7 @@ fn run_intent<'a>(
         session_id: req.session_id.as_ref(),
         anchor: outcome.anchor,
         view: AgentView::Case,
-        capabilities: required_caps.into_iter().map(str::to_owned).collect(),
+        capabilities: required_caps.iter().copied().map(str::to_owned).collect(),
         privacy_purpose: if is_commit {
             "approval-gated durable operational commit"
         } else {

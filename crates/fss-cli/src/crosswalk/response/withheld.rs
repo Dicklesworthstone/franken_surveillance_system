@@ -8,7 +8,7 @@ use super::{
 use crate::envelope_dispatch::{
     ERR_AGENT_SESSION_STALE, ERR_AGENT_TRANSPORT_DIVERGED, ERR_BUDGET_EXHAUSTED,
     MAX_RESPONSE_ENVELOPE_BYTES,
-    after_dispatch::{NOTICE, PREFIX, RECONCILE, fingerprint, potential_write},
+    after_dispatch::{PREFIX, RECONCILE, fingerprint, notice, potential_write},
     parse_evidence_anchor_json,
 };
 use fss_core::contract_basis::{hydration_contract_basis, probe_contract_basis};
@@ -92,6 +92,7 @@ pub(super) fn verify(
     };
     let source = original(op, basis, negotiated).ok_or(INVALID)?;
     let stateful = potential_write(op, &source);
+    let session = field(root, "sessionId");
     let error = field(root, "errorId").ok_or(INVALID)?;
     let observed = quantity(bytes, "bytes:").ok_or(INVALID)?;
     let ceiling = quantity(limit, "limit:").ok_or(INVALID)?;
@@ -129,7 +130,7 @@ pub(super) fn verify(
         || !one(boundary, "completed", "native_dispatch")
         || !empty(boundary, "notStarted")
         || !empty(boundary, "invalidated")
-        || !one(boundary, "preservedTruth", NOTICE)
+        || !one(boundary, "preservedTruth", notice(session))
         || !(if stateful {
             one(boundary, "possiblyOccurred", op.name())
         } else {
@@ -141,7 +142,7 @@ pub(super) fn verify(
     let anchor = parse_evidence_anchor_json(root.get("inputAnchor").ok_or(INVALID)?, None)
         .map_err(|_| INVALID)?;
     let pointers = [negotiated, request, raw, bytes, limit].map(Clone::clone);
-    let expected = fingerprint(op, error, &anchor, key, &pointers);
+    let expected = fingerprint(op, error, &anchor, key, session, &pointers);
     if field(root, "decisionFingerprint") != Some(expected.to_text().as_str()) {
         return Err(INVALID);
     }

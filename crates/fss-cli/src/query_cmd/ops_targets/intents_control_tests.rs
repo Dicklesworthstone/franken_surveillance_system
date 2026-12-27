@@ -2,6 +2,7 @@
 //! Camera-supervision plans and commits must describe the scope the daemon will execute.
 
 use super::*;
+use crate::query_cmd::ops_targets::render_refusal_envelope;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

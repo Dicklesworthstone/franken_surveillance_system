@@ -243,7 +243,7 @@ pub(crate) fn execute_unified_with_time_and_control(
     };
 
     match verb.backend {
-        UnifiedBackend::InProcessCameras => execute_camera_list(&cmd.args, control),
+        UnifiedBackend::InProcessCameras => execute_camera_list(&cmd.args, clock, control),
         UnifiedBackend::InProcessTwin => twin::execute(&cmd.args, control),
         UnifiedBackend::InProcessGraph {
             default_projection,
@@ -253,9 +253,10 @@ pub(crate) fn execute_unified_with_time_and_control(
             default_projection,
             default_algorithm,
             &cmd.args,
+            clock,
             control,
         ),
-        UnifiedBackend::InProcessHolds => execute_holds_in_process(&cmd.args, control),
+        UnifiedBackend::InProcessHolds => execute_holds_in_process(&cmd.args, clock, control),
         UnifiedBackend::InProcessPrivacyMasks => {
             execute_privacy_list_in_process(&cmd.args, clock, control)
         }
@@ -274,7 +275,7 @@ pub(crate) fn execute_unified_with_time_and_control(
         UnifiedBackend::InProcessFusionOrCompanion {
             binary,
             ablation_mode,
-        } => execute_fusion_or_companion(verb, binary, ablation_mode, &cmd.args, control),
+        } => execute_fusion_or_companion(verb, binary, ablation_mode, &cmd.args, clock, control),
         UnifiedBackend::Companion { .. } => execute_companion(verb, &cmd.args, control),
         UnifiedBackend::InProcessSite | UnifiedBackend::InProcessMigrate => (
             format!(
@@ -449,6 +450,7 @@ fn malformed_json(detail: &str) -> (String, ExitIdentity) {
 
 fn execute_camera_list(
     tokens: &[ArgToken],
+    clock: crate::session_time::Clock<'_>,
     control: &crate::RequestControl<'_>,
 ) -> (String, ExitIdentity) {
     let opts = match parse_in_process_opts(
@@ -467,7 +469,7 @@ fn execute_camera_list(
         site_id: opts.site_id,
         granted_capabilities: opts.capabilities,
     };
-    ops_targets::execute_with_control(&OpsDispatch::Cameras(req), control)
+    ops_targets::execute_with_time_and_control(&OpsDispatch::Cameras(req), clock, control)
 }
 
 fn execute_graph_in_process(
@@ -475,6 +477,7 @@ fn execute_graph_in_process(
     default_projection: &str,
     default_algorithm: &str,
     tokens: &[ArgToken],
+    clock: crate::session_time::Clock<'_>,
     control: &crate::RequestControl<'_>,
 ) -> (String, ExitIdentity) {
     let label = format!("fss graph {verb_name}");
@@ -503,11 +506,12 @@ fn execute_graph_in_process(
         root_node: opts.root_node,
         granted_capabilities: opts.capabilities,
     };
-    ops_targets::execute_with_control(&OpsDispatch::Graph(req), control)
+    ops_targets::execute_with_time_and_control(&OpsDispatch::Graph(req), clock, control)
 }
 
 fn execute_holds_in_process(
     tokens: &[ArgToken],
+    clock: crate::session_time::Clock<'_>,
     control: &crate::RequestControl<'_>,
 ) -> (String, ExitIdentity) {
     let opts = match parse_in_process_opts(
@@ -526,7 +530,7 @@ fn execute_holds_in_process(
         attested_now_ns: opts.attested_now_ns,
         granted_capabilities: opts.capabilities,
     };
-    ops_targets::execute_with_control(&OpsDispatch::Holds(req), control)
+    ops_targets::execute_with_time_and_control(&OpsDispatch::Holds(req), clock, control)
 }
 
 fn execute_privacy_list_in_process(
@@ -553,6 +557,7 @@ fn execute_fusion_or_companion(
     binary: &'static str,
     ablation_mode: bool,
     tokens: &[ArgToken],
+    clock: crate::session_time::Clock<'_>,
     control: &crate::RequestControl<'_>,
 ) -> (String, ExitIdentity) {
     let uses_companion_file = tokens.iter().any(|t| {
@@ -601,7 +606,7 @@ fn execute_fusion_or_companion(
         without_domains: opts.without_domains,
         granted_capabilities: opts.capabilities,
     };
-    ops_targets::execute_with_control(&OpsDispatch::Fusion(req), control)
+    ops_targets::execute_with_time_and_control(&OpsDispatch::Fusion(req), clock, control)
 }
 
 /// Resolves a registered companion or the `fss` host beside the current executable

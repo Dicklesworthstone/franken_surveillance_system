@@ -10,6 +10,9 @@ use crate::agent_orient::{orient_deployment_for_probe, orient_deployment_for_wor
 use crate::agent_session::checkpoint::journal::projection::SessionProjectionSnapshot;
 use crate::retained_source::{ImmutableRetainedSource, RetainedSource};
 
+mod precondition;
+pub use precondition::{OperationalAdmission, WorkspacePrecondition};
+
 /// One explicitly scoped read. View and budget affect this response, never the retained session.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OrientSessionRequest {
@@ -89,8 +92,12 @@ pub fn orient_session_observed(
         None,
         None,
         &|| false,
-        |snapshot| observed(&snapshot.anchor, snapshot.latest_evidence_time),
+        |snapshot, _| {
+            observed(&snapshot.anchor, snapshot.latest_evidence_time);
+            Ok(())
+        },
         |read| project_session_read(read, request),
+        std::convert::identity,
     )?;
     Ok(oriented)
 }
@@ -304,8 +311,12 @@ pub(super) fn with_admitted_session_read_cancellable<T>(
         None,
         None,
         cancelled,
-        observed,
+        |snapshot, _| {
+            observed(snapshot);
+            Ok(())
+        },
         read,
+        std::convert::identity,
     )
 }
 
@@ -331,8 +342,12 @@ pub(super) fn with_admitted_session_metadata_read<T>(
         Some(budget),
         None,
         cancelled,
-        observed,
+        |snapshot, _| {
+            observed(snapshot);
+            Ok(())
+        },
         read,
+        std::convert::identity,
     )
 }
 
@@ -357,7 +372,7 @@ pub(crate) fn observe_session_metadata(
         Some(budget),
         Some(source),
         cancelled,
-        |_| {},
+        |_, _| Ok(()),
         |read| {
             // Ordinary orientation can describe an uncertain tail, but a hydration guard
             // cannot discard that fresh uncertainty after its source owner has closed.
@@ -387,6 +402,7 @@ pub(crate) fn observe_session_metadata(
                 journal_read_usage: crate::retained_source::RetainedReadUsage::default(),
             })
         },
+        std::convert::identity,
     )?;
     observation.journal_read_usage = crate::retained_source::RetainedReadUsage {
         read_bytes,
@@ -406,6 +422,42 @@ pub fn with_live_mask_session<T>(
     clock: &dyn SessionTimeAuthority,
     inspect: impl FnOnce() -> T,
 ) -> Result<T, DeploymentSessionError> {
+    with_operational_session(
+        source,
+        principal,
+        session_id,
+        OperationalAdmission {
+            clock: Some(clock),
+            workspace: None,
+        },
+        fss_core::AgentOperation::Query,
+        inspect,
+        std::convert::identity,
+    )
+}
+
+/// Check a supplied operational session against its own role and current verified head.
+/// The caller still needs every launcher grant and every native approval. Keep the
+/// projection private through the second clock, custody, workspace and prefix checks.
+/// Only then can the caller release the result under the original lock. Never execute
+/// a mutation inside `inspect`, or turn a rejected release into a stateless request.
+pub fn with_operational_session<T, R>(
+    source: &ImmutableRetainedSource<'_>,
+    principal: &PrincipalId,
+    session_id: &SessionId,
+    admission: OperationalAdmission<'_>,
+    operation: fss_core::AgentOperation,
+    inspect: impl FnOnce() -> T,
+    release: impl FnOnce(T) -> R,
+) -> Result<R, DeploymentSessionError> {
+    use fss_core::AgentOperation;
+    let required = match operation {
+        AgentOperation::Query => "CAP-AGENT-QUERY-001",
+        AgentOperation::Investigate => "CAP-AGENT-INVESTIGATE-001",
+        AgentOperation::Plan => "CAP-AGENT-PLAN-PREPARE-001",
+        AgentOperation::Commit => "CAP-AGENT-PLAN-COMMIT-001",
+        _ => return Err(DeploymentSessionError::SessionUnknown),
+    };
     let budget = source.metadata_budget();
     if source.principal() != principal.as_str() {
         budget.fail();
@@ -415,10 +467,17 @@ pub fn with_live_mask_session<T>(
         return Err(SessionTimeError::Cancelled.into());
     }
     budget.ensure_valid().map_err(|_| {
-        DeploymentSessionError::StoreInvalid("retained mask read allowance is unavailable".into())
+        DeploymentSessionError::StoreInvalid(
+            "retained metadata read allowance is unavailable".into(),
+        )
     })?;
+    let clock = admission.clock;
+    let context = match clock {
+        Some(clock) => SessionContext::runtime(source.root(), clock),
+        None => SessionContext::evidence(source.root()),
+    };
     let result = with_admitted_session_history(
-        SessionContext::runtime(source.root(), clock),
+        context,
         principal,
         session_id,
         |root, limits| {
@@ -429,7 +488,10 @@ pub fn with_live_mask_session<T>(
         Some(budget),
         Some(source),
         &|| source.context_cancelled(),
-        |_| {},
+        |_, store| match admission.workspace {
+            Some(expected) => expected.verify(store, principal, session_id),
+            None => Ok(()),
+        },
         |read| {
             let snapshot = source.snapshot();
             if read.head.ledger_tail_uncommitted
@@ -439,10 +501,10 @@ pub fn with_live_mask_session<T>(
                 || snapshot_anchor_token(read.head) != snapshot_anchor_token(snapshot)
             {
                 return Err(DeploymentSessionError::SessionStale(
-                    "mask inventory requires the current verified session head".into(),
+                    "operational request requires the current verified session head".into(),
                 ));
             }
-            if !read.session.capabilities.contains("CAP-AGENT-QUERY-001") {
+            if !read.session.capabilities.contains(required) {
                 return Err(
                     DurableSessionError::Session(ReferenceSessionError::GrantEscalation).into(),
                 );
@@ -451,8 +513,14 @@ pub fn with_live_mask_session<T>(
             if source.admission_cancelled() {
                 return Err(SessionTimeError::Cancelled.into());
             }
+            // The runtime branch checks custody after sampling its release
+            // clock. Evidence time has no second clock callback.
+            if clock.is_none() {
+                revalidate_projection(source)?;
+            }
             Ok(answer)
         },
+        release,
     );
     if result.is_err() {
         budget.fail();
@@ -460,8 +528,23 @@ pub fn with_live_mask_session<T>(
     result.map(|(answer, _, _)| answer)
 }
 
+fn revalidate_projection(
+    source: &ImmutableRetainedSource<'_>,
+) -> Result<(), DeploymentSessionError> {
+    let refuse = |_| {
+        if source.metadata_budget().was_cancelled() {
+            return DeploymentSessionError::Time(SessionTimeError::Cancelled);
+        }
+        DeploymentSessionError::Read(DeploymentReadError::Unreadable {
+            reason: "retained operational custody could not be revalidated".into(),
+        })
+    };
+    source.revalidate_snapshot_metadata().map_err(refuse)?;
+    source.revalidate().map_err(refuse)
+}
+
 #[allow(clippy::too_many_arguments)]
-fn with_admitted_session_history<T>(
+fn with_admitted_session_history<T, R>(
     root: impl SessionRoot,
     principal: &PrincipalId,
     session_id: &SessionId,
@@ -469,9 +552,13 @@ fn with_admitted_session_history<T>(
     metadata_budget: Option<&crate::agent_orient::MetadataReadBudget>,
     session_source: Option<&ImmutableRetainedSource<'_>>,
     cancelled: &dyn Fn() -> bool,
-    observed: impl FnOnce(&DeploymentSnapshot),
+    observed: impl FnOnce(
+        &DeploymentSnapshot,
+        &SessionProjectionSnapshot,
+    ) -> Result<(), DeploymentSessionError>,
     read: impl FnOnce(&AdmittedSessionRead<'_>) -> Result<T, DeploymentSessionError>,
-) -> Result<(T, u64, u64), DeploymentSessionError> {
+    release_checked: impl FnOnce(T) -> R,
+) -> Result<(R, u64, u64), DeploymentSessionError> {
     let checkpoint = || -> Result<(), DeploymentSessionError> {
         if cancelled() {
             Err(SessionTimeError::Cancelled.into())
@@ -483,76 +570,27 @@ fn with_admitted_session_history<T>(
     // every journal/pin read. Existing native session callers keep their established
     // accounting; none receive a fresh allowance through this optional adapter.
     let session_budget = session_source.map(ImmutableRetainedSource::metadata_budget);
-    let read_session_file = |path: &Path, maximum: usize| -> io::Result<Option<Vec<u8>>> {
-        let Some(budget) = session_budget else {
-            return read_bounded(path, maximum);
-        };
-        budget.read_file(path, maximum, cancelled)
-    };
-    checkpoint()?;
+    let read_session_file =
+        |path: &Path, maximum| precondition::session_file(path, maximum, session_budget, cancelled);
     let context = root.session_context();
-    // These existing layout/restore-fence checks perform reads only. In particular a restored
-    // historical checkpoint cannot regain live session authority through this read operation.
+    // Keep the guard, pinned projection and exclusive lock together
+    // through the clock samples and the final journal comparison.
     let local = MetadataReadBudget::default();
     let allowance = metadata_budget.unwrap_or(&local);
     let admission = |root: &Path| check_agent_access(root, Some(allowance), cancelled, None);
-    let root = admission(context.root())?;
-    checkpoint()?;
-    let directory = root.join(SESSIONS_RELPATH);
-    let lock_file = match File::open(directory.join(SESSION_LOCK_FILE)) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(DeploymentSessionError::SessionUnknown);
-        }
-        Err(error) => return Err(io_failure("read-only session lock", &error)),
-    };
-    checkpoint()?;
-    let mut lock = Some(
-        match SpoolLock::try_acquire(lock_file, Arc::new(HostSpoolIo)) {
-            Ok(lock) => lock,
-            Err(TryLockError::WouldBlock) => return Err(DeploymentSessionError::StoreLocked),
-            Err(TryLockError::Error(error)) => {
-                return Err(io_failure("read-only session lock", &error));
-            }
-        },
-    );
-    checkpoint()?;
-    let before = allowance.consumed();
-    admission(&root)?;
-    let after = allowance.consumed();
-    let guard_bytes = after.0 - before.0;
-    let guard_reads = after.1 - before.1;
-    checkpoint()?;
-    let pin_path = directory.join(SESSION_ROOT_PIN_FILE);
-    let mut pin_bytes = read_session_file(&pin_path, MAX_PIN_BYTES)
-        .map_err(|error| io_failure("session root pin", &error))?
-        .ok_or_else(|| {
-            DeploymentSessionError::StoreInvalid(
-                "the existing session root pin is missing; explicit recovery is required"
-                    .to_owned(),
-            )
-        })?;
-    checkpoint()?;
-    let mut pin = std::str::from_utf8(&pin_bytes)
-        .ok()
-        .and_then(|text| ContentDigest::parse(text.trim_end()).ok())
-        .ok_or_else(|| {
-            DeploymentSessionError::StoreInvalid("the pinned session root is malformed".to_owned())
-        })?;
-    let journal_path = directory.join(SESSION_JOURNAL_FILE);
-    let mut bytes = read_session_file(&journal_path, MAX_SESSION_JOURNAL_BYTES)
-        .map_err(|error| io_failure("session journal", &error))?
-        .ok_or_else(|| {
-            DeploymentSessionError::StoreInvalid("the pinned session journal is missing".to_owned())
-        })?;
-    checkpoint()?;
-    let mut store = SessionProjectionSnapshot::from_bytes(
-        &bytes,
-        pin,
-        DurableSessionLimits::default(),
-        WorkClaimLimits::default(),
-    )?;
-    checkpoint()?;
+    let precondition::LockedPrefix {
+        root,
+        directory,
+        mut lock,
+        guard_bytes,
+        guard_reads,
+        pin_path,
+        mut pin_bytes,
+        mut pin,
+        journal_path,
+        mut bytes,
+        mut store,
+    } = precondition::LockedPrefix::read(context.root(), allowance, session_budget, cancelled)?;
     let limits = OrientLimits::default();
     let history = history(&root, &limits)?;
     checkpoint()?;
@@ -560,7 +598,7 @@ fn with_admitted_session_history<T>(
     checkpoint()?;
     // Preserve the already verified historical anchor for a payload-free refusal. The private
     // hydration adapter copies only this observation; it performs no second read or callback.
-    observed(&head);
+    observed(&head, &store)?;
     checkpoint()?;
     let now;
     let mut runtime_journal = None;
@@ -774,7 +812,7 @@ fn with_admitted_session_history<T>(
                 .map(|_| ());
             Ok((observed, admitted))
         };
-        // The live mask reader has two owners that can call back into the transport.
+        // The live projection has two owners that can call back into the transport.
         // Finish both before the last session prefix check, with the session lock
         // still held. Only the retained context may be polled after source verification.
         let mut verification = None;
@@ -798,16 +836,7 @@ fn with_admitted_session_history<T>(
             // Once expiry has been observed, no more disclosure work is needed.
             // Finish prefix verification and settle even if the transport stops.
             if admitted.is_ok() {
-                let refuse = |_| {
-                    if source.metadata_budget().was_cancelled() {
-                        return DeploymentSessionError::Time(SessionTimeError::Cancelled);
-                    }
-                    DeploymentSessionError::Read(DeploymentReadError::Unreadable {
-                        reason: "retained mask custody could not be revalidated".into(),
-                    })
-                };
-                source.revalidate_snapshot_metadata().map_err(refuse)?;
-                source.revalidate().map_err(refuse)?;
+                revalidate_projection(source)?;
             }
             Some((observed, admitted))
         } else {
@@ -896,7 +925,9 @@ fn with_admitted_session_history<T>(
         }
     }
     checkpoint()?;
-    result
+    // No failure or cancellation after handing back the verified result may
+    // overwrite an independently authorized submission or its receipt.
+    result.map(|(verified, bytes, objects)| (release_checked(verified), bytes, objects))
 }
 
 /// Computes an `O(active + learning_top_k)` scaled orientation summary across durable sessions,

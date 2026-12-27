@@ -63,6 +63,8 @@ mod masks;
 mod preview;
 #[path = "operational_mcp_targets_contract/profile.rs"]
 mod profile;
+#[path = "operational_mcp_targets_contract/session.rs"]
+mod session;
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 

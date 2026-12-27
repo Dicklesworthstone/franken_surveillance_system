@@ -35,7 +35,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::fs;
 use std::path::PathBuf;
 
 use fss_core::contract_basis::operations::{
@@ -58,10 +57,6 @@ use fss_core::{
 use fss_reference::agent_orient::{OrientLimits, read_deployment};
 use fss_reference::agent_session::checkpoint::journal::coordination::investigations::InvestigationChange;
 use fss_reference::agent_session::checkpoint::journal::coordination::investigations::evolution::InvestigationCitation;
-use fss_reference::agent_session::checkpoint::journal::{
-    DurableSessionLimits, inspect_session_bytes,
-};
-use fss_reference::agent_session::work_claims::WorkClaimLimits;
 use fss_reference::alert_reconcile::MAX_RECONCILE_STATEMENT_BYTES;
 use fss_reference::deployment_session::claims::{
     ClaimAction, ClaimChange, ClaimRecovery, ClaimRequest, ClaimWork, DEFAULT_LEASE_MS,
@@ -73,9 +68,9 @@ use fss_reference::deployment_session::findings::{
     MAX_FINDING_LINKS,
 };
 use fss_reference::deployment_session::investigation::CaseAction;
+use fss_reference::deployment_session::orient::WorkspacePrecondition;
 use fss_reference::deployment_session::{
     MAX_MISSION_BYTES, MAX_NOTE_BYTES, MAX_OBJECTIVE_BYTES, MAX_SESSION_TOKEN_BUDGET,
-    SESSION_JOURNAL_FILE, SESSIONS_RELPATH,
 };
 
 use crate::agent_json::{self, array, object, optional_string, string, strings};
@@ -1063,11 +1058,13 @@ pub fn dispatch_envelope_json_with_control(
         }
     }
 
-    // Enforce expectedWorkspaceRevision and pre-mutation expectedDecisionFingerprint preconditions
-    // BEFORE executing any command so stale callers never mutate deployment/session state.
-    if let Err(refusal) = verify_workspace_and_decision_preconditions(authority, &validated) {
-        return build_refusal_outcome(authority, *refusal);
-    }
+    // Native operational requests carry their preconditions to the locked
+    // session owner. No journal is opened for these while compiling a route.
+    let workspace =
+        match verify_workspace_and_decision_preconditions(authority, &validated, control) {
+            Ok(workspace) => workspace,
+            Err(refusal) => return build_refusal_outcome(authority, *refusal),
+        };
 
     let command = match compile_operation_payload(authority, &validated) {
         Ok(cmd) => cmd,
@@ -1078,7 +1075,7 @@ pub fn dispatch_envelope_json_with_control(
     if let Some(refusal) = after_dispatch::preflight(&validated, &command, limit) {
         return build_refusal_outcome(authority, refusal);
     }
-    let native = execute_live_fss_with_control(command, control);
+    let native = execute_live_fss_with_control(command, &control.requiring(workspace));
     // The receipt poll is admitted only after verifying the initial snapshot.
     // Match the exact local cancellation diagnostic and its exit. A later
     // cancellation cannot overwrite a completed answer or its receipt.
@@ -1197,12 +1194,13 @@ fn is_readonly_operation(request: &ValidatedRequest) -> bool {
 fn verify_workspace_and_decision_preconditions(
     authority: &DispatchAuthority,
     validated: &ValidatedRequest,
-) -> Result<(), Box<RefusalSpec>> {
+    control: &RequestControl<'_>,
+) -> Result<Option<WorkspacePrecondition>, Box<RefusalSpec>> {
     let need_rev = validated.expected_workspace_revision.is_some();
     let need_pre_fp =
         validated.expected_decision_fingerprint.is_some() && !is_readonly_operation(validated);
     if !need_rev && !need_pre_fp {
-        return Ok(());
+        return Ok(None);
     }
 
     let stale_err = |detail: String| {
@@ -1257,64 +1255,18 @@ fn verify_workspace_and_decision_preconditions(
         }
     };
 
-    let journal_path = authority
-        .root
-        .join(SESSIONS_RELPATH)
-        .join(SESSION_JOURNAL_FILE);
-    let bytes = fs::read(&journal_path).map_err(|_| {
-        stale_err(
-            "Session journal is absent or unreadable; workspace precondition cannot be verified."
-                .to_owned(),
-        )
-    })?;
-    let state = inspect_session_bytes(
-        &bytes,
-        DurableSessionLimits::default(),
-        WorkClaimLimits::default(),
-    )
-    .map_err(|_| {
-        stale_err(
-            "Session journal failed integrity check; workspace precondition refused.".to_owned(),
-        )
-    })?;
-    let owned = state.sessions.iter().any(|entry| {
-        entry.session.session_id == *effective_session
-            && entry.session.principal_id == authority.principal
-            && !entry.closed
-    });
-    if !owned {
-        return Err(stale_err(
-            "Target session is absent, closed, or not owned by the authenticated principal."
-                .to_owned(),
-        ));
+    let expected = WorkspacePrecondition {
+        revision: validated.expected_workspace_revision,
+        decision: validated
+            .expected_decision_fingerprint
+            .filter(|_| need_pre_fp),
+    };
+    if is_operational_contract_basis(&validated.effective_basis) {
+        return Ok(Some(expected));
     }
-
-    let latest_ws = state
-        .workspace_revisions
-        .iter()
-        .filter(|rev| rev.capsule().session_id == *effective_session)
-        .max_by_key(|rev| rev.capsule().revision);
-
-    if let Some(expected_rev) = validated.expected_workspace_revision {
-        let observed_rev = latest_ws.map(|rev| rev.capsule().revision);
-        if observed_rev != Some(expected_rev) {
-            return Err(stale_err(format!(
-                "Workspace revision mismatch: expected {expected_rev}, observed {}.",
-                observed_rev.map_or_else(|| "none".to_owned(), |r| r.to_string())
-            )));
-        }
-    }
-    if need_pre_fp && let Some(expected_fp) = validated.expected_decision_fingerprint {
-        let observed_fp = latest_ws.map(|rev| rev.capsule().decision_digest.as_str());
-        if observed_fp != Some(expected_fp.to_text().as_str()) {
-            return Err(stale_err(format!(
-                "Pre-mutation decisionFingerprint mismatch: expected {}, observed {}.",
-                expected_fp.to_text(),
-                observed_fp.unwrap_or("none")
-            )));
-        }
-    }
-    Ok(())
+    expected.check_recorded(&authority.root,&authority.principal,effective_session,&||control.is_cancelled())
+        .map_err(|_|stale_err("The existing workspace or decision could not be verified at the recorded session head.".into()))?;
+    Ok(None)
 }
 
 /// Verified metadata extracted from a live response envelope.
@@ -4420,6 +4372,7 @@ fn build_dispatch_issue(
             spec.error_id,
             &anchor,
             key.as_deref(),
+            spec.session_id.as_deref(),
             &evidence,
         )
     } else {
@@ -4447,7 +4400,7 @@ fn build_dispatch_issue(
     };
 
     let boundary = if let Some(observation) = &observed {
-        observation.boundary(spec.operation)
+        observation.boundary(spec.operation, spec.session_id.as_deref())
     } else {
         ExecutionBoundary {
             completed: Vec::new(),

@@ -38,8 +38,7 @@ use fss_reference::{ExecBudget, KernelBackend, ScalarExecCx};
 
 use super::{
     CAP_AGENT_INVESTIGATE, OpsEnvelopeParams, OpsError, build_readonly_context,
-    ensure_deployment_root, is_valid_sha256, open_readonly_source, render_ok_envelope,
-    render_refusal_envelope, require_capabilities, resolve_effective_capabilities,
+    ensure_deployment_root, is_valid_sha256, open_readonly_source,
 };
 use crate::error::ExitIdentity;
 use crate::json_output::{array, object, string, strings};
@@ -174,37 +173,47 @@ pub struct ProbeCorroborateRequest {
 /// Executes `investigate --transition probe-detect` and renders an `AgentResponseEnvelope`.
 pub(crate) fn execute_probe_detect(
     req: &ProbeDetectRequest,
+    admission: super::session::OperationalAdmission<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> (String, ExitIdentity) {
-    match run_probe_detect(req, cancelled) {
-        Ok(params) => render_ok_envelope(&req.root, params),
-        Err(err) => render_refusal_envelope(
-            &req.root,
-            "investigate",
-            &req.principal,
-            Some(&req.session_id),
-            PROBE_DETECT_PAYLOAD_SCHEMA,
-            &err,
-        ),
+    super::session::Request {
+        root: &req.root,
+        principal: &req.principal,
+        session: Some(&req.session_id),
+        grants: &req.granted_capabilities,
+        operation: fss_core::AgentOperation::Investigate,
+        schema: PROBE_DETECT_PAYLOAD_SCHEMA,
     }
+    .execute(
+        &[CAP_AGENT_INVESTIGATE],
+        "investigate --transition probe-detect",
+        admission,
+        cancelled,
+        || run_probe_detect(req, cancelled),
+    )
 }
 
-/// Executes `investigate --transition probe-corroborate` and renders an `AgentResponseEnvelope`.
+/// Executes the corroboration probe under this session's investigation grant.
 pub(crate) fn execute_probe_corroborate(
     req: &ProbeCorroborateRequest,
+    admission: super::session::OperationalAdmission<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> (String, ExitIdentity) {
-    match run_probe_corroborate(req, cancelled) {
-        Ok(params) => render_ok_envelope(&req.root, params),
-        Err(err) => render_refusal_envelope(
-            &req.root,
-            "investigate",
-            &req.principal,
-            Some(&req.session_id),
-            PROBE_CORROBORATE_PAYLOAD_SCHEMA,
-            &err,
-        ),
+    super::session::Request {
+        root: &req.root,
+        principal: &req.principal,
+        session: Some(&req.session_id),
+        grants: &req.granted_capabilities,
+        operation: fss_core::AgentOperation::Investigate,
+        schema: PROBE_CORROBORATE_PAYLOAD_SCHEMA,
     }
+    .execute(
+        &[CAP_AGENT_INVESTIGATE],
+        "investigate --transition probe-corroborate",
+        admission,
+        cancelled,
+        || run_probe_corroborate(req, cancelled),
+    )
 }
 
 fn run_probe_detect<'a>(
@@ -219,17 +228,6 @@ fn run_probe_detect<'a>(
             "probe-detect max_frames must be in 1..={MAX_PROBE_DETECT_FRAMES}"
         )));
     }
-    let effective = resolve_effective_capabilities(
-        &req.root,
-        &req.principal,
-        Some(&req.session_id),
-        &req.granted_capabilities,
-    )?;
-    require_capabilities(
-        &effective,
-        &[CAP_AGENT_INVESTIGATE],
-        "investigate --transition probe-detect",
-    )?;
     ensure_deployment_root(&req.root)?;
     let snapshot = read_deployment_cancellable(&req.root, &OrientLimits::default(), cancelled)
         .map_err(|err| OpsError::OperationFailed(format!("deployment snapshot failed: {err}")))?;
@@ -468,17 +466,6 @@ fn run_probe_corroborate<'a>(
             "max_clock_uncertainty_ns outside admitted range".into(),
         ));
     }
-    let effective = resolve_effective_capabilities(
-        &req.root,
-        &req.principal,
-        Some(&req.session_id),
-        &req.granted_capabilities,
-    )?;
-    require_capabilities(
-        &effective,
-        &[CAP_AGENT_INVESTIGATE],
-        "investigate --transition probe-corroborate",
-    )?;
     ensure_deployment_root(&req.root)?;
     let snapshot = read_deployment_cancellable(&req.root, &OrientLimits::default(), cancelled)
         .map_err(|err| OpsError::OperationFailed(format!("deployment snapshot failed: {err}")))?;

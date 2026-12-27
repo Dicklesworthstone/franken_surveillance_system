@@ -17,8 +17,6 @@ use fss_reference::agent_orient::{DeploymentSnapshot, OrientLimits, read_deploym
 
 use super::{
     CAP_AGENT_QUERY, CAP_OBSERVE_STATUS, OpsEnvelopeParams, OpsError, ensure_deployment_root,
-    render_ok_envelope, render_refusal_envelope, require_capabilities,
-    resolve_effective_capabilities,
 };
 use crate::error::ExitIdentity;
 use crate::json_output::{array, object, string};
@@ -55,39 +53,30 @@ pub struct CamerasQueryRequest {
 /// Executes `query --target cameras` and renders a registered `AgentResponseEnvelope`.
 pub(crate) fn execute(
     req: &CamerasQueryRequest,
+    admission: super::session::OperationalAdmission<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> (String, ExitIdentity) {
-    match run(req, cancelled) {
-        Ok(params) => render_ok_envelope(&req.root, params),
-        Err(err) => render_refusal_envelope(
-            &req.root,
-            "query",
-            &req.principal,
-            req.session_id.as_ref(),
-            CAMERAS_PAYLOAD_SCHEMA,
-            &err,
-        ),
+    super::session::Request {
+        root: &req.root,
+        principal: &req.principal,
+        session: req.session_id.as_ref(),
+        grants: &req.granted_capabilities,
+        operation: fss_core::AgentOperation::Query,
+        schema: CAMERAS_PAYLOAD_SCHEMA,
     }
+    .execute(
+        &[CAP_AGENT_QUERY, CAP_OBSERVE_STATUS],
+        "query --target cameras",
+        admission,
+        cancelled,
+        || run(req, cancelled),
+    )
 }
 
 fn run<'a>(
     req: &'a CamerasQueryRequest,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<OpsEnvelopeParams<'a>, OpsError> {
-    if cancelled() {
-        return Err(OpsError::Cancelled);
-    }
-    let effective = resolve_effective_capabilities(
-        &req.root,
-        &req.principal,
-        req.session_id.as_ref(),
-        &req.granted_capabilities,
-    )?;
-    require_capabilities(
-        &effective,
-        &[CAP_AGENT_QUERY, CAP_OBSERVE_STATUS],
-        "query --target cameras",
-    )?;
     ensure_deployment_root(&req.root)?;
     if cancelled() {
         return Err(OpsError::Cancelled);

@@ -17,10 +17,7 @@ use fss_fusion::{
 };
 use fss_reference::agent_orient::{OrientLimits, read_deployment_cancellable};
 
-use super::{
-    CAP_AGENT_QUERY, OpsEnvelopeParams, OpsError, ensure_deployment_root, render_ok_envelope,
-    render_refusal_envelope, require_capabilities, resolve_effective_capabilities,
-};
+use super::{CAP_AGENT_QUERY, OpsEnvelopeParams, OpsError, ensure_deployment_root};
 use crate::error::ExitIdentity;
 use crate::json_output::{array, object, string, strings};
 
@@ -88,35 +85,30 @@ pub struct FusionQueryRequest {
 /// Executes `query --target fusion` and renders a registered `AgentResponseEnvelope`.
 pub(crate) fn execute(
     req: &FusionQueryRequest,
+    admission: super::session::OperationalAdmission<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> (String, ExitIdentity) {
-    match run(req, cancelled) {
-        Ok(params) => render_ok_envelope(&req.root, params),
-        Err(err) => render_refusal_envelope(
-            &req.root,
-            "query",
-            &req.principal,
-            req.session_id.as_ref(),
-            FUSION_PAYLOAD_SCHEMA,
-            &err,
-        ),
+    super::session::Request {
+        root: &req.root,
+        principal: &req.principal,
+        session: req.session_id.as_ref(),
+        grants: &req.granted_capabilities,
+        operation: fss_core::AgentOperation::Query,
+        schema: FUSION_PAYLOAD_SCHEMA,
     }
+    .execute(
+        &[CAP_AGENT_QUERY],
+        "query --target fusion",
+        admission,
+        cancelled,
+        || run(req, cancelled),
+    )
 }
 
 fn run<'a>(
     req: &'a FusionQueryRequest,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<OpsEnvelopeParams<'a>, OpsError> {
-    if cancelled() {
-        return Err(OpsError::Cancelled);
-    }
-    let effective = resolve_effective_capabilities(
-        &req.root,
-        &req.principal,
-        req.session_id.as_ref(),
-        &req.granted_capabilities,
-    )?;
-    require_capabilities(&effective, &[CAP_AGENT_QUERY], "query --target fusion")?;
     ensure_deployment_root(&req.root)?;
     if cancelled() {
         return Err(OpsError::Cancelled);

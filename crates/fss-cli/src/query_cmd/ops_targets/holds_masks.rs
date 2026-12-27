@@ -16,20 +16,19 @@ use fss_core::{
 };
 use fss_reference::ReplayCx;
 use fss_reference::agent_follow::snapshot_anchor_token;
-use fss_reference::agent_orient::{
-    DeploymentHistory, MetadataReadBudget, OrientLimits, read_deployment_cancellable,
-};
+use fss_reference::agent_orient::{DeploymentHistory, MetadataReadBudget, OrientLimits};
 use fss_reference::deletion::holds::{HoldRecord, HoldState};
-use fss_reference::deletion::inspection::{inspect_holds, inspect_policies, inspection_limits};
+use fss_reference::deletion::inspection::{InventoryError, inspect_inventory};
 use fss_reference::deletion::retention::policy::RetentionPolicyRecord;
 use fss_reference::ingest::FileIngestError;
 use fss_reference::ingest::privacy_mask::{MaskBinding, PrivacyMaskError, current_mask_policies};
 use fss_reference::retained_source::ImmutableRetainedSource;
 
+use super::session::OperationalAdmission;
 use super::{
     CAP_AGENT_QUERY, CAP_RETENTION_PREPARE, OpsEnvelopeParams, OpsError, build_readonly_context,
     ensure_deployment_root, open_source_with_budget, readonly_source_limits, render_ok_envelope,
-    render_refusal_envelope, require_capabilities, resolve_effective_capabilities,
+    render_refusal_envelope, require_capabilities,
 };
 use crate::agent_json::evidence_anchor;
 use crate::error::ExitIdentity;
@@ -87,25 +86,30 @@ pub struct PrivacyMasksQueryRequest {
 /// Executes `query --target holds` and renders a registered `AgentResponseEnvelope`.
 pub(crate) fn execute_holds(
     req: &HoldsQueryRequest,
+    admission: OperationalAdmission<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> (String, ExitIdentity) {
-    match run_holds(req, cancelled) {
-        Ok(params) => render_ok_envelope(&req.root, params),
-        Err(err) => render_refusal_envelope(
-            &req.root,
-            "query",
-            &req.principal,
-            req.session_id.as_ref(),
-            HOLDS_PAYLOAD_SCHEMA,
-            &err,
-        ),
+    super::session::Request {
+        root: &req.root,
+        principal: &req.principal,
+        session: req.session_id.as_ref(),
+        grants: &req.granted_capabilities,
+        operation: fss_core::AgentOperation::Query,
+        schema: HOLDS_PAYLOAD_SCHEMA,
     }
+    .execute(
+        &[CAP_AGENT_QUERY, CAP_RETENTION_PREPARE],
+        "query --target holds",
+        admission,
+        cancelled,
+        || run_holds(req, cancelled),
+    )
 }
 
 /// Executes `query --target privacy-masks` and renders a registered `AgentResponseEnvelope`.
 pub(crate) fn execute_privacy_masks(
     req: &PrivacyMasksQueryRequest,
-    clock: crate::session_time::Clock<'_>,
+    admission: OperationalAdmission<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> (String, ExitIdentity) {
     // A transport can signal cancellation just once. Never call it again during
@@ -118,7 +122,7 @@ pub(crate) fn execute_privacy_masks(
         }
         false
     };
-    let result = run_privacy_masks(req, clock, &probe);
+    let result = run_privacy_masks(req, admission, &probe);
     let result = if stopped.load(Ordering::Relaxed) {
         Err(OpsError::Cancelled)
     } else {
@@ -144,20 +148,23 @@ fn run_holds<'a>(
     if cancelled() {
         return Err(OpsError::Cancelled);
     }
-    let effective = resolve_effective_capabilities(
-        &req.root,
-        &req.principal,
-        req.session_id.as_ref(),
-        &req.granted_capabilities,
-    )?;
-    require_capabilities(
-        &effective,
-        &[CAP_AGENT_QUERY, CAP_RETENTION_PREPARE],
-        "query --target holds",
-    )?;
+
     ensure_deployment_root(&req.root)?;
-    let snapshot = read_deployment_cancellable(&req.root, &OrientLimits::default(), cancelled)
-        .map_err(|err| OpsError::OperationFailed(format!("deployment snapshot failed: {err}")))?;
+    let limits = readonly_source_limits();
+    let budget = limits.metadata_budget();
+    let basis = DeploymentHistory::read_metadata_cancellable(
+        &req.root,
+        &limits.snapshot,
+        &budget,
+        cancelled,
+    )
+    .map_err(|_| {
+        if cancelled() {
+            OpsError::Cancelled
+        } else {
+            OpsError::OperationFailed("retention authority metadata cannot be verified".to_owned())
+        }
+    })?;
     let attested_now = match req.attested_now_ns {
         Some((earliest, latest)) => Some(
             CaptureInterval::new(TimestampNs(earliest), TimestampNs(latest)).map_err(|_| {
@@ -169,34 +176,29 @@ fn run_holds<'a>(
 
     let (authority, cx) = build_readonly_context(
         &req.root,
-        &snapshot.site_lineage,
+        basis.site_lineage(),
         &req.principal,
         &[CAP_RETENTION_PREPARE],
     )?;
-    let mut limits = inspection_limits();
-    limits.max_read_bytes = limits.max_read_bytes.min(authority.budgets.bytes as usize);
-    limits.max_read_objects = limits
-        .max_read_objects
-        .min(authority.budgets.storage_operations as usize);
-    let holds_inspection = inspect_holds(cx.root_dir(), &authority, limits, &cx, cancelled)
-        .map_err(|err| OpsError::OperationFailed(format!("hold inspection refused: {err}")))?;
-    let policies_inspection = inspect_policies(cx.root_dir(), &authority, limits, &cx, cancelled)
-        .map_err(|err| {
-        OpsError::OperationFailed(format!("policy inspection refused: {err}"))
-    })?;
+    let inspected = inspect_inventory(cx.root_dir(), &authority, limits, &cx, cancelled, budget);
     cx.drain_and_finalize();
+    let inventory = inspected.map_err(|error| match error {
+        InventoryError::Cancelled => OpsError::Cancelled,
+        InventoryError::Limit => OpsError::BoundsExceeded(error.to_string()),
+        _ => OpsError::OperationFailed(error.to_string()),
+    })?;
 
-    let active_holds = holds_inspection
-        .records
+    let active_holds = inventory
+        .holds
         .iter()
         .filter(|r| r.request().state.is_active())
         .count();
-    let mut hold_rows = Vec::with_capacity(holds_inspection.records.len());
-    for rec in &holds_inspection.records {
+    let mut hold_rows = Vec::with_capacity(inventory.holds.len());
+    for rec in &inventory.holds {
         hold_rows.push(render_hold_record(rec, attested_now)?);
     }
-    let filtered_policies: Vec<&RetentionPolicyRecord> = policies_inspection
-        .records
+    let filtered_policies: Vec<&RetentionPolicyRecord> = inventory
+        .policies
         .iter()
         .filter(|rec| {
             req.sensor
@@ -211,9 +213,9 @@ fn run_holds<'a>(
 
     let mut fp_enc = CanonicalEncoder::new();
     fp_enc.text(HOLDS_DIGEST_DOMAIN);
-    holds_inspection.anchor.encode_canonical(&mut fp_enc);
-    fp_enc.u64(holds_inspection.records.len() as u64);
-    for rec in &holds_inspection.records {
+    inventory.anchor.encode_canonical(&mut fp_enc);
+    fp_enc.u64(inventory.holds.len() as u64);
+    for rec in &inventory.holds {
         fp_enc.digest(rec.digest());
     }
     fp_enc.u64(filtered_policies.len() as u64);
@@ -222,10 +224,10 @@ fn run_holds<'a>(
     }
     let fingerprint = ContentDigest::sha256(&fp_enc.finish());
 
-    let mut proof_pointers = vec![holds_inspection.anchor.state_root.to_text()];
+    let mut proof_pointers = vec![inventory.anchor.state_root.to_text()];
     proof_pointers.extend(
-        holds_inspection
-            .records
+        inventory
+            .holds
             .iter()
             .take(16)
             .map(|r| r.digest().to_text()),
@@ -239,9 +241,9 @@ fn run_holds<'a>(
 
     let payload_json = object(&[
         ("schema", string(HOLDS_PAYLOAD_SCHEMA)),
-        ("siteLineage", string(&snapshot.site_lineage)),
+        ("siteLineage", string(basis.site_lineage())),
         ("activeHoldCount", active_holds.to_string()),
-        ("totalHoldCount", holds_inspection.records.len().to_string()),
+        ("totalHoldCount", inventory.holds.len().to_string()),
         ("holds", array(&hold_rows)),
         ("retentionPolicyCount", filtered_policies.len().to_string()),
         ("retentionPolicies", array(&policy_rows)),
@@ -253,7 +255,7 @@ fn run_holds<'a>(
         operation: "query",
         principal: &req.principal,
         session_id: req.session_id.as_ref(),
-        anchor: holds_inspection.anchor,
+        anchor: inventory.anchor,
         view: AgentView::Case,
         capabilities: vec![CAP_AGENT_QUERY.to_owned(), CAP_RETENTION_PREPARE.to_owned()],
         privacy_purpose: "read-only inspection of legal holds and per-sensor retention policies",
@@ -275,7 +277,7 @@ fn run_holds<'a>(
         boundary: ExecutionBoundary {
             completed: vec![format!(
                 "Verified {} hold record(s) and {} retention policy record(s) read-only.",
-                holds_inspection.records.len(),
+                inventory.holds.len(),
                 filtered_policies.len()
             )],
             not_started: vec![
@@ -288,13 +290,13 @@ fn run_holds<'a>(
             ],
             invalidated: Vec::new(),
         },
-        created_at_ns: snapshot.latest_evidence_time.0,
+        created_at_ns: inventory.latest_evidence_time.0,
     })
 }
 
 fn run_privacy_masks<'a>(
     req: &'a PrivacyMasksQueryRequest,
-    clock: crate::session_time::Clock<'_>,
+    admission: OperationalAdmission<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<OpsEnvelopeParams<'a>, OpsError> {
     if cancelled() {
@@ -317,7 +319,7 @@ fn run_privacy_masks<'a>(
     )
     .map_err(|_| mask_read_refusal(false))?;
     let (_, cx) = build_readonly_context(&req.root, basis.site_lineage(), &req.principal, &[])?;
-    let result = inspect_privacy_masks(req, &basis, &cx, budget, clock, cancelled);
+    let result = inspect_privacy_masks(req, &basis, &cx, budget, admission, cancelled);
     cx.drain_and_finalize();
     result
 }
@@ -405,7 +407,7 @@ fn inspect_privacy_masks<'a>(
     basis: &DeploymentHistory,
     cx: &ReplayCx,
     budget: MetadataReadBudget,
-    clock: crate::session_time::Clock<'_>,
+    admission: OperationalAdmission<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<OpsEnvelopeParams<'a>, OpsError> {
     let source = open_source_with_budget(&req.root, cx, cancelled, budget)
@@ -427,15 +429,27 @@ fn inspect_privacy_masks<'a>(
             "privacy query requires an unchanged, verified session owned by this principal".into(),
         )
     };
-    if let (Some(id), Some(clock)) = (&req.session_id, clock) {
-        use fss_reference::deployment_session::orient::with_live_mask_session;
+    if admission.workspace.is_some() && (req.session_id.is_none() || admission.clock.is_none()) {
+        return Err(session_refusal());
+    }
+    if let (Some(id), Some(_)) = (&req.session_id, admission.clock) {
+        use fss_reference::deployment_session::orient::with_operational_session;
         use fss_reference::deployment_session::{DeploymentSessionError, SessionTimeError};
 
-        let result = with_live_mask_session(&source, &req.principal, id, clock, || {
-            compile_mask_inventory(req, &source, cancelled)
-        });
+        let result = with_operational_session(
+            &source,
+            &req.principal,
+            id,
+            admission,
+            fss_core::AgentOperation::Query,
+            || compile_mask_inventory(req, &source, cancelled),
+            std::convert::identity,
+        );
         let mut answer = result.map_err(|error| match error {
             DeploymentSessionError::Time(SessionTimeError::Cancelled) => OpsError::Cancelled,
+            DeploymentSessionError::SessionStale(_) if admission.workspace.is_some() => {
+                OpsError::session_admission(error)
+            }
             DeploymentSessionError::SessionUnknown | DeploymentSessionError::SessionStale(_) => {
                 session_refusal()
             }

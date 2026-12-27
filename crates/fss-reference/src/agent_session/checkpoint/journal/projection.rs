@@ -182,6 +182,27 @@ impl SessionProjectionSnapshot {
         self.root
     }
 
+    /// Compare a precondition against the existing principal's last committed
+    /// position. This authorizes no disclosure and never supplies a live clock.
+    pub(crate) fn recorded_workspace(
+        &self,
+        principal: &PrincipalId,
+        session_id: &SessionId,
+    ) -> Result<WorkspaceRevision, DurableWorkspaceError> {
+        let observed = self
+            .restored
+            .memory
+            .sessions
+            .get(session_id)
+            .filter(|entry| !entry.closed && entry.session.principal_id == *principal)
+            .map(|entry| entry.last_observed_at)
+            .ok_or(DurableSessionError::Session(
+                ReferenceSessionError::Unavailable,
+            ))?;
+        self.session_workspace(principal, session_id, observed)
+            .map(|(_, revision, _)| revision)
+    }
+
     /// Apply the ordinary owner checks to isolated memory. A rejected future read cannot close
     /// the persisted session or consume its symbols, and a successful one cannot rebase it.
     pub(crate) fn session_workspace(

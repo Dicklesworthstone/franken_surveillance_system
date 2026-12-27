@@ -15,7 +15,7 @@ use super::retention::policy::{PolicyError, RetentionPolicyRecord, retained_poli
 use crate::ReplayCx;
 
 mod intents;
-use crate::agent_orient::OrientLimits;
+use crate::agent_orient::{MetadataReadBudget, OrientLimits};
 use crate::ingest::FileIngestError;
 use crate::retained_source::{
     ImmutableRetainedReadLimits, ImmutableRetainedSource, RetainedReadUsage, RetainedSource,
@@ -84,6 +84,101 @@ pub fn inspect_policies(
     })
 }
 
+/// The two metadata collections behind the operational holds query.
+/// Both the records and empty results are valid only at this exact anchor.
+#[derive(Debug)]
+pub struct RetentionInventory {
+    /// Opening anchor verified again after reconstructing both collections.
+    pub anchor: LedgerAnchor,
+    /// Evidence watermark on that exact snapshot, independent of operator time.
+    pub latest_evidence_time: fss_core::TimestampNs,
+    /// Every hold head including terminal states.
+    pub holds: Vec<HoldRecord>,
+    /// All current policy generations before any sensor filtering.
+    pub policies: Vec<RetentionPolicyRecord>,
+    /// Total charged work including the caller's previous metadata reads.
+    pub read_usage: RetainedReadUsage,
+}
+
+/// A failed constituent or admission withholds the entire inventory.
+#[derive(Debug)]
+pub enum InventoryError {
+    /// Retention read capability or identity mismatch.
+    Unauthorized,
+    /// A supplied work limit exceeds the caller's authority.
+    Limit,
+    /// The caller cancelled before final verification.
+    Cancelled,
+    /// Shared deployment or custody verification failed.
+    Source(Box<FileIngestError>),
+    /// The hold owner rejected its records.
+    Holds(HoldError),
+    /// The policy owner rejected its records.
+    Policies(PolicyError),
+}
+
+impl From<FileIngestError> for InventoryError {
+    fn from(error: FileIngestError) -> Self {
+        match error {
+            FileIngestError::CancellationRequested { .. } => Self::Cancelled,
+            other => Self::Source(Box::new(other)),
+        }
+    }
+}
+
+impl std::fmt::Display for InventoryError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Holds(error) => write!(out, "hold records refused ({})", error.stable_id()),
+            Self::Policies(error) => {
+                write!(out, "retention policies refused ({})", error.stable_id())
+            }
+            Self::Source(_) => out.write_str("retained metadata could not be verified"),
+            Self::Unauthorized => out.write_str("retention inspection is not authorized"),
+            Self::Limit => out.write_str("retention inventory exceeds the read allowance"),
+            Self::Cancelled => out.write_str("retention inspection cancelled"),
+        }
+    }
+}
+impl std::error::Error for InventoryError {}
+
+impl InspectionFailure for InventoryError {
+    fn unauthorized() -> Self {
+        Self::Unauthorized
+    }
+    fn limit() -> Self {
+        Self::Limit
+    }
+    fn cancelled() -> Self {
+        Self::Cancelled
+    }
+}
+
+/// Inspect holds and policies together using the same source, budget, and
+/// final verification. A second inspection cannot supply missing rows.
+pub fn inspect_inventory(
+    root: &Path,
+    authority: &ContextAuthority,
+    limits: ImmutableRetainedReadLimits,
+    cx: &ReplayCx,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    budget: MetadataReadBudget,
+) -> Result<RetentionInventory, InventoryError> {
+    let ((holds, policies, latest_evidence_time), anchor, read_usage) =
+        inspect_with_budget(root, authority, limits, cx, cancelled, budget, |source| {
+            let holds = retained_hold_records(source, cx).map_err(InventoryError::Holds)?;
+            let policies = retained_policy_records(source, cx).map_err(InventoryError::Policies)?;
+            Ok::<_, InventoryError>((holds, policies, source.snapshot().latest_evidence_time))
+        })?;
+    Ok(RetentionInventory {
+        anchor,
+        latest_evidence_time,
+        holds,
+        policies,
+        read_usage,
+    })
+}
+
 trait InspectionFailure: From<FileIngestError> {
     fn unauthorized() -> Self;
     fn limit() -> Self;
@@ -121,6 +216,31 @@ fn inspect<Record, Failure: InspectionFailure>(
     cancelled: &(dyn Fn() -> bool + Sync),
     read: impl FnOnce(&ImmutableRetainedSource<'_>) -> Result<Vec<Record>, Failure>,
 ) -> Result<RetentionInspection<Record>, Failure> {
+    let (records, anchor, read_usage) = inspect_with_budget(
+        root,
+        authority,
+        limits,
+        cx,
+        cancelled,
+        limits.metadata_budget(),
+        read,
+    )?;
+    Ok(RetentionInspection {
+        anchor,
+        records,
+        read_usage,
+    })
+}
+
+fn inspect_with_budget<Rows, Failure: InspectionFailure>(
+    root: &Path,
+    authority: &ContextAuthority,
+    limits: ImmutableRetainedReadLimits,
+    cx: &ReplayCx,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    budget: MetadataReadBudget,
+    read: impl FnOnce(&ImmutableRetainedSource<'_>) -> Result<Rows, Failure>,
+) -> Result<(Rows, LedgerAnchor, RetainedReadUsage), Failure> {
     // Admission happens before filesystem access. Binding only the principal while allowing
     // a different site, root or enlarged read budget would silently widen the caller's grant.
     if authority.validate().is_err()
@@ -156,7 +276,8 @@ fn inspect<Record, Failure: InspectionFailure>(
     if cancelled() || cx.checkpoint("retention_inspection:read").is_err() {
         return Err(Failure::cancelled());
     }
-    let source = ImmutableRetainedSource::open_cancellable(root, limits, cx, cancelled)?;
+    let source =
+        ImmutableRetainedSource::open_with_metadata_budget(root, limits, cx, cancelled, budget)?;
     if authority.anchor_universe != ContentDigest::sha256(source.site_lineage().as_bytes())
         || source.site_lineage().len() > 256
     {
@@ -170,9 +291,5 @@ fn inspect<Record, Failure: InspectionFailure>(
     // records, custody and both journal roots before exposing either records or emptiness.
     source.revalidate_snapshot_metadata()?;
     source.revalidate()?;
-    Ok(RetentionInspection {
-        anchor: source.current_anchor().clone(),
-        records,
-        read_usage: source.usage(),
-    })
+    Ok((records, source.current_anchor().clone(), source.usage()))
 }

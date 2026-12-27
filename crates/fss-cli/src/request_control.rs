@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
-//! Borrowed cancellation of an already owned transport request.
+//! Cancellation and optional preconditions of an already owned request.
+
+use fss_reference::deployment_session::orient::WorkspacePrecondition;
 
 /// A probe of the request owner's existing cancellation state.
 ///
@@ -10,13 +12,21 @@
 #[derive(Clone, Copy)]
 pub struct RequestControl<'a> {
     cancelled: &'a (dyn Fn() -> bool + Sync),
+    pub(crate) workspace: Option<WorkspacePrecondition>,
 }
 
 impl<'a> RequestControl<'a> {
     /// Borrow the cancellation probe of the transport's existing request owner.
     #[must_use]
     pub const fn new(cancelled: &'a (dyn Fn() -> bool + Sync)) -> Self {
-        Self { cancelled }
+        Self {
+            cancelled,
+            workspace: None,
+        }
+    }
+
+    pub(crate) fn requiring(self, workspace: Option<WorkspacePrecondition>) -> Self {
+        Self { workspace, ..self }
     }
 
     /// Preserve the original synchronous CLI behavior, without a cancellation source.

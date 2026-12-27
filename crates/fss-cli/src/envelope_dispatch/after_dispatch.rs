@@ -11,7 +11,13 @@ use super::{
 };
 
 pub(crate) const PREFIX: &str = "trace:dispatch-withheld:";
-pub(crate) const NOTICE: &str = "The native owner returned. Its reply was withheld. Inspect the original request and saved state before taking further action.";
+pub(crate) fn notice(session: Option<&str>) -> &'static str {
+    if session.is_some() {
+        "The native owner returned. Its reply was withheld. Session time or expiry may have advanced. Inspect the original request and saved state before taking further action."
+    } else {
+        "The native owner returned. Its reply was withheld. Inspect the original request and saved state before taking further action."
+    }
+}
 pub(crate) const RECONCILE: &str = "Do not replay. Inspect the journal or receipt for this request and reconcile any pending work with its owner.";
 
 pub(super) fn response_limit(authority: &DispatchAuthority, req: &ValidatedRequest) -> usize {
@@ -42,7 +48,7 @@ fn diagnostic(
     RefusalSpec {
         operation: req.operation,
         request_id: req.request_id.clone(),
-        session_id: req.session_id.as_ref().map(|id| id.as_str().to_owned()),
+        session_id: session(req).map(str::to_owned),
         mission_id: req.mission_id.as_ref().map(|id| id.as_str().to_owned()),
         view: req.view,
         error_id,
@@ -57,6 +63,15 @@ fn diagnostic(
         request_digest: req.request_digest,
         tainted: req.taint.contains_untrusted_control_text,
     }
+}
+
+fn session(req: &ValidatedRequest) -> Option<&str> {
+    req.session_id.as_ref().map(|id| id.as_str()).or_else(|| {
+        req.payload_obj
+            .get("session")?
+            .text()
+            .filter(|id| fss_core::SessionId::parse(*id).is_ok())
+    })
 }
 
 pub(super) fn preflight(
@@ -90,21 +105,20 @@ pub(super) fn preflight(
             "The envelope key differs from the approved operational request.".to_owned(),
             "Inspect the original preview and retain its exact key. Do not issue a replacement key.".to_owned()));
     }
-    if !potential_write(req.operation, &req.effective_basis) {
+    // Named operational reads can settle a clock watermark or expiry. A
+    // stateless read can still use a tighter request-specific output limit.
+    let operational = matches!(command,FssCommand::Query(args) if args.ops.is_some());
+    if !(potential_write(req.operation, &req.effective_basis)
+        || operational && session(req).is_some())
+    {
         return None;
     }
     // These exact owners enforce a smaller cap on the *complete* reply.
     // Payload, token and row limits alone cannot bound an envelope.
-    let required = match command {
-        FssCommand::Query(args)
-            if matches!(
-                &args.ops,
-                Some(OpsDispatch::PlanIntent(_) | OpsDispatch::CommitIntent(_))
-            ) =>
-        {
-            crate::query_cmd::MAX_QUERY_OUTPUT_BYTES
-        }
-        _ => MAX_RESPONSE_ENVELOPE_BYTES,
+    let required = if operational {
+        crate::query_cmd::MAX_QUERY_OUTPUT_BYTES
+    } else {
+        MAX_RESPONSE_ENVELOPE_BYTES
     };
     if limit >= required {
         return None;
@@ -150,7 +164,11 @@ impl Observation {
         agent_json::budget_summary(&self.requested, &consumed)
     }
 
-    pub(super) fn boundary(&self, operation: AgentOperation) -> ExecutionBoundary {
+    pub(super) fn boundary(
+        &self,
+        operation: AgentOperation,
+        session: Option<&str>,
+    ) -> ExecutionBoundary {
         ExecutionBoundary {
             completed: vec!["native_dispatch".to_owned()],
             not_started: Vec::new(),
@@ -159,7 +177,7 @@ impl Observation {
             } else {
                 Vec::new()
             },
-            preserved_truth: vec![NOTICE.to_owned()],
+            preserved_truth: vec![notice(session).to_owned()],
             invalidated: Vec::new(),
         }
     }
@@ -170,6 +188,7 @@ pub(crate) fn fingerprint(
     error: &str,
     anchor: &LedgerAnchor,
     key: Option<&str>,
+    session: Option<&str>,
     pointers: &[String],
 ) -> ContentDigest {
     let mut enc = CanonicalEncoder::new();
@@ -178,6 +197,10 @@ pub(crate) fn fingerprint(
     enc.text(error);
     enc.text(&agent_json::evidence_anchor(anchor));
     enc.text(key.unwrap_or_default());
+    if let Some(id) = session {
+        enc.text("session");
+        enc.text(id);
+    }
     for pointer in pointers {
         enc.text(pointer);
     }
