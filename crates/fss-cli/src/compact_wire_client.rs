@@ -691,11 +691,14 @@ fn context(
 
 // Strip at most one transport line ending. Any other whitespace belongs
 // to the native reply and must be charged and included in its digest.
-fn native_reply(raw: &str) -> Result<(&str, Value), CompactWireError> {
-    let document = raw
-        .strip_suffix("\r\n")
+pub(crate) fn native_document(raw: &str) -> &str {
+    raw.strip_suffix("\r\n")
         .or_else(|| raw.strip_suffix('\n'))
-        .unwrap_or(raw);
+        .unwrap_or(raw)
+}
+
+fn native_reply(raw: &str) -> Result<(&str, Value), CompactWireError> {
+    let document = native_document(raw);
     let parsed = parse_agent_response(document)
         .map_err(|e| CompactWireError::MalformedJson(e.to_string()))?;
     Ok((document, parsed))
@@ -710,7 +713,7 @@ pub fn classify_and_validate_agent_reply(
     classify_parsed(trimmed, &parsed, policy)
 }
 
-fn classify_parsed(
+pub(crate) fn classify_parsed(
     trimmed: &str,
     parsed: &Value,
     policy: &WireClientPolicy,
@@ -872,9 +875,11 @@ fn parse_compact_reply(
         req_str(obj, if is_pulse { "view" } else { "effectiveViewId" })?.to_owned();
     let view = AgentView::from_id(&effective_view_id)
         .map_err(|_| CompactWireError::MissingOrInvalidField("view"))?;
-    if is_pulse && view != AgentView::Pulse {
+    // AOP-001 may open a Pulse session with the larger inline basis.
+    // AOP-003 always binds Pulse to its own smaller wire ceiling.
+    if operation_id == "AOP-003" && is_pulse != (view == AgentView::Pulse) {
         return Err(CompactWireError::DisguisedSchemaSwap(format!(
-            "compact_pulse must use AVIEW-001, observed `{effective_view_id}`"
+            "inconsistent orientation profile `{wire_profile}` and view `{effective_view_id}`"
         )));
     }
 
@@ -1380,6 +1385,25 @@ impl CompactReplySummary {
             || req_str(receipt, "receiptId")? != req_str(obj, "compressionReceiptId")?
         {
             return Err(mismatched("compression receipt"));
+        }
+        // The projection can name a legal but different token grant while
+        // retaining the digest of an authentic answer. Check the admission
+        // against both the receipt and the independent response budget.
+        let target = req_u64(receipt, "targetTokens")?;
+        let requested = req_obj(req_obj(obj, "budgets")?, "requested")?;
+        let view = AgentView::from_id(&self.effective_view_id).map_err(|_| mismatched("view"))?;
+        let CompactHydrationState::PricedOffer { budget_tokens, .. } = &self.hydration else {
+            return Err(mismatched("missing quote"));
+        };
+        let allowed = match budget_tokens {
+            Some(limit) => target == *limit,
+            None => {
+                target == u64::from(view.target_tokens())
+                    || target == u64::from(view.maximum_tokens())
+            }
+        };
+        if !allowed || target != req_u64(requested, "tokens")? {
+            return Err(mismatched("context token grant"));
         }
         // A bounded refusal may withhold an entire group. It can never
         // substitute a different group or present a partial list as complete.

@@ -211,7 +211,7 @@ fn orient_response(
                     &capsule.anchor,
                     capsule.created_at.0,
                     reason,
-                    Some(orientation),
+                    (&orientation.requested, &orientation.consumed),
                 ));
             }
         } else {
@@ -227,7 +227,7 @@ fn replay_refusal(
     anchor: &fss_core::LedgerAnchor,
     created_at_ns: i128,
     reason: Refusal,
-    compiled: Option<&DeploymentOrientation>,
+    budgets: (&BudgetVector, &BudgetVector),
 ) -> (String, ExitIdentity) {
     let operation = crate::session_cmd::Operation {
         command: "orient",
@@ -247,8 +247,8 @@ fn replay_refusal(
     let refusal = match reason {
         Refusal::Budget => crate::session_cmd::Refusal {
             error_id: ERR_AGENT_CONTEXT_INCOMPLETE,
-            reason: "The full answer exceeds the supplied hydration byte limit.".to_owned(),
-            guidance: "Review the fullBytes quote before authorizing a larger output.",
+            reason: "The quoted full answer exceeds the supplied hydration byte limit. The answer has not been regenerated.".to_owned(),
+            guidance: "Check the original fullBytes quote and obtain a fresh orientation if uncertain. A larger grant cannot recover changed context.",
             recovery_class: "never_unchanged",
             safe_retry: ResponseSafeRetry::No,
         },
@@ -261,9 +261,6 @@ fn replay_refusal(
             safe_retry: ResponseSafeRetry::YesAfterRefresh,
         },
     };
-    let budgets = compiled.map_or((&BudgetVector::ZERO, &BudgetVector::ZERO), |orientation| {
-        (&orientation.requested, &orientation.consumed)
-    });
     rendered(
         crate::session_cmd::refusal_response_with_budget(
             &operation,
@@ -271,7 +268,7 @@ fn replay_refusal(
             created_at_ns,
             refusal,
             Some(read_only_boundary(
-                "Withheld the requested full answer.".to_owned(),
+                "Charged the verified deployment read. Withheld the full answer. CPU and latency are unmetered.".to_owned(),
             )),
             budgets,
         ),
@@ -279,6 +276,15 @@ fn replay_refusal(
         "orient",
         &args.root,
     )
+}
+
+/// A pre-projection refusal can report a verified anchor only after paying
+/// for the read. No token cost or successful publication is implied.
+fn snapshot_charge(snapshot: &DeploymentSnapshot) -> BudgetVector {
+    let mut consumed = BudgetVector::ZERO;
+    consumed.bytes = snapshot.bytes_read;
+    consumed.storage_operations = snapshot.files_read;
+    consumed
 }
 
 pub(crate) fn budget_refusal(
@@ -295,11 +301,7 @@ pub(crate) fn budget_refusal(
         .map_err(|_| ContractBasisError::Contract(fss_core::ContractError::BudgetExhausted))?;
     // Both overflows occur after reading this snapshot. Match the stateless
     // success path's metering scope without inventing a context receipt.
-    let consumed = BudgetVector::builder()
-        .bytes(snapshot.bytes_read)
-        .storage_operations(snapshot.files_read)
-        .build()
-        .map_err(|_| ContractBasisError::Contract(fss_core::ContractError::BudgetExhausted))?;
+    let consumed = snapshot_charge(snapshot);
     build_response(ResponseParts {
         operation: "session.orient",
         request_digest,
@@ -402,12 +404,13 @@ pub(crate) fn execute_orient_with_control(
             request: snapshot.anchor.site_lineage.as_bytes().to_vec(),
         };
         return rendered(
-            crate::session_cmd::refusal_response(
+            crate::session_cmd::refusal_response_with_budget(
                 &operation,
                 &snapshot.anchor,
                 snapshot.latest_evidence_time.0,
                 site_refusal(reason),
                 None,
+                (&BudgetVector::ZERO, &snapshot_charge(&snapshot)),
             ),
             ExitIdentity::AGENT_REFUSED,
             "orient",
@@ -439,7 +442,7 @@ pub(crate) fn execute_orient_with_control(
         return cancelled();
     }
     if let Some(replay) = &args.replay
-        && let Some(reason) = replay.refusal
+        && let Some(reason) = replay.refusal_at(&snapshot.anchor)
     {
         return replay_refusal(
             args,
@@ -447,7 +450,7 @@ pub(crate) fn execute_orient_with_control(
             &snapshot.anchor,
             snapshot.latest_evidence_time.0,
             reason,
-            None,
+            (&BudgetVector::ZERO, &snapshot_charge(&snapshot)),
         );
     }
     let trauma_result =

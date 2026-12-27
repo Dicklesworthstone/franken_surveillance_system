@@ -578,16 +578,48 @@ fn compact_orientation_replays_exactly_across_fresh_processes() -> TestResult {
         );
         let tampered = wire.replace("protectedWorlds", "otherWorlds");
         let old = wire.replace(r#""v":2"#, r#""v":1"#);
+        let legacy = wire.replace(
+            "fss.agent_response_compact_envelope.v1",
+            "fss.agent_response_envelope.v1",
+        );
         let wrong_basis = wire.replace(text(&value, "contractBasisDigest")?, "changed");
         let wrong_root = wire.replace(text(field(&value, "anchor")?, "root")?, "changed");
+        let stale_basis = wire.replace(
+            text(&value, "contractBasisDigest")?,
+            &ContentDigest::sha256(b"stale basis").to_text(),
+        );
+        let stale_root = wire.replace(
+            text(field(&value, "anchor")?, "root")?,
+            &ContentDigest::sha256(b"stale root").to_text(),
+        );
         let changed_view = if view == "pulse" {
             wire.replace("AVIEW-001", "AVIEW-002")
         } else {
             wire.replace(text(&value, "effectiveViewId")?, "AVIEW-001")
         };
         let stale = "ERR-AGENT-SESSION-STALE-001";
+        // An untrusted price cannot turn malformed, legacy or foreign input
+        // into advice to spend more, even with a deliberately short grant.
+        for document in [
+            &tampered,
+            &legacy,
+            &wrong_basis,
+            &old,
+            &stale_basis,
+            &stale_root,
+            &changed_view,
+        ] {
+            assert_ne!(document, &wire);
+            let output = replay(PRINCIPAL, document, "1")?;
+            assert_eq!(output.status.code(), Some(5));
+            let refused = parse_mcp_reply(std::str::from_utf8(&output.stdout)?)?;
+            assert_eq!(text(&refused, "errorId")?, stale);
+            assert_eq!(field(&refused, "resnapshotRequired")?, &Value::Bool(true));
+        }
         for (output, error) in [
             (replay("principal:foreign", &wire, &limit)?, stale),
+            (replay("principal:foreign", &wire, "1")?, stale),
+            (replay(PRINCIPAL, &legacy, &limit)?, stale),
             (replay(PRINCIPAL, &tampered, &limit)?, stale),
             (replay(PRINCIPAL, &wrong_basis, &limit)?, stale),
             (replay(PRINCIPAL, &wrong_root, &limit)?, stale),
@@ -607,6 +639,17 @@ fn compact_orientation_replays_exactly_across_fresh_processes() -> TestResult {
                 &Value::Bool(error == stale)
             );
             assert_eq!(field(&refused, "payload")?, &Value::Null);
+            // Even an early refusal verifies a fresh anchor. Charge its read
+            // without claiming a context pack was compiled or published.
+            let cost = field(field(&refused, "budgets")?, "consumed")?;
+            for dimension in ["bytes", "storageOperations"] {
+                assert!(field(cost, dimension)?.integer().is_some_and(|n| n > 0));
+                assert_eq!(
+                    field(cost, dimension)?,
+                    field(field(field(&original, "budgets")?, "consumed")?, dimension)?
+                );
+            }
+            assert_eq!(field(cost, "tokens")?.integer(), Some(0));
         }
         let mismatch = orient(
             PRINCIPAL,
@@ -649,7 +692,7 @@ fn compact_replay_rejects_other_deployments_and_privacy_drift() -> TestResult {
     )?;
     assert!(issued.status.success());
     let wire = String::from_utf8(issued.stdout)?;
-    let verify = |site: &RcT15Fixture, expect_match: bool| -> TestResult {
+    let verify = |site: &RcT15Fixture, grant: &str, expect_match: bool| -> TestResult {
         let before = inventory(&site.root)?;
         let reply = read(
             site,
@@ -657,7 +700,7 @@ fn compact_replay_rejects_other_deployments_and_privacy_drift() -> TestResult {
                 "--hydrate-compact",
                 wire.trim_end(),
                 "--max-hydration-bytes",
-                "1048576",
+                grant,
             ],
         )?;
         let value = parse_mcp_reply(std::str::from_utf8(&reply.stdout)?)?;
@@ -676,8 +719,9 @@ fn compact_replay_rejects_other_deployments_and_privacy_drift() -> TestResult {
         assert_eq!(before, inventory(&site.root)?);
         Ok(())
     };
-    verify(&original, true)?;
-    verify(&other, false)?;
+    verify(&original, "1048576", true)?;
+    verify(&other, "1048576", false)?;
+    verify(&other, "1", false)?;
 
     let cx = RcT15Fixture::context(&original.root)?;
     let mut deployment = ReferenceDeployment::open(&original.root, SITE_ID, &cx)?;
@@ -690,7 +734,8 @@ fn compact_replay_rejects_other_deployments_and_privacy_drift() -> TestResult {
     assert!(preview.replaces.is_some());
     declare_mask(&mut deployment, &mask, preview.approval, &cx)?;
     drop(deployment);
-    verify(&original, false)
+    verify(&original, "1", false)?;
+    verify(&original, "1048576", false)
 }
 
 #[test]

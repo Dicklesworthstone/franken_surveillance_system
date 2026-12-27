@@ -135,8 +135,19 @@ pub(crate) enum Refusal {
     Budget,
 }
 
-/// Store only the expected canonical projection fingerprint, never the supplied
-/// text. The regenerated projection binds the full answer digest, principal,
+/// The four public anchor fields suffice to detect a moved deployment before
+/// suggesting a larger grant. Matching them does not prove a replay is current.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct QuotedAnswer {
+    site_digest: ContentDigest,
+    epoch: u64,
+    sequence: u64,
+    root: ContentDigest,
+    digest: ContentDigest,
+}
+
+/// Store fingerprints and counters, never the supplied projection text.
+/// The regenerated projection binds the full answer digest, principal,
 /// anchor, basis, protected worlds, omissions, warnings and exact wire price.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Replay {
@@ -144,8 +155,8 @@ pub(crate) struct Replay {
     pub(crate) tokens: Option<u64>,
     pub(crate) document: ContentDigest,
     pub(crate) maximum: usize,
-    answer: Option<ContentDigest>,
-    pub(crate) refusal: Option<Refusal>,
+    answer: Option<Box<QuotedAnswer>>,
+    refusal: Option<Refusal>,
 }
 
 fn digest(value: &Value) -> ContentDigest {
@@ -153,32 +164,28 @@ fn digest(value: &Value) -> ContentDigest {
 }
 
 impl Replay {
-    pub(crate) fn parse(wire: &str, maximum: usize) -> Option<Self> {
+    pub(crate) fn parse(wire: &str, maximum: usize, principal: &str) -> Option<Self> {
+        use crate::compact_wire_client::{
+            CompactHydrationState, CompactWireError, ParsedAgentWireReply, WireClientPolicy,
+            classify_parsed, native_document,
+        };
+        // Keep the input parser's stricter request bounds. A replay is a
+        // compact quote, never a multi-megabyte paid response.
+        let wire = native_document(wire);
         let parsed = parse(wire).ok()?;
         let fields = parsed.object()?;
-        let document = digest(&parsed);
-        // Accept the registered additive compact schema (`RC-80`) AND preserve replay compatibility
-        // for legacy compact bytes that carried `fss.agent_response_envelope.v1` + `wireProfile`.
-        // Reject any unrecognized schema or full envelope lacking `wireProfile`.
-        if let Some(schema_val) = fields.get("schema") {
-            let schema = schema_val.text()?;
-            if schema != crate::compact_envelope::COMPACT_RESPONSE_ENVELOPE_SCHEMA
-                && schema != fss_core::AgentResponseEnvelope::SCHEMA
-            {
-                return None;
-            }
+        let schema = fields.get("schema")?.text()?;
+        if schema != crate::compact_envelope::COMPACT_RESPONSE_ENVELOPE_SCHEMA
+            && schema != fss_core::AgentResponseEnvelope::SCHEMA
+        {
+            return None;
         }
-        let pulse = match fields.get("wireProfile")?.text()? {
-            "compact_pulse" => true,
-            "compact" => false,
+        let view_key = match fields.get("wireProfile")?.text()? {
+            "compact_pulse" => "view",
+            "compact" => "effectiveViewId",
             _ => return None,
         };
-        let view = AgentView::from_id(
-            fields
-                .get(if pulse { "view" } else { "effectiveViewId" })?
-                .text()?,
-        )
-        .ok()?;
+        let view = AgentView::from_id(fields.get(view_key)?.text()?).ok()?;
         if !matches!(
             view,
             AgentView::Pulse | AgentView::Brief | AgentView::EpistemicMap
@@ -188,46 +195,56 @@ impl Replay {
         let mut replay = Self {
             view,
             tokens: None,
-            document,
+            document: digest(&parsed),
             maximum,
             answer: None,
             refusal: Some(Refusal::Resnapshot),
         };
-        let handle = if pulse {
-            fields.get("hydration")
-        } else {
-            fields
-                .get("hydrationHandles")
-                .and_then(Value::object)
-                .and_then(|o| o.get("fullCapsule"))
+        // A recognizable but obsolete or malformed projection gets the same
+        // anchored refresh guidance as a changed answer. Never use its price
+        // to ask for more bytes. Only a strict caller-bound offer can select
+        // a projection to regenerate, and check() still verifies both digests.
+        let policy = WireClientPolicy {
+            expected_principal: Some(principal.to_owned()),
+            expected_basis_digest: Some(fss_core::reference_contract_basis().basis_digest()),
+            ..WireClientPolicy::default()
         };
-        let Some(handle) = handle.and_then(Value::object) else {
+        let quote = match classify_parsed(wire, &parsed, &policy) {
+            Ok(ParsedAgentWireReply::CompactPulse(q) | ParsedAgentWireReply::CompactOrient(q)) => q,
+            Err(CompactWireError::MissingOrInvalidField("budgetTokens")) => return None,
+            _ => return Some(replay),
+        };
+        let CompactHydrationState::PricedOffer {
+            full_bytes,
+            answer_digest,
+            budget_tokens,
+            ..
+        } = quote.hydration
+        else {
             return Some(replay);
         };
-        if handle.get("v").and_then(Value::integer) != Some(2)
-            || handle.contains_key("status")
-            || fields
-                .get(if pulse { "op" } else { "operationId" })
-                .and_then(Value::text)
-                != Some("AOP-003")
-            || !matches!(fields.get("sessionId"), None | Some(Value::Null))
-        {
-            return Some(replay);
-        }
-        replay.tokens = match handle.get("budgetTokens") {
-            None => None,
-            Some(n) => {
-                let tokens = u64::try_from(n.integer()?).ok()?;
-                if !(1..=u64::from(view.maximum_tokens())).contains(&tokens) {
-                    return None;
-                }
-                Some(tokens)
-            }
-        };
-        let quoted = usize::try_from(handle.get("fullBytes")?.integer()?).ok()?;
-        replay.answer = Some(ContentDigest::parse(handle.get("answer")?.text()?).ok()?);
-        replay.refusal = (quoted > maximum).then_some(Refusal::Budget);
+        replay.tokens = budget_tokens;
+        replay.answer = Some(Box::new(QuotedAnswer {
+            site_digest: ContentDigest::sha256(quote.anchor_site.as_bytes()),
+            epoch: quote.anchor_epoch,
+            sequence: quote.anchor_seq,
+            root: quote.anchor_root,
+            digest: answer_digest,
+        }));
+        replay.refusal = (full_bytes > maximum).then_some(Refusal::Budget);
         Some(replay)
+    }
+
+    pub(crate) fn refusal_at(&self, anchor: &fss_core::LedgerAnchor) -> Option<Refusal> {
+        if self.answer.as_ref().is_none_or(|answer| {
+            answer.epoch != anchor.ledger_epoch
+                || answer.sequence != anchor.commit_sequence
+                || answer.root != anchor.state_root
+                || answer.site_digest != ContentDigest::sha256(anchor.site_lineage.as_bytes())
+        }) {
+            return Some(Refusal::Resnapshot);
+        }
+        self.refusal
     }
 
     pub(crate) fn check(&self, compact: &str, full: &str) -> Result<(), Refusal> {
@@ -242,7 +259,8 @@ impl Replay {
         }
         let regenerated = parse(compact).map_err(|_| Refusal::Resnapshot)?;
         if digest(&regenerated) != self.document
-            || self.answer != Some(ContentDigest::sha256(full.as_bytes()))
+            || self.answer.as_ref().map(|a| a.digest)
+                != Some(ContentDigest::sha256(full.as_bytes()))
         {
             return Err(Refusal::Resnapshot);
         }
@@ -254,12 +272,64 @@ impl Replay {
 mod tests {
     use super::*;
 
+    const CALLER: &str = "principal:test";
+
     fn pulse(answer: &str, durable: bool) -> String {
+        let digest = string(&ContentDigest::sha256(b"fixture").to_text());
         object(&[
+            (
+                "schema",
+                string(crate::compact_envelope::COMPACT_RESPONSE_ENVELOPE_SCHEMA),
+            ),
             ("wireProfile", string("compact_pulse")),
             ("op", string("AOP-003")),
+            ("outcome", string("ok")),
+            ("principalId", string(CALLER)),
             ("view", string("AVIEW-001")),
+            (
+                "contractBasisDigest",
+                string(
+                    &fss_core::reference_contract_basis()
+                        .basis_digest()
+                        .to_text(),
+                ),
+            ),
+            (
+                "anchor",
+                object(&[
+                    ("site", string("site:test")),
+                    ("epoch", "0".into()),
+                    ("seq", "0".into()),
+                    ("root", digest.clone()),
+                ]),
+            ),
+            ("epistemicState", string("not_observable")),
+            ("completeness", string("partial")),
+            ("decisionFingerprint", digest.clone()),
+            ("payloadDigest", digest.clone()),
+            ("coverageStatus", string("uncertified")),
+            ("absenceCertified", "false".into()),
+            ("coverageGaps", "[]".into()),
             ("protectedWorlds", r#"["must-keep"]"#.into()),
+            ("contradictions", "[]".into()),
+            ("obligations", "[]".into()),
+            ("indeterminate", "[]".into()),
+            ("warnings", "[]".into()),
+            ("affordances", "[]".into()),
+            (
+                "compressionReceipt",
+                object(&[
+                    ("digest", digest),
+                    ("stop", string("target_budget")),
+                    ("fullBytes", answer.len().to_string()),
+                    ("protectedWorlds", "1".into()),
+                    ("contradictions", "0".into()),
+                    ("coverageGaps", "0".into()),
+                    ("obligations", "0".into()),
+                    ("warnings", "0".into()),
+                    ("omittedClasses", "3".into()),
+                ]),
+            ),
             (
                 "hydration",
                 offer(answer.into(), Some(120), durable, REPLAY_WITH_CONTEXT),
@@ -270,7 +340,7 @@ mod tests {
     #[test]
     fn pins_exact_projection_and_full_answer() -> Result<(), &'static str> {
         let original = pulse("first", false);
-        let replay = Replay::parse(&original, 5).ok_or("valid replay")?;
+        let replay = Replay::parse(&original, 5, CALLER).ok_or("valid replay")?;
         assert_eq!(replay.view, AgentView::Pulse);
         assert_eq!(replay.tokens, Some(120));
         assert_eq!(replay.check(&original, "first"), Ok(()));
@@ -279,15 +349,17 @@ mod tests {
             replay.check(&pulse("other", false), "other"),
             Err(Refusal::Resnapshot)
         );
-        let altered = original.replace(r#""must-keep""#, "");
+        let altered = original.replace("must-keep", "relabelled");
         assert_eq!(
-            Replay::parse(&altered, 5)
+            Replay::parse(&altered, 5, CALLER)
                 .ok_or("mutated")?
                 .check(&original, "first"),
             Err(Refusal::Resnapshot)
         );
         assert_eq!(
-            Replay::parse(&original, 4).ok_or("limited")?.refusal,
+            Replay::parse(&original, 4, CALLER)
+                .ok_or("limited")?
+                .refusal,
             Some(Refusal::Budget)
         );
         assert_eq!(replay.check(&original, "longer"), Err(Refusal::Resnapshot));
@@ -306,14 +378,28 @@ mod tests {
             valid.replace(r#""v":2"#, r#""v":3"#),
             valid.replace("AOP-003", "AOP-001"),
             valid.replace("hydration", "oldHandle"),
+            valid.replace(
+                "fss.agent_response_compact_envelope.v1",
+                fss_core::AgentResponseEnvelope::SCHEMA,
+            ),
+            valid.replace(r#""must-keep""#, ""),
+            valid.replace("estimatedTokens", "estimate"),
+            valid.replace(CALLER, "principal:other"),
+            format!(
+                "{valid}{}",
+                " ".repeat(crate::compact_envelope::COMPACT_PULSE_MAX_BYTES)
+            ),
         ] {
-            assert_eq!(
-                Replay::parse(&document, 100).ok_or("projection")?.refusal,
-                Some(Refusal::Resnapshot)
-            );
+            assert_ne!(document, valid);
+            for cap in [1, 100] {
+                let replay = Replay::parse(&document, cap, CALLER).ok_or("projection")?;
+                assert_eq!(replay.refusal, Some(Refusal::Resnapshot));
+                assert_eq!((replay.answer, replay.tokens), (None, None));
+            }
         }
-        assert!(Replay::parse(&valid.replace("120", "99999"), 100).is_none());
-        assert!(Replay::parse(&valid.replace(r#""v":2"#, r#""v":2,"v":2"#), 100).is_none());
+        assert!(Replay::parse(&valid.replace("schema", "oldSchema"), 100, CALLER).is_none());
+        assert!(Replay::parse(&valid.replace("120", "99999"), 100, CALLER).is_none());
+        assert!(Replay::parse(&valid.replace(r#""v":2"#, r#""v":2,"v":2"#), 100, CALLER).is_none());
         Ok(())
     }
 

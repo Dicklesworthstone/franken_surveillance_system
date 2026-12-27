@@ -726,6 +726,7 @@ fn case_6_nested_schema_and_pricing_are_checked_before_hydration() -> TestResult
         if pulse {
             cases.extend([
                 ("op", Some(Value::Text("AOP-008".into()))),
+                ("view", Some(Value::Text("AVIEW-002".into()))),
                 ("compressionReceipt.stop", None),
                 ("hydration.extra", extra),
                 ("hydration.requires", Some(Value::Text(String::new()))),
@@ -743,6 +744,7 @@ fn case_6_nested_schema_and_pricing_are_checked_before_hydration() -> TestResult
         } else {
             cases.extend([
                 ("operationId", Some(Value::Text("AOP-008".into()))),
+                ("effectiveViewId", Some(Value::Text("AVIEW-001".into()))),
                 ("sessionId", None),
                 ("workspaceRevision", Some(Value::Number("-1".into()))),
                 ("missionId", None),
@@ -812,6 +814,14 @@ fn case_7_paid_replay_detects_relabelled_context_and_actions() -> TestResult {
         let mut cases = vec![
             ("epistemicState", Value::Text("known".into())),
             ("completeness", Value::Text("complete".into())),
+            (
+                if view == "pulse" {
+                    "hydration.budgetTokens"
+                } else {
+                    "hydrationHandles.fullCapsule.budgetTokens"
+                },
+                Value::Number("1".into()),
+            ),
             (
                 "compressionReceipt.omittedClasses",
                 Value::Number("99".into()),
@@ -1162,6 +1172,14 @@ fn case_4_recorded_gaps_replay_the_exact_full_answer_through_both_transports() -
                         Some("ERR-AGENT-CONTEXT-INCOMPLETE-001")
                     );
                     assert_eq!(field(&refusal, "payload")?, &Value::Null);
+                    let consumed = field(field(&refusal, "budgets")?, "consumed")?;
+                    for dimension in ["bytes", "storageOperations"] {
+                        assert!(
+                            field(consumed, dimension)?.integer().is_some_and(|n| n > 0),
+                            "unaccounted {dimension} in {view} short read"
+                        );
+                    }
+                    assert_eq!(field(consumed, "tokens")?.integer(), Some(0));
                     continue;
                 }
                 assert_eq!(replay.len(), price);

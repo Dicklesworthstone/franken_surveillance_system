@@ -20,6 +20,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -34,8 +35,11 @@ VERIFY_SCRIPT = REPO_ROOT / "scripts" / "verify_agent_reply.py"
 
 def find_fss_binary() -> Path:
     candidates = []
-    if env_bin := os.environ.get("FSS_BIN"):
-        candidates.append(Path(env_bin))
+    if "FSS_BIN" in os.environ:
+        selected = Path(os.environ["FSS_BIN"])
+        if not selected.is_file() or not os.access(selected, os.X_OK):
+            raise FileNotFoundError("the requested FSS_BIN is not executable")
+        return selected.resolve(strict=True)
     if target_dir := os.environ.get("CARGO_TARGET_DIR"):
         candidates.append(Path(target_dir) / "debug" / "fss")
     candidates.extend([
@@ -63,7 +67,8 @@ class RcT72OfflineSchemaBundleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.fss_source = find_fss_binary()
-        cls.tmp = tempfile.TemporaryDirectory(prefix="fss_rc_t72_relocated_")
+        # Leave space for the commissioned Unix socket in an exported tree.
+        cls.tmp = tempfile.TemporaryDirectory(prefix="t72-")
         cls.root = Path(cls.tmp.name)
         cls.bin_dir = cls.root / "bin"
         cls.work_dir = cls.root / "empty_cwd"
@@ -292,6 +297,106 @@ class RcT72OfflineSchemaBundleTests(unittest.TestCase):
         summary = json.loads(cli_check.stdout)
         self.assertEqual(summary["envelopes"], len(reply_files))
         self.assertEqual(summary["payloads"], len(replies_with_payload))
+
+    def test_relocated_reader_prices_and_checks_compact_replay(self):
+        root = str(self.root / "quote")
+        self._run_fss(["quickstart", "rtsp://127.0.0.1:8554/front",
+                       "--root", root, "--no-model", "--json"], check=True)
+        principal = "principal:offline"
+        read = ["orient", "--json", "--root", root, "--principal", principal]
+        rejected = self.verifier.Rejected
+        for view, budget in (("pulse", 300), ("brief", 1600), ("epistemic_map", 3000)):
+            with self.subTest(view=view):
+                request = [*read, "--view", view, "--budget-tokens", str(budget)]
+                wire = self._run_fss([*request, "--compact"], check=True).stdout
+                full = self._run_fss([*request, "--full"], check=True).stdout
+                quote = self.verifier.strict_json(wire)
+                with self.assertRaises(rejected):
+                    self.reader.verify(quote)
+                native = full.removesuffix(b"\n")
+                price = len(native)
+                inspect = self.reader.verify_compact
+                summary = inspect(wire, principal, price)
+                self.assertEqual(summary["fullBytes"], price)
+                self.assertEqual(summary["wireBytes"], len(wire) - 1)
+                self.assertFalse(summary["hydrated"])
+                hydrated = self._run_fss([*read, "--hydrate-compact", wire.decode().rstrip("\n"),
+                                          "--max-hydration-bytes", str(price)], check=True).stdout
+                self.assertEqual(hydrated, full)
+                for ending in (b"", b"\n", b"\r\n"):
+                    result = inspect(wire[:-1] + ending, principal, price, native + ending)
+                    self.assertEqual(result, dict(summary, hydrated=True))
+                for caller, grant, paid in [
+                    ("principal:other", price, None), (principal, price - 1, None),
+                    (principal, price, full + b"\n"), (principal, price, b" " + native),
+                ]:
+                    with self.assertRaises(rejected):
+                        inspect(wire, caller, grant, paid)
+                legacy = wire.replace(b"agent_response_compact_envelope", b"agent_response_envelope")
+                for invalid in (legacy, full, wire + b" " * 4096, wire.replace(
+                        b'"estimatedTokens":', b'"estimatedTokens":0,"estimatedTokens":')):
+                    with self.assertRaises(rejected):
+                        inspect(invalid, principal, price)
+
+                def altered(path, replacement):
+                    doc = copy.deepcopy(quote)
+                    parent = doc
+                    for key in path[:-1]:
+                        parent = parent[key]
+                    self.assertNotEqual(parent[path[-1]], replacement)
+                    parent[path[-1]] = replacement
+                    return json.dumps(doc, separators=(",", ":")).encode()
+
+                pulse = view == "pulse"
+                handle = ["hydration"] if pulse else ["hydrationHandles", "fullCapsule"]
+                other = "sha256:" + "0" * 64
+                profile = self.verifier.basis_digest(self.bundle_obj["contractBases"][1])
+                for path, value in [
+                    (["view" if pulse else "effectiveViewId"], "AVIEW-002" if pulse else "AVIEW-001"),
+                    (["contractBasisDigest"], other), (["contractBasisDigest"], profile),
+                    (handle + ["requires"], "unknown"), (handle + ["estimatedTokens"], 1),
+                    (["compressionReceipt", "warnings" if pulse else "preservedWarnings"], 100),
+                ]:
+                    with self.assertRaises(rejected):
+                        inspect(altered(path, value), principal, price)
+                for path, value in [
+                    (["anchor", "root"], other), (["decisionFingerprint"], other),
+                    (["compressionReceipt", "digest" if pulse else "receiptDigest"], other),
+                    (handle + ["budgetTokens"], budget - 1),
+                    (["epistemicState"], "conflicted"),
+                    (([] if pulse else ["payload"]) + ["coverageStatus"], "complete_for_declared_domain"),
+                ]:
+                    with self.assertRaises(rejected):
+                        inspect(altered(path, value), principal, price, full)
+
+                actions = ["affordances"] if pulse else ["payload", "affordances"]
+                with self.assertRaises(rejected):
+                    inspect(altered(actions, []), principal, price, full)
+                paused = altered(handle, dict(v=2, status="resnapshot_required",
+                                              reason="safety_context_requires_full_view",
+                                              operation="session.orient"))
+                stopped = inspect(paused, principal, price)
+                self.assertTrue(stopped["resnapshotRequired"])
+                self.assertNotIn("fullBytes", stopped)
+                with self.assertRaises(rejected):
+                    inspect(paused, principal, price, full)
+
+                quote_path, full_path = self.root / "quote.json", self.root / "paid.json"
+                quote_path.write_bytes(wire)
+                full_path.write_bytes(full)
+                command = [sys.executable, "-IB", str(self.relocated_verifier),
+                           "--bundle", str(self.bundle_path), "--sha256", self.bundle_sha256,
+                           "--compact", "--principal", principal, "--hydrated", str(full_path),
+                           "--max-hydration-bytes"]
+                for amount, code in ((price, 0), (price - 1, 1)):
+                    proc = subprocess.run([*command, str(amount), str(quote_path)], cwd=self.work_dir,
+                                          env=self.env, capture_output=True, timeout=30)
+                    self.assertEqual(proc.returncode, code, proc.stderr[:120])
+                    self.assertNotIn(principal.encode(), proc.stdout + proc.stderr)
+                    if code == 0:
+                        self.assertEqual(json.loads(proc.stdout), dict(summary, hydrated=True))
+                    else:
+                        self.assertEqual(proc.stdout, b"")
 
     def test_04_negative_mutations_all_fail_closed(self):
         """Deleting a child, changing bytes, substituting same-basename, mutating escaped pointer,

@@ -384,13 +384,16 @@ pub fn parse_orient_args_with_default_compact(
             .and_then(|(_, value, _)| value.parse::<usize>().ok())
             .filter(|n| (1..=fss_core::json_input::MAX_MCP_TOOL_OUTPUT_BYTES).contains(n))
             .ok_or_else(|| invalid("supply --max-hydration-bytes in 1..=4194304"))?;
+        let principal = principal(command, &values)?;
         let replay = document
-            .and_then(|(_, value, _)| crate::compact_replay::Replay::parse(value, maximum))
+            .and_then(|(_, value, _)| {
+                crate::compact_replay::Replay::parse(value, maximum, principal.as_str())
+            })
             .ok_or_else(|| invalid("supply one complete compact orientation JSON object"))?;
         return Ok(OrientArgs {
             root,
             session: None,
-            principal: principal(command, &values)?,
+            principal,
             site: optional_site(command, &values)?,
             view: replay.view,
             budget_tokens: replay.tokens,

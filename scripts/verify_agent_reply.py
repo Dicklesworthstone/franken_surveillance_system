@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Check full agent reply schemas against a trusted, pinned fss export, entirely offline.
+"""Check full agent replies or a compact orientation quote against a pinned fss export offline.
 
 Copy this file alone. Only reply validation needs jsonschema and referencing.
-This checks wire shape and basis membership. Authority and provenance need separate proof.
+Use --compact for one stateless AOP-003 quote. With --hydrated, check its exact paid reply.
+Authority, current rights and evidence provenance need separate proof.
 """
 import argparse
 import hashlib
@@ -19,6 +20,20 @@ DIRECTORIES = (ROOT, "https://franken-surveillance-system.dev/schemas/",
                "https://franken-surveillance-system.local/schemas/", "https://fss.local/schemas/",
                "https://github.com/Dicklesworthstone/franken_surveillance_system/schemas/")
 ENVELOPE = "agent_response_envelope.v1.json"
+COMPACT = "agent_response_compact_envelope.v1.json"
+WIRE_STOP = "ERR-AGENT-COMPACT-WIRE-OVER-BUDGET-001"
+# Frozen fss/1 stateless orientation views, in context tokens.
+VIEWS = {"AVIEW-001": (120, 300), "AVIEW-002": (800, 1600), "AVIEW-008": (1500, 3000)}
+# AOP-003 uses reference-v4. The other two advertised profiles belong to
+# different operations. Bundle order is immaterial.
+ORIENT_BASIS = "sha256:0b7348151f7ce4ba48a08df561920f090060978d2fba00a9e41c23afc872dd5b"
+OPERATIONS = {name: f"AOP-{index:03}" for index, name in enumerate((
+    "session.open", "session.resume", "session.orient", "session.follow", "query",
+    "investigate", "plan", "commit", "wait", "cancel", "explain", "handoff", "feedback", "doctor",
+), 1)}
+CLASSES = dict(robust="robust_across_envelope", conditional="conditional_on_named_worlds",
+               probe="information_gathering", wait="wait_and_watch",
+               blocked="blocked", unavailable="unavailable")
 DIALECT = "https://json-schema.org/draft/2020-12/schema"
 MIB = 1024 * 1024
 
@@ -175,6 +190,157 @@ def exact_end_anchors(resources):
             todo.extend(resource.subresources())
 
 
+def basis_digest(basis):
+    """Reproduce ContractBasis::encode_canonical independently of the sender."""
+    def text(value):
+        data = value.encode("utf-8")
+        return len(data).to_bytes(8, "big") + data
+
+    def digest(field):
+        value = basis[field]
+        require(re.fullmatch(r"sha256:[a-f0-9]{64}", value), "invalid basis digest")
+        return b"\x01" + bytes.fromhex(value[7:])
+
+    nightly = basis["acceptedNightly"]
+    payload = (text("fss.canonical.v1") + text(basis["schema"]) + text(basis["semanticProtocol"])
+               + digest("schemaCatalogDigest") + text(basis["ontologyGenerationId"])
+               + b"".join(digest(prefix + "RegistryDigest")
+                          for prefix in ("operation", "view", "capability", "error", "cost"))
+               + text(basis["producerReleaseId"])
+               + (b"\x00" if nightly is None else b"\x01" + text(nightly)))
+    return "sha256:" + hashlib.sha256(payload).hexdigest()
+
+
+def native_bytes(raw):
+    """Only a single transport line ending is outside the quoted native bytes."""
+    return raw[:-2] if raw.endswith(b"\r\n") else raw.removesuffix(b"\n")
+
+
+def check_projection(doc, pulse):
+    receipt = doc["compressionReceipt"]
+    view = doc["view" if pulse else "effectiveViewId"]
+    data = doc if pulse else doc["payload"]
+    require(view in VIEWS and pulse == (view == "AVIEW-001")
+            and doc["op" if pulse else "operationId"] == "AOP-003"
+            and doc.get("sessionId") is None and doc.get("workspaceRevision") is None,
+            "expected a stateless orientation")
+    refused = doc["outcome"] == "refused"
+    require(doc["outcome"] in ("ok", "refused")
+            and refused == (receipt["stop" if pulse else "stopReason"] == WIRE_STOP)
+            and (not refused or doc["completeness"] == "bounded"), "inconsistent wire outcome")
+    for key in ("protectedWorlds", "coverageGaps", "obligations", "warnings", "contradictions"):
+        count = key if pulse else "preserved" + key[0].upper() + key[1:]
+        require(receipt[count] == len((doc if key == "warnings" else data)[key]),
+                "inconsistent compression counts")
+    require(doc["contradictions"] == data["contradictions"], "inconsistent contradictions")
+    if refused:
+        require(data["affordances"] == [] or (pulse and data["affordances"] == ["orient.full_reply"]),
+                "wire refusal offered an action")
+        require(not data.get("salientEvents"), "wire refusal supplied events")
+    if not pulse:
+        require(len(data["affordances"]) <= 8 and len(data["salientEvents"]) <= 6
+                and all(a["op"] in OPERATIONS and a["class"] in CLASSES for a in data["affordances"]),
+                "unknown action or excess items")
+    if data["absenceCertified" if pulse else "absenceClaimsCertified"]:
+        require(data["coverageStatus"] == "complete_for_declared_domain" and not data["coverageGaps"],
+                "inconsistent coverage")
+    offer = doc["hydration"] if pulse else doc["hydrationHandles"]["fullCapsule"]
+    require(type(offer["v"]) is int, "invalid quote version")
+    if "status" in offer:
+        require(offer["operation"] == "session.orient", "unknown resnapshot operation")
+        return None
+    size = offer["fullBytes"]
+    require(size == receipt["fullBytes" if pulse else "fullEnvelopeBytes"]
+            and 1 <= size <= 4 * MIB and offer["estimatedTokens"] == (size + 3) // 4
+            and offer["requires"] in ("--root --principal --hydrate-compact --max-hydration-bytes",
+                                      "--hydrate-compact --max-hydration-bytes")
+            and offer.get("budgetTokens", 1) <= VIEWS[view][1]
+            and (pulse or offer["answer"] == doc["fullResponseDigest"]), "invalid quote")
+    return offer
+
+
+def check_gaps(short, full, pulse, status):
+    if short == full:
+        return
+    if status == "uncertified" and full == ["No CoverageWitness is retained for the site."]:
+        require(short == ["no_coverage_witness_retained"], "changed coverage")
+        return
+    require(pulse and status == "not_observable" and len(short) == len(full) == 1, "missing coverage")
+    label, _, sample = full[0].rpartition(" daemon sample at commit ")
+    evidence = sample.rpartition(". Current activity unknown. Evidence ")[2]
+    require(label and re.fullmatch(r"sha256:[0-9a-f]{64}\.", evidence)
+            and short[0] == f"{label} not_observable. Current activity unknown. {evidence[:-1]}",
+            "changed gap witness")
+
+
+def check_recovery(doc, offer, full, pulse):
+    """Compare the serialized commitments and fields shared by both projections."""
+    data = doc if pulse else doc["payload"]
+    capsule = full["payload"]
+    frame = capsule["situationFrame"]
+    worlds = frame["worldEnvelope"]
+    coverage = frame["coverage"]
+    receipt = capsule["compressionReceipt"]
+    small = doc["compressionReceipt"]
+    view = full["effectiveViewId"]
+    refused = doc["outcome"] == "refused"
+    require(full["outcome"] == "ok" and full["operationId"] == "AOP-003"
+            and full["payloadSchema"] == "fss.situation_capsule.v1"
+            and full["principalId"] == capsule["principalId"] == doc["principalId"]
+            and full["contractBasis"] == capsule["contractBasis"]
+            and basis_digest(full["contractBasis"]) == doc["contractBasisDigest"]
+            and view == doc["view" if pulse else "effectiveViewId"] == receipt["viewId"]
+            and full["sessionId"] == capsule["sessionId"] and full["missionId"] == capsule["missionId"]
+            and full["decisionFingerprint"] == doc["decisionFingerprint"] == capsule["decisionFingerprint"]
+            and full["payloadDigest"] == doc["payloadDigest"]
+            and full["epistemicState"] == doc["epistemicState"], "changed context identity")
+    anchor = capsule["anchor"]
+    outer = full["inputAnchor"]
+    if anchor["searchGeneration"] is None and isinstance(outer["searchGeneration"], str):
+        outer = dict(outer, searchGeneration=None)
+    require(outer == anchor == frame["anchor"] == worlds["anchor"] == receipt["sourceAnchor"]
+            and doc["anchor"] == dict(site=anchor["deploymentId"], epoch=anchor["observationEpoch"],
+                                      seq=anchor["capsuleSequence"], root=anchor["authorityRoot"]),
+            "changed anchor")
+    target = receipt["targetTokens"]
+    require(target == full["budgets"]["requested"]["tokens"]
+            and (target == offer["budgetTokens"] if "budgetTokens" in offer else target in VIEWS[view])
+            and receipt["outputDigest"] == small["digest" if pulse else "receiptDigest"]
+            and receipt["receiptId"] == full["compressionReceiptId"], "changed receipt or budget")
+    if not refused:
+        require(doc["completeness"] == full["completeness"]
+                and small["stop" if pulse else "stopReason"] == receipt["stopReason"]
+                and small["omittedClasses"] == len(receipt["omittedClasses"]), "changed compression")
+        if pulse:
+            next_ids = [i["itemId"] for i in capsule["contextPack"]["items"] if i["kind"] == "next_affordance"]
+            require(sorted("context:affordance:" + a for a in data["affordances"]) == sorted(next_ids),
+                    "changed next actions")
+        else:
+            actions = [(a["affordanceId"], a["operationId"], a["robustnessClass"])
+                       for a in capsule["affordances"][:8]]
+            require([(a["id"], OPERATIONS[a["op"]], CLASSES[a["class"]])
+                     for a in data["affordances"]] == actions, "changed recommendations")
+    require(doc["contradictions"] == full["contradictions"]
+            and all(w in doc["warnings"] for w in full["warnings"]), "missing safety context")
+    alternatives = [row["worldId"] for row in worlds["materialAlternativeWorlds"]]
+    expected = alternatives + [row["residualId"] for row in worlds["adversarialResiduals"]]
+    ids = data["protectedWorlds"] if pulse else [row["id"] for row in data["protectedWorlds"]]
+    require(ids == expected or (refused and not ids), "changed protected worlds")
+    effects = data["indeterminate" if pulse else "indeterminateEffects"]
+    require((data["obligations"] == capsule["obligations"] and effects == capsule["indeterminateEffects"])
+            or (refused and not data["obligations"] and not effects), "changed operation or obligation")
+    require(data["coverageStatus"] == coverage["status"]
+            and data["absenceCertified" if pulse else "absenceClaimsCertified"] is coverage["absenceClaimsCertified"],
+            "changed coverage status")
+    if not refused or data["coverageGaps"]:
+        check_gaps(data["coverageGaps"], coverage["gaps"], pulse, data["coverageStatus"])
+    if not pulse:
+        require(doc["missionId"] == full["missionId"] and small["receiptId"] == receipt["receiptId"]
+                and data["capsuleId"] == capsule["capsuleId"] and data["revision"] == capsule["revision"]
+                and all(w["protected"] for w in data["protectedWorlds"][len(alternatives):]),
+                "changed capsule or residual")
+
+
 class Reader:
     def __init__(self, raw, sha256):
         require(hashlib.sha256(raw).hexdigest() == sha256, "bundle pin mismatch")
@@ -209,6 +375,41 @@ class Reader:
         require(self.validators[self.catalog.tags[tag]].is_valid(payload), "invalid payload")
         return True
 
+    def verify_compact(self, raw, principal, maximum, hydrated=None):
+        """Validate a bounded quote before authorizing any independent replay."""
+        wire = native_bytes(raw)
+        require(len(wire) <= 4096 and type(maximum) is int and 1 <= maximum <= 4 * MIB,
+                "invalid compact or hydration byte limit")
+        doc = strict_json(wire)
+        require(COMPACT in self.validators and self.validators[COMPACT].is_valid(doc),
+                "invalid compact orientation")
+        pulse = doc["wireProfile"] == "compact_pulse"
+        require(not pulse or len(wire) <= 1536, "oversized compact pulse")
+        require(doc["principalId"] == principal and re.fullmatch(r"[a-zA-Z0-9._:-]{1,128}", principal),
+                "unexpected principal")
+        bases = [b for b in self.catalog.bases if basis_digest(b) == doc["contractBasisDigest"]]
+        require(doc["contractBasisDigest"] == ORIENT_BASIS
+                and len(bases) == 1 and doc.get("contractBasis", bases[0]) == bases[0],
+                "unadvertised compact basis")
+        offer = check_projection(doc, pulse)
+        summary = dict(wireBytes=len(wire), outcome=doc["outcome"], wireProfile=doc["wireProfile"],
+                       hydrated=False, resnapshotRequired=offer is None)
+        if offer is None:
+            require(hydrated is None, "resnapshot required")
+            return summary
+        require(offer["fullBytes"] <= maximum, "quote exceeds hydration grant")
+        summary.update(fullBytes=offer["fullBytes"], estimatedTokens=offer["estimatedTokens"])
+        if hydrated is not None:
+            paid = native_bytes(hydrated)
+            require(len(paid) == offer["fullBytes"]
+                    and "sha256:" + hashlib.sha256(paid).hexdigest() == offer["answer"],
+                    "full reply differs from quote")
+            full = strict_json(paid)
+            require(self.verify(full), "expected a complete reply")
+            check_recovery(doc, offer, full, pulse)
+            summary["hydrated"] = True
+        return summary
+
 
 def read_bounded(path, limit):
     path = Path(path)
@@ -223,11 +424,28 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", required=True)
     parser.add_argument("--sha256", required=True, help="trusted SHA-256 hex digest of the exact export")
+    parser.add_argument("--compact", action="store_true", help="read one stateless orientation quote")
+    parser.add_argument("--principal", help="expected caller of a compact orientation")
+    parser.add_argument("--max-hydration-bytes", type=int, help="independent byte grant for the quote")
+    parser.add_argument("--hydrated", help="saved full reply for this quote")
     parser.add_argument("replies", nargs="+", metavar="REPLY")
     args = parser.parse_args()
     try:
         require(len(args.replies) <= 256, "too many replies")
         reader = Reader(read_bounded(args.bundle, 32 * MIB), args.sha256)
+        if args.compact:
+            require(len(args.replies) == 1 and args.principal and args.max_hydration_bytes is not None,
+                    "compact requires one quote, a principal and a hydration byte limit")
+            quote = read_bounded(args.replies[0], 4098)
+            summary = reader.verify_compact(quote, args.principal, args.max_hydration_bytes)
+            if args.hydrated is not None:
+                require(not summary["resnapshotRequired"], "resnapshot required")
+                paid = read_bounded(args.hydrated, summary["fullBytes"] + 2)
+                summary = reader.verify_compact(quote, args.principal, args.max_hydration_bytes, paid)
+            print(json.dumps(summary))
+            return 0
+        require(args.principal is None and args.max_hydration_bytes is None and args.hydrated is None,
+                "compact options require --compact")
         payloads = 0
         for path in args.replies:
             payloads += reader.verify(strict_json(read_bounded(path, 16 * MIB)))

@@ -833,6 +833,14 @@ The reader reuses the view and token allowance, verifies the compact projection 
 answer digest against one current read, and returns the exact envelope including `contractBasis`
 and `payload`. A changed answer requires a fresh orientation. No historical answer is stored.
 
+Replay uses the same strict compact grammar as the Rust reader. Refresh a legacy projection
+with the current CLI or MCP server. A recognizable quote with missing safety fields, a different
+caller, a stale contract basis or a different deployment anchor requires a fresh orientation
+even if your byte allowance is short. When the only detected problem is the allowance, check
+the original price before granting more. The server has yet to regenerate the full answer.
+Either refusal charges the storage reads needed to verify the anchor in `budgets.consumed`.
+A refusal before projection spends zero context tokens. CPU time and latency are unmetered.
+
 Check `outcome` before reading a compact count. A wire-limit refusal can quote recovery with
 empty arrays. Those arrays say nothing about the number of open duties. A successful Pulse
 can summarize a single daemon coverage gap by sensor, zone, current uncertainty and the
@@ -1013,12 +1021,30 @@ python3 -IB verify_agent_reply.py --bundle schemas.json \
   --sha256 "${FSS_BUNDLE_SHA256:?missing trusted bundle digest}" reply.json
 ```
 
-Pass one full CLI reply per file, or the decoded agent reply from MCP's text
-content. The reader checks up to 256 replies of 16 MiB each and a 32 MiB export.
+By default, pass one full CLI reply per file, or the decoded agent reply from MCP's
+text content. The reader checks up to 256 replies of 16 MiB each and a 32 MiB export.
 It prints counts only after every check passes. A refusal can be a valid envelope
-with no payload. Compact projections, CLI diagnostics and JSON-RPC wrappers use
-other contracts. Success checks schema shape and exact basis membership. It does
-not authenticate the sender, recompute evidence digests or approve an effect.
+with no payload. CLI diagnostics and JSON-RPC wrappers use other contracts.
+
+For a stateless compact orientation, save the original UTF-8 JSON in `quote.json`.
+Use your expected principal and an independent byte limit. Run the first check
+before requesting any bytes. If `resnapshotRequired` is true, obtain a fresh
+orientation. If `outcome` is `refused`, treat the lists as incomplete. When a
+price exists, the second command checks a separately obtained full answer.
+
+```bash
+python3 -IB verify_agent_reply.py --bundle schemas.json --sha256 "$FSS_BUNDLE_SHA256" \
+  --compact --principal "$principal" --max-hydration-bytes 65536 quote.json
+python3 -IB verify_agent_reply.py --bundle schemas.json --sha256 "$FSS_BUNDLE_SHA256" \
+  --compact --principal "$principal" --max-hydration-bytes 65536 --hydrated full.json quote.json
+```
+
+The compact reader pins the reference-v4 basis and checks the quote's structure,
+price and protected counts. With `--hydrated` it also compares the exact response
+length and digest, anchor, token grant, receipt, safety fields and next actions.
+Reformatting the full answer changes its digest. These offline checks cannot
+authenticate the sender, establish freshness or rights, recompute evidence digests
+or approve an effect. Retain the matching reader and bundle for earlier generations.
 From a checkout, `python3 -B tests/test_cli_packaging.py --reader schemas.json`
 also exercises historical replies and altered inputs against the export.
 
