@@ -924,10 +924,15 @@ none permits partial result delivery.
 ## Cooperative metadata-read cancellation
 | ID | Meaning | Retry policy |
 |---|---|---|
-| `ERR-CLI-READ-CANCELLED-001` | A started doctor, event query or unsessioned orientation observed its request owner's cancellation before it could deliver a complete read; no fresh verified response anchor is available | Start a new explicitly owned request if desired. Do not interpret this refusal as a missing/corrupt deployment, healthy doctor verdict, empty query or physical absence. No automatic retry, store initialization, journal repair or effect rollback occurs. |
+| `ERR-CLI-READ-CANCELLED-001` | A doctor, event query, unsessioned orientation or initial wait verification observed its request owner's cancellation before a complete snapshot was available | Start a new explicitly owned read if desired. This interruption cannot establish deployment health, physical absence, a missing receipt or an effect outcome. No automatic retry, store initialization, journal repair or effect rollback occurs. |
 The universal dispatcher can also return this error before entering the operation.
 That response names the unstarted operation and carries no payload.
 This diagnostic uses `fss.cli_diagnostic.v1` and `EXIT-AGENT-REFUSED-005`.
+For AOP-009 the initial deployment read admits receipt polling only on complete
+verification. Cancellation during that read cannot prove receipt loss. The
+universal dispatcher reports the unstarted poll with no payload. After admission,
+cancelled observation retains the last verified receipt and its anchor in the
+agent response envelope. Only observation can be requested again.
 A query or unsessioned orientation that already has a complete verified snapshot
 uses the existing agent response envelope with `outcome: cancelled`, null payload
 and no continuation or affordances. Its anchor describes that completed observation;

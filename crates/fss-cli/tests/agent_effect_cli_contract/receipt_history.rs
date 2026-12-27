@@ -3,7 +3,113 @@
 //! without restoring the original writer's permission to send.
 
 use super::*;
-use fss_reference::agent_orient::{OrientLimits, read_deployment};
+use fss_reference::agent_orient::{DeploymentHistory, OrientLimits, read_deployment};
+
+// Count the real checkpoints on this immutable fixture. Layouts and restored
+// histories need different amounts of verification. Do not rely on a sleep or
+// make the production reader accept a test-only event.
+pub(super) fn first_poll(root: &Path) -> TestResult<usize> {
+    let checks = AtomicUsize::new(0);
+    let record = || {
+        checks.fetch_add(1, Ordering::Relaxed);
+        false
+    };
+    let history = DeploymentHistory::read_cancellable(root, &OrientLimits::default(), &record)?;
+    history.receipt_snapshot(None, &record)?;
+    // Live command dispatch and wait admission precede the reader.
+    Ok(2 + checks.load(Ordering::Relaxed))
+}
+
+fn check_wait_admission(agent: &Agent, operation: &str, stop_at: usize) -> TestResult {
+    use fss_cli::envelope_dispatch::{
+        DispatchAuthority, RequestEnvelopeSpec, dispatch_envelope_json_with_control,
+    };
+    use fss_cli::{
+        ERR_CLI_READ_CANCELLED, ExitIdentity, RequestControl, execute_live_fss_with_control,
+        parse_fss_args,
+    };
+    use fss_core::{AgentOperation, PrincipalId};
+
+    let args = agent.args("wait", &["--operation", operation, "--deadline-ms=50"]);
+    let command = parse_fss_args(args)?;
+    let calls = AtomicUsize::new(0);
+    let stop = || calls.fetch_add(1, Ordering::Relaxed) >= stop_at;
+    let start = Instant::now();
+    let result = execute_live_fss_with_control(command, &RequestControl::new(&stop));
+    if stop_at == 0 {
+        assert!(result.is_none());
+        return Ok(());
+    }
+    let (raw, exit) = result.ok_or("already dispatched")?;
+    let elapsed = start.elapsed();
+    assert_eq!(exit, ExitIdentity::AGENT_REFUSED);
+    let value = parse(raw.trim())?;
+    assert_eq!(text(&value, &["schema"])?, "fss.cli_diagnostic.v1");
+    assert_eq!(text(&value, &["command"])?, "wait");
+    assert_eq!(text(&value, &["error_id"])?, ERR_CLI_READ_CANCELLED);
+    assert_eq!(text(&value, &["exit_id"])?, exit.identifier);
+    assert_eq!(field(&value, &["effect_started"])?.boolean(), Some(false));
+    assert_eq!(field(&value, &["retryable"])?.boolean(), Some(false));
+    assert_conforms("cli_diagnostic.v1.json", raw.trim(), &agent.scratch)?;
+
+    let authority = DispatchAuthority::owner_standard(
+        agent.root.clone(),
+        PrincipalId::parse("principal:receipt-observer")?,
+    );
+    let request = RequestEnvelopeSpec::for_operation(
+        AgentOperation::Wait,
+        "req:admission",
+        authority.principal.clone(),
+        format!(
+            r#"{{"operation_id":{},"deadline_ms":50}}"#,
+            learning_quote(operation)
+        ),
+    );
+    let request = request.to_json();
+    let steps = AtomicUsize::new(0);
+    // The universal dispatcher checks before and after request validation.
+    let interrupt = || steps.fetch_add(1, Ordering::Relaxed) >= stop_at + 2;
+    let start = Instant::now();
+    let answer =
+        dispatch_envelope_json_with_control(&authority, &request, &RequestControl::new(&interrupt));
+    let dispatch_elapsed = start.elapsed();
+    assert_eq!(answer.exit_identity, exit);
+    assert_eq!(answer.receipt.outcome, "cancelled");
+    assert_eq!(
+        answer.receipt.error_id.as_deref(),
+        Some(ERR_CLI_READ_CANCELLED)
+    );
+    let (_, body) = agent.answer(Some(i32::from(exit.code)), &answer.response_json)?;
+    assert_eq!(text(&body, &["operationId"])?, "AOP-009");
+    assert_eq!(field(&body, &["payload"])?, &Value::Null);
+    assert_eq!(text(&body, &["safeRetry"])?, "no");
+    assert!(texts(&body, &["executionBoundary", "possiblyOccurred"])?.is_empty());
+    eprintln!(
+        "wait admission stop_at={stop_at} native_checks={} native_ns={} native_bytes={} dispatch_checks={} dispatch_ns={} dispatch_bytes={}",
+        calls.load(Ordering::Relaxed),
+        elapsed.as_nanos(),
+        raw.len(),
+        steps.load(Ordering::Relaxed),
+        dispatch_elapsed.as_nanos(),
+        answer.response_json.len()
+    );
+    Ok(())
+}
+
+#[test]
+fn wait_cancelled_before_snapshot_does_not_open_a_missing_site() -> TestResult {
+    let directory = OwnedDirectory::new("wait-cancel")?;
+    let agent = Agent {
+        root: directory.root(),
+        scratch: directory.0.clone(),
+        session: String::new(),
+    };
+    for stop_at in 0..=2 {
+        check_wait_admission(&agent, "operation:absent", stop_at)?;
+        assert!(!agent.root.try_exists()?);
+    }
+    Ok(())
+}
 
 // Reframe real transitions using the journal owner. The two histories
 // contain identical per-operation receipts, in different global orders.
@@ -147,6 +253,19 @@ fn observations(agent: &Agent, operation: &str, state: &str) -> TestResult {
         let before = read(root)?;
         assert_eq!(before.operations, original.operations);
         assert_eq!(before.open_obligations(), original.open_obligations());
+        if state == "prepared" {
+            let path = root.join("effects/journal.fssj");
+            let bytes = fs::read(&path)?;
+            let owner = fs::File::open(&path)?;
+            owner.try_lock()?;
+            let cutoff = first_poll(root)?;
+            assert!(cutoff > 4);
+            for stop_at in [2, cutoff / 2, cutoff - 1] {
+                check_wait_admission(&observer, operation, stop_at)?;
+                check_wait_admission(&observer, "operation:absent", stop_at)?;
+            }
+            assert_eq!(fs::read(&path)?, bytes);
+        }
         wait_across_readers(&observer, "operation:nonexistent:9999", None)?;
         wait_across_readers(&observer, operation, Some(state))?;
         let after = read(root)?;

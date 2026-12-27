@@ -947,8 +947,8 @@
       "id": "ERR-CLI-MISSING-VALUE-001"
     },
     {
-      "description": "A started doctor, event query or unsessioned orientation observed its request owner's cancellation before it could deliver a complete read; no fresh verified response anchor is available",
-      "guidance": "Start a new explicitly owned request if desired. Do not interpret this refusal as a missing/corrupt deployment, healthy doctor verdict, empty query or physical absence. No automatic retry, store initialization, journal repair or effect rollback occurs.",
+      "description": "A doctor, event query, unsessioned orientation or initial wait verification observed its request owner's cancellation before a complete snapshot was available",
+      "guidance": "Start a new explicitly owned read if desired. This interruption cannot establish deployment health, physical absence, a missing receipt or an effect outcome. No automatic retry, store initialization, journal repair or effect rollback occurs.",
       "id": "ERR-CLI-READ-CANCELLED-001"
     },
     {

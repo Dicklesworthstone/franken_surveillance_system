@@ -2331,9 +2331,20 @@ fn wait_answer(
     control: &crate::RequestControl<'_>,
 ) -> Result<Answered, Failure> {
     let limits = OrientLimits::default();
-    let (first, mut pin) = DeploymentHistory::read(&args.root, &limits)
-        .and_then(|history| history.receipt_snapshot(None, &|| false))
-        .map_err(DeploymentSessionError::Read)?;
+    let stopped = || control.is_cancelled();
+    // Until the first snapshot is completely verified there is no receipt
+    // or anchor to return. In particular, never reopen a cancelled read to
+    // diagnose an apparently missing operation.
+    let (first, mut pin) = match DeploymentHistory::read_cancellable(&args.root, &limits, &stopped)
+        .and_then(|history| history.receipt_snapshot(None, &stopped))
+    {
+        Ok(observation) => observation,
+        Err(_) if stopped() => {
+            let (diagnostic, exit) = crate::request_control::cancelled_read("wait", &args.root);
+            return Ok((Ok(diagnostic), exit));
+        }
+        Err(error) => return Err(DeploymentSessionError::Read(error).into()),
+    };
     let Some(initial) = first
         .operations
         .iter()
@@ -2381,7 +2392,6 @@ fn wait_answer(
         if control.is_cancelled() {
             break;
         }
-        let stopped = || control.is_cancelled();
         let poll = DeploymentHistory::read_cancellable(&args.root, &limits, &stopped)
             .and_then(|history| history.receipt_snapshot(Some(&pin), &stopped));
         let (next, next_pin) = match poll {
@@ -2495,15 +2505,7 @@ fn wait_answer(
 
 fn execute_wait(args: &WaitArgs, control: &crate::RequestControl<'_>) -> (String, ExitIdentity) {
     if control.is_cancelled() {
-        return (
-            crate::orient_cmd::execution_diagnostic(
-                "wait",
-                &args.root,
-                crate::orient_cmd::ERR_AGENT_CONTEXT_INCOMPLETE,
-                ExitIdentity::AGENT_REFUSED,
-            ),
-            ExitIdentity::AGENT_REFUSED,
-        );
+        return crate::request_control::cancelled_read("wait", &args.root);
     }
     let request = Operation {
         command: "wait",

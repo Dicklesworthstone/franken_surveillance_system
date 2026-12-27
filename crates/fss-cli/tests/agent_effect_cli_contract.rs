@@ -690,8 +690,9 @@ fn wait_across_readers(agent: &Agent, operation: &str, state: Option<&str>) -> T
 
         // Let the initial dispatch and wait admission proceed. Cancel after
         // the committed receipt is visible at the first bounded poll.
+        let first_poll = receipt_history::first_poll(&agent.root)?;
         let polls = AtomicUsize::new(0);
-        let stop = || polls.fetch_add(1, Ordering::SeqCst) >= 2;
+        let stop = || polls.fetch_add(1, Ordering::SeqCst) >= first_poll;
         let (raw, interrupted) =
             execute_live_fss_with_control(command()?, &fss_cli::RequestControl::new(&stop))
                 .ok_or("observation never started")?;
@@ -711,8 +712,7 @@ fn wait_across_readers(agent: &Agent, operation: &str, state: Option<&str>) -> T
 }
 
 /// Change the isolated fixture once, after the first complete snapshot.
-/// The transport and wait admission are the first two cancellation checks.
-/// The third is inside the polling loop, after the initial snapshot.
+/// Measure the first snapshot's checkpoints before arming the mutation.
 fn poll_after_observation(
     agent: &Agent,
     operation: &str,
@@ -720,10 +720,11 @@ fn poll_after_observation(
 ) -> TestResult<(u8, Value)> {
     use fss_cli::fss_cmd::{execute_live_fss_with_control, parse_fss_args};
     let args = agent.args("wait", &["--operation", operation, "--deadline-ms", "250"]);
+    let first_poll = receipt_history::first_poll(&agent.root)?;
     let checks = AtomicUsize::new(0);
     let swap = std::sync::OnceLock::new();
     let probe = || {
-        if checks.fetch_add(1, Ordering::SeqCst) == 2 {
+        if checks.fetch_add(1, Ordering::SeqCst) == first_poll {
             swap.get_or_init(&change);
         }
         false

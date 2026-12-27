@@ -198,6 +198,8 @@ fn both_follow_modes_stop_at_native_admission_without_creating_session_state() -
 
 #[test]
 fn cancelled_effect_observation_preserves_the_last_receipt_and_entire_deployment() -> Test {
+    use fss_reference::agent_orient::{DeploymentHistory, OrientLimits};
+
     let scratch = Scratch::new("effect-wait")?;
     let (mut deployment, cx) = scratch.initialize()?;
     let operation = OperationId::parse("operation:request-control:effect")?;
@@ -235,6 +237,27 @@ fn cancelled_effect_observation_preserves_the_last_receipt_and_entire_deployment
         principal: PrincipalId::parse("principal:request-control")?,
         deadline_ms: 10_000,
     })));
+    // Dispatch and wait admission come first. A cancellation in the initial
+    // read cannot truthfully identify a receipt, even with the writer held.
+    let early = execute_live_fss_with_control(command.clone(), &RequestControl::new(&probe))
+        .ok_or("started read lost its cancellation diagnostic")?;
+    assert_eq!(early, super::cancelled_read("wait", &scratch.root()));
+    assert_eq!(tree(&scratch.root())?, before);
+
+    // Count the reader's actual checkpoints for this fixture, so this also
+    // exercises the first post-verification poll as the reader evolves.
+    let checks = AtomicUsize::new(0);
+    let count = || {
+        checks.fetch_add(1, Ordering::Relaxed);
+        false
+    };
+    let history =
+        DeploymentHistory::read_cancellable(&scratch.root(), &OrientLimits::default(), &count)?;
+    history.receipt_snapshot(None, &count)?;
+    let first_poll = 2 + checks.load(Ordering::Relaxed);
+    assert!(first_poll > 2);
+    let polls = AtomicUsize::new(0);
+    let probe = || polls.fetch_add(1, Ordering::Relaxed) >= first_poll;
     let (body, exit) = execute_live_fss_with_control(command, &RequestControl::new(&probe))
         .ok_or("started observation lost its receipt")?;
     assert_eq!(exit, ExitIdentity::AGENT_REFUSED, "{body}");

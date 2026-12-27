@@ -1044,8 +1044,17 @@ pub fn dispatch_envelope_json_with_control(
         Err(refusal) => return build_refusal_outcome(authority, *refusal),
     };
 
-    let Some((raw_response, exit_identity)) = execute_live_fss_with_control(command, control)
-    else {
+    let native = execute_live_fss_with_control(command, control);
+    // The receipt poll is admitted only after verifying the initial snapshot.
+    // Match the exact local cancellation diagnostic and its exit. A later
+    // cancellation cannot overwrite a completed answer or its receipt.
+    let wait_interrupted = validated.operation == AgentOperation::Wait
+        && native.as_ref().is_some_and(|answer| {
+            answer.1 == ExitIdentity::AGENT_REFUSED
+                && answer == &crate::request_control::cancelled_read("wait", &authority.root)
+                && control.is_cancelled()
+        });
+    let Some((raw_response, exit_identity)) = native.filter(|_| !wait_interrupted) else {
         return build_refusal_outcome(
             authority,
             RefusalSpec {
@@ -1060,7 +1069,11 @@ pub fn dispatch_envelope_json_with_control(
                 recovery_class: "operator_action_required",
                 safe_retry: ResponseSafeRetry::No,
                 resnapshot_required: false,
-                detail: "Request owner cancelled execution before command start.".to_owned(),
+                detail: if wait_interrupted {
+                    "Request owner interrupted initial verification. Receipt polling did not start. The effect outcome remains unknown. Do not resend the effect."
+                } else {
+                    "Request owner cancelled execution before command start."
+                }.to_owned(),
                 remediation: "Start a fresh request with an active request owner.".to_owned(),
                 request_payload_schema: validated.payload_schema,
                 request_digest: validated.request_digest,

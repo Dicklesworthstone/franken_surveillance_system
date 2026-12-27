@@ -429,6 +429,17 @@ finish their ordinary bounded native path. No operation is preemptively terminat
 and cancellation never supplies a new grant, renews a deadline, acknowledges a page
 or issues the application-level `cancel` tool.
 
+For `wait`, the request owner also controls the first deployment read. If
+interrupted before verification finishes, the native tool returns
+`ERR-CLI-READ-CANCELLED-001` with exit 5 and MCP sets `isError`. There is no
+receipt or verified site anchor to show. The universal dispatcher records
+that receipt polling never started. A fresh read needs a new request owner.
+Once a receipt has been verified, an interrupted poll preserves the last
+verified receipt in the cancelled response. In either case, check the
+original operation by ID. Never resend an effect on the strength of an
+interrupted wait. On older builds a cancellation during admission may instead
+be reported as incomplete context or a transport mismatch.
+
 Ordinary and durable follow parks request sleeps in slices of at most 25 ms,
 checking the same request owner between slices. This preserves the 250 ms interval
 between native read admissions and the original wait deadline. A cancellation
