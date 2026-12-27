@@ -108,10 +108,27 @@ class TestLiveRepoConsistency(unittest.TestCase):
         self.assertEqual(summary["agent_views_count"], 8)
         self.assertEqual(summary["qualification_lanes_count"], 16)
         self.assertEqual(summary["costs_count"], 41)
-        # 236 interchange/CLI schemas (including RC-80/81/82) and 16 native/provenance
-        # registrations (including RC-89 SCHEMA-BUILD-PROVENANCE-001).
-        self.assertEqual(summary["schemas_count"], 252)
+        # RC-158 names eleven existing CLI/MCP payloads. Native H2 v2 already
+        # had its own row and must not be counted again.
+        self.assertEqual(summary["schemas_count"], 263)
         rows = parse_markdown_table_rows((ROOT / "registries/SCHEMAS.md").read_text())
+        crosswalk = json.loads((ROOT / "architecture/operation_crosswalk.json").read_bytes())
+        payloads = crosswalk["reference_operational_payloads"]
+        self.assertEqual(set(payloads), {"AOP-005", "AOP-006", "AOP-007", "AOP-008"})
+        for operation, expected in {
+            "AOP-005": [
+                "fss.agent_ops_cameras.v1", "fss.agent_ops_graph.v1", "fss.agent_ops_fusion.v1",
+                "fss.agent_ops_holds.v1", "fss.agent_ops_privacy_masks.v1",
+                "fss.agent_hydration_h2.v1", "fss.agent_hydration_h2.v2", "fss.agent_hydration_h3.v1",
+            ],
+            "AOP-006": ["fss.agent_ops_probe_detect.v1", "fss.agent_ops_probe_corroborate.v1"],
+            "AOP-007": ["fss.agent_ops_intent_plan.v1"],
+            "AOP-008": ["fss.agent_ops_intent_commit.v1"],
+        }.items():
+            self.assertCountEqual(payloads[operation], expected)
+            for name in expected:
+                owners = [row[2] for row in rows if len(row) >= 3 and row[1] == name]
+                self.assertEqual(owners, ["CLI output"], name)
         for kind in ("plan", "preview"):
             name = f"site_probe_{kind}.v1"
             path = f"schemas/{name}.json"
