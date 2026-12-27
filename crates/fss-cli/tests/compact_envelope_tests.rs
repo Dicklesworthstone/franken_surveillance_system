@@ -391,7 +391,8 @@ fn assert_site_refusal(
         assert_eq!(field(&value, "retryable")?, &Value::Bool(false));
         assert_eq!(text(&value, "recovery_class")?, "never_unchanged");
         assert!(!wire.contains(SITE_ID));
-        assert!(text(&value, "reason")?.contains("--site"));
+        assert!(text(&value, "detail")?.contains("--site"));
+        assert!(field(&value, "reason").is_err());
     }
     Ok(value)
 }

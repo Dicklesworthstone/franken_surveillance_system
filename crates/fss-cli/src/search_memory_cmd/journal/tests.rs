@@ -37,7 +37,7 @@ fn canonical_legacy_retries_stop_at_both_journal_bounds() -> Result<()> {
     assert_eq!(exact.len(), MAX_SNAPSHOT_WIRE_BYTES);
     let control = RequestControl::uncancelled();
     let history = History::replay(exact.as_bytes(), &control)?;
-    assert_eq!(history.notes, [long.clone()]);
+    assert_eq!(history.notes.as_slice(), std::slice::from_ref(&long));
     let inversion = Mutation::Invert {
         id: "memory:oak",
         reason: "wrong",
