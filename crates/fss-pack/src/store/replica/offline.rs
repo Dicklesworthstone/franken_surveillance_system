@@ -12,6 +12,7 @@ use crate::format::{
     PACK_RECORD_HEADER_LEN, PackObjectState, decode_footer_tail, decode_record_header,
     decode_sealed_footer, read_exact_at_bounded, verify_record_slice,
 };
+use crate::store::StoreLock;
 use crate::{
     PackError, PackId, PackIoOperation, PackLocation, PackReadBudget, PackStore,
     ReadonlyCatalogSnapshot, RootStatus, VirtualRootRecord, validate_root_id,
@@ -56,11 +57,11 @@ fn history(path: &Path, budget: &PackReadBudget) -> Result<Vec<u8>> {
 }
 
 struct Offline {
-    _lock: File,
     catalog: ReadonlyCatalogSnapshot,
     packs: PathBuf,
     locations: BTreeMap<ContentDigest, PackLocation>,
     records: usize,
+    _lock: StoreLock,
 }
 
 impl PackStore {
@@ -140,6 +141,7 @@ impl Offline {
             TryLockError::WouldBlock => PackError::StoreLocked,
             TryLockError::Error(err) => PackError::io(PackIoOperation::Lock, err),
         })?;
+        let lock = StoreLock(lock);
         let snap_path = roots.join("catalog.snap");
         let snapshot = match fs::symlink_metadata(&snap_path) {
             Ok(_) => Some(history(&snap_path, budget)?),
@@ -317,5 +319,117 @@ impl ReplicaSource for Offline {
             ));
         }
         Ok((location, body.to_vec()))
+    }
+}
+
+#[cfg(test)]
+mod lock_handoff {
+    use super::*;
+    use crate::{
+        DurabilityMode, PACK_KIND_OBJECT_MANIFEST, PACK_KIND_RAW_PAYLOAD, PackConfig,
+        PackObjectInput,
+    };
+    use fss_core::{CanonicalEncode, TimestampNs};
+    use fss_object::ObjectManifest;
+    use fss_publication::SlotName;
+
+    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn inherited_writer_handle() -> TestResult {
+        handoff(false)
+    }
+
+    #[test]
+    fn inherited_shared_reader_handle() -> TestResult {
+        handoff(true)
+    }
+
+    fn handoff(shared: bool) -> TestResult {
+        for durability in [DurabilityMode::Fsync, DurabilityMode::FullSync] {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "fss-pack-handoff-{}-{durability:?}-{shared}-{stamp}",
+                std::process::id()
+            ));
+            fs::create_dir(&dir)?;
+            let writer = || {
+                PackStore::open(
+                    &dir,
+                    PackConfig {
+                        durability,
+                        ..PackConfig::default()
+                    },
+                )
+            };
+            let owner = writer()?;
+            let raw = b"source";
+            let leaf = ContentDigest::sha256(raw);
+            let manifest = ObjectManifest::new("event", [leaf], None)?;
+            owner.append_batch(&[
+                PackObjectInput::new(PACK_KIND_RAW_PAYLOAD, 0, raw),
+                PackObjectInput::new(PACK_KIND_OBJECT_MANIFEST, 0, &manifest.canonical_bytes()),
+            ])?;
+            let record = VirtualRootRecord::from_manifest(
+                &SlotName::parse("event-1")?,
+                &manifest,
+                42,
+                1,
+                TimestampNs(10),
+            )?;
+            owner.publish_root(record.clone())?;
+            let reader = || {
+                Offline::open(
+                    &dir,
+                    &record.root_id,
+                    None,
+                    &read_budget(8, 1 << 20)?,
+                    &mut || Ok(()),
+                )
+            };
+            assert!(matches!(reader(), Err(PackError::StoreLocked)));
+            assert!(matches!(writer(), Err(PackError::StoreLocked)));
+            // A child between fork and exec retains the same file description.
+            let duplicate = if shared {
+                drop(owner);
+                let (first, _) = reader()?;
+                let (other, _) = reader()?;
+                let fd = first._lock.0.try_clone()?;
+                drop(first);
+                assert!(matches!(writer(), Err(PackError::StoreLocked)));
+                drop(other);
+                fd
+            } else {
+                let fd = owner._lock.0.try_clone()?;
+                drop(owner);
+                fd
+            };
+            let successor = writer()?;
+            successor.append_batch(&[PackObjectInput::new(PACK_KIND_RAW_PAYLOAD, 0, b"new")])?;
+            drop(duplicate);
+            assert!(matches!(writer(), Err(PackError::StoreLocked)));
+            assert!(matches!(reader(), Err(PackError::StoreLocked)));
+            assert_eq!(successor.read_verified(&leaf)?, raw);
+            drop(successor);
+            let cancelled = Offline::open(
+                &dir,
+                &record.root_id,
+                None,
+                &read_budget(8, 1 << 20)?,
+                &mut || {
+                    assert!(matches!(writer(), Err(PackError::StoreLocked)));
+                    Err(PackError::Cancelled)
+                },
+            );
+            assert!(matches!(cancelled, Err(PackError::Cancelled)));
+            assert_eq!(
+                writer()?.read_verified(&ContentDigest::sha256(b"new"))?,
+                b"new"
+            );
+            assert!(dir.join("LOCK").is_file());
+        }
+        Ok(())
     }
 }

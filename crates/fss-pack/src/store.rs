@@ -88,13 +88,23 @@ pub struct PackTelemetrySnapshot {
     pub fd_pool: FdPoolStats,
 }
 
+/// Release the advisory lock at the end of ownership, even on recovery
+/// errors. A child between fork and exec can still have a duplicate of
+/// the open file description when the owner's descriptor closes.
+struct StoreLock(File);
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Append-only sealed packfile object store and unbounded virtual root catalog.
 pub struct PackStore {
     root_dir: PathBuf,
     packs_dir: PathBuf,
     index_dir: PathBuf,
     config: PackConfig,
-    _lock_file: File,
     index: Arc<RwLock<PackIndex>>,
     fd_pool: Arc<FdPool>,
     reader_epochs: Arc<ReaderEpochTracker>,
@@ -110,6 +120,8 @@ pub struct PackStore {
     cumulative_read_bytes: Arc<AtomicU64>,
     last_append_latency_us: Arc<AtomicU64>,
     recovery_report: StoreRecoveryReport,
+    // Fields drop in declaration order. Keep exclusion through writer teardown.
+    _lock: StoreLock,
 }
 
 impl PackStore {
@@ -146,6 +158,7 @@ impl PackStore {
             }
         }
 
+        let lock = StoreLock(lock_file);
         let tombstone_log = ObjectTombstoneLog::open_for_store(
             &roots_dir,
             &packs_dir,
@@ -193,7 +206,6 @@ impl PackStore {
             packs_dir,
             index_dir,
             config,
-            _lock_file: lock_file,
             index,
             fd_pool,
             reader_epochs,
@@ -210,6 +222,7 @@ impl PackStore {
                 packs: pack_recovery,
                 catalog: catalog_recovery,
             },
+            _lock: lock,
         })
     }
 

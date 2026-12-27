@@ -34,6 +34,19 @@ Corrupt **published** checkpoints retain separate diagnostics.
 Native backup treats the two quarantine locations differently.
 See [V2 recovery files](deployment_backup.md#v2-recovery-files) before planning.
 
+## Pack ownership during handoff
+
+The pack writer holds an exclusive lock on `objects/LOCK`. An offline
+replica reader holds a shared lock on the same file. Close all owners
+before switching modes. A second writer or an overlapping writer and
+reader receive `StoreLocked` immediately. A live second reader still
+blocks a writer after the first reader closes.
+
+The last field of each owner releases its lock explicitly after teardown.
+This also applies when recovery fails after acquisition. A duplicate
+descriptor inherited while starting a child cannot extend the owner's
+lease. Do not unlink `LOCK` or retry a failed append to test availability.
+
 ## Append outcomes
 
 A normal `CommitReceipt` names the canonical sequence, batch identity, anchor, and
