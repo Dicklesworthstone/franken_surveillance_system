@@ -15,12 +15,11 @@
 //! canonical ledger!
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -42,6 +41,11 @@ use fss_projection_store::{
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+#[path = "support/scale_evidence.rs"]
+mod scale_evidence;
+#[path = "support/scale_run.rs"]
+mod scale_run;
+
 const CUTS_PER_CATEGORY: usize = 10;
 const PHASE_PACK_APPEND: &str = "pack_append_rotation";
 const PHASE_ROOT_PUBLISH: &str = "post_pack_pre_root_publish";
@@ -60,10 +64,7 @@ impl TempCrashDir {
         let id = SIGKILL_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
         let root =
             std::env::temp_dir().join(format!("fss-sigkill-{label}-{}-{id}", std::process::id()));
-        if root.exists() {
-            fs::remove_dir_all(&root)?;
-        }
-        fs::create_dir_all(&root)?;
+        fs::create_dir(&root)?;
         Ok(Self { root })
     }
 }
@@ -155,7 +156,6 @@ fn emit_line(line: &str) {
 
 fn child_pack_append_rotation(dir: &Path, cut_id: usize) -> TestResult {
     let store = PackStore::open(dir, pack_cfg_for_sigkill(8 * 1024))?;
-    emit_line("READY");
     for iter in 0_u64..50_000 {
         let mut batch_bufs: Vec<(Vec<u8>, ContentDigest)> = Vec::with_capacity(4);
         for k in 0_u64..4 {
@@ -173,13 +173,15 @@ fn child_pack_append_rotation(dir: &Path, cut_id: usize) -> TestResult {
             let idx = iter * 4 + k as u64;
             emit_line(&format!("ACK_OBJ:{idx}:{}", digest.to_text()));
         }
+        if iter == 1 {
+            emit_line("READY");
+        }
     }
     Ok(())
 }
 
 fn child_post_pack_pre_root_publish(dir: &Path, cut_id: usize) -> TestResult {
     let store = PackStore::open(dir, pack_cfg_for_sigkill(12 * 1024))?;
-    emit_line("READY");
     for iter in 0_u64..50_000 {
         let payload = deterministic_payload(PHASE_ROOT_PUBLISH, cut_id, iter, 2_048);
         let digest = ContentDigest::sha256(&payload);
@@ -217,6 +219,9 @@ fn child_post_pack_pre_root_publish(dir: &Path, cut_id: usize) -> TestResult {
             let _ = store.publish_root(rec)?;
         }
         emit_line(&format!("ACK_ROOT:{iter}:{root_id}:{}", digest.to_text()));
+        if iter == 7 {
+            emit_line("READY");
+        }
     }
     Ok(())
 }
@@ -229,7 +234,6 @@ fn child_ledger_epoch_checkpoint(dir: &Path, cut_id: usize) -> TestResult {
         IncompleteTailPolicy::Truncate,
     )?;
     let mut gens: BTreeMap<ObjectId, u64> = BTreeMap::new();
-    emit_line("READY");
     for iter in 1_u64..=50_000 {
         let slot = iter % 16;
         let obj_id = ObjectId::parse(format!("obj:sk:{cut_id:02}:{slot:02}"))?;
@@ -265,6 +269,9 @@ fn child_ledger_epoch_checkpoint(dir: &Path, cut_id: usize) -> TestResult {
             receipt.anchor.state_root.to_text(),
             receipt.history_root.to_text()
         ));
+        if iter == 7 {
+            emit_line("READY");
+        }
     }
     Ok(())
 }
@@ -275,8 +282,8 @@ fn child_pack_compaction_unlink(dir: &Path, cut_id: usize) -> TestResult {
     let mut candidates: Vec<RetentionCandidate> = Vec::new();
     let mut seq = 0_u64;
 
-    // Pre-seed 6 sealed packs mixing pinned held objects + unheld evictable objects before READY,
-    // then continuously run compaction waves while parent fires SIGKILL!
+    // Start the cut timer only after real pack retirement, never on held rows alone.
+    let mut ready = false;
     for round in 0_u64..10_000 {
         for k in 0_u64..12 {
             seq += 1;
@@ -324,9 +331,6 @@ fn child_pack_compaction_unlink(dir: &Path, cut_id: usize) -> TestResult {
             });
         }
         let _ = store.seal_active_pack()?;
-        if round == 0 {
-            emit_line("READY");
-        }
         let eval_now = TimestampNs(1_700_000_000_000 + i128::from(seq + 100) * 10_000);
         if let RetentionPlanOutcome::Evict(batch) =
             plan_retention(&ring_cfg, &candidates, eval_now)?
@@ -338,7 +342,7 @@ fn child_pack_compaction_unlink(dir: &Path, cut_id: usize) -> TestResult {
                 .map(|t| t.import_id.clone())
                 .collect();
             candidates.retain(|c| !evicted_ids.contains(&c.import_id));
-            let _report = store.compact_sealed_packs(
+            let report = store.compact_sealed_packs(
                 &proof,
                 CompactionPolicy {
                     min_live_ratio_ppm: 800_000,
@@ -346,7 +350,19 @@ fn child_pack_compaction_unlink(dir: &Path, cut_id: usize) -> TestResult {
                     max_packs_per_pass: None,
                 },
             )?;
-            emit_line(&format!("ACK_COMPACT:{}", round + 1));
+            if report.packs_unlinked_empty > 0 || report.packs_rewritten > 0 {
+                emit_line(&format!(
+                    "ACK_COMPACT:{}:{}:{}:{}",
+                    round + 1,
+                    report.packs_scanned,
+                    report.packs_unlinked_empty,
+                    report.packs_rewritten
+                ));
+                if !ready {
+                    emit_line("READY");
+                    ready = true;
+                }
+            }
         }
     }
     Ok(())
@@ -370,8 +386,6 @@ fn child_mvcc_wal_snapshot(dir: &Path, cut_id: usize) -> TestResult {
         proj_cfg_for_sigkill(),
     )?;
     let mut gens: BTreeMap<ObjectId, u64> = BTreeMap::new();
-    emit_line("READY");
-
     for iter in 1_u64..=50_000 {
         let cam = iter % 10;
         let sensor = SensorId::parse(format!("sensor:cam-{cam:03}"))?;
@@ -428,6 +442,10 @@ fn child_mvcc_wal_snapshot(dir: &Path, cut_id: usize) -> TestResult {
             receipt.anchor.state_root.to_text(),
             receipt.history_root.to_text()
         ));
+        if iter == 4 {
+            let _ = packs.seal_active_pack()?;
+            emit_line("READY");
+        }
     }
     Ok(())
 }
@@ -455,139 +473,9 @@ fn sigkill_child_worker_entrypoint() -> TestResult {
 // Parent orchestrator & strict cold-disk post-SIGKILL verifiers
 // ---------------------------------------------------------------------------
 
-#[derive(Default)]
-struct ChildAckLog {
-    ready: bool,
-    lines: Vec<String>,
-    diag: Vec<String>,
-}
-
-struct KilledChildOutcome {
-    killed_by_sigkill: bool,
-    ack_lines: Vec<String>,
-}
-
-fn spawn_and_sigkill_child(
-    phase: &str,
-    work_dir: &Path,
-    cut_id: usize,
-    delay_us: u64,
-) -> TestResult<KilledChildOutcome> {
-    let exe = std::env::current_exe()?;
-    let mut child = Command::new(&exe)
-        .arg("--exact")
-        .arg("sigkill_child_worker_entrypoint")
-        .arg("--nocapture")
-        .env("FSS_SIGKILL_CHILD", "1")
-        .env("FSS_SIGKILL_PHASE", phase)
-        .env("FSS_SIGKILL_DIR", work_dir)
-        .env("FSS_SIGKILL_CUT_ID", cut_id.to_string())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-
-    let stdout = child.stdout.take().ok_or("child stdout pipe unavailable")?;
-    let stderr = child.stderr.take().ok_or("child stderr pipe unavailable")?;
-    let log = Arc::new(Mutex::new(ChildAckLog::default()));
-    let log_reader = Arc::clone(&log);
-    let log_stderr = Arc::clone(&log);
-
-    let reader_handle = thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
-        while let Ok(n) = reader.read_line(&mut line) {
-            if n == 0 {
-                break;
-            }
-            let trimmed = line.trim().to_owned();
-            if let Ok(mut guard) = log_reader.lock() {
-                if trimmed == "READY" || trimmed.ends_with(" READY") {
-                    guard.ready = true;
-                } else if let Some(ack_idx) = trimmed.find("ACK_") {
-                    guard.lines.push(trimmed[ack_idx..].to_owned());
-                } else if !trimmed.is_empty() && guard.diag.len() < 32 {
-                    guard.diag.push(format!("stdout: {trimmed}"));
-                }
-            }
-            line.clear();
-        }
-    });
-
-    let stderr_handle = thread::spawn(move || {
-        let mut reader = BufReader::new(stderr);
-        let mut line = String::new();
-        while let Ok(n) = reader.read_line(&mut line) {
-            if n == 0 {
-                break;
-            }
-            let trimmed = line.trim().to_owned();
-            if let Ok(mut guard) = log_stderr.lock()
-                && !trimmed.is_empty()
-                && guard.diag.len() < 32
-            {
-                guard.diag.push(format!("stderr: {trimmed}"));
-            }
-            line.clear();
-        }
-    });
-
-    // Wait up to 30 seconds for child to signal READY (store opened & entering hot I/O loop),
-    // failing fast with captured stdout/stderr if the child exits before READY.
-    let wait_start = Instant::now();
-    loop {
-        let is_ready = log.lock().map(|g| g.ready).unwrap_or(false);
-        if is_ready {
-            break;
-        }
-        if let Some(exit_status) = child.try_wait()? {
-            let _ = reader_handle.join();
-            let _ = stderr_handle.join();
-            let diag = log.lock().map(|g| g.diag.join(" | ")).unwrap_or_default();
-            return Err(format!(
-                "child exited early ({exit_status}) before READY in phase {phase} cut {cut_id}: {diag}"
-            )
-            .into());
-        }
-        if wait_start.elapsed() > Duration::from_secs(30) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = reader_handle.join();
-            let _ = stderr_handle.join();
-            let diag = log.lock().map(|g| g.diag.join(" | ")).unwrap_or_default();
-            return Err(format!(
-                "child timed out waiting for READY in phase {phase} cut {cut_id}: {diag}"
-            )
-            .into());
-        }
-        thread::sleep(Duration::from_millis(1));
-    }
-
-    // Jittered mid-I/O delay before issuing real POSIX SIGKILL!
-    thread::sleep(Duration::from_micros(delay_us));
-    child.kill()?;
-    let status = child.wait()?;
-    let _ = reader_handle.join();
-    let _ = stderr_handle.join();
-
-    #[cfg(unix)]
-    let killed_by_sigkill = {
-        use std::os::unix::process::ExitStatusExt;
-        status.signal() == Some(9)
-    };
-    #[cfg(not(unix))]
-    let killed_by_sigkill = !status.success();
-
-    let ack_lines = log.lock().map(|g| g.lines.clone()).unwrap_or_default();
-
-    Ok(KilledChildOutcome {
-        killed_by_sigkill,
-        ack_lines,
-    })
-}
-
 fn verify_full_scrubber_clean(store: &PackStore) -> TestResult<u64> {
     if store.sealed_pack_ids()?.is_empty() {
-        return Ok(0);
+        return Err("no sealed packs eligible for scrub".into());
     }
     let mut scrubber = BackgroundScrubber::new();
     let mut total_verified_objects = 0_u64;
@@ -613,6 +501,7 @@ fn verify_full_scrubber_clean(store: &PackStore) -> TestResult<u64> {
         total_verified_objects += report.verified_objects;
         if report.cycle_completed {
             assert_eq!(report.verdict, PackScrubVerdict::Clean);
+            assert!(total_verified_objects > 0, "no objects verified by scrub");
             return Ok(total_verified_objects);
         }
         assert!(passes < 256, "scrubber did not complete cycle");
@@ -648,6 +537,8 @@ struct CutRecord {
     partial_roots_count: u64,
     orphan_files_after_recovery: Option<usize>,
     scrubber_clean: Option<bool>,
+    scrubbed_objects: Option<u64>,
+    completed_compactions: Option<u64>,
     projection_equivalent: Option<bool>,
 }
 
@@ -692,6 +583,7 @@ impl CutRecord {
                 "\"elapsed_ms\":{},\"recovered_count\":{},",
                 "\"truncated_tail_bytes\":{},\"data_loss_count\":{},",
                 "\"partial_roots_count\":{},\"orphan_files_after_recovery\":{},",
+                "\"scrubbed_objects\":{},\"completed_compactions\":{},",
                 "\"scrubber_clean\":{},\"projection_equivalent\":{}}}"
             ),
             self.cut_index,
@@ -707,31 +599,131 @@ impl CutRecord {
             self.data_loss_count,
             self.partial_roots_count,
             json_opt_usize(self.orphan_files_after_recovery),
+            json_opt_u64(self.scrubbed_objects),
+            json_opt_u64(self.completed_compactions),
             json_opt_bool(self.scrubber_clean),
             json_opt_bool(self.projection_equivalent),
         )
     }
 }
 
-fn persist_cut_row(log_file: &mut fs::File, rec: &CutRecord) -> TestResult {
-    writeln!(log_file, "{}", rec.to_jsonl())?;
-    log_file.sync_data()?;
+fn interrupt<'a>(
+    campaign: &'a mut scale_evidence::Campaign,
+    phase: &'static str,
+    dir: &Path,
+    index: usize,
+    c: usize,
+    delay_us: u64,
+) -> TestResult<(scale_evidence::Attempt<'a>, scale_evidence::Interruption)> {
+    let recipe = format!("fss.storage_cut_input.v1:{phase}:{c}:{delay_us}");
+    let mut attempt = campaign.begin(
+        index,
+        phase,
+        delay_us,
+        ContentDigest::sha256(recipe.as_bytes()),
+    )?;
+    let mut worker = Command::new(std::env::current_exe()?);
+    worker
+        .args(["--exact", "sigkill_child_worker_entrypoint", "--nocapture"])
+        .env("FSS_SIGKILL_CHILD", "1")
+        .env("FSS_SIGKILL_PHASE", phase)
+        .env("FSS_SIGKILL_DIR", dir)
+        .env("FSS_SIGKILL_CUT_ID", c.to_string());
+    let outcome = attempt.run(
+        &mut worker,
+        "READY",
+        Duration::from_secs(30),
+        Duration::from_micros(delay_us),
+    )?;
+    Ok((attempt, outcome))
+}
+
+/// An unacknowledged commit may also have survived. Compare every
+/// acknowledged pair at its actual sequence, including nonterminal pairs.
+fn verify_acknowledged_prefix(
+    dir: &Path,
+    site: &str,
+    token: &str,
+    acks: &[String],
+    opened: &MerkleEpochLedger,
+) -> TestResult {
+    let observed = fss_ledger::inspect_epochs_readonly(dir, site)?;
+    assert!(!observed.incomplete_tail);
+    assert!(observed.positions.len() >= acks.len());
+    assert_eq!(observed.positions.len() as u64, opened.commit_sequence());
+    assert_eq!(observed.head_anchor.state_root, opened.state_root());
+    assert_eq!(observed.history_root, opened.history_root());
+    for (i, ack) in acks.iter().enumerate() {
+        let position = &observed.positions[i];
+        let anchor = observed
+            .batches
+            .get(i + 1)
+            .map_or(&observed.head_anchor, |batch| &batch.basis_anchor);
+        assert_eq!(position.commit_sequence, i as u64 + 1);
+        assert_eq!(
+            ack,
+            &format!(
+                "{token}:{}:{}:{}",
+                position.commit_sequence, anchor.state_root, position.record_root
+            )
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn interrupted_ledger_retains_preopen_progress_when_the_writer_is_busy() -> TestResult {
+    let evidence = TempCrashDir::new("writer-refusal-proof")?;
+    let data = TempCrashDir::new("writer-refusal-data")?;
+    let mut producer = scale_run::Producer::new(log_output_dir())?;
+    producer.directory.clone_from(&evidence.root);
+    let mut campaign = scale_evidence::Campaign::new(producer, "locked")?;
+    let (cut, outcome) = interrupt(&mut campaign, PHASE_LEDGER_EPOCH, &data.root, 21, 0, 12_000)?;
+    let evidence_file = evidence.root.join("locked_attempts.jsonl");
+    let observed = fs::read_to_string(&evidence_file)?;
+    assert_eq!(observed.lines().count(), 2);
+    assert!(observed.contains("\"signal\":9"));
+    assert!(observed.contains(outcome.ack_lines.last().ok_or("missing ACK")?));
+    let open = || {
+        MerkleEpochLedger::open(
+            &data.root,
+            "site:sigkill-ledger",
+            ledger_cfg_for_sigkill(),
+            IncompleteTailPolicy::Truncate,
+        )
+    };
+    let competing = fs::File::open(data.root.join("LOCK"))?;
+    competing.try_lock()?;
+    assert!(matches!(
+        open(),
+        Err(fss_ledger::EpochLedgerError::WriterLocked)
+    ));
+    drop(cut);
+    drop(campaign);
+    let failed = fs::read_to_string(&evidence_file)?;
+    assert!(failed.starts_with(&observed));
+    assert!(failed.contains("\"failure_disposition\":\"reopen\""));
+    assert!(!failed.contains("\"prefix\":"));
+    assert_eq!(fs::metadata(evidence.root.join("locked.jsonl"))?.len(), 0);
+    drop(competing);
+    let reopened = open()?;
+    assert!(reopened.commit_sequence() >= outcome.ack_lines.len() as u64);
+    verify_acknowledged_prefix(
+        &data.root,
+        "site:sigkill-ledger",
+        "ACK_SEQ",
+        &outcome.ack_lines,
+        &reopened,
+    )?;
+    assert_eq!(fs::read_to_string(evidence_file)?, failed);
     Ok(())
 }
 
 #[test]
 fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
-    // Open and truncate the run's JSONL log BEFORE cut #1 so stale green residue from an
-    // earlier run can NEVER survive a mid-campaign open/recovery failure (`RC-126` / `RC-T118`).
-    let out_dir = log_output_dir();
-    fs::create_dir_all(&out_dir)?;
-    let log_path = out_dir.join("sigkill_campaign.jsonl");
-    let mut log_file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&log_path)?;
-    log_file.sync_data()?;
+    let producer = scale_run::Producer::new(log_output_dir())?;
+    let log_path = producer.directory.join("sigkill_campaign.jsonl");
+    let mut campaign = scale_evidence::Campaign::new(producer, "sigkill_campaign")?;
 
     let mut rng = XorShift64::new(0x516B_1111_CAFE_BEEF);
     let mut records: Vec<CutRecord> = Vec::with_capacity(CUTS_PER_CATEGORY * 5);
@@ -749,11 +741,14 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         } else {
             25_000 + (rng.next_u64() % 55_000)
         };
-        let outcome = spawn_and_sigkill_child(PHASE_PACK_APPEND, &dir.root, c, delay_us)?;
-        assert!(
-            outcome.killed_by_sigkill,
-            "cut {cut_index} did not terminate via SIGKILL"
-        );
+        let (mut cut, outcome) = interrupt(
+            &mut campaign,
+            PHASE_PACK_APPEND,
+            &dir.root,
+            cut_index,
+            c,
+            delay_us,
+        )?;
 
         let mut acked: Vec<(u64, ContentDigest)> = Vec::new();
         for line in &outcome.ack_lines {
@@ -765,37 +760,18 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             }
         }
 
-        let reopened = match PackStore::open(&dir.root, pack_cfg_for_sigkill(8 * 1024)) {
-            Ok(s) => s,
-            Err(err) => {
-                let fail_rec = CutRecord {
-                    cut_index,
-                    category: PHASE_PACK_APPEND,
-                    delay_us,
-                    killed_by_sigkill: outcome.killed_by_sigkill,
-                    pre_kill_acks: acked.len(),
-                    recovered_commits_or_objects: None,
-                    truncated_tail_bytes: None,
-                    elapsed_ms: u64::try_from(cut_started.elapsed().as_millis())
-                        .unwrap_or(u64::MAX),
-                    status: "fail",
-                    failure_disposition: Some(format!("pack_open_failed: {err}")),
-                    data_loss_count: 0,
-                    partial_roots_count: 0,
-                    orphan_files_after_recovery: None,
-                    scrubber_clean: None,
-                    projection_equivalent: None,
-                };
-                persist_cut_row(&mut log_file, &fail_rec)?;
-                return Err(err.into());
-            }
-        };
+        let reopened = PackStore::open(&dir.root, pack_cfg_for_sigkill(8 * 1024))?;
         // Capture recovered prefix & object count BEFORE any post-recovery append!
         let recovered_before_write = reopened.telemetry_snapshot()?.indexed_objects as u64;
+        cut.recovered(recovered_before_write)?;
+        assert_eq!(acked.len(), outcome.ack_lines.len());
+        assert!(recovered_before_write >= acked.len() as u64);
         let truncated_tail = reopened.recovery_report().packs.truncated_tail_bytes;
 
-        for &(idx, digest) in &acked {
+        for (i, &(idx, digest)) in acked.iter().enumerate() {
+            assert_eq!(idx, i as u64);
             let expected = deterministic_payload(PHASE_PACK_APPEND, c, idx, 2_048);
+            assert_eq!(digest, ContentDigest::sha256(&expected));
             let got = reopened.read_verified(&digest)?;
             assert_eq!(
                 got, expected,
@@ -804,7 +780,7 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         }
         let orphans = count_staging_orphans(&dir.root.join("objects/packs"))?;
         assert_eq!(orphans, 0, "orphaned pack staging files after reopen");
-        let _ = verify_full_scrubber_clean(&reopened)?;
+        let scrubbed = verify_full_scrubber_clean(&reopened)?;
         // Confirm post-recovery append works cleanly.
         let post = deterministic_payload("post-recovery", c, 999_999, 512);
         let post_digest = ContentDigest::sha256(&post);
@@ -820,7 +796,7 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             cut_index,
             category: PHASE_PACK_APPEND,
             delay_us,
-            killed_by_sigkill: outcome.killed_by_sigkill,
+            killed_by_sigkill: outcome.signal == Some(9),
             pre_kill_acks: acked.len(),
             recovered_commits_or_objects: Some(recovered_before_write),
             truncated_tail_bytes: Some(truncated_tail),
@@ -831,9 +807,11 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             partial_roots_count: 0,
             orphan_files_after_recovery: Some(orphans),
             scrubber_clean: Some(true),
-            projection_equivalent: Some(true),
+            scrubbed_objects: Some(scrubbed),
+            completed_compactions: None,
+            projection_equivalent: None,
         };
-        persist_cut_row(&mut log_file, &rec)?;
+        cut.finish(&rec.to_jsonl())?;
         records.push(rec);
     }
 
@@ -849,8 +827,14 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         } else {
             25_000 + (rng.next_u64() % 55_000)
         };
-        let outcome = spawn_and_sigkill_child(PHASE_ROOT_PUBLISH, &dir.root, c, delay_us)?;
-        assert!(outcome.killed_by_sigkill);
+        let (mut cut, outcome) = interrupt(
+            &mut campaign,
+            PHASE_ROOT_PUBLISH,
+            &dir.root,
+            cut_index,
+            c,
+            delay_us,
+        )?;
 
         let mut ack_roots = Vec::new();
         for line in &outcome.ack_lines {
@@ -869,40 +853,20 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             }
         }
 
-        let reopened = match PackStore::open(&dir.root, pack_cfg_for_sigkill(12 * 1024)) {
-            Ok(s) => s,
-            Err(err) => {
-                let fail_rec = CutRecord {
-                    cut_index,
-                    category: PHASE_ROOT_PUBLISH,
-                    delay_us,
-                    killed_by_sigkill: outcome.killed_by_sigkill,
-                    pre_kill_acks: ack_roots.len(),
-                    recovered_commits_or_objects: None,
-                    truncated_tail_bytes: None,
-                    elapsed_ms: u64::try_from(cut_started.elapsed().as_millis())
-                        .unwrap_or(u64::MAX),
-                    status: "fail",
-                    failure_disposition: Some(format!("pack_open_failed: {err}")),
-                    data_loss_count: 0,
-                    partial_roots_count: 0,
-                    orphan_files_after_recovery: None,
-                    scrubber_clean: None,
-                    projection_equivalent: None,
-                };
-                persist_cut_row(&mut log_file, &fail_rec)?;
-                return Err(err.into());
-            }
-        };
+        let reopened = PackStore::open(&dir.root, pack_cfg_for_sigkill(12 * 1024))?;
         let truncated_tail = reopened.recovery_report().packs.truncated_tail_bytes;
         // Every pre-kill acknowledged root MUST be Live and backed by verified bytes.
-        for (iter, root_id, digest) in &ack_roots {
+        assert_eq!(ack_roots.len(), outcome.ack_lines.len());
+        for (i, (iter, root_id, digest)) in ack_roots.iter().enumerate() {
+            assert_eq!(*iter, i as u64);
+            assert_eq!(root_id, &format!("sigkill-cut-{c:02}:root:{i:06}"));
             let entry = reopened
                 .get_root(root_id)?
                 .ok_or_else(|| format!("acknowledged root {root_id} lost after SIGKILL"))?;
             assert_eq!(entry.status, RootStatus::Live);
             assert_eq!(entry.record.root_digest, *digest);
             let expected = deterministic_payload(PHASE_ROOT_PUBLISH, c, *iter, 2_048);
+            assert_eq!(ContentDigest::sha256(&expected), *digest);
             assert_eq!(reopened.read_verified(digest)?, expected);
         }
         // ZERO visible partial/unbacked roots across the ENTIRE catalog!
@@ -919,15 +883,17 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             }
             cursor = page.next_cursor;
         }
+        cut.recovered(total_visible_roots)?;
+        assert!(total_visible_roots >= ack_roots.len() as u64);
         let orphans = count_staging_orphans(&dir.root.join("objects/packs"))?;
         assert_eq!(orphans, 0);
-        let _ = verify_full_scrubber_clean(&reopened)?;
+        let scrubbed = verify_full_scrubber_clean(&reopened)?;
 
         let rec = CutRecord {
             cut_index,
             category: PHASE_ROOT_PUBLISH,
             delay_us,
-            killed_by_sigkill: outcome.killed_by_sigkill,
+            killed_by_sigkill: outcome.signal == Some(9),
             pre_kill_acks: ack_roots.len(),
             recovered_commits_or_objects: Some(total_visible_roots),
             truncated_tail_bytes: Some(truncated_tail),
@@ -938,9 +904,11 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             partial_roots_count: 0,
             orphan_files_after_recovery: Some(orphans),
             scrubber_clean: Some(true),
-            projection_equivalent: Some(true),
+            scrubbed_objects: Some(scrubbed),
+            completed_compactions: None,
+            projection_equivalent: None,
         };
-        persist_cut_row(&mut log_file, &rec)?;
+        cut.finish(&rec.to_jsonl())?;
         records.push(rec);
     }
 
@@ -952,25 +920,14 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         let cut_started = Instant::now();
         let dir = TempCrashDir::new(&format!("cat3-{c:02}"))?;
         let delay_us = 10_000 + (rng.next_u64() % 35_000);
-        let outcome = spawn_and_sigkill_child(PHASE_LEDGER_EPOCH, &dir.root, c, delay_us)?;
-        assert!(outcome.killed_by_sigkill);
-
-        let mut max_ack_seq = 0_u64;
-        let mut max_ack_roots: Option<(ContentDigest, ContentDigest)> = None;
-        for line in &outcome.ack_lines {
-            if let Some(rest) = line.strip_prefix("ACK_SEQ:") {
-                let first_colon = rest.find(':').ok_or("missing seq colon")?;
-                let seq = rest[..first_colon].parse::<u64>()?;
-                let after_seq = &rest[first_colon + 1..];
-                let second_sha = after_seq.rfind(":sha256:").ok_or("missing second digest")?;
-                let state_root = ContentDigest::parse(&after_seq[..second_sha])?;
-                let hist_root = ContentDigest::parse(&after_seq[second_sha + 1..])?;
-                if seq >= max_ack_seq {
-                    max_ack_seq = seq;
-                    max_ack_roots = Some((state_root, hist_root));
-                }
-            }
-        }
+        let (mut cut, outcome) = interrupt(
+            &mut campaign,
+            PHASE_LEDGER_EPOCH,
+            &dir.root,
+            cut_index,
+            c,
+            delay_us,
+        )?;
 
         let mut reopened = MerkleEpochLedger::open(
             &dir.root,
@@ -978,18 +935,14 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             ledger_cfg_for_sigkill(),
             IncompleteTailPolicy::Truncate,
         )?;
-        assert!(
-            reopened.commit_sequence() >= max_ack_seq,
-            "committed sequence regressed: recovered {} < acked {}",
-            reopened.commit_sequence(),
-            max_ack_seq
-        );
-        if reopened.commit_sequence() == max_ack_seq
-            && let Some((exp_state, exp_hist)) = max_ack_roots
-        {
-            assert_eq!(reopened.state_root(), exp_state);
-            assert_eq!(reopened.history_root(), exp_hist);
-        }
+        cut.recovered(reopened.commit_sequence())?;
+        verify_acknowledged_prefix(
+            &dir.root,
+            "site:sigkill-ledger",
+            "ACK_SEQ",
+            &outcome.ack_lines,
+            &reopened,
+        )?;
         let report = reopened.verify_full_chain()?;
         assert_eq!(report.batches_verified, reopened.commit_sequence());
 
@@ -1021,8 +974,8 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             cut_index,
             category: PHASE_LEDGER_EPOCH,
             delay_us,
-            killed_by_sigkill: outcome.killed_by_sigkill,
-            pre_kill_acks: max_ack_seq as usize,
+            killed_by_sigkill: outcome.signal == Some(9),
+            pre_kill_acks: outcome.ack_lines.len(),
             recovered_commits_or_objects: Some(report.batches_verified),
             truncated_tail_bytes: None,
             elapsed_ms: u64::try_from(cut_started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -1030,11 +983,13 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             failure_disposition: None,
             data_loss_count: 0,
             partial_roots_count: 0,
-            orphan_files_after_recovery: Some(0),
+            orphan_files_after_recovery: None,
             scrubber_clean: None,
-            projection_equivalent: Some(true),
+            scrubbed_objects: None,
+            completed_compactions: None,
+            projection_equivalent: None,
         };
-        persist_cut_row(&mut log_file, &rec)?;
+        cut.finish(&rec.to_jsonl())?;
         records.push(rec);
     }
 
@@ -1046,48 +1001,50 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         let cut_started = Instant::now();
         let dir = TempCrashDir::new(&format!("cat4-{c:02}"))?;
         let delay_us = 2_000 + (rng.next_u64() % 22_000);
-        let outcome = spawn_and_sigkill_child(PHASE_PACK_COMPACT, &dir.root, c, delay_us)?;
-        assert!(outcome.killed_by_sigkill);
+        let (mut cut, outcome) = interrupt(
+            &mut campaign,
+            PHASE_PACK_COMPACT,
+            &dir.root,
+            cut_index,
+            c,
+            delay_us,
+        )?;
 
         let mut held_items: Vec<(u64, ContentDigest)> = Vec::new();
+        let mut compactions = 0;
+        let mut last_round = 0;
         for line in &outcome.ack_lines {
             if let Some(rest) = line.strip_prefix("ACK_HELD:") {
                 let first_colon = rest.find(':').ok_or("missing held colon")?;
                 let seq = rest[..first_colon].parse::<u64>()?;
                 let digest = ContentDigest::parse(&rest[first_colon + 1..])?;
                 held_items.push((seq, digest));
+            } else if let Some(rest) = line.strip_prefix("ACK_COMPACT:") {
+                let parts = rest
+                    .split(':')
+                    .map(str::parse::<u64>)
+                    .collect::<Result<Vec<_>, _>>()?;
+                let [round, scanned, unlinked, rewritten] = parts[..] else {
+                    return Err("invalid compaction receipt".into());
+                };
+                assert!(round > last_round);
+                assert!((1..=scanned).contains(&(unlinked + rewritten)));
+                compactions += 1;
+                last_round = round;
+            } else {
+                return Err("unrecognized compaction progress".into());
             }
         }
+        assert!(compactions > 0);
         assert!(
             !held_items.is_empty(),
             "expected held items prior to compaction SIGKILL"
         );
 
-        let reopened = match PackStore::open(&dir.root, pack_cfg_for_sigkill(8 * 1024)) {
-            Ok(s) => s,
-            Err(err) => {
-                let fail_rec = CutRecord {
-                    cut_index,
-                    category: PHASE_PACK_COMPACT,
-                    delay_us,
-                    killed_by_sigkill: outcome.killed_by_sigkill,
-                    pre_kill_acks: held_items.len(),
-                    recovered_commits_or_objects: None,
-                    truncated_tail_bytes: None,
-                    elapsed_ms: u64::try_from(cut_started.elapsed().as_millis())
-                        .unwrap_or(u64::MAX),
-                    status: "fail",
-                    failure_disposition: Some(format!("pack_open_failed: {err}")),
-                    data_loss_count: 0,
-                    partial_roots_count: 0,
-                    orphan_files_after_recovery: None,
-                    scrubber_clean: None,
-                    projection_equivalent: None,
-                };
-                persist_cut_row(&mut log_file, &fail_rec)?;
-                return Err(err.into());
-            }
-        };
+        let reopened = PackStore::open(&dir.root, pack_cfg_for_sigkill(8 * 1024))?;
+        let recovered = reopened.telemetry_snapshot()?.indexed_objects as u64;
+        cut.recovered(recovered)?;
+        assert!(recovered >= held_items.len() as u64);
         let truncated_tail = reopened.recovery_report().packs.truncated_tail_bytes;
         let orphans = count_staging_orphans(&dir.root.join("objects/packs"))?;
         assert_eq!(
@@ -1101,25 +1058,25 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         assert_eq!(orphans_after, 0);
 
         // 100% of acknowledged held objects MUST verify bit-for-bit!
-        for &(seq, digest) in &held_items {
+        for (i, &(seq, digest)) in held_items.iter().enumerate() {
+            assert_eq!(seq, 4 * i as u64 + 1);
             let expected = deterministic_payload(PHASE_PACK_COMPACT, c, seq, 2_048);
+            assert_eq!(digest, ContentDigest::sha256(&expected));
             let got = reopened.read_verified(&digest)?;
             assert_eq!(
                 got, expected,
                 "held object {seq} lost or corrupted during compaction SIGKILL"
             );
         }
-        let _ = verify_full_scrubber_clean(&reopened)?;
+        let scrubbed = verify_full_scrubber_clean(&reopened)?;
 
         let rec = CutRecord {
             cut_index,
             category: PHASE_PACK_COMPACT,
             delay_us,
-            killed_by_sigkill: outcome.killed_by_sigkill,
+            killed_by_sigkill: outcome.signal == Some(9),
             pre_kill_acks: held_items.len(),
-            recovered_commits_or_objects: Some(
-                reopened.telemetry_snapshot()?.indexed_objects as u64,
-            ),
+            recovered_commits_or_objects: Some(recovered),
             truncated_tail_bytes: Some(truncated_tail),
             elapsed_ms: u64::try_from(cut_started.elapsed().as_millis()).unwrap_or(u64::MAX),
             status: "pass",
@@ -1128,9 +1085,11 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             partial_roots_count: 0,
             orphan_files_after_recovery: Some(orphans_after),
             scrubber_clean: Some(true),
-            projection_equivalent: Some(true),
+            scrubbed_objects: Some(scrubbed),
+            completed_compactions: Some(compactions),
+            projection_equivalent: None,
         };
-        persist_cut_row(&mut log_file, &rec)?;
+        cut.finish(&rec.to_jsonl())?;
         records.push(rec);
     }
 
@@ -1146,17 +1105,14 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         } else {
             35_000 + (rng.next_u64() % 65_000)
         };
-        let outcome = spawn_and_sigkill_child(PHASE_MVCC_WAL_SNAP, &dir.root, c, delay_us)?;
-        assert!(outcome.killed_by_sigkill);
-
-        let mut max_ack_seq = 0_u64;
-        for line in &outcome.ack_lines {
-            if let Some(rest) = line.strip_prefix("ACK_TRIPLE:") {
-                let first_colon = rest.find(':').ok_or("missing triple colon")?;
-                let seq = rest[..first_colon].parse::<u64>()?;
-                max_ack_seq = max_ack_seq.max(seq);
-            }
-        }
+        let (mut cut, outcome) = interrupt(
+            &mut campaign,
+            PHASE_MVCC_WAL_SNAP,
+            &dir.root,
+            cut_index,
+            c,
+            delay_us,
+        )?;
 
         let ledger = MerkleEpochLedger::open(
             dir.root.join("ledger"),
@@ -1164,31 +1120,15 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             ledger_cfg_for_sigkill(),
             IncompleteTailPolicy::Truncate,
         )?;
-        let packs = match PackStore::open(dir.root.join("packs"), pack_cfg_for_sigkill(16 * 1024)) {
-            Ok(s) => s,
-            Err(err) => {
-                let fail_rec = CutRecord {
-                    cut_index,
-                    category: PHASE_MVCC_WAL_SNAP,
-                    delay_us,
-                    killed_by_sigkill: outcome.killed_by_sigkill,
-                    pre_kill_acks: max_ack_seq as usize,
-                    recovered_commits_or_objects: None,
-                    truncated_tail_bytes: None,
-                    elapsed_ms: u64::try_from(cut_started.elapsed().as_millis())
-                        .unwrap_or(u64::MAX),
-                    status: "fail",
-                    failure_disposition: Some(format!("pack_open_failed: {err}")),
-                    data_loss_count: 0,
-                    partial_roots_count: 0,
-                    orphan_files_after_recovery: None,
-                    scrubber_clean: None,
-                    projection_equivalent: None,
-                };
-                persist_cut_row(&mut log_file, &fail_rec)?;
-                return Err(err.into());
-            }
-        };
+        cut.recovered(ledger.commit_sequence())?;
+        verify_acknowledged_prefix(
+            &dir.root.join("ledger"),
+            "site:sigkill-mvcc",
+            "ACK_TRIPLE",
+            &outcome.ack_lines,
+            &ledger,
+        )?;
+        let packs = PackStore::open(dir.root.join("packs"), pack_cfg_for_sigkill(16 * 1024))?;
         let truncated_tail = packs.recovery_report().packs.truncated_tail_bytes;
         let resolver = PackStorePayloadResolver::new(&packs);
         let proj = MvccProjectionStore::open_or_rebuild_with_config(
@@ -1198,12 +1138,6 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             proj_cfg_for_sigkill(),
         )?;
 
-        assert!(
-            ledger.commit_sequence() >= max_ack_seq,
-            "canonical ledger sequence {} regressed below acked {}",
-            ledger.commit_sequence(),
-            max_ack_seq
-        );
         assert_eq!(proj.head_anchor().commit_sequence, ledger.commit_sequence());
         assert_eq!(proj.head_anchor().authority_root, ledger.state_root());
         assert_eq!(proj.head_anchor().history_root, ledger.history_root());
@@ -1225,14 +1159,16 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             oracle_snap.state_digest(),
             "MVCC projection diverged from canonical ledger oracle after SIGKILL"
         );
-        let _ = verify_full_scrubber_clean(&packs)?;
+        let orphans = count_staging_orphans(&dir.root.join("packs/objects/packs"))?;
+        assert_eq!(orphans, 0);
+        let scrubbed = verify_full_scrubber_clean(&packs)?;
 
         let rec = CutRecord {
             cut_index,
             category: PHASE_MVCC_WAL_SNAP,
             delay_us,
-            killed_by_sigkill: outcome.killed_by_sigkill,
-            pre_kill_acks: max_ack_seq as usize,
+            killed_by_sigkill: outcome.signal == Some(9),
+            pre_kill_acks: outcome.ack_lines.len(),
             recovered_commits_or_objects: Some(ledger.commit_sequence()),
             truncated_tail_bytes: Some(truncated_tail),
             elapsed_ms: u64::try_from(cut_started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -1240,11 +1176,13 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             failure_disposition: None,
             data_loss_count: 0,
             partial_roots_count: 0,
-            orphan_files_after_recovery: Some(0),
+            orphan_files_after_recovery: Some(orphans),
             scrubber_clean: Some(true),
+            scrubbed_objects: Some(scrubbed),
+            completed_compactions: None,
             projection_equivalent: Some(true),
         };
-        persist_cut_row(&mut log_file, &rec)?;
+        cut.finish(&rec.to_jsonl())?;
         records.push(rec);
     }
 
@@ -1257,7 +1195,7 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
     let partial_roots_total: u64 = records.iter().map(|r| r.partial_roots_count).sum();
     let orphans_total: usize = records
         .iter()
-        .map(|r| r.orphan_files_after_recovery.unwrap_or(0))
+        .filter_map(|r| r.orphan_files_after_recovery)
         .sum();
     let all_scrubber_clean = records.iter().filter_map(|r| r.scrubber_clean).all(|ok| ok);
     let all_projection_equivalent = records
@@ -1288,8 +1226,21 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         );
     }
 
-    writeln!(
-        log_file,
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| r.projection_equivalent.is_some())
+            .count(),
+        10
+    );
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| r.scrubber_clean.is_some())
+            .count(),
+        40
+    );
+    campaign.summary(&format!(
         "{{\"schema\":\"fss.sigkill_campaign.v1\",\"record_type\":\"summary\",\"total_cuts\":{},\"categories\":5,\"cuts_per_category\":{},\"data_loss_total\":{},\"partial_roots_total\":{},\"orphans_total\":{},\"all_scrubber_clean\":{},\"all_projection_equivalent\":{}}}",
         records.len(),
         CUTS_PER_CATEGORY,
@@ -1298,8 +1249,7 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         orphans_total,
         all_scrubber_clean,
         all_projection_equivalent,
-    )?;
-    log_file.sync_data()?;
+    ))?;
 
     println!(
         "{{\"event\":\"sigkill_campaign_complete\",\"total_cuts\":{},\"categories\":5,\"data_loss\":{},\"partial_roots\":{},\"orphans\":{},\"log_path\":\"{}\"}}",

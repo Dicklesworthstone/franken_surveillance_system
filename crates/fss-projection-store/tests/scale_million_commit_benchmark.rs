@@ -9,7 +9,7 @@
 //! `target/test-logs/scale-benchmark/`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -42,6 +42,9 @@ use fss_projection_store::{
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+#[path = "support/scale_run.rs"]
+mod scale_run;
 
 const CAMERA_COUNT: usize = 100;
 const ZONE_COUNT: usize = 20;
@@ -387,69 +390,72 @@ fn run_100_camera_combiner_burst(root: &Path) -> TestResult<(u64, u64, u64)> {
     const THREADS: usize = 20; // 20 concurrent worker threads x 5 cameras = 100 cameras
     const CAMS_PER_THREAD: usize = 5;
     let barrier = Arc::new(Barrier::new(THREADS));
-    let mut handles = Vec::with_capacity(THREADS);
+    let results = thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(THREADS);
 
-    for tid in 0..THREADS {
-        let comb = Arc::clone(&combiner);
-        let b = Arc::clone(&barrier);
-        handles.push(thread::spawn(move || -> Result<(), String> {
-            b.wait();
-            for local_cam in 0..CAMS_PER_THREAD {
-                let cam_idx = tid * CAMS_PER_THREAD + local_cam;
-                let sensor = SensorId::parse(format!("sensor:cam-{cam_idx:03}"))
+        for tid in 0..THREADS {
+            let comb = Arc::clone(&combiner);
+            let b = Arc::clone(&barrier);
+            handles.push(scope.spawn(move || -> Result<(), String> {
+                b.wait();
+                for local_cam in 0..CAMS_PER_THREAD {
+                    let cam_idx = tid * CAMS_PER_THREAD + local_cam;
+                    let sensor = SensorId::parse(format!("sensor:cam-{cam_idx:03}"))
+                        .map_err(|e| e.to_string())?;
+                    let interval = CaptureInterval::new(
+                        TimestampNs(1_700_000_000_000_000_000 + (cam_idx as i128) * 1_000),
+                        TimestampNs(1_700_000_000_000_000_500 + (cam_idx as i128) * 1_000),
+                    )
                     .map_err(|e| e.to_string())?;
-                let interval = CaptureInterval::new(
-                    TimestampNs(1_700_000_000_000_000_000 + (cam_idx as i128) * 1_000),
-                    TimestampNs(1_700_000_000_000_000_500 + (cam_idx as i128) * 1_000),
-                )
-                .map_err(|e| e.to_string())?;
-                let payload = ProjectionRecordPayload::SensorLiveness(SensorLivenessPayload {
-                    sensor_id: sensor.clone(),
-                    state: SensorLivenessStatus::Online,
-                    last_seen_ns: interval.earliest,
-                    observed_at_ns: interval.latest,
-                });
-                let raw = payload.encode_bytes().map_err(|e| e.to_string())?;
-                let digest = ContentDigest::sha256(&raw);
-                let delta = EvidenceDelta {
-                    delta_id: format!("c100-{cam_idx:03}"),
-                    family: FAMILY_SENSOR_LIVENESS.to_owned(),
-                    object_id: ObjectId::parse(format!("obj:comb:live:{cam_idx:03}"))
-                        .map_err(|e| e.to_string())?,
-                    prior_generation: None,
-                    new_generation: 1,
-                    validity: interval,
-                    plane: Plane::Authority,
-                    payload_digest: digest,
-                    witness_digest: None,
-                    operation_id: None,
-                };
-                let prop = CommitProposal {
-                    request_digest: ContentDigest::sha256(
-                        format!("c100-req-{cam_idx:03}").as_bytes(),
-                    ),
-                    sensor_scope: sensor.into_inner(),
-                    objects: vec![OwnedPackObject::with_digest(
-                        PACK_KIND_METADATA,
-                        0,
-                        raw,
-                        digest,
-                    )],
-                    deltas: vec![delta],
-                    batch_id_prefix: format!("c{cam_idx:03}"),
-                };
-                let _ = comb.submit(prop).map_err(|e| e.to_string())?;
-            }
-            Ok(())
-        }));
-    }
+                    let payload = ProjectionRecordPayload::SensorLiveness(SensorLivenessPayload {
+                        sensor_id: sensor.clone(),
+                        state: SensorLivenessStatus::Online,
+                        last_seen_ns: interval.earliest,
+                        observed_at_ns: interval.latest,
+                    });
+                    let raw = payload.encode_bytes().map_err(|e| e.to_string())?;
+                    let digest = ContentDigest::sha256(&raw);
+                    let delta = EvidenceDelta {
+                        delta_id: format!("c100-{cam_idx:03}"),
+                        family: FAMILY_SENSOR_LIVENESS.to_owned(),
+                        object_id: ObjectId::parse(format!("obj:comb:live:{cam_idx:03}"))
+                            .map_err(|e| e.to_string())?,
+                        prior_generation: None,
+                        new_generation: 1,
+                        validity: interval,
+                        plane: Plane::Authority,
+                        payload_digest: digest,
+                        witness_digest: None,
+                        operation_id: None,
+                    };
+                    let prop = CommitProposal {
+                        request_digest: ContentDigest::sha256(
+                            format!("c100-req-{cam_idx:03}").as_bytes(),
+                        ),
+                        sensor_scope: sensor.into_inner(),
+                        objects: vec![OwnedPackObject::with_digest(
+                            PACK_KIND_METADATA,
+                            0,
+                            raw,
+                            digest,
+                        )],
+                        deltas: vec![delta],
+                        batch_id_prefix: format!("c{cam_idx:03}"),
+                    };
+                    let _ = comb.submit(prop).map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            }));
+        }
 
-    for h in handles {
-        h.join()
+        handles.into_iter().map(|h| h.join()).collect::<Vec<_>>()
+    });
+    let stats = combiner.shutdown()?;
+    for result in results {
+        result
             .map_err(|_| "100-camera combiner thread panicked")?
             .map_err(|e| format!("100-camera combiner error: {e}"))?;
     }
-    let stats = combiner.shutdown()?;
     Ok((
         stats.proposals_committed,
         stats.coalesced_commits,
@@ -1498,24 +1504,21 @@ fn scale_100_camera_million_commit_benchmark() -> TestResult {
     let slo_events_pass = created_events >= profile.target_events_total;
 
     // Persist compact structured proof artifacts under target/test-logs/scale-benchmark/.
-    let out_dir = log_output_dir();
-    fs::create_dir_all(&out_dir)?;
+    let producer = scale_run::Producer::new(log_output_dir())?;
+    let out_dir = &producer.directory;
 
     let ts_path = out_dir.join("scale_timeseries.jsonl");
     {
-        let mut f = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&ts_path)?;
+        let mut f = fs::File::create_new(&ts_path)?;
         for rec in &milestones_out {
-            writeln!(f, "{}", rec.to_json())?;
+            writeln!(f, "{}", producer.bind(&rec.to_json()))?;
         }
+        f.sync_all()?;
     }
 
     let milestones_json: Vec<String> = milestones_out
         .iter()
-        .map(MilestoneRecord::to_json)
+        .map(|row| producer.bind(&row.to_json()))
         .collect();
     let report_json = format!(
         concat!(
@@ -1596,7 +1599,7 @@ fn scale_100_camera_million_commit_benchmark() -> TestResult {
         real_time_factor_10hz,
         peak_rss_mib,
         overall_group_commit.to_json(),
-        final_milestone.to_json(),
+        producer.bind(&final_milestone.to_json()),
         slo_orient_pass,
         slo_query_pass,
         slo_cold_open_mvcc_pass,
@@ -1609,7 +1612,9 @@ fn scale_100_camera_million_commit_benchmark() -> TestResult {
     );
 
     let report_path = out_dir.join("scale_million_report.json");
-    fs::write(&report_path, report_json)?;
+    let mut report = fs::File::create_new(&report_path)?;
+    report.write_all(producer.bind(&report_json).as_bytes())?;
+    report.sync_all()?;
 
     // Enforce hard SLO assertions!
     assert!(

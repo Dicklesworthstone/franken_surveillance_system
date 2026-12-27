@@ -16,12 +16,11 @@
 
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -65,6 +64,11 @@ use fss_reference::{
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
+#[path = "../../fss-projection-store/tests/support/scale_evidence.rs"]
+mod scale_evidence;
+#[path = "../../fss-projection-store/tests/support/scale_run.rs"]
+mod scale_run;
+
 const SITE: &str = "site:scale-migration-sigkill";
 const PRINCIPAL: &str = "principal:scale-migration-operator";
 
@@ -86,10 +90,7 @@ impl TempMigWorkspace {
         let id = MIG_WS_SEQ.fetch_add(1, Ordering::Relaxed);
         let path =
             std::env::temp_dir().join(format!("fss-scale-mig-{tag}-{}-{id}", std::process::id()));
-        if path.exists() {
-            fs::remove_dir_all(&path)?;
-        }
-        fs::create_dir_all(&path)?;
+        fs::create_dir(&path)?;
         Ok(Self(path))
     }
 }
@@ -408,7 +409,7 @@ fn migration_sigkill_child_entrypoint() -> TestResult {
     let _ = migrate_v1_to_v2_with_progress(&req, &|| false, &mut |ev| {
         if ev.stage == target_stage {
             let mut out = std::io::stdout().lock();
-            let _ = writeln!(out, "KILL_NOW:{}", ev.stage);
+            let _ = writeln!(out, "\nKILL_NOW:{}", ev.stage);
             let _ = out.flush();
             // Hold briefly at this exact post-sentinel migration stage so parent's real OS SIGKILL
             // deterministically hits this phase before `.migrate-incomplete` is removed!
@@ -422,88 +423,57 @@ fn run_migration_sigkill_cut(
     v1_root: &Path,
     dest_v2: &Path,
     target_stage: &str,
-) -> TestResult<bool> {
-    let exe = std::env::current_exe()?;
-    let mut child = Command::new(&exe)
+    attempt: &mut scale_evidence::Attempt<'_>,
+) -> TestResult {
+    let mut child = Command::new(std::env::current_exe()?);
+    child
         .arg("--exact")
         .arg("migration_sigkill_child_entrypoint")
         .arg("--nocapture")
         .env("FSS_MIGRATE_SIGKILL_CHILD", "1")
         .env("FSS_MIGRATE_SRC", v1_root)
         .env("FSS_MIGRATE_DST", dest_v2)
-        .env("FSS_MIGRATE_TARGET_STAGE", target_stage)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-
-    let stdout = child.stdout.take().ok_or("child stdout missing")?;
-    let ready = Arc::new(Mutex::new(false));
-    let ready_reader = Arc::clone(&ready);
-    let reader = thread::spawn(move || {
-        let mut br = BufReader::new(stdout);
-        let mut line = String::new();
-        while let Ok(n) = br.read_line(&mut line) {
-            if n == 0 {
-                break;
-            }
-            if line.trim().starts_with("KILL_NOW:")
-                && let Ok(mut g) = ready_reader.lock()
-            {
-                *g = true;
-            }
-            line.clear();
-        }
-    });
-
-    let start = Instant::now();
-    loop {
-        if ready.lock().map(|g| *g).unwrap_or(false) {
-            break;
-        }
-        if start.elapsed() > Duration::from_secs(15) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("timed out waiting for migration stage {target_stage}").into());
-        }
-        thread::sleep(Duration::from_millis(1));
+        .env("FSS_MIGRATE_TARGET_STAGE", target_stage);
+    let expected = format!("KILL_NOW:{target_stage}");
+    let outcome = attempt.run(
+        &mut child,
+        &expected,
+        Duration::from_secs(15),
+        Duration::ZERO,
+    )?;
+    if outcome.signal != Some(9) || outcome.ack_lines.as_slice() != [expected] {
+        return Err("wrong migration interruption point".into());
     }
-
-    child.kill()?;
-    let status = child.wait()?;
-    let _ = reader.join();
-
-    #[cfg(unix)]
-    let killed_by_sigkill = {
-        use std::os::unix::process::ExitStatusExt;
-        status.signal() == Some(9)
-    };
-    #[cfg(not(unix))]
-    let killed_by_sigkill = !status.success();
-
-    Ok(killed_by_sigkill)
+    Ok(())
 }
 
 #[test]
 fn migration_sigkill_recovery_and_v1_to_v2_orient_speedup_benchmark() -> TestResult {
+    let mut campaign = scale_evidence::Campaign::new(
+        scale_run::Producer::new(log_output_dir())?,
+        "migration_speedup",
+    )?;
     let ws = TempMigWorkspace::new("e2e")?;
     let v1_root = build_multicam_v1_deployment(&ws.0)?;
     let source_before = directory_sha256_inventory(&v1_root)?;
 
-    let out_dir = log_output_dir();
-    fs::create_dir_all(&out_dir)?;
-    let log_path = out_dir.join("migration_speedup.jsonl");
-    let mut jsonl_lines: Vec<String> = Vec::new();
+    let mut input = fss_core::CanonicalEncoder::new();
+    input.text("fss.migration_cut_input.v1");
+    for (name, digest) in &source_before {
+        input.text(name);
+        input.digest(*digest);
+    }
+    let source = ContentDigest::sha256(&input.finish_checked()?);
 
     // -----------------------------------------------------------------------
     // Part 1: 6 real OS SIGKILL crash cuts across every post-sentinel migration stage
     // -----------------------------------------------------------------------
     for (idx, stage) in MIGRATION_CUT_STAGES.iter().enumerate() {
         let dest_cut = ws.0.join(format!("v2-sigkill-cut-{idx:02}-{stage}"));
-        let killed = run_migration_sigkill_cut(&v1_root, &dest_cut, stage)?;
-        assert!(
-            killed,
-            "migration cut {idx} ({stage}) did not terminate via POSIX SIGKILL"
-        );
+        let mut attempt = campaign.begin(idx + 1, stage, 0, source)?;
+        run_migration_sigkill_cut(&v1_root, &dest_cut, stage, &mut attempt)?;
+        let prefix = directory_sha256_inventory(&dest_cut)?.len();
+        attempt.recovered(prefix as u64)?;
 
         // 1. `.migrate-incomplete` sentinel MUST exist and fail closed!
         assert!(
@@ -533,12 +503,12 @@ fn migration_sigkill_recovery_and_v1_to_v2_orient_speedup_benchmark() -> TestRes
             "v1 source mutated during SIGKILL migration cut at stage {stage}"
         );
 
-        jsonl_lines.push(format!(
-            "{{\"schema\":\"fss.migration_scale.v1\",\"record_type\":\"sigkill_cut\",\"cut_index\":{},\"stage\":\"{}\",\"killed_by_sigkill\":true,\"sentinel_present\":true,\"error_id\":\"{}\",\"source_v1_untouched\":true}}",
+        attempt.finish(&format!(
+            "{{\"schema\":\"fss.migration_scale.v1\",\"record_type\":\"sigkill_cut\",\"cut_index\":{},\"stage\":\"{}\",\"killed_by_sigkill\":true,\"sentinel_present\":true,\"error_id\":\"{}\",\"source_v1_untouched\":true,\"source_digest\":\"{source}\",\"recovered_files\":{prefix}}}",
             idx + 1,
             stage,
             ERR_DEPLOYMENT_MIGRATE_INCOMPLETE_001
-        ));
+        ))?;
     }
 
     // -----------------------------------------------------------------------
@@ -721,18 +691,7 @@ fn migration_sigkill_recovery_and_v1_to_v2_orient_speedup_benchmark() -> TestRes
         speedup_v2_cold_vs_v1,
         speedup_decoupled_vs_v1,
     );
-    jsonl_lines.push(summary_line.clone());
-
-    {
-        let mut f = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&log_path)?;
-        for line in &jsonl_lines {
-            writeln!(f, "{line}")?;
-        }
-    }
+    campaign.summary(&summary_line)?;
 
     println!("{summary_line}");
 

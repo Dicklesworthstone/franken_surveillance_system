@@ -30,12 +30,13 @@ done
 export RCH_SHIM_LOCAL_IDE="${RCH_SHIM_LOCAL_IDE:-1}"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${FSS_QUALIFY_TARGET_DIR:-$ROOT/target}}"
-# Keep each invocation's four inputs together. An early exit must leave no
+# Keep each invocation's inputs together. An early exit must leave no
 # previous campaign in the directory the reader is about to consume.
 scale_root="${FSS_SCALE_BENCHMARK_BUNDLE_DIR:-${FSS_SCALE_LOG_DIR:-$ROOT/target/test-logs/scale-benchmark}}"
 mkdir -p "$scale_root"
 FSS_SCALE_LOG_DIR="$(mktemp -d "$scale_root/run.XXXXXXXX")"
 export FSS_SCALE_LOG_DIR
+export FSS_SCALE_RUN_ID="${FSS_SCALE_LOG_DIR##*/}"
 
 if [[ "$FAST_MODE" -eq 1 ]]; then
   export FSS_SCALE_FAST=1
@@ -88,6 +89,7 @@ import json
 import math
 import os
 import platform
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -114,6 +116,10 @@ MIGRATION = (
     "materialize_projections", "copy_effects_and_agent",
 )
 input_sha256 = {}
+line_digests = {}
+workers = {}
+run_id = os.environ.get("FSS_SCALE_RUN_ID", log_dir.name)
+SHA = r"sha256:[0-9a-f]{64}"
 
 def require(condition, label):
     if not condition:
@@ -122,12 +128,27 @@ def require(condition, label):
 def load(name):
     path = log_dir / name
     require(path.is_file() and not path.is_symlink(), name)
+    require(0 < path.stat().st_size <= 64 * 1024 * 1024, name)
     raw = path.read_bytes()
     input_sha256[name] = hashlib.sha256(raw).hexdigest()
     text = raw.decode("utf-8")
     if name.endswith(".jsonl"):
-        return [parse_strict_json(s) for s in text.splitlines()]
-    return parse_strict_json(text)
+        require(text.endswith("\n"), name)
+        lines = text.splitlines()
+        line_digests[name] = [sha(s) for s in lines]
+        rows = [parse_strict_json(s) for s in lines]
+    else:
+        rows = [parse_strict_json(text)]
+    owner = name.split("_", 1)[0]
+    for row in rows:
+        fields(row, name, run_id=run_id)
+        worker = row["producer_digest"]
+        require(type(worker) is str and re.fullmatch(SHA, worker), "producer")
+        require(worker == workers.setdefault(owner, worker), "mixed producer")
+    return rows if name.endswith(".jsonl") else rows[0]
+
+def sha(text):
+    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
 def fields(row, label, **expected):
     # Python's ordinary equality lets 1 stand in for true and 0.0 for 0.
@@ -145,6 +166,75 @@ def number(row, key):
     require(type(v) in (int, float) and math.isfinite(v) and v >= 0, key)
     return v
 
+def cut_log(name, cuts, migration=False):
+    events = load(name + "_attempts.jsonl")
+    require(len(events) == len(cuts) * 4, "complete cut histories")
+    for offset, row in enumerate(cuts):
+        phase = row["stage" if migration else "category"]
+        start, kill, recovery, verified = events[offset*4:offset*4+4]
+        times = []
+        for event, expected in zip((start, kill, recovery, verified),
+                                   ("scheduled", "interrupted", "recovered", "verified")):
+            fields(event, "cut event", schema="fss.scale_cut_attempt.v1", cut_index=offset+1,
+                   phase=phase, event=expected)
+            times.append(count(event, "elapsed_us"))
+        require(times == sorted(times) and times[-1] > 0, "cut clock")
+        fields(kill, "observed signal", signal=9, ready=True)
+        fields(verified, "verified result", result=line_digests[name + ".jsonl"][offset])
+        acks = kill["acks"]
+        require(type(acks) is list and 0 < len(acks) <= 200000
+                and all(type(s) is str and len(s) <= 256 for s in acks), "acknowledgments")
+        if migration:
+            fields(start, "migration input", delay_us=0, source=cuts[0]["source_digest"])
+            require(re.fullmatch(SHA, start["source"]), "migration source")
+            fields(row, "migration prefix", recovered_files=count(recovery, "prefix", 1),
+                   source_digest=start["source"])
+            require(acks == ["KILL_NOW:" + phase], "migration cut point")
+        else:
+            delay = count(row, "delay_us", 1)
+            c = offset % 10
+            require(times[1] >= delay, "interruption before scheduled delay")
+            fields(start, "storage input", delay_us=delay,
+                   source=sha(f"fss.storage_cut_input.v1:{phase}:{c}:{delay}"))
+            fields(row, "storage prefix", recovered_count=count(recovery, "prefix", 1))
+            storage_progress(phase, row, c, acks)
+
+def storage_progress(phase, row, c, acks):
+    compact = phase == "pack_compaction_unlink"
+    token = dict(zip(PHASES, ("ACK_OBJ", "ACK_ROOT", "ACK_SEQ", "ACK_HELD", "ACK_TRIPLE")))[phase]
+    acknowledged = compactions = last_round = 0
+    for ack in acks:
+        if compact and ack.startswith("ACK_COMPACT:"):
+            receipts = ack.split(":")[1:]
+            require(len(receipts) == 4 and all(re.fullmatch(r"[0-9]{1,12}", n)
+                                               for n in receipts), "compaction progress")
+            wave, scanned, empty, rewritten = map(int, receipts)
+            require(last_round < wave <= 10000 and 0 < empty + rewritten <= scanned
+                    and acknowledged == min(wave, 4) * 3,
+                    "compaction work")
+            last_round = wave
+            compactions += 1
+        elif token in ("ACK_SEQ", "ACK_TRIPLE"):
+            acknowledged += 1
+            require(re.fullmatch(f"{token}:{acknowledged}:{SHA}:{SHA}", ack), "ledger prefix")
+        else:
+            index = 4 * acknowledged + 1 if compact else acknowledged
+            root = f"sigkill-cut-{c:02}:root:{index:06}:" if token == "ACK_ROOT" else ""
+            # Regenerate the known 2 KiB worker input without trusting an
+            # object name, a repaired store or the producer's counters.
+            seed = f"{phase}:{c:03}:{index:08}".encode()
+            payload = bytes((seed[i % len(seed)] + ((i * 31) ^ index)) & 255 for i in range(2048))
+            expected = hashlib.sha256(payload).hexdigest()
+            require(ack == f"{token}:{index}:{root}sha256:{expected}", "object prefix")
+            acknowledged += 1
+    fields(row, "durable progress", pre_kill_acks=acknowledged,
+           completed_compactions=compactions if compact else None)
+    if compact:
+        require(0 < compactions and 3 <= acknowledged <= 12, "completed compaction")
+    else:
+        require(acknowledged >= {"ACK_OBJ": 8, "ACK_ROOT": 8, "ACK_SEQ": 7, "ACK_TRIPLE": 4}[token],
+                "required pre-cut work")
+
 def storage_evidence(rows):
     require(len(rows) == 51, "storage roster")
     cuts = rows[:-1]
@@ -154,27 +244,32 @@ def storage_evidence(rows):
         phase = PHASES[i // 10]
         fields(row, f"storage[{i+1}]", schema="fss.sigkill_campaign.v1", record_type="cut",
                cut_index=i+1, category=phase, status="pass", failure_disposition=None,
-               killed_by_sigkill=True, projection_equivalent=True, data_loss_count=0,
-               partial_roots_count=0, orphan_files_after_recovery=0)
+               killed_by_sigkill=True, data_loss_count=0, partial_roots_count=0,
+               projection_equivalent=True if phase == "mvcc_wal_snapshot" else None)
         count(row, "delay_us", 1)
         count(row, "elapsed_ms", 1)
         count(row, "recovered_count", count(row, "pre_kill_acks", 1))
         if phase == "ledger_epoch_checkpoint":
             # This cut opens only the epoch ledger and verifies the complete
             # chain. It has no pack scrub or pack truncation measurement.
-            fields(row, phase, scrubber_clean=None, truncated_tail_bytes=None)
+            fields(row, phase, scrubber_clean=None, scrubbed_objects=None,
+                   truncated_tail_bytes=None, orphan_files_after_recovery=None)
         else:
-            fields(row, phase, scrubber_clean=True)
+            fields(row, phase, scrubber_clean=True, orphan_files_after_recovery=0)
+            count(row, "scrubbed_objects", 1)
             count(row, "truncated_tail_bytes")
             scrubs += 1
         categories[phase] = categories.get(phase, 0) + 1
+    cut_log("sigkill_campaign", cuts)
     totals = dict(
         total_cuts=len(cuts), categories=len(categories), cuts_per_category=10,
         data_loss_total=sum(c["data_loss_count"] for c in cuts),
         partial_roots_total=sum(c["partial_roots_count"] for c in cuts),
-        orphans_total=sum(c["orphan_files_after_recovery"] for c in cuts),
+        orphans_total=sum(c["orphan_files_after_recovery"] for c in cuts
+                          if c["orphan_files_after_recovery"] is not None),
         all_scrubber_clean=all(c["scrubber_clean"] for c in cuts if c["scrubber_clean"] is not None),
-        all_projection_equivalent=all(c["projection_equivalent"] for c in cuts),
+        all_projection_equivalent=all(c["projection_equivalent"] for c in cuts
+                                      if c["projection_equivalent"] is not None),
     )
     fields(rows[-1], "storage summary", schema="fss.sigkill_campaign.v1",
            record_type="summary", **totals)
@@ -187,6 +282,7 @@ def migration_evidence(rows):
                record_type="sigkill_cut", stage=stage, cut_index=i, killed_by_sigkill=True,
                sentinel_present=True, source_v1_untouched=True,
                error_id="ERR-DEPLOYMENT-MIGRATE-INCOMPLETE-001")
+    cut_log("migration_speedup", rows[:-1], migration=True)
     summary = rows[-1]
     fields(summary, "migration summary", schema="fss.migration_scale.v1",
            record_type="speedup_summary", sigkill_cuts_passed=len(MIGRATION),
@@ -207,6 +303,8 @@ def migration_evidence(rows):
         low = (baseline - 0.005) / max(mean + 0.005, floor)
         high = (baseline + 0.005) / max(mean - 0.005, floor)
         require(low - 0.005 <= number(summary, key) <= high + 0.005, key)
+    require(count(summary["v2_mvcc_orient"], "p99_us") < 10000 and
+            number(summary, "speedup_v2_mvcc_vs_v1") >= 5.0, "migration speedup budget")
     return summary
 
 def scale_evidence(report, series):
@@ -249,10 +347,13 @@ def scale_evidence(report, series):
     return gates
 
 try:
+    require(re.fullmatch(r"run\.[a-zA-Z0-9]{8}", run_id) and log_dir.name == run_id,
+            "campaign directory")
     sigkill_summary, by_category, scrub_count = storage_evidence(load("sigkill_campaign.jsonl"))
     mig_summary = migration_evidence(load("migration_speedup.jsonl"))
     scale_report = load("scale_million_report.json")
     slo_gates = scale_evidence(scale_report, load("scale_timeseries.jsonl"))
+    require(len(set(workers.values())) == 3, "distinct producers")
 except (JsonInstanceValidationError, KeyError, TypeError, ValueError, OSError,
         OverflowError, RecursionError) as exc:
     sys.exit(f"[QL-SCALE-001] Malformed evidence ({type(exc).__name__})")
@@ -276,6 +377,8 @@ platform_info = {
 consolidated = {
     "schema": "fss.scale_benchmark_report.v1",
     "lane_id": "QL-SCALE-001",
+    "run_id": run_id,
+    "producer_digests": workers,
     "mode": "fast" if fast_mode else "full",
     "status": "PASS" if all_slos_pass else "FAIL",
     "platform": platform_info,
@@ -287,6 +390,7 @@ consolidated = {
         "core_storage_cuts": sigkill_summary["total_cuts"],
         "migration_cuts": mig_summary["sigkill_cuts_passed"],
         "applicable_pack_scrubs": scrub_count,
+        "applicable_projection_replays": by_category["mvcc_wal_snapshot"],
         "cuts_by_category": by_category,
         "data_loss_total": sigkill_summary["data_loss_total"],
         "partial_roots_total": sigkill_summary["partial_roots_total"],
@@ -301,6 +405,8 @@ consolidated = {
         "scale_million_report": str(log_dir / "scale_million_report.json"),
         "scale_timeseries_jsonl": str(log_dir / "scale_timeseries.jsonl"),
         "sigkill_campaign_jsonl": str(log_dir / "sigkill_campaign.jsonl"),
+        "sigkill_attempts": str(log_dir / "sigkill_campaign_attempts.jsonl"),
+        "migration_attempts": str(log_dir / "migration_speedup_attempts.jsonl"),
         "migration_speedup_jsonl": str(log_dir / "migration_speedup.jsonl"),
     },
 }
