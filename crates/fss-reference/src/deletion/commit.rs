@@ -386,6 +386,7 @@ fn commit_request(
         return Err(DeletionError::RecordMismatch);
     }
     checkpoint(cx, STAGE_DELETION_PLAN_STAGED)?;
+    super::walk::revalidate_journal(deployment, &plan, plan_digest, false, cx)?;
     deployment.append_deletion_batch(first.id, first.deltas, vec![plan_digest], cx)?;
     checkpoint(cx, STAGE_DELETION_RECORD_APPENDED)?;
     apply(deployment, plan, plan_digest, CommitOutcome::Completed, cx)
@@ -401,6 +402,7 @@ fn apply(
 ) -> Result<CommitReceipt, DeletionError> {
     deployment.publisher_mut().verify_object(plan_digest)?;
     batches::finish(deployment, &plan, plan_digest, cx)?;
+    super::walk::revalidate_journal(deployment, &plan, plan_digest, true, cx)?;
     for retraction in &plan.retractions {
         let slot = SlotName::parse(&retraction.slot).map_err(|_| DeletionError::RecordMismatch)?;
         if let Some(visible) = deployment.publisher().root(&slot)

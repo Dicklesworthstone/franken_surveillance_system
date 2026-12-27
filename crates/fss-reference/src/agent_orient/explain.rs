@@ -319,6 +319,13 @@ pub(super) fn deletion_warnings(snapshot: &DeploymentSnapshot) -> Vec<String> {
             ));
         }
     }
+    let retained = snapshot.deletions.observer_residuals().count();
+    if retained > 0 {
+        warnings.push(format!(
+            "Deletion plans cite {}. Journal metadata may remain. Off-host copies and erasure are unverified.",
+            plural(retained, "retained observer outcome", "retained observer outcomes")
+        ));
+    }
     let off_host = entries
         .iter()
         .flat_map(|entry| &entry.plan.unknown_copies)

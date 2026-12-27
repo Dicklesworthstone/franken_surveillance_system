@@ -1064,6 +1064,33 @@ fn read_observer_outcomes_readonly(
     ),
     DeploymentReadError,
 > {
+    read_observer_files(root, reader, |ledger, _| ledger, |stage, _| stage)
+}
+
+/// Bind a deletion inventory to the exact frames that passed the retained
+/// reader's bounds and decoding. Do not reopen, re-encode or upgrade a V1 file.
+pub(crate) fn read_observer_inventory<L, S>(
+    root: &Path,
+    cancelled: &dyn Fn() -> bool,
+    ledger: impl FnOnce(ObserverOutcomeLedger, &[u8]) -> L,
+    stage: impl FnOnce(ObserverOutcomeStageRecord, &[u8]) -> S,
+) -> Result<(Option<L>, Option<S>), DeploymentReadError> {
+    let mut reader = Reader {
+        files_read: 0,
+        bytes_read: 0,
+        budget: None,
+        cancelled: Some(cancelled),
+        pack_catalog: None,
+    };
+    read_observer_files(root, &mut reader, ledger, stage)
+}
+
+fn read_observer_files<L, S>(
+    root: &Path,
+    reader: &mut Reader<'_>,
+    ledger_entry: impl FnOnce(ObserverOutcomeLedger, &[u8]) -> L,
+    stage_entry: impl FnOnce(ObserverOutcomeStageRecord, &[u8]) -> S,
+) -> Result<(Option<L>, Option<S>), DeploymentReadError> {
     let state_dir = root.join("state");
     reader
         .admit()
@@ -1094,7 +1121,7 @@ fn read_observer_outcomes_readonly(
         Some(bytes) => {
             let (_ver, parsed) = ObserverOutcomeLedger::decode_framed(&bytes)
                 .map_err(|err| corrupt(format!("observer_outcomes.bin: {err}")))?;
-            Some(parsed)
+            Some(ledger_entry(parsed, &bytes))
         }
     };
     let stage = match reader
@@ -1109,7 +1136,7 @@ fn read_observer_outcomes_readonly(
         Some(bytes) => {
             let parsed = ObserverOutcomeStageRecord::decode_framed(&bytes)
                 .map_err(|err| corrupt(format!("observer_outcomes.staging.bin: {err}")))?;
-            Some(parsed)
+            Some(stage_entry(parsed, &bytes))
         }
     };
     Ok((ledger, stage))

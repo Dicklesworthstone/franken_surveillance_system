@@ -228,9 +228,9 @@ Implemented for retained file imports (`fss-file import`) of one local deploymen
   and a `local_root_retraction` successor for every retracted root. The ledger is append-only:
   no batch is rewritten, and batches that named deleted content stay. Only then are root records
   and spool objects unlinked (each hold before its object) and absence verified; the completion
-  record (`fss.deletion_completion.v1`) is appended last. A rerun after an interruption at any
-  cut point resumes and completes exactly once; from the moment the record is durable every
-  deleted digest reads `deleted`, never content.
+  record (`fss.deletion_completion.v1`) is appended last. Once the deletion record is durable,
+  every withdrawn digest reads `deleted`. Retry the same approval to resume interrupted
+  cleanup. New observer custody can require reconciliation before cleanup continues.
 - **Reads after deletion.** Decode, read, verify, re-import and plan of the import report
   `ERR-EVIDENCE-DELETED-001` (hydration availability `deleted`, not a missing-object error); a
   deleted import identity is never reused. `fss orient` names each deletion and `fss explain`
@@ -258,7 +258,24 @@ Implemented for retained file imports (`fss-file import`) of one local deploymen
   A mixed batch that would also remove another source's beat or a lifecycle marker blocks
   the operation. Another import's shared source remains protected. The v1 receipt does
   not establish a link from an arbitrary decoded frame to a compressed recording, nor does
-  it enumerate provider memory, separate daemon journals or encrypted transcripts.
+  it enumerate provider memory or prove the fate of encrypted transcripts.
+- **Observer journal.** Local reference deletion reads the V1 or V2 outcome journal
+  (at most 1 MiB) and its staging record (at most 64 KiB) under `state/`. It checks
+  committed anchors against the ledger. A malformed or inaccessible inventory
+  prevents approval. A staged outcome in scope (`pending_observer_outcome`) or
+  a sealed capsule without verified erasure (`sealed_observer_transcript`) blocks
+  deletion. Reconcile the observer's pending publication or separate custody first.
+  The deletion command cannot remove either file or authorize a remote operation.
+- **Retained detail.** The `observer_outcome_journal` finding binds each relevant
+  outcome and the exact file including its permissions. The byte count describes
+  the same file across findings. Count it once per distinct journal digest, separately
+  from spool bytes. A missing frame association remains unresolved. Explicit transcript
+  omission proves nothing about provider retention. Before commit, regenerate the
+  plan and approval if a relevant journal changes. After withdrawal, the current
+  and historical orientation views withhold detail for these exact outcome digests.
+  A new relevant outcome during interrupted cleanup requires reconciliation.
+  The completion retains the original findings under `not_proven`. Earlier deletion
+  records retain their original scope and cannot certify separate observer custody.
 - **What the proof says.** Bytes are unlinked from the local filesystem (`filesystem_unlink`) and
   every removed name is verified absent from the spool. The spool is not encrypted, so this is
   not cryptographic erasure; filesystem-level recovery, snapshots, backups and storage-device

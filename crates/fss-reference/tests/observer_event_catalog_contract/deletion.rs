@@ -2,12 +2,408 @@
 //! Real retained declarations precede deletion. No external provider is contacted.
 
 use super::*;
+use fss_core::semantic_observer::{
+    MAX_OBSERVER_OUTCOMES_FILE_BYTES, OBSERVER_OUTCOMES_FILENAME,
+    OBSERVER_OUTCOMES_STAGING_FILENAME, ObserverOutcomeKind, ObserverOutcomeLedger,
+    ObserverOutcomeRecord, ObserverOutcomeStageRecord, ObserverTranscriptDisposition,
+};
 use fss_reference::deletion::{
     CommitOutcome, DeletionError, DeletionIndex, STAGE_DELETION_RECORD_APPENDED, commit_deletion,
     plan_deletion,
 };
 
 const PRINCIPAL: &str = "principal:observer-delete";
+
+fn journal_beat(
+    deployment: &ReferenceDeployment,
+    source: ContentDigest,
+) -> TestResult<ObserverOutcomeRecord> {
+    let anchor = deployment.current_anchor();
+    Ok(ObserverOutcomeRecord {
+        record_seq: 1,
+        recorded_at_ns: 10,
+        kind: ObserverOutcomeKind::BeatDerived,
+        idempotency_key: "beat:private-before-reset".to_owned(),
+        sensor_id: sensor()?,
+        source_frame_digest: Some(source),
+        stream_generation: Some(1),
+        world_id: "world:observer:sensor:front".to_owned(),
+        case_id: None,
+        case_witness_digest: None,
+        provider_id: Some("provider:private".to_owned()),
+        session_id: "obs:private".to_owned(),
+        memory_epoch: 1,
+        mask_epoch: 1,
+        question_epoch: 1,
+        beat_seq: 1,
+        mask_binding_digest: ContentDigest::sha256(b"mask"),
+        provenance: ProvenanceClass::Derived,
+        knowledge_state: KnowledgeState::Estimated,
+        budget_rung: 0,
+        cost_micro_usd: 0,
+        input_tokens: 10,
+        output_tokens: 2,
+        reasoning_tokens_unbilled: 0,
+        receipt_digest: Some(ContentDigest::sha256(b"observer receipt")),
+        transcript_disposition: ObserverTranscriptDisposition::default_omission(),
+        shared_provenance_domain: "observer:shared:sensor:front".to_owned(),
+        anchor_commit_sequence: anchor.commit_sequence,
+        anchor_state_root: anchor.state_root,
+        linked_event_id: None,
+        summary_tag: PRIVATE_ANSWER.to_owned(),
+        observer_recommended_action: None,
+        terminal_disposition: false,
+        invalidator: None,
+        plane_locks: ObserverPlaneLocks::all_locked(),
+    })
+}
+
+fn write_journal(
+    root: &Path,
+    record: ObserverOutcomeRecord,
+    legacy: bool,
+    allow: bool,
+) -> TestResult<Vec<u8>> {
+    let mut ledger = ObserverOutcomeLedger::new();
+    ledger.set_authorized_principals(if allow {
+        vec![request()?.principal.as_str().to_owned()]
+    } else {
+        Vec::new()
+    })?;
+    ledger.append_record(record)?;
+    let bytes = if legacy {
+        ledger.rollback_to_v1_checked()?
+    } else {
+        ledger.encode_v2_framed()?
+    };
+    std::fs::create_dir_all(root.join("state"))?;
+    std::fs::write(root.join("state").join(OBSERVER_OUTCOMES_FILENAME), &bytes)?;
+    Ok(bytes)
+}
+
+#[test]
+fn journal_only_outcomes_bind_rights_and_survive_interrupted_withdrawal() -> TestResult {
+    for legacy in [true, false] {
+        let root = directory("observer-journal")?;
+        let writer = cx("observer-journal")?;
+        let mut deployment = ReferenceDeployment::open(&root, SITE, &writer)?;
+        let import = fss_reference::FileIngestAdapter::ingest(
+            support::request()?,
+            &writer,
+            &mut deployment,
+        )?;
+        let id = import.import_identity;
+        let baseline = plan_deletion(&deployment, id, &writer)?;
+        let other = journal_beat(&deployment, ContentDigest::sha256(b"unrelated"))?;
+        write_journal(&root, other, legacy, true)?;
+        assert_eq!(baseline, plan_deletion(&deployment, id, &writer)?);
+        let record = journal_beat(&deployment, import.input_sha256)?;
+        let bytes = write_journal(&root, record.clone(), legacy, true)?;
+        let plan = plan_deletion(&deployment, id, &writer)?;
+        assert!(plan.blockers.is_empty());
+        let found: Vec<_> = plan
+            .unknown_copies
+            .iter()
+            .filter(|f| f.kind == "observer_outcome_journal")
+            .collect();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].subject, record.record_digest().to_text());
+        for term in [
+            ContentDigest::sha256(&bytes).to_text(),
+            format!("bytes={}", bytes.len()),
+            import.input_sha256.to_text(),
+            "remote_erasure=not_proven".to_owned(),
+            "transcript=explicit_omission".to_owned(),
+        ] {
+            assert!(found[0].detail.contains(&term), "missing {term}");
+        }
+        for private in [
+            PRIVATE_ANSWER,
+            "provider:private",
+            "obs:private",
+            "private-before-reset",
+        ] {
+            assert!(!String::from_utf8_lossy(&plan.canonical_bytes()?).contains(private));
+        }
+        let revoked = write_journal(&root, record, legacy, false)?;
+        let before = snapshot(&root)?;
+        assert!(matches!(
+            commit_deletion(
+                &mut deployment,
+                plan.digest()?,
+                plan.approval_digest(PRINCIPAL)?,
+                PRINCIPAL,
+                &writer
+            ),
+            Err(DeletionError::StalePlan(_))
+        ));
+        assert_eq!(snapshot(&root)?, before);
+        let rechecked = plan_deletion(&deployment, id, &writer)?;
+        assert_ne!(plan.digest()?, rechecked.digest()?);
+        writer.set_cancel_at_checkpoint_occurrence(STAGE_DELETION_RECORD_APPENDED, 1);
+        assert!(matches!(
+            commit_deletion(
+                &mut deployment,
+                rechecked.digest()?,
+                rechecked.approval_digest(PRINCIPAL)?,
+                PRINCIPAL,
+                &writer
+            ),
+            Err(DeletionError::Cancelled {
+                stage: STAGE_DELETION_RECORD_APPENDED
+            })
+        ));
+        drop(deployment);
+        writer.drain_and_finalize();
+        let fresh = cx("observer-journal-fresh")?;
+        let deployment = ReferenceDeployment::open(&root, SITE, &fresh)?;
+        let index = DeletionIndex::read(&deployment)?;
+        let entry = index
+            .object(import.input_sha256)
+            .ok_or("missing withdrawal")?;
+        assert!(!entry.is_complete());
+        assert_eq!(entry.plan.unknown_copies, rechecked.unknown_copies);
+        assert!(
+            deployment
+                .publisher()
+                .object_name_present(import.input_sha256)
+        );
+        assert_eq!(
+            std::fs::read(root.join("state").join(OBSERVER_OUTCOMES_FILENAME))?,
+            revoked
+        );
+        drop(deployment);
+        fresh.drain_and_finalize();
+    }
+    Ok(())
+}
+
+#[test]
+fn journal_sealed_and_pending_outcomes_block_without_disclosing_or_touching_content() -> TestResult
+{
+    let root = directory("observer-sealed")?;
+    let writer = cx("observer-sealed")?;
+    let mut deployment = ReferenceDeployment::open(&root, SITE, &writer)?;
+    let import =
+        fss_reference::FileIngestAdapter::ingest(support::request()?, &writer, &mut deployment)?;
+    let mut record = journal_beat(&deployment, import.input_sha256)?;
+    let sealed = ContentDigest::sha256(b"unopened-sealed-capsule");
+    record.transcript_disposition = ObserverTranscriptDisposition::SealedCapsule(sealed);
+    write_journal(&root, record.clone(), false, true)?;
+    let stage = ObserverOutcomeStageRecord {
+        staged_at_ns: 11,
+        kind: record.kind,
+        idempotency_key: "beat:private-pending".to_owned(),
+        sensor_id: sensor()?,
+        source_frame_digest: record.source_frame_digest,
+        session_id: record.session_id,
+        memory_epoch: 1,
+        mask_epoch: 1,
+        beat_seq: 2,
+        pre_commit_sequence: record.anchor_commit_sequence,
+        receipt_digest: None,
+    };
+    let bytes = stage.encode_framed()?;
+    std::fs::write(
+        root.join("state").join(OBSERVER_OUTCOMES_STAGING_FILENAME),
+        &bytes,
+    )?;
+    let before = snapshot(&root)?;
+    let plan = plan_deletion(&deployment, import.import_identity, &writer)?;
+    for (kind, subject) in [
+        ("sealed_observer_transcript", sealed),
+        ("pending_observer_outcome", ContentDigest::sha256(&bytes)),
+    ] {
+        assert!(
+            plan.blockers
+                .iter()
+                .any(|f| f.kind == kind && f.subject == subject.to_text()),
+            "missing {kind}"
+        );
+    }
+    for private in [
+        PRIVATE_ANSWER,
+        "provider:private",
+        "obs:private",
+        "private-pending",
+    ] {
+        assert!(!String::from_utf8_lossy(&plan.canonical_bytes()?).contains(private));
+    }
+    assert!(matches!(
+        commit_deletion(
+            &mut deployment,
+            plan.digest()?,
+            plan.approval_digest(PRINCIPAL)?,
+            PRINCIPAL,
+            &writer
+        ),
+        Err(DeletionError::Blocked(_))
+    ));
+    assert_eq!(snapshot(&root)?, before);
+    drop(deployment);
+    writer.drain_and_finalize();
+    Ok(())
+}
+
+#[test]
+fn journal_inventory_refuses_unverifiable_authority() -> TestResult {
+    let root = directory("observer-unreadable")?;
+    let writer = cx("observer-unreadable")?;
+    let mut deployment = ReferenceDeployment::open(&root, SITE, &writer)?;
+    let import =
+        fss_reference::FileIngestAdapter::ingest(support::request()?, &writer, &mut deployment)?;
+    let mut wrong = journal_beat(&deployment, import.input_sha256)?;
+    wrong.anchor_state_root = ContentDigest::sha256(b"wrong-root");
+    let bytes = write_journal(&root, wrong, false, true)?;
+    let path = root.join("state").join(OBSERVER_OUTCOMES_FILENAME);
+    for invalid in [
+        bytes,
+        vec![0; 3],
+        vec![0; MAX_OBSERVER_OUTCOMES_FILE_BYTES + 1],
+    ] {
+        std::fs::write(&path, invalid)?;
+        assert!(matches!(
+            plan_deletion(&deployment, import.import_identity, &writer),
+            Err(DeletionError::RecordMismatch)
+        ));
+    }
+    #[cfg(unix)]
+    {
+        let valid = journal_beat(&deployment, import.input_sha256)?;
+        write_journal(&root, valid, false, true)?;
+        std::os::unix::fs::symlink(
+            &path,
+            root.join("state").join(OBSERVER_OUTCOMES_STAGING_FILENAME),
+        )?;
+        assert!(matches!(
+            plan_deletion(&deployment, import.import_identity, &writer),
+            Err(DeletionError::RecordMismatch)
+        ));
+    }
+    drop(deployment);
+    writer.drain_and_finalize();
+    Ok(())
+}
+
+fn check_journal_view(
+    snap: &fss_reference::agent_orient::DeploymentSnapshot,
+    withdrawn: bool,
+) -> TestResult {
+    use fss_reference::agent_orient::{OrientLimits, OrientRequest, orient_deployment};
+    for principal in [
+        request()?.principal,
+        PrincipalId::parse("principal:without-detail")?,
+    ] {
+        let authorized = principal == request()?.principal;
+        for view in [
+            fss_core::AgentView::Brief,
+            fss_core::AgentView::EpistemicMap,
+        ] {
+            let orientation = orient_deployment(
+                snap,
+                &OrientRequest {
+                    view,
+                    principal: principal.clone(),
+                    budget_tokens: None,
+                },
+                &OrientLimits::default(),
+            )?;
+            let cells = &orientation.capsule().frame.knowledge_cells;
+            let beat = cells
+                .iter()
+                .find(|c| c.claim_id() == "claim:observer:sensor:front:s1")
+                .ok_or("observer cell missing")?;
+            let visible = authorized && !withdrawn;
+            assert_eq!(
+                cells
+                    .iter()
+                    .any(|c| c.disclosable_statement().contains(PRIVATE_ANSWER)),
+                visible
+            );
+            if !visible {
+                assert_eq!(beat.knowledge_state(), KnowledgeState::Redacted);
+                assert!(beat.evidence_digests().is_empty());
+            }
+            let warning = orientation.warnings.join(" ");
+            assert_eq!(warning.contains("retained observer outcome"), withdrawn);
+            for private in [PRIVATE_ANSWER, "provider:private", "obs:private"] {
+                assert!(!warning.contains(private));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn journal_withdrawal_revalidates_old_positions_and_refuses_additional_copies() -> TestResult {
+    use fss_reference::agent_orient::{DeploymentHistory, OrientLimits};
+    for linked in [false, true] {
+        let root = directory("observer-reconcile")?;
+        let writer = cx("observer-reconcile")?;
+        let mut deployment = ReferenceDeployment::open(&root, SITE, &writer)?;
+        let import = fss_reference::FileIngestAdapter::ingest(
+            support::request()?,
+            &writer,
+            &mut deployment,
+        )?;
+        let mut record = journal_beat(&deployment, import.input_sha256)?;
+        if !linked {
+            record.source_frame_digest = None;
+        }
+        write_journal(&root, record.clone(), false, true)?;
+        let history = DeploymentHistory::read(&root, &OrientLimits::default())?;
+        let prior = history.head();
+        check_journal_view(&history.snapshot_at(prior)?, false)?;
+        let stop = cx("observer-stop")?;
+        use fss_reference::deletion::STAGE_DELETION_OBSERVER;
+        stop.set_cancel_at_checkpoint_occurrence(STAGE_DELETION_OBSERVER, 2);
+        let before = snapshot(&root)?;
+        assert!(matches!(
+            plan_deletion(&deployment, import.import_identity, &stop),
+            Err(DeletionError::Cancelled {
+                stage: STAGE_DELETION_OBSERVER
+            })
+        ));
+        assert_eq!(snapshot(&root)?, before);
+        stop.drain_and_finalize();
+        let plan = plan_deletion(&deployment, import.import_identity, &writer)?;
+        let digest = plan.digest()?;
+        let approval = plan.approval_digest(PRINCIPAL)?;
+        writer.set_cancel_at_checkpoint_occurrence(STAGE_DELETION_RECORD_APPENDED, 1);
+        assert!(matches!(
+            commit_deletion(&mut deployment, digest, approval, PRINCIPAL, &writer),
+            Err(DeletionError::Cancelled {
+                stage: STAGE_DELETION_RECORD_APPENDED
+            })
+        ));
+        drop(deployment);
+        writer.drain_and_finalize();
+        assert!(history.snapshot_at(prior).is_err());
+        let fresh = DeploymentHistory::read(&root, &OrientLimits::default())?;
+        for pos in [prior, fresh.head()] {
+            check_journal_view(&fresh.snapshot_at(pos)?, true)?;
+        }
+        let resume = cx("observer-late")?;
+        let mut deployment = ReferenceDeployment::open(&root, SITE, &resume)?;
+        record.beat_seq = 2;
+        record.idempotency_key = "beat:late".to_owned();
+        write_journal(&root, record, false, false)?;
+        let before = snapshot(&root)?;
+        assert!(matches!(
+            commit_deletion(&mut deployment, digest, approval, PRINCIPAL, &resume),
+            Err(DeletionError::Incomplete { .. })
+        ));
+        assert_eq!(snapshot(&root)?, before);
+        assert!(
+            deployment
+                .publisher()
+                .object_name_present(import.input_sha256)
+        );
+        drop(deployment);
+        resume.drain_and_finalize();
+    }
+    Ok(())
+}
 
 fn accepted(
     deployment: &ReferenceDeployment,

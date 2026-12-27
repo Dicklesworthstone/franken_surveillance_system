@@ -84,8 +84,24 @@ pub use scope::DeletionScope;
 
 use crate::{ReferenceDeployment, ReferenceError, ReplayCx};
 
+const JOURNAL_KIND: &str = "observer_outcome_journal";
+
+impl DeletionIndex {
+    /// Exact outcome digests sealed by the committed deletion plans. This is
+    /// disclosure evidence only, never authority to rewrite the sidecar.
+    pub(crate) fn observer_residuals(&self) -> impl Iterator<Item = &str> {
+        self.entries()
+            .iter()
+            .flat_map(|entry| &entry.plan.unknown_copies)
+            .filter(|finding| finding.kind == JOURNAL_KIND)
+            .map(|finding| finding.subject.as_str())
+    }
+}
+
 /// Cooperative checkpoint of the read-only reference scan.
 pub const STAGE_DELETION_SCAN: &str = "deletion:scan";
+/// Bounded read and verification of the separately retained observer journal.
+pub const STAGE_DELETION_OBSERVER: &str = "deletion:observer";
 /// Cut point: plan revalidated and approved; nothing written yet.
 pub const STAGE_DELETION_REVALIDATED: &str = "deletion:revalidated";
 /// Cut point: sealed plan staged in custody; no authority yet.
@@ -113,7 +129,7 @@ pub const DELETION_CUT_POINTS: &[&str] = &[
     STAGE_DELETION_COMPLETION_STAGED,
 ];
 
-/// Typed deletion refusal; no refusal before the deletion record writes anything.
+/// A refusal can leave a staged plan. Only the deletion record authorizes withdrawal.
 #[derive(Debug)]
 pub enum DeletionError {
     /// The import was already deleted; its evidence is `deleted`.

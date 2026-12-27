@@ -120,6 +120,7 @@ pub(crate) use project::{
     orient_deployment_for_probe, orient_deployment_for_session, orient_deployment_for_workspace,
 };
 pub use reader::MetadataReadBudget;
+pub(crate) use reader::read_observer_inventory;
 #[cfg(test)]
 use reader::{CancellableHistoryJournal, Reader};
 pub use reader::{DeploymentHistory, read_deployment, read_deployment_cancellable};

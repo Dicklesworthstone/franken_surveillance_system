@@ -1378,6 +1378,72 @@ fn field(output: &Output, key: &str) -> TestResult<String> {
 }
 
 #[test]
+fn pending_observer_frame_rejects_old_approval_and_new_deletion_without_a_write() -> TestResult {
+    use fss_core::semantic_observer::{
+        OBSERVER_OUTCOMES_STAGING_FILENAME, ObserverOutcomeKind, ObserverOutcomeStageRecord,
+    };
+    let directory = OwnedDirectory::new("observer-pending")?;
+    let root = directory.root();
+    let bytes = scene(Scene::Right)?;
+    let camera = "sensor:east";
+    let id = import(&directory, &bytes, camera)?;
+    let before = report(&delete_plan(&root, &id)?)?;
+    assert_eq!(before.get("status")?.text()?, "planned");
+    let cx = context(&root)?;
+    let sequence = open(&root, &cx)?.current_anchor().commit_sequence;
+    cx.drain_and_finalize();
+    let stage = ObserverOutcomeStageRecord {
+        staged_at_ns: 1,
+        kind: ObserverOutcomeKind::BeatDerived,
+        idempotency_key: "beat:private-test-stage".to_owned(),
+        sensor_id: fss_core::SensorId::parse(camera)?,
+        source_frame_digest: Some(ContentDigest::sha256(&bytes)),
+        session_id: "session:private-test-stage".to_owned(),
+        memory_epoch: 1,
+        mask_epoch: 1,
+        beat_seq: 1,
+        pre_commit_sequence: sequence,
+        receipt_digest: None,
+    }
+    .encode_framed()?;
+    fs::create_dir_all(root.join("state"))?;
+    fs::write(
+        root.join("state").join(OBSERVER_OUTCOMES_STAGING_FILENAME),
+        &stage,
+    )?;
+    let unchanged = files(&root)?;
+    let output = delete_plan(&root, &id)?;
+    let plan = report(&output)?;
+    assert_eq!(plan.get("status")?.text()?, "blocked");
+    assert_eq!(plan.get("approve_command")?, &Json::Null);
+    let [blocker] = plan.get("blockers")?.items()? else {
+        return Err("expected exactly one staged observer blocker".into());
+    };
+    assert_eq!(blocker.get("kind")?.text()?, "pending_observer_outcome");
+    assert_eq!(
+        blocker.get("subject")?.text()?,
+        ContentDigest::sha256(&stage).to_text()
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("private-test-stage"));
+    for (selection, code) in [
+        (&before, "ERR-DELETION-PLAN-STALE-001"),
+        (&plan, "ERR-DELETION-BLOCKED-001"),
+    ] {
+        let refused = delete_commit(
+            &root,
+            selection.get("plan_digest")?.text()?,
+            selection.get("approval_digest")?.text()?,
+        )?;
+        assert_eq!(refusal(&refused), code);
+        for stream in [&refused.stdout, &refused.stderr] {
+            assert!(!String::from_utf8_lossy(stream).contains("private-test-stage"));
+        }
+        assert_eq!(files(&root)?, unchanged);
+    }
+    Ok(())
+}
+
+#[test]
 fn an_indeterminate_alert_referencing_the_evidence_blocks_the_commit() -> TestResult {
     let directory = OwnedDirectory::new("blocked")?;
     let root = directory.root();

@@ -56,6 +56,7 @@ use crate::reference_deployment::{
 use crate::{ReferenceDeployment, ReplayCx};
 
 mod observer;
+pub(super) use observer::revalidate_journal;
 
 /// Families whose batches are authority history: kept, never deleted, never a source of keys.
 const AUTHORITY_HISTORY_FAMILIES: &[&str] = &[
@@ -236,6 +237,7 @@ pub(super) struct Universe {
     current: BTreeMap<String, (u64, String, Plane, CaptureInterval, ContentDigest)>,
     events: Vec<EventRevision>,
     observers: BTreeMap<usize, observer::Group>,
+    observer_journal: observer::Journal,
     batch_digests: Vec<ContentDigest>,
     operations: Vec<OperationReceipt>,
     batch_entries_max: usize,
@@ -774,6 +776,7 @@ impl Universe {
             effect_journal_root: deployment.effects().last_root(),
             units,
             observers,
+            observer_journal: observer::Journal::read(deployment, cx)?,
             objects,
             protected_audit,
             proposed_plans,
@@ -1427,6 +1430,11 @@ impl Universe {
             &via,
             &deletable,
             &retained,
+            &mut blockers,
+            &mut unknown_copies,
+        );
+        self.observer_journal.project(
+            |source| deletable.contains(&source) || retained.contains_key(&source),
             &mut blockers,
             &mut unknown_copies,
         );

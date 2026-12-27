@@ -846,6 +846,29 @@ impl DeploymentHistory {
                     .is_ok()
             });
             self.withhold_before_mask_changes(&observer_records, &mut withheld_detail, &reader)?;
+            // A record may lack a frame edge or cite a shared object. Apply
+            // the current withdrawal to its exact record digest even when
+            // the selected history predates the tombstone. Bound this join
+            // by the selected journal, not the number of historical plans.
+            if !deletions.entries().is_empty() {
+                let mut selected = BTreeMap::new();
+                for record in &observer_records {
+                    reader
+                        .admit()
+                        .map_err(|_| corrupt("retained read authority cancelled"))?;
+                    if record.kind.carries_redactable_detail() {
+                        selected.insert(record.record_digest().to_text(), record.record_seq);
+                    }
+                }
+                for digest in deletions.observer_residuals() {
+                    reader
+                        .admit()
+                        .map_err(|_| corrupt("retained read authority cancelled"))?;
+                    if let Some(sequence) = selected.get(digest) {
+                        withheld_detail.insert(*sequence);
+                    }
+                }
+            }
             // Logical eviction of a frame can precede removal of its pack
             // and need not emit a separate observer marker. Read the native
             // owner's current log even for a cached historical position.
