@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use fss_core::{ContentDigest, DigestAlgorithm, EventHypothesis};
+use fss_core::{ContentDigest, DigestAlgorithm, EventHypothesis, LedgerAnchor};
 use fss_search::dbsp_provenance::{
     DbspDifferentialWitness, DbspSearchIndex, DeletionClosureWitness,
     LIVE_SEARCH_DEFAULT_MODEL_GEN, LIVE_SEARCH_DELTAS_FILE, Monomial, ProvenanceBudget,
@@ -276,25 +276,32 @@ impl DaemonLiveSearchEngine {
 
     /// Records a bounded advisory trauma-guard penalty (`<= 5_000 bps`, never canonical truth)
     /// and atomically publishes the checkpoint.
+    ///
+    /// Pass the committed batch's `&batch.new_anchor` in place of the separate sequence,
+    /// authority root, policy epoch and privacy epoch arguments. The authority root is the
+    /// anchor's `state_root`. The index caps higher penalties at 5,000 basis points.
     pub fn record_trauma_penalty_and_checkpoint(
         &mut self,
-        commit_sequence: u64,
-        authority_root: ContentDigest,
-        policy_epoch: u64,
-        privacy_epoch: u64,
+        anchor: &LedgerAnchor,
         pattern_key: impl Into<String>,
         penalty_bps: u16,
         provenance: Monomial,
     ) -> Result<(), ProvenanceError> {
         let batch = SearchDeltaBatch {
-            anchor_seq: commit_sequence,
+            anchor_seq: anchor.commit_sequence,
             ops: vec![SearchDeltaOp::RecordTraumaPenalty {
                 pattern_key: pattern_key.into(),
                 penalty_bps,
                 provenance,
             }],
         };
-        self.ingest_committed_batch_bound(batch, authority_root, policy_epoch, privacy_epoch, false)
+        self.ingest_committed_batch_bound(
+            batch,
+            anchor.state_root,
+            anchor.policy_epoch,
+            anchor.privacy_epoch,
+            false,
+        )
     }
 
     /// Explicitly publishes the current index state atomically to `search-checkpoint.fssd`.
@@ -368,17 +375,17 @@ impl DaemonLiveSearchEngine {
         self.privacy_epoch = privacy_epoch;
 
         let digest = self.index.canonical_state_digest();
-        if self.durable_initialized || !committed_events.is_empty() {
-            if let Some(dir) = &self.durable_dir {
-                self.durable_initialized = true;
-                // Remove stale delta log frames superseded by the rebuilt root-last checkpoint so
-                // future read-only loads never replay pre-rebuild frames on top of the clean state.
-                let stale_log = dir.join(LIVE_SEARCH_DELTAS_FILE);
-                if stale_log.exists() {
-                    let _ = std::fs::remove_file(&stale_log);
-                }
-                save_checkpoint_atomic(dir, &self.index)?;
+        if (self.durable_initialized || !committed_events.is_empty())
+            && let Some(dir) = &self.durable_dir
+        {
+            self.durable_initialized = true;
+            // Remove stale delta log frames superseded by the rebuilt root-last checkpoint so
+            // future read-only loads never replay pre-rebuild frames on top of the clean state.
+            let stale_log = dir.join(LIVE_SEARCH_DELTAS_FILE);
+            if stale_log.exists() {
+                let _ = std::fs::remove_file(&stale_log);
             }
+            save_checkpoint_atomic(dir, &self.index)?;
         }
         Ok(digest)
     }
@@ -521,5 +528,86 @@ impl DaemonLiveSearchEngine {
                 weight: 1,
             }],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn committed_penalty_binds_the_ledger_anchor_and_preserves_the_advisory_cap()
+    -> Result<(), ProvenanceError> {
+        let anchor = LedgerAnchor {
+            commit_sequence: 17,
+            state_root: ContentDigest::sha256(b"committed search state"),
+            policy_epoch: 3,
+            privacy_epoch: 8,
+            ..LedgerAnchor::genesis("site:search")
+        };
+        for (requested, applied) in [(1_250, 1_250), (5_000, 5_000), (9_999, 5_000)] {
+            let mut engine = DaemonLiveSearchEngine::new("model:search");
+            let mut expected = engine.index().clone();
+            let provenance = Monomial::var("feedback:review-1");
+            expected.apply_batch_strict(
+                &SearchDeltaBatch {
+                    anchor_seq: 17,
+                    ops: vec![SearchDeltaOp::RecordTraumaPenalty {
+                        pattern_key: "pattern:entry".to_owned(),
+                        penalty_bps: applied,
+                        provenance: provenance.clone(),
+                    }],
+                },
+                anchor.state_root,
+                3,
+                8,
+                false,
+            )?;
+            engine.record_trauma_penalty_and_checkpoint(
+                &anchor,
+                "pattern:entry",
+                requested,
+                provenance,
+            )?;
+            assert_eq!(engine.authority_anchor(), 17);
+            assert_eq!(engine.index().search_high_water(), 17);
+            assert_eq!(engine.index().authority_root(), anchor.state_root);
+            assert_eq!(engine.index().policy_epoch(), 3);
+            assert_eq!(engine.index().privacy_epoch(), 8);
+            assert_eq!(
+                engine.index().canonical_state_digest(),
+                expected.canonical_state_digest()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn penalty_provenance_overflow_keeps_the_previous_high_water() {
+        let anchor = LedgerAnchor {
+            commit_sequence: 1,
+            ..LedgerAnchor::genesis("site:search")
+        };
+        let mut engine =
+            DaemonLiveSearchEngine::with_budget("model:search", ProvenanceBudget::new(1, 1));
+        let provenance =
+            Monomial::from_vars(["feedback:first".to_owned(), "feedback:second".to_owned()]);
+        assert_eq!(
+            engine.record_trauma_penalty_and_checkpoint(
+                &anchor,
+                "pattern:entry",
+                1_250,
+                provenance
+            ),
+            Err(ProvenanceError::DegreeOverflow {
+                degree: 2,
+                max_degree: 1
+            })
+        );
+        assert_eq!(engine.index().search_high_water(), 0);
+        assert_eq!(
+            engine.high_water_status(),
+            SearchHighWaterStatus::DegradedNeedsColdRebuild { last_valid_seq: 0 }
+        );
     }
 }

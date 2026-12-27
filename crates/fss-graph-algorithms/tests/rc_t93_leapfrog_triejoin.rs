@@ -14,16 +14,19 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use fss_core::{ContentDigest, LedgerAnchor};
 use fss_graph_algorithms::graph::GraphError;
 use fss_graph_algorithms::leapfrog_join::{
-    CoverageGapRecord, FallbackReason, IDENTITY, LeapfrogBudget, LeapfrogJoinProblem, RoaringMask,
-    TrieRelation, canonical_sort_merge_oracle, digest_join_rows, execute_leapfrog_join,
+    CoverageGapRecord, FallbackReason, IDENTITY, LeapfrogBudget, LeapfrogJoinProblem,
+    LeapfrogJoinWitness, RoaringMask, TrieRelation, canonical_sort_merge_oracle, digest_join_rows,
+    execute_leapfrog_join,
 };
+
+const RANDOMIZED_SEED: u64 = 0x0002_0A9D_5213_0093;
 
 struct SplitMix64(u64);
 
@@ -73,12 +76,9 @@ fn current_rss_kb() -> u64 {
 fn jsonl_row(
     scenario: &str,
     relation_count: usize,
-    agm_bound: u64,
-    leapfrog_seeks: u64,
+    witness: &LeapfrogJoinWitness,
     naive_tuples: u64,
-    output_digest: ContentDigest,
     oracle_digest: ContentDigest,
-    fallback_used: bool,
     elapsed_us: u128,
 ) -> String {
     format!(
@@ -86,22 +86,22 @@ fn jsonl_row(
         now_ns(),
         scenario,
         relation_count,
-        agm_bound,
-        leapfrog_seeks,
+        witness.agm_bound.agm_bound_rows,
+        witness.trie_seeks,
         naive_tuples,
-        output_digest.to_text(),
+        witness.output_digest.to_text(),
         oracle_digest.to_text(),
-        fallback_used,
+        witness.fallback_reason.is_some(),
         elapsed_us,
         current_rss_kb()
     )
 }
 
-fn write_repro_pack(dir: &PathBuf, jsonl_lines: &[String]) {
-    fs::create_dir_all(dir).expect("create repro pack dir");
+fn write_repro_pack(dir: &Path, jsonl_lines: &[String]) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
     let jsonl_body = format!("{}\n", jsonl_lines.join("\n"));
     let jsonl_path = dir.join("telemetry.jsonl");
-    fs::write(&jsonl_path, jsonl_body.as_bytes()).expect("write telemetry.jsonl");
+    fs::write(jsonl_path, jsonl_body.as_bytes())?;
 
     let env_json = format!(
         "{{\"test_suite\":\"rc_t93_leapfrog_triejoin\",\"algorithm_id\":\"{}\",\"implementation_id\":\"{}\",\"os\":\"{}\",\"arch\":\"{}\"}}\n",
@@ -111,13 +111,13 @@ fn write_repro_pack(dir: &PathBuf, jsonl_lines: &[String]) {
         std::env::consts::ARCH
     );
     let env_path = dir.join("env.json");
-    fs::write(&env_path, env_json.as_bytes()).expect("write env.json");
+    fs::write(env_path, env_json.as_bytes())?;
 
     let repro_lock = format!(
-        "{{\"seed\":133793,\"randomized_cases\":500,\"slo_query_p95_ms\":100,\"min_speedup_ratio\":10}}\n"
+        "{{\"seed\":{RANDOMIZED_SEED},\"randomized_cases\":500,\"slo_query_p95_ms\":100,\"min_speedup_ratio\":10}}\n"
     );
     let repro_path = dir.join("repro.lock");
-    fs::write(&repro_path, repro_lock.as_bytes()).expect("write repro.lock");
+    fs::write(repro_path, repro_lock.as_bytes())?;
 
     let manifest_json = format!(
         "{{\"files\":[{{\"path\":\"telemetry.jsonl\",\"sha256\":\"{}\"}},{{\"path\":\"env.json\",\"sha256\":\"{}\"}},{{\"path\":\"repro.lock\",\"sha256\":\"{}\"}}]}}\n",
@@ -125,12 +125,13 @@ fn write_repro_pack(dir: &PathBuf, jsonl_lines: &[String]) {
         ContentDigest::sha256(env_json.as_bytes()).to_text(),
         ContentDigest::sha256(repro_lock.as_bytes()).to_text(),
     );
-    fs::write(dir.join("manifest.json"), manifest_json.as_bytes()).expect("write manifest.json");
+    fs::write(dir.join("manifest.json"), manifest_json.as_bytes())
 }
 
 #[test]
-fn rc_t93_01_five_hundred_randomized_cyclic_and_acyclic_joins_match_oracle() {
-    let mut rng = SplitMix64::new(0x0002_0A9D_5213_0093);
+fn rc_t93_01_five_hundred_randomized_cyclic_and_acyclic_joins_match_oracle()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut rng = SplitMix64::new(RANDOMIZED_SEED);
     let mut telemetry = Vec::with_capacity(500);
 
     // Schema templates covering 3-way triangles, 4-way squares/4-cliques, 5-way cyclic & acyclic
@@ -166,7 +167,9 @@ fn rc_t93_01_five_hundred_randomized_cyclic_and_acyclic_joins_match_oracle() {
             };
             let mut tuples = Vec::with_capacity(row_count);
             for _ in 0..row_count {
-                let tuple: Vec<u32> = (0..cols.len()).map(|_| rng.gen_range(domain_size)).collect();
+                let tuple: Vec<u32> = (0..cols.len())
+                    .map(|_| rng.gen_range(domain_size))
+                    .collect();
                 // Signed Z-set weights in {-2, -1, +1, +2} to test cancellations & multi-set products.
                 let weight = match rng.gen_range(4) {
                     0 => -2,
@@ -180,8 +183,7 @@ fn rc_t93_01_five_hundred_randomized_cyclic_and_acyclic_joins_match_oracle() {
                 format!("r_{case_idx}_{rel_idx}"),
                 cols,
                 tuples,
-            )
-            .expect("build relation");
+            )?;
             relations.push(rel);
         }
 
@@ -193,11 +195,9 @@ fn rc_t93_01_five_hundred_randomized_cyclic_and_acyclic_joins_match_oracle() {
         };
 
         let start = Instant::now();
-        let lf = execute_leapfrog_join(&problem, LeapfrogBudget::default(), &never_cancelled)
-            .expect("leapfrog join");
+        let lf = execute_leapfrog_join(&problem, LeapfrogBudget::default(), &never_cancelled)?;
         let elapsed_us = start.elapsed().as_micros();
-        let (oracle_rows, naive_tuples) =
-            canonical_sort_merge_oracle(&problem, &never_cancelled).expect("oracle join");
+        let (oracle_rows, naive_tuples) = canonical_sort_merge_oracle(&problem, &never_cancelled)?;
         let oracle_digest = digest_join_rows(problem.num_vars, &oracle_rows);
 
         assert_eq!(
@@ -230,25 +230,29 @@ fn rc_t93_01_five_hundred_randomized_cyclic_and_acyclic_joins_match_oracle() {
             telemetry.push(jsonl_row(
                 &format!("randomized_{case_idx}"),
                 problem.relations.len(),
-                lf.witness.agm_bound.agm_bound_rows,
-                lf.witness.trie_seeks,
+                &lf.witness,
                 naive_tuples,
-                lf.witness.output_digest,
                 oracle_digest,
-                lf.witness.fallback_reason.is_some(),
                 elapsed_us,
             ));
         }
     }
 
     let out_dir = std::env::temp_dir().join(format!("rc_t93_repro_{}", std::process::id()));
-    write_repro_pack(&out_dir, &telemetry);
-    let read_back = fs::read_to_string(out_dir.join("telemetry.jsonl")).expect("read jsonl");
+    write_repro_pack(&out_dir, &telemetry)?;
+    let read_back = fs::read_to_string(out_dir.join("telemetry.jsonl"))?;
     assert_eq!(read_back.lines().count(), 10);
+    assert!(read_back.lines().eq(telemetry.iter().map(String::as_str)));
     assert!(out_dir.join("env.json").exists());
     assert!(out_dir.join("manifest.json").exists());
     assert!(out_dir.join("repro.lock").exists());
+    let repro_lock = fs::read_to_string(out_dir.join("repro.lock"))?;
+    assert_eq!(
+        repro_lock,
+        "{\"seed\":574620756541587,\"randomized_cases\":500,\"slo_query_p95_ms\":100,\"min_speedup_ratio\":10}\n"
+    );
     let _ = fs::remove_dir_all(&out_dir);
+    Ok(())
 }
 
 #[test]
@@ -437,20 +441,16 @@ fn rc_t93_03_roaring_container_boundary_fuzz_against_btreeset() {
 #[test]
 fn rc_t93_04_cap_exhaustion_and_cx_cancellation_mid_gallop() {
     // Construct a 3-way join requiring > 10 seeks.
-    let r0 =
-        TrieRelation::from_tuples("r0", &[0, 1], (0..200).map(|i| vec![i, i])).expect("r0");
-    let r1 =
-        TrieRelation::from_tuples("r1", &[1, 2], (0..200).map(|i| vec![i, i])).expect("r1");
-    let r2 =
-        TrieRelation::from_tuples("r2", &[0, 2], (0..200).map(|i| vec![i, i])).expect("r2");
+    let r0 = TrieRelation::from_tuples("r0", &[0, 1], (0..200).map(|i| vec![i, i])).expect("r0");
+    let r1 = TrieRelation::from_tuples("r1", &[1, 2], (0..200).map(|i| vec![i, i])).expect("r1");
+    let r2 = TrieRelation::from_tuples("r2", &[0, 2], (0..200).map(|i| vec![i, i])).expect("r2");
     let problem = LeapfrogJoinProblem {
         num_vars: 3,
         relations: vec![r0, r1, r2],
         coverage_verified: true,
         coverage_gaps: Vec::new(),
     };
-    let (oracle_rows, _) =
-        canonical_sort_merge_oracle(&problem, &never_cancelled).expect("oracle");
+    let (oracle_rows, _) = canonical_sort_merge_oracle(&problem, &never_cancelled).expect("oracle");
     let oracle_digest = digest_join_rows(3, &oracle_rows);
 
     // 1. max_seeks = 10 with allow_oracle_fallback = true -> deterministic fallback with exact output.
@@ -490,8 +490,8 @@ fn rc_t93_04_cap_exhaustion_and_cx_cancellation_mid_gallop() {
         allow_oracle_fallback: true,
         ..LeapfrogBudget::default()
     };
-    let mem_fb = execute_leapfrog_join(&problem, tiny_mem_budget, &never_cancelled)
-        .expect("mem fallback");
+    let mem_fb =
+        execute_leapfrog_join(&problem, tiny_mem_budget, &never_cancelled).expect("mem fallback");
     assert!(matches!(
         mem_fb.witness.fallback_reason,
         Some(FallbackReason::TrieBytesExceeded { limit: 16, .. })
@@ -542,9 +542,12 @@ fn rc_t93_05_coverage_gap_anti_laundering_and_registered_graph_witness() {
         coverage_verified: false,
         coverage_gaps: Vec::new(),
     };
-    let unverified =
-        execute_leapfrog_join(&unverified_problem, LeapfrogBudget::default(), &never_cancelled)
-            .expect("unverified join");
+    let unverified = execute_leapfrog_join(
+        &unverified_problem,
+        LeapfrogBudget::default(),
+        &never_cancelled,
+    )
+    .expect("unverified join");
     assert!(unverified.rows.is_empty());
     assert!(!unverified.witness.coverage_witness.absence_certifiable);
 
@@ -561,14 +564,13 @@ fn rc_t93_05_coverage_gap_anti_laundering_and_registered_graph_witness() {
     };
     let graph_witness = res
         .witness
-        .to_graph_algorithm_witness(
-            "proj:rc-t93-test:v1",
-            anchor,
-            res.rows.len() as u64,
-        )
+        .to_graph_algorithm_witness("proj:rc-t93-test:v1", anchor, res.rows.len() as u64)
         .expect("graph algorithm witness");
     assert_eq!(graph_witness.algorithm_id(), IDENTITY.algorithm_id);
-    assert_eq!(graph_witness.implementation_id(), IDENTITY.implementation_id);
+    assert_eq!(
+        graph_witness.implementation_id(),
+        IDENTITY.implementation_id
+    );
     assert_eq!(graph_witness.output_digest(), res.witness.output_digest);
     assert_eq!(graph_witness.input_digest(), res.witness.input_digest);
 }

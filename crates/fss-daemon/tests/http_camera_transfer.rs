@@ -133,7 +133,7 @@ impl Server {
         let _ = self.close.send(());
         self.join
             .take()
-            .unwrap()
+            .ok_or("HTTP fixture thread handle missing")?
             .join()
             .map_err(|_| "HTTP fixture thread panicked")??;
         Ok(())
@@ -162,15 +162,16 @@ fn poll_frame(
     Err("timed out waiting for HTTP camera frame".into())
 }
 
-fn assert_source(frame: &CameraFrame, expected: &[u8]) {
+fn assert_source(frame: &CameraFrame, expected: &[u8]) -> TestResult {
     assert_eq!(frame.encoded_payload, expected);
     assert_eq!(frame.source_digest, ContentDigest::sha256(expected));
     assert_eq!(frame.dimensions, [16, 16]);
     let FramePixelInput::Rgb { pixels } = &frame.pixels else {
-        panic!("expected native decoded RGB")
+        return Err("expected native decoded RGB".into());
     };
     assert_eq!(pixels.len(), 16 * 16 * 3);
     assert!(pixels.iter().any(|byte| *byte != pixels[0]));
+    Ok(())
 }
 
 fn snapshot(jpeg: &[u8], extra_fields: &str) -> Vec<u8> {
@@ -212,8 +213,8 @@ fn chunked_mjpeg_decodes_exact_frames_across_jpeg_chunk_boundaries() -> TestResu
         .map_err(|reason| format!("connect: {reason:?}"))?;
     let frame1 = poll_frame(&mut driver)?;
     let frame2 = poll_frame(&mut driver)?;
-    assert_source(&frame1, &first);
-    assert_source(&frame2, &second);
+    assert_source(&frame1, &first)?;
+    assert_source(&frame2, &second)?;
     assert_eq!((frame1.sequence, frame2.sequence), (1, 2));
     assert_eq!(frame1.stream_id, frame2.stream_id);
     assert!(!frame1.discontinuity_before && !frame2.discontinuity_before);
@@ -235,7 +236,7 @@ fn content_length_snapshot_completes_on_an_open_keepalive_connection() -> TestRe
     driver
         .connect(1)
         .map_err(|reason| format!("connect: {reason:?}"))?;
-    assert_source(poll_frame(&mut driver)?.as_ref(), &image);
+    assert_source(poll_frame(&mut driver)?.as_ref(), &image)?;
     assert_eq!(driver.active_session_count(), 0);
     server.finish()
 }
@@ -261,7 +262,7 @@ fn close_delimited_snapshot_waits_for_observed_socket_eof() -> TestResult {
         assert!(matches!(driver.poll_frame(2), SensorDriverEvent::Idle));
     }
     server.close.send(())?;
-    assert_source(poll_frame(&mut driver)?.as_ref(), &image);
+    assert_source(poll_frame(&mut driver)?.as_ref(), &image)?;
     assert_eq!(driver.active_session_count(), 0);
     server.finish()
 }
@@ -305,7 +306,7 @@ fn malformed_transfer_never_emits_complete_looking_images() -> TestResult {
             match driver.poll_frame(1) {
                 SensorDriverEvent::Disconnected(_) => break,
                 SensorDriverEvent::Frame(_) => {
-                    panic!("malformed transfer case {index} emitted a frame")
+                    return Err(format!("malformed transfer case {index} emitted a frame").into());
                 }
                 SensorDriverEvent::Idle => {
                     assert!(
@@ -369,7 +370,7 @@ fn disconnect_drops_partial_transfer_before_a_new_generation() -> TestResult {
         .connect(2)
         .map_err(|reason| format!("reconnect: {reason:?}"))?;
     let frame = poll_frame(&mut driver)?;
-    assert_source(&frame, &fresh);
+    assert_source(&frame, &fresh)?;
     assert_eq!(frame.stream_generation, 2);
     assert_eq!(frame.sequence, 1);
     assert!(frame.discontinuity_before);

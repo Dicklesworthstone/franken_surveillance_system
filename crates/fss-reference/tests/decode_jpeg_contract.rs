@@ -1953,7 +1953,9 @@ fn test_rgb_33x17_color_luma_plane_and_psnr() -> Result<(), Box<dyn Error>> {
     let luma_len = decoded.luma().len();
     let src_rgb = source_pixels(&fix.name)?;
     let mut expected_y = Vec::with_capacity(33 * 17);
-    for px in src_rgb.chunks_exact(3) {
+    let (pixels, remainder) = src_rgb.as_chunks::<3>();
+    require!(remainder.is_empty(), "incomplete source RGB pixel");
+    for px in pixels {
         let y = (0.299 * f64::from(px[0]) + 0.587 * f64::from(px[1]) + 0.114 * f64::from(px[2]))
             .round()
             .clamp(0.0, 255.0) as u8;

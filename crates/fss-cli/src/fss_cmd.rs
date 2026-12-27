@@ -2278,6 +2278,19 @@ printf commands > "$6/commands.jsonl"
 
     #[test]
     fn capabilities_are_disjoint_honestly_scoped_and_name_real_binaries() {
+        use crate::unified::{FlagTranslationMode, UnifiedBackend, find_verb};
+
+        assert!(find_verb("backup", "agent-inspect").is_some_and(|route| {
+            !route.mutating
+                && route.accepts_root
+                && route.backend
+                    == UnifiedBackend::Companion {
+                        binary: "fss-backup",
+                        prefix_args: &["agent-inspect"],
+                        flag_mode: FlagTranslationMode::Standard,
+                        companion_accepts_json: true,
+                    }
+        }));
         let output = execute_fss(FssCommand::Capabilities);
         assert!(output.contains("\"status\":\"reference_implementation_unqualified\""));
         assert!(output.contains("\"buildProvenance\":{\"schema\":\"fss.build_provenance.v1\""));
@@ -2304,8 +2317,8 @@ printf commands > "$6/commands.jsonl"
             "agent_report_catalog_cli_mcp:native_model_invocation_metadata",
             "mvcc_projection_store_and_chunked_packfiles",
             "cloud_archive:chacha20_poly1305_aead_packfile_s3_sigv4_multipart_restore",
-            "unified_fss_cli_grammar:15_domains_70_verbs_canonical_handles",
-            "unified_fss_backends:36_in_process_32_delegated_2_hybrid",
+            "unified_fss_cli_grammar:15_domains_71_verbs_canonical_handles",
+            "unified_fss_backends:36_in_process_33_delegated_2_hybrid",
             "live_operator_view:fss_dashboard_live_uds_sse_tui_mvcc_fallback",
             "graph_algorithms_implemented_unqualified:36_of_36",
             "quickstart_v2_layout_onboarding_and_standing_alerts",

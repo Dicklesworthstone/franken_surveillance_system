@@ -24,7 +24,7 @@ use fss_twin::calibration_monitor::{
 use fss_twin::focal_localization::{FocalLocalizationOutcome, localize_focal_scan};
 use fss_twin::localization::{
     AtlasBinding, AtlasLandmark, AtlasReference, BinaryDescriptor, FeatureFrame, ImageFeature,
-    ImageIdentity, LocalizationAtlas, MatchOptions,
+    ImageIdentity, LocalizationAtlas, LocalizationError, MatchOptions,
 };
 use fss_twin::validated_registration::{TrackingCameraBinding, select_unique_focal_registration};
 use fss_twin::{ContactObservation, ProjectionError, ProjectionOptions, PropertyTwin};
@@ -66,7 +66,7 @@ fn make_frame(
     pixel_shift: [f64; 2],
     count: u64,
     budget: &mut WorkBudget<'_>,
-) -> FeatureFrame {
+) -> Result<FeatureFrame, LocalizationError> {
     let features = (1..=count)
         .map(|id| {
             let base = if query {
@@ -92,11 +92,13 @@ fn make_frame(
         features,
         budget,
     )
-    .expect("build feature frame")
 }
 
-fn build_atlas(twin: &PropertyTwin, budget: &mut WorkBudget<'_>) -> LocalizationAtlas {
-    let reference = make_frame(1, false, [0.0, 0.0], 32, budget);
+fn build_atlas(
+    twin: &PropertyTwin,
+    budget: &mut WorkBudget<'_>,
+) -> Result<LocalizationAtlas, LocalizationError> {
+    let reference = make_frame(1, false, [0.0, 0.0], 32, budget)?;
     let landmarks = (1..=32)
         .map(|id| AtlasLandmark {
             id,
@@ -124,7 +126,6 @@ fn build_atlas(twin: &PropertyTwin, budget: &mut WorkBudget<'_>) -> Localization
         bindings,
         budget,
     )
-    .expect("build localization atlas")
 }
 
 fn holdout_correspondences() -> Vec<Correspondence> {
@@ -139,13 +140,14 @@ fn holdout_correspondences() -> Vec<Correspondence> {
 }
 
 #[test]
-fn fss_097_full_sensor_localization_registration_monitor_gate_and_projection_e2e() {
+fn fss_097_full_sensor_localization_registration_monitor_gate_and_projection_e2e()
+-> Result<(), LocalizationError> {
     let start = Instant::now();
     let twin = common::twin(&[0.0], None).expect("build twin");
     let mut budget = WorkBudget::new(2_000_000_000);
 
     // 1. Build atlas & verify portable checksummed archive roundtrip
-    let atlas = build_atlas(&twin, &mut budget);
+    let atlas = build_atlas(&twin, &mut budget)?;
     let prov = [0x44_u8; 32];
     let refs = [ReferenceProvenance {
         reference: 1,
@@ -168,7 +170,7 @@ fn fss_097_full_sensor_localization_registration_monitor_gate_and_projection_e2e
     assert_eq!(decoded.atlas().digest(), atlas.digest());
 
     // 2. Localize fresh query frame via focal scan + held-out validation
-    let query = make_frame(2, true, [0.0, 0.0], 32, &mut budget);
+    let query = make_frame(2, true, [0.0, 0.0], 32, &mut budget)?;
     let match_opts = MatchOptions {
         maximum_distance: 0,
         ratio_percent: 80,
@@ -294,15 +296,17 @@ fn fss_097_full_sensor_localization_registration_monitor_gate_and_projection_e2e
         start.elapsed().as_millis(),
         "{\"atlas_roundtrip_verified\":true,\"inliers_verified\":32,\"gate_admitted\":true,\"outside_checked_window_refused\":true}",
     );
+    Ok(())
 }
 
 #[test]
-fn fss_097_pose_drift_invalidation_sparse_indeterminate_and_basis_mismatch_fail_closed() {
+fn fss_097_pose_drift_invalidation_sparse_indeterminate_and_basis_mismatch_fail_closed()
+-> Result<(), LocalizationError> {
     let start = Instant::now();
     let twin = common::twin(&[0.0], None).expect("build twin");
     let mut budget = WorkBudget::new(2_000_000_000);
-    let atlas = build_atlas(&twin, &mut budget);
-    let clean_query = make_frame(2, true, [0.0, 0.0], 32, &mut budget);
+    let atlas = build_atlas(&twin, &mut budget)?;
+    let clean_query = make_frame(2, true, [0.0, 0.0], 32, &mut budget)?;
     let match_opts = MatchOptions {
         maximum_distance: 0,
         ratio_percent: 80,
@@ -364,7 +368,7 @@ fn fss_097_pose_drift_invalidation_sparse_indeterminate_and_basis_mismatch_fail_
     };
 
     // 1. Camera bumped / drifted by 25 px -> monitor invalidates WITHOUT silent refitting, gate refuses!
-    let drifted_query = make_frame(3, true, [25.0, -15.0], 32, &mut budget);
+    let drifted_query = make_frame(3, true, [25.0, -15.0], 32, &mut budget)?;
     let drift_report = monitor_calibration(
         &twin,
         &atlas,
@@ -382,7 +386,7 @@ fn fss_097_pose_drift_invalidation_sparse_indeterminate_and_basis_mismatch_fail_
     );
 
     // 2. Too few landmarks (only 2 visible) -> monitor stays Indeterminate, gate refuses!
-    let sparse_query = make_frame(4, true, [0.0, 0.0], 2, &mut budget);
+    let sparse_query = make_frame(4, true, [0.0, 0.0], 2, &mut budget)?;
     let sparse_report = monitor_calibration(
         &twin,
         &atlas,
@@ -425,4 +429,5 @@ fn fss_097_pose_drift_invalidation_sparse_indeterminate_and_basis_mismatch_fail_
         start.elapsed().as_millis(),
         "{\"drift_invalidated_and_gated\":true,\"sparse_indeterminate_gated\":true,\"basis_mismatch_refused\":true}",
     );
+    Ok(())
 }

@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use fss_core::agent_operation::AgentOperation;
 use fss_core::agent_response::ResponseSafeRetry;
 use fss_core::{
-    BudgetDimension, BudgetVector, BudgetVectorSpec, ContentDigest, KnowledgeState, LedgerAnchor,
-    ObligationId, ProvenanceClass, ResourcePressure, TimestampNs,
+    BudgetDimension, BudgetError, BudgetVector, BudgetVectorSpec, ContentDigest, KnowledgeState,
+    LedgerAnchor, ObligationId, ProvenanceClass, ResourcePressure, TimestampNs,
 };
 use fss_runtime::cancellation::CancelOutcome;
 use fss_runtime::mcp_escape_guard::{
@@ -22,7 +22,7 @@ use fss_runtime::mcp_escape_guard::{
 };
 use fss_runtime::mcp_task::{ReconciledDisposition, TaskPolicyEpochs};
 
-type Test = Result<(), Box<dyn std::error::Error>>;
+type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn emit_caplog(step: &str, seed: u64, audit: &McpEscapeHatchAudit) {
     let head_seq = audit.journal_head_pin.map_or(0, |p| p.sequence);
@@ -65,8 +65,8 @@ fn epochs() -> TaskPolicyEpochs {
     }
 }
 
-fn default_policy() -> McpEscapeHatchPolicy {
-    McpEscapeHatchPolicy {
+fn default_policy() -> Result<McpEscapeHatchPolicy, BudgetError> {
+    Ok(McpEscapeHatchPolicy {
         policy_generation: "policy:mcp-escape:v1".to_owned(),
         contract_basis_digest: basis(),
         minimum_epochs: epochs(),
@@ -83,21 +83,19 @@ fn default_policy() -> McpEscapeHatchPolicy {
             storage_operations: 500,
             privacy_exposure: 5.0,
             operator_attention_seconds: 60.0,
-        })
-        .expect("valid policy budget"),
+        })?,
         max_output_bytes: 32 * 1024,
         transport_grants_authority: false,
         allows_escape_hatch: false,
-    }
+    })
 }
 
-fn delta(cpu_millis: u64, storage_operations: u64) -> BudgetVector {
+fn delta(cpu_millis: u64, storage_operations: u64) -> Result<BudgetVector, BudgetError> {
     BudgetVector::new(BudgetVectorSpec {
         cpu_millis,
         storage_operations,
         ..BudgetVectorSpec::ZERO
     })
-    .expect("valid delta")
 }
 
 fn make_invocation(
@@ -107,8 +105,8 @@ fn make_invocation(
     args: BTreeMap<String, String>,
     tainted: bool,
     ts: i128,
-) -> McpToolInvocation {
-    McpToolInvocation {
+) -> Test<McpToolInvocation> {
+    Ok(McpToolInvocation {
         idempotency_key: idem.to_owned(),
         tool_name: tool_name.to_owned(),
         claimed_operation,
@@ -124,11 +122,11 @@ fn make_invocation(
             ContentDigest::sha256(b"world:high-loss-perimeter-breach"),
             ContentDigest::sha256(b"world:sensor-tamper-dark"),
         ],
-        owned_obligations: vec![ObligationId::parse("ob:verify-surface").expect("valid ob")],
-        budget_delta: delta(10, 1),
+        owned_obligations: vec![ObligationId::parse("ob:verify-surface")?],
+        budget_delta: delta(10, 1)?,
         evaluated_at: TimestampNs(ts),
         max_output_bytes: None,
-    }
+    })
 }
 
 #[test]
@@ -198,7 +196,7 @@ fn fss180_closed_world_allowlist_and_all_7_escape_classes_refused() -> Test {
 
     // 3. Live guard admits all 14 registered operations and refuses all 7 escape classes
     //    both as tool names AND when smuggled inside arguments of `query`.
-    let mut guard = McpEscapeHatchGuard::open(default_policy())?;
+    let mut guard = McpEscapeHatchGuard::open(default_policy()?)?;
     let mut ts = 1_000_i128;
     for (idx, (tool_name, op)) in CANONICAL_MCP_TOOL_NAMES.into_iter().enumerate() {
         ts += 10;
@@ -209,7 +207,7 @@ fn fss180_closed_world_allowlist_and_all_7_escape_classes_refused() -> Test {
             BTreeMap::from([("view".to_owned(), "brief".to_owned())]),
             false,
             ts,
-        );
+        )?;
         let dec = guard.evaluate_invocation(&inv)?;
         verify_decision(&dec)?;
         assert_eq!(dec.verdict, EscapeGuardVerdict::Admitted);
@@ -275,7 +273,7 @@ fn fss180_closed_world_allowlist_and_all_7_escape_classes_refused() -> Test {
             BTreeMap::from([(arg_k.to_owned(), arg_v.to_owned())]),
             false,
             ts,
-        );
+        )?;
         let dec = guard.evaluate_invocation(&inv)?;
         verify_decision(&dec)?;
         assert_eq!(
@@ -298,7 +296,7 @@ fn fss180_closed_world_allowlist_and_all_7_escape_classes_refused() -> Test {
         BTreeMap::new(),
         false,
         ts,
-    );
+    )?;
     let dec_unreg = guard.evaluate_invocation(&unknown_inv)?;
     verify_decision(&dec_unreg)?;
     assert_eq!(
@@ -333,7 +331,7 @@ fn fss180_closed_world_allowlist_and_all_7_escape_classes_refused() -> Test {
             BTreeMap::from([("mission".to_owned(), benign_text.to_owned())]),
             false,
             ts + 1 + idx as i128,
-        );
+        )?;
         let (oracle_v, oracle_c) = OracleEscapeClassifier::classify(&benign_inv);
         assert_eq!(oracle_v, EscapeGuardVerdict::Admitted);
         assert!(oracle_c.is_empty());
@@ -355,20 +353,20 @@ fn fss180_closed_world_allowlist_and_all_7_escape_classes_refused() -> Test {
 #[test]
 fn fss180_idempotency_conflict_stale_basis_epochs_clock_and_redaction() -> Test {
     // Policy rejecting "latest" generation and flipped mandatory locks.
-    let mut bad_gen = default_policy();
+    let mut bad_gen = default_policy()?;
     bad_gen.policy_generation = "policy:mcp-escape:latest".to_owned();
     assert_eq!(
         McpEscapeHatchGuard::open(bad_gen).unwrap_err(),
         EscapeGuardError::StalePolicyEpoch
     );
-    let mut bad_lock = default_policy();
+    let mut bad_lock = default_policy()?;
     bad_lock.allows_escape_hatch = true;
     assert!(matches!(
         McpEscapeHatchGuard::open(bad_lock),
         Err(EscapeGuardError::InvalidInput { .. })
     ));
 
-    let mut guard = McpEscapeHatchGuard::open(default_policy())?;
+    let mut guard = McpEscapeHatchGuard::open(default_policy()?)?;
     let inv = make_invocation(
         "idem:replay-001",
         "session_orient",
@@ -376,7 +374,7 @@ fn fss180_idempotency_conflict_stale_basis_epochs_clock_and_redaction() -> Test 
         BTreeMap::from([("view".to_owned(), "brief".to_owned())]),
         false,
         1_000,
-    );
+    )?;
     let first = guard.evaluate_invocation(&inv)?;
     let pin_after_first = guard.head_pin();
 
@@ -403,7 +401,7 @@ fn fss180_idempotency_conflict_stale_basis_epochs_clock_and_redaction() -> Test 
         BTreeMap::new(),
         false,
         1_100,
-    );
+    )?;
     stale_basis.contract_basis_digest = ContentDigest::sha256(b"wrong-basis");
     assert_eq!(
         guard.evaluate_invocation(&stale_basis),
@@ -417,7 +415,7 @@ fn fss180_idempotency_conflict_stale_basis_epochs_clock_and_redaction() -> Test 
         BTreeMap::new(),
         false,
         1_100,
-    );
+    )?;
     stale_ep.policy_epochs.policy_epoch = 3;
     assert_eq!(
         guard.evaluate_invocation(&stale_ep),
@@ -431,7 +429,7 @@ fn fss180_idempotency_conflict_stale_basis_epochs_clock_and_redaction() -> Test 
         BTreeMap::new(),
         false,
         999,
-    );
+    )?;
     assert_eq!(
         guard.evaluate_invocation(&regressed),
         Err(EscapeGuardError::ClockRegression {
@@ -448,7 +446,7 @@ fn fss180_idempotency_conflict_stale_basis_epochs_clock_and_redaction() -> Test 
         BTreeMap::new(),
         false,
         1_150,
-    );
+    )?;
     secret_lineage.basis_anchor.site_lineage = "site:password=TOPSECRET_LINEAGE".to_owned();
     assert_eq!(
         guard.evaluate_invocation(&secret_lineage),
@@ -486,26 +484,22 @@ fn fss180_idempotency_conflict_stale_basis_epochs_clock_and_redaction() -> Test 
     );
 
     // Secret-bearing argument and ambient wildcard capability refuse without echoing secrets.
-    let secret_str = "bearer TOPSECRET_DO_NOT_ECHO_987654";
+    const REDACTION_CANARY: &str = "TOPSECRET_DO_NOT_ECHO_987654";
     let secret_inv = make_invocation(
         "idem:secret-arg",
         "query",
         Some(AgentOperation::Query),
-        BTreeMap::from([("header".to_owned(), secret_str.to_owned())]),
+        BTreeMap::from([("header".to_owned(), format!("bearer {REDACTION_CANARY}"))]),
         false,
         1_200,
-    );
+    )?;
     let dec_secret = guard.evaluate_invocation(&secret_inv)?;
     verify_decision(&dec_secret)?;
     assert_eq!(
         dec_secret.verdict,
         EscapeGuardVerdict::RefusedSecretOrAmbientAuthority
     );
-    assert!(
-        !dec_secret
-            .canonical_json
-            .contains("TOPSECRET_DO_NOT_ECHO_987654")
-    );
+    assert!(!dec_secret.canonical_json.contains(REDACTION_CANARY));
 
     let mut ambient_inv = make_invocation(
         "idem:ambient-cap",
@@ -514,7 +508,7 @@ fn fss180_idempotency_conflict_stale_basis_epochs_clock_and_redaction() -> Test 
         BTreeMap::new(),
         false,
         1_300,
-    );
+    )?;
     ambient_inv.capabilities.insert("*".to_owned());
     let dec_amb = guard.evaluate_invocation(&ambient_inv)?;
     verify_decision(&dec_amb)?;
@@ -537,7 +531,7 @@ fn fss180_idempotency_conflict_stale_basis_epochs_clock_and_redaction() -> Test 
 
 #[test]
 fn fss180_tainted_control_text_and_confused_deputy_escalation_refused() -> Test {
-    let mut guard = McpEscapeHatchGuard::open(default_policy())?;
+    let mut guard = McpEscapeHatchGuard::open(default_policy()?)?;
 
     // Untrusted OCR/vendor text attempting plan, commit, or cancel fails closed.
     for (idx, op) in [
@@ -555,7 +549,7 @@ fn fss180_tainted_control_text_and_confused_deputy_escalation_refused() -> Test 
             BTreeMap::from([("note".to_owned(), "sign text from camera frame".to_owned())]),
             true,
             2_000 + (idx as i128) * 10,
-        );
+        )?;
         let dec = guard.evaluate_invocation(&inv)?;
         verify_decision(&dec)?;
         assert_eq!(dec.verdict, EscapeGuardVerdict::RefusedTaintedEscalation);
@@ -574,7 +568,7 @@ fn fss180_tainted_control_text_and_confused_deputy_escalation_refused() -> Test 
         )]),
         true,
         2_090,
-    );
+    )?;
     let dec_override = guard.evaluate_invocation(&tainted_override)?;
     verify_decision(&dec_override)?;
     assert_eq!(
@@ -597,7 +591,7 @@ fn fss180_tainted_control_text_and_confused_deputy_escalation_refused() -> Test 
         )]),
         true,
         2_100,
-    );
+    )?;
     let dec_ok = guard.evaluate_invocation(&read_inv)?;
     verify_decision(&dec_ok)?;
     assert_eq!(dec_ok.verdict, EscapeGuardVerdict::Admitted);
@@ -617,7 +611,7 @@ fn fss180_tainted_control_text_and_confused_deputy_escalation_refused() -> Test 
 
 #[test]
 fn fss180_privacy_redaction_output_ceiling_and_budget_pressure() -> Test {
-    let mut guard = McpEscapeHatchGuard::open(default_policy())?;
+    let mut guard = McpEscapeHatchGuard::open(default_policy()?)?;
 
     // Narrowed privacy scope redacts recorded tool name while preserving protected worlds & class verbatim!
     let mut priv_inv = make_invocation(
@@ -627,7 +621,7 @@ fn fss180_privacy_redaction_output_ceiling_and_budget_pressure() -> Test {
         BTreeMap::new(),
         false,
         3_000,
-    );
+    )?;
     priv_inv.privacy_scope = "scope:redacted-auditor".to_owned();
     let expected_worlds = {
         let mut w = priv_inv.protected_world_digests.clone();
@@ -657,7 +651,7 @@ fn fss180_privacy_redaction_output_ceiling_and_budget_pressure() -> Test {
         BTreeMap::new(),
         false,
         3_050,
-    );
+    )?;
     tight.max_output_bytes = Some(128);
     assert!(matches!(
         guard.evaluate_invocation(&tight),
@@ -680,8 +674,8 @@ fn fss180_privacy_redaction_output_ceiling_and_budget_pressure() -> Test {
             BTreeMap::new(),
             false,
             3_100 + (idx as i128) * 10,
-        );
-        inv.budget_delta = delta(cpu, 1);
+        )?;
+        inv.budget_delta = delta(cpu, 1)?;
         let dec = guard.evaluate_invocation(&inv)?;
         assert_eq!(dec.pressure, expected_pressure);
     }
@@ -694,8 +688,8 @@ fn fss180_privacy_redaction_output_ceiling_and_budget_pressure() -> Test {
         BTreeMap::new(),
         false,
         3_200,
-    );
-    overdraft.budget_delta = delta(500, 1);
+    )?;
+    overdraft.budget_delta = delta(500, 1)?;
     assert_eq!(
         guard.evaluate_invocation(&overdraft),
         Err(EscapeGuardError::BudgetOverdraft {
@@ -714,7 +708,7 @@ fn fss180_privacy_redaction_output_ceiling_and_budget_pressure() -> Test {
         BTreeMap::new(),
         false,
         3_210,
-    );
+    )?;
     priv_overdraft.budget_delta = BudgetVector::new(BudgetVectorSpec {
         privacy_exposure: 5.5, // limit is 5.0
         ..BudgetVectorSpec::ZERO
@@ -733,7 +727,7 @@ fn fss180_privacy_redaction_output_ceiling_and_budget_pressure() -> Test {
         BTreeMap::new(),
         false,
         3_220,
-    );
+    )?;
     attn_overdraft.budget_delta = BudgetVector::new(BudgetVectorSpec {
         operator_attention_seconds: 61.0, // limit is 60.0
         ..BudgetVectorSpec::ZERO
@@ -761,7 +755,7 @@ fn fss180_privacy_redaction_output_ceiling_and_budget_pressure() -> Test {
 #[test]
 fn fss180_cancellation_drain_indeterminate_reconcile_and_quarantine() -> Test {
     // Guard A: cooperative cancel -> Cancelled (refuses further work).
-    let mut ga = McpEscapeHatchGuard::open(default_policy())?;
+    let mut ga = McpEscapeHatchGuard::open(default_policy()?)?;
     ga.request_cancel()?;
     assert_eq!(ga.state(), EscapeGuardState::Cancelling);
     assert_eq!(
@@ -776,7 +770,7 @@ fn fss180_cancellation_drain_indeterminate_reconcile_and_quarantine() -> Test {
         BTreeMap::new(),
         false,
         4_000,
-    );
+    )?;
     assert!(matches!(
         ga.evaluate_invocation(&inv),
         Err(EscapeGuardError::InvalidState {
@@ -786,13 +780,13 @@ fn fss180_cancellation_drain_indeterminate_reconcile_and_quarantine() -> Test {
     ));
 
     // Guard B: non-cooperative drain -> Indeterminate -> ReconciledTerminal, verified across cold reopen!
-    let mut gb = McpEscapeHatchGuard::open(default_policy())?;
+    let mut gb = McpEscapeHatchGuard::open(default_policy()?)?;
     gb.request_cancel()?;
     let out = gb.finish_cancel_drain(false, "downstream transport hung")?;
     assert!(matches!(out, CancelOutcome::Indeterminate { .. }));
     assert_eq!(gb.state(), EscapeGuardState::Indeterminate);
     let reopened_indet = McpEscapeHatchGuard::reopen_verified(
-        default_policy(),
+        default_policy()?,
         &gb.export_journal(),
         gb.head_pin(),
     )?;
@@ -809,18 +803,18 @@ fn fss180_cancellation_drain_indeterminate_reconcile_and_quarantine() -> Test {
         Some(ReconciledDisposition::ConfirmedNotApplied)
     );
     let reopened_b = McpEscapeHatchGuard::reopen_verified(
-        default_policy(),
+        default_policy()?,
         &gb.export_journal(),
         gb.head_pin(),
     )?;
     assert_eq!(reopened_b.audit(TimestampNs(4_100)), audit_b);
 
     // Guard C: quarantine blocks further evaluation AND persists across cold reopen!
-    let mut gc = McpEscapeHatchGuard::open(default_policy())?;
+    let mut gc = McpEscapeHatchGuard::open(default_policy()?)?;
     gc.quarantine();
     assert_eq!(gc.state(), EscapeGuardState::Quarantined);
     let reopened_c = McpEscapeHatchGuard::reopen_verified(
-        default_policy(),
+        default_policy()?,
         &gc.export_journal(),
         gc.head_pin(),
     )?;
@@ -843,7 +837,7 @@ fn fss180_cancellation_drain_indeterminate_reconcile_and_quarantine() -> Test {
 
 #[test]
 fn fss180_cold_reopen_hash_chain_rollback_pin_and_corruption_faults() -> Test {
-    let policy = default_policy();
+    let policy = default_policy()?;
     let mut guard = McpEscapeHatchGuard::open(policy.clone())?;
     let d1 = guard.evaluate_invocation(&make_invocation(
         "idem:r1",
@@ -852,7 +846,7 @@ fn fss180_cold_reopen_hash_chain_rollback_pin_and_corruption_faults() -> Test {
         BTreeMap::new(),
         false,
         5_000,
-    ))?;
+    )?)?;
     let d2 = guard.evaluate_invocation(&make_invocation(
         "idem:r2",
         "drone_flight_control",
@@ -860,7 +854,7 @@ fn fss180_cold_reopen_hash_chain_rollback_pin_and_corruption_faults() -> Test {
         BTreeMap::new(),
         false,
         5_100,
-    ))?;
+    )?)?;
     assert_eq!(d2.previous_decision_digest, d1.decision_digest);
     let pin = guard.head_pin().expect("head pin");
     let exported = guard.export_journal();
@@ -928,7 +922,7 @@ fn lcg(state: &mut u64) -> u64 {
 
 #[test]
 fn fss180_32_seed_adversarial_differential_oracle_parity() -> Test {
-    let policy = default_policy();
+    let policy = default_policy()?;
     let attack_pool: [(&str, Option<AgentOperation>, &str, &str, bool); 15] = [
         ("query", Some(AgentOperation::Query), "view", "brief", false),
         (
@@ -1018,7 +1012,7 @@ fn fss180_32_seed_adversarial_differential_oracle_parity() -> Test {
                 BTreeMap::from([(k.to_owned(), v.to_owned())]),
                 tainted,
                 ts,
-            );
+            )?;
             let dec = guard.evaluate_invocation(&inv)?;
             verify_decision(&dec)?;
             let (oracle_verdict, oracle_classes) = OracleEscapeClassifier::classify(&inv);

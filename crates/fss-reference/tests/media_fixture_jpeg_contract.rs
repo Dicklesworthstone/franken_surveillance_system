@@ -177,9 +177,7 @@ fn blank_rust_comments_and_literals(source: &str) -> String {
                 }
             }
             if let Some(end) = char_end {
-                for _ in i..end {
-                    code.push(b' ');
-                }
+                code.extend(std::iter::repeat_n(b' ', end - i));
                 i = end;
                 continue;
             }

@@ -53,10 +53,11 @@ fn emit_caplog(
     );
 }
 
-fn push_text(buf: &mut Vec<u8>, s: &str) {
-    let len = u16::try_from(s.len()).expect("short fixture text");
+fn push_text(buf: &mut Vec<u8>, s: &str) -> Result<(), std::num::TryFromIntError> {
+    let len = u16::try_from(s.len())?;
     buf.extend_from_slice(&len.to_le_bytes());
     buf.extend_from_slice(s.as_bytes());
+    Ok(())
 }
 
 fn build_measured_property_twin(
@@ -65,8 +66,8 @@ fn build_measured_property_twin(
     let source_sha = ContentDigest::sha256(b"wpq130:source-scene:courtyard-v1").bytes();
     let mut body = Vec::new();
     body.extend_from_slice(&source_sha);
-    push_text(&mut body, "owner_courtyard_perimeter_v1");
-    push_text(&mut body, "epoch:2026-11-24T00:00:00Z");
+    push_text(&mut body, "owner_courtyard_perimeter_v1")?;
+    push_text(&mut body, "epoch:2026-11-24T00:00:00Z")?;
     // ScaleEvidence::MeasuredAnchor { metres_per_unit: 1.0, error: Some(0.005) }
     body.push(2u8);
     body.extend_from_slice(&1.0f64.to_bits().to_le_bytes());
@@ -79,10 +80,10 @@ fn build_measured_property_twin(
     body.extend_from_slice(&4u32.to_le_bytes());
     body.extend_from_slice(&2u32.to_le_bytes());
     // feature 0: PedestrianPath (1)
-    push_text(&mut body, "feat:courtyard_ground");
+    push_text(&mut body, "feat:courtyard_ground")?;
     body.push(1u8);
     // object 0: support=true, opaque=true
-    push_text(&mut body, "obj:courtyard_ground");
+    push_text(&mut body, "obj:courtyard_ground")?;
     body.extend_from_slice(&0u32.to_le_bytes());
     body.push(1u8);
     body.push(1u8);
@@ -183,15 +184,28 @@ fn wpq_policy_from_twin(twin: &PropertyTwin) -> CrossCameraAssocPolicy {
     }
 }
 
+struct CaptureTime {
+    start_ns: i128,
+    end_ns: i128,
+    basis: ClockBasis,
+    offset_unc_ns: u64,
+}
+
+fn utc_ns(start_ns: i128, end_ns: i128, offset_unc_ns: u64) -> CaptureTime {
+    CaptureTime {
+        start_ns,
+        end_ns,
+        basis: ClockBasis::UtcDisciplined,
+        offset_unc_ns,
+    }
+}
+
 fn make_tracklet(
     id: &str,
     sensor: &str,
     domain: &str,
     cal: CalibrationDisposition,
-    start_ns: i128,
-    end_ns: i128,
-    basis: ClockBasis,
-    offset_unc_ns: u64,
+    capture: CaptureTime,
     pos_mm: [i64; 3],
     emb: Option<Vec<i32>>,
 ) -> Result<CameraTrackletNode, Box<dyn std::error::Error>> {
@@ -202,10 +216,10 @@ fn make_tracklet(
         calibration_disposition: cal,
         class_id: 0,
         capture_interval: CaptureIntervalWithBasis::new(
-            CaptureInterval::new(TimestampNs(start_ns), TimestampNs(end_ns))?,
-            basis,
+            CaptureInterval::new(TimestampNs(capture.start_ns), TimestampNs(capture.end_ns))?,
+            capture.basis,
         ),
-        clock_offset_uncertainty_ns: offset_unc_ns,
+        clock_offset_uncertainty_ns: capture.offset_unc_ns,
         world_position_mm: pos_mm,
         position_uncertainty_mm: 200,
         source_custody_root: ContentDigest::sha256(format!("src:{id}").as_bytes()),
@@ -361,10 +375,7 @@ fn wpq_130_end_to_end_twin_coverage_and_cross_camera_association() -> TestResult
                     "cam-north",
                     "domain:poe-a",
                     CalibrationDisposition::ValidUnderPolicy,
-                    1_000_000_000,
-                    1_100_000_000,
-                    ClockBasis::UtcDisciplined,
-                    20_000_000,
+                    utc_ns(1_000_000_000, 1_100_000_000, 20_000_000),
                     [0, 0, 0],
                     Some(vec![950, 100, 0, 0]),
                 )?,
@@ -373,10 +384,7 @@ fn wpq_130_end_to_end_twin_coverage_and_cross_camera_association() -> TestResult
                     "cam-east",
                     "domain:poe-b",
                     CalibrationDisposition::ValidUnderPolicy,
-                    3_000_000_000,
-                    3_100_000_000,
-                    ClockBasis::UtcDisciplined,
-                    20_000_000,
+                    utc_ns(3_000_000_000, 3_100_000_000, 20_000_000),
                     [4_000, 0, 0],
                     Some(vec![940, 120, 0, 0]),
                 )?,
@@ -385,10 +393,7 @@ fn wpq_130_end_to_end_twin_coverage_and_cross_camera_association() -> TestResult
                     "cam-west",
                     "domain:poe-c",
                     CalibrationDisposition::Invalidate,
-                    3_000_000_000,
-                    3_100_000_000,
-                    ClockBasis::UtcDisciplined,
-                    20_000_000,
+                    utc_ns(3_000_000_000, 3_100_000_000, 20_000_000),
                     [-4_000, 0, 0],
                     Some(vec![950, 100, 0, 0]),
                 )?,
@@ -418,10 +423,7 @@ fn wpq_130_end_to_end_twin_coverage_and_cross_camera_association() -> TestResult
                     "cam-north",
                     "domain:poe-a",
                     CalibrationDisposition::ValidUnderPolicy,
-                    10_000_000_000,
-                    10_100_000_000,
-                    ClockBasis::UtcDisciplined,
-                    10_000_000,
+                    utc_ns(10_000_000_000, 10_100_000_000, 10_000_000),
                     [0, 0, 0],
                     Some(vec![900, 100, 0, 0]),
                 )?,
@@ -430,10 +432,7 @@ fn wpq_130_end_to_end_twin_coverage_and_cross_camera_association() -> TestResult
                     "cam-east",
                     "domain:poe-b",
                     CalibrationDisposition::ValidUnderPolicy,
-                    12_000_000_000,
-                    12_100_000_000,
-                    ClockBasis::UtcDisciplined,
-                    10_000_000,
+                    utc_ns(12_000_000_000, 12_100_000_000, 10_000_000),
                     [4_000, 0, 0],
                     Some(vec![900, 110, 0, 0]),
                 )?,
@@ -442,10 +441,7 @@ fn wpq_130_end_to_end_twin_coverage_and_cross_camera_association() -> TestResult
                     "cam-east",
                     "domain:poe-b",
                     CalibrationDisposition::ValidUnderPolicy,
-                    12_000_000_000,
-                    12_100_000_000,
-                    ClockBasis::UtcDisciplined,
-                    10_000_000,
+                    utc_ns(12_000_000_000, 12_100_000_000, 10_000_000),
                     [4_100, 0, 0],
                     Some(vec![895, 115, 0, 0]),
                 )?,
@@ -472,10 +468,7 @@ fn wpq_130_end_to_end_twin_coverage_and_cross_camera_association() -> TestResult
                     "cam-north",
                     "domain:poe-shared",
                     CalibrationDisposition::ValidUnderPolicy,
-                    15_000_000_000,
-                    15_100_000_000,
-                    ClockBasis::UtcDisciplined,
-                    10_000_000,
+                    utc_ns(15_000_000_000, 15_100_000_000, 10_000_000),
                     [0, 0, 0],
                     Some(vec![900, 100, 0, 0]),
                 )?,
@@ -484,10 +477,7 @@ fn wpq_130_end_to_end_twin_coverage_and_cross_camera_association() -> TestResult
                     "cam-east",
                     "domain:poe-shared",
                     CalibrationDisposition::ValidUnderPolicy,
-                    17_000_000_000,
-                    17_100_000_000,
-                    ClockBasis::UtcDisciplined,
-                    10_000_000,
+                    utc_ns(17_000_000_000, 17_100_000_000, 10_000_000),
                     [4_000, 0, 0],
                     Some(vec![900, 100, 0, 0]),
                 )?,
@@ -517,10 +507,7 @@ fn wpq_130_end_to_end_twin_coverage_and_cross_camera_association() -> TestResult
                     "cam-north",
                     "domain:poe-a",
                     CalibrationDisposition::ValidUnderPolicy,
-                    20_000_000_000,
-                    20_100_000_000,
-                    ClockBasis::UtcDisciplined,
-                    10_000_000,
+                    utc_ns(20_000_000_000, 20_100_000_000, 10_000_000),
                     [0, 0, 0],
                     Some(vec![1000, 0, 0, 0]),
                 )?,
@@ -529,10 +516,7 @@ fn wpq_130_end_to_end_twin_coverage_and_cross_camera_association() -> TestResult
                     "cam-east",
                     "domain:poe-b",
                     CalibrationDisposition::ValidUnderPolicy,
-                    20_000_000_000,
-                    20_100_000_000,
-                    ClockBasis::UtcDisciplined,
-                    10_000_000,
+                    utc_ns(20_000_000_000, 20_100_000_000, 10_000_000),
                     [25_000, 0, 0],
                     Some(vec![1000, 0, 0, 0]),
                 )?,
@@ -541,10 +525,7 @@ fn wpq_130_end_to_end_twin_coverage_and_cross_camera_association() -> TestResult
                     "cam-south",
                     "domain:poe-c",
                     CalibrationDisposition::ValidUnderPolicy,
-                    21_000_000_000,
-                    21_100_000_000,
-                    ClockBasis::UtcDisciplined,
-                    10_000_000,
+                    utc_ns(21_000_000_000, 21_100_000_000, 10_000_000),
                     [50_000, 0, 0],
                     Some(vec![1000, 0, 0, 0]),
                 )?,
@@ -646,10 +627,7 @@ fn wpq_130_all_safety_critical_fault_families_and_privacy_bounds() -> TestResult
                     "cam-a",
                     "d1",
                     CalibrationDisposition::ValidUnderPolicy,
-                    1_000_000_000,
-                    1_400_000_000,
-                    ClockBasis::UtcDisciplined,
-                    200_000_000,
+                    utc_ns(1_000_000_000, 1_400_000_000, 200_000_000),
                     [0, 0, 0],
                     None,
                 )?,
@@ -658,10 +636,7 @@ fn wpq_130_all_safety_critical_fault_families_and_privacy_bounds() -> TestResult
                     "cam-b",
                     "d2",
                     CalibrationDisposition::ValidUnderPolicy,
-                    3_000_000_000,
-                    3_100_000_000,
-                    ClockBasis::UtcDisciplined,
-                    10_000_000,
+                    utc_ns(3_000_000_000, 3_100_000_000, 10_000_000),
                     [2_000, 0, 0],
                     None,
                 )?,
@@ -688,10 +663,12 @@ fn wpq_130_all_safety_critical_fault_families_and_privacy_bounds() -> TestResult
                     "cam-a",
                     "d1",
                     CalibrationDisposition::ValidUnderPolicy,
-                    5_000_000_000,
-                    5_050_000_000,
-                    ClockBasis::DeviceMonotonic,
-                    10_000_000,
+                    CaptureTime {
+                        start_ns: 5_000_000_000,
+                        end_ns: 5_050_000_000,
+                        basis: ClockBasis::DeviceMonotonic,
+                        offset_unc_ns: 10_000_000,
+                    },
                     [0, 0, 0],
                     None,
                 )?,
@@ -700,10 +677,7 @@ fn wpq_130_all_safety_critical_fault_families_and_privacy_bounds() -> TestResult
                     "cam-b",
                     "d2",
                     CalibrationDisposition::ValidUnderPolicy,
-                    7_000_000_000,
-                    7_050_000_000,
-                    ClockBasis::UtcDisciplined,
-                    10_000_000,
+                    utc_ns(7_000_000_000, 7_050_000_000, 10_000_000),
                     [2_000, 0, 0],
                     None,
                 )?,
@@ -726,10 +700,7 @@ fn wpq_130_all_safety_critical_fault_families_and_privacy_bounds() -> TestResult
         "cam-a",
         "d1",
         CalibrationDisposition::ValidUnderPolicy,
-        9_000_000_000,
-        9_050_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(9_000_000_000, 9_050_000_000, 10_000_000),
         [0, 0, 0],
         Some(vec![1000, 0, 0, 0]),
     )?;
@@ -757,10 +728,7 @@ fn wpq_130_all_safety_critical_fault_families_and_privacy_bounds() -> TestResult
         "cam-a",
         "d1",
         CalibrationDisposition::ValidUnderPolicy,
-        9_000_000_000,
-        9_050_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(9_000_000_000, 9_050_000_000, 10_000_000),
         [0, 0, 0],
         None,
     )?;
@@ -788,10 +756,7 @@ fn wpq_130_all_safety_critical_fault_families_and_privacy_bounds() -> TestResult
         "cam-a",
         "d1",
         CalibrationDisposition::ValidUnderPolicy,
-        9_000_000_000,
-        9_050_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(9_000_000_000, 9_050_000_000, 10_000_000),
         [0, 0, 0],
         None,
     )?;
@@ -819,10 +784,7 @@ fn wpq_130_all_safety_critical_fault_families_and_privacy_bounds() -> TestResult
         "cam-a",
         "d1",
         CalibrationDisposition::ValidUnderPolicy,
-        11_000_000_000,
-        11_050_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(11_000_000_000, 11_050_000_000, 10_000_000),
         [0, 0, 0],
         Some(vec![1000, 0, 0, 0]),
     )?;
@@ -831,10 +793,7 @@ fn wpq_130_all_safety_critical_fault_families_and_privacy_bounds() -> TestResult
         "cam-b",
         "d2",
         CalibrationDisposition::ValidUnderPolicy,
-        13_000_000_000,
-        13_050_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(13_000_000_000, 13_050_000_000, 10_000_000),
         [3_000, 0, 0],
         Some(vec![1000, 0, 0, 0]),
     )?;
@@ -936,10 +895,7 @@ fn wpq_130_all_safety_critical_fault_families_and_privacy_bounds() -> TestResult
                         "cam-c",
                         "d3",
                         CalibrationDisposition::ValidUnderPolicy,
-                        11_000_000_000,
-                        11_050_000_000,
-                        ClockBasis::UtcDisciplined,
-                        10_000_000,
+                        utc_ns(11_000_000_000, 11_050_000_000, 10_000_000),
                         [0, 0, 0],
                         None,
                     )?
@@ -982,10 +938,7 @@ fn wpq_130_cancel_drain_checkpoint_migration_and_replay_parity() -> TestResult {
         "cam-north",
         "domain:poe-a",
         CalibrationDisposition::ValidUnderPolicy,
-        1_000_000_000,
-        1_050_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(1_000_000_000, 1_050_000_000, 10_000_000),
         [0, 0, 0],
         Some(vec![950, 100, 0, 0]),
     )?;
@@ -994,10 +947,7 @@ fn wpq_130_cancel_drain_checkpoint_migration_and_replay_parity() -> TestResult {
         "cam-east",
         "domain:poe-b",
         CalibrationDisposition::ValidUnderPolicy,
-        3_000_000_000,
-        3_050_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(3_000_000_000, 3_050_000_000, 10_000_000),
         [4_000, 0, 0],
         Some(vec![940, 110, 0, 0]),
     )?;
@@ -1044,10 +994,7 @@ fn wpq_130_cancel_drain_checkpoint_migration_and_replay_parity() -> TestResult {
         "cam-north",
         "domain:poe-a",
         CalibrationDisposition::ValidUnderPolicy,
-        10_000_000_000,
-        10_050_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(10_000_000_000, 10_050_000_000, 10_000_000),
         [0, 0, 0],
         Some(vec![0, 950, 100, 0]),
     )?;
@@ -1056,10 +1003,7 @@ fn wpq_130_cancel_drain_checkpoint_migration_and_replay_parity() -> TestResult {
         "cam-east",
         "domain:poe-b",
         CalibrationDisposition::ValidUnderPolicy,
-        12_000_000_000,
-        12_050_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(12_000_000_000, 12_050_000_000, 10_000_000),
         [3_000, 0, 0],
         Some(vec![0, 940, 110, 0]),
     )?;

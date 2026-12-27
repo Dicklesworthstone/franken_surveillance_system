@@ -495,7 +495,7 @@ fn manifest_reload_preview_verifies_exact_generations_scope_and_correlation() ->
         (
             active,
             candidate,
-            ContentDigest::parse(&format!("sha256:{}", "0".repeat(64)))?,
+            ContentDigest::parse(format!("sha256:{}", "0".repeat(64)))?,
         ),
     ] {
         let response = IpcResponse::ManifestReloadPreview {

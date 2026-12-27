@@ -449,7 +449,7 @@ fn two_camera_breach_associates_and_corroborates() -> TestResult {
     assert_eq!(lineage.len(), 3, "genesis -> witnessed -> corroborated");
     let final_event = lineage.current();
     assert_eq!(final_event.evidence.len(), 3);
-    assert!(final_event.track_ids.contains(&"track:11".to_string()));
+    assert!(final_event.track_ids.iter().any(|id| id == "track:11"));
     assert_ne!(
         final_event.evidence[0].digest, final_event.evidence[2].digest,
         "corroborating frame bytes must differ from the originating camera's"

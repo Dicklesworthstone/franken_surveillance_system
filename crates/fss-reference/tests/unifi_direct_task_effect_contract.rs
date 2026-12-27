@@ -3668,7 +3668,8 @@ fn conversation_scenario_with_name_selection_inner(
                 let framer=Framer::new(FlvLimits::default(),1024*1024)?;
                 let recorder=recording::Recorder::new(SourceKey {connection:3,generation:1},recording::Limits::default())?;
                 let mut waiting=Box::pin(revoked.accept(framer,recorder,4096,1_000_000,Duration::from_secs(5)));
-                poll_fn(|context| match waiting.as_mut().poll(context) {Poll::Pending=>Poll::Ready(()),Poll::Ready(_)=>panic!("accept should wait")}).await;
+                assert!(poll_fn(|context| Poll::Ready(waiting.as_mut().poll(context).is_pending())).await,
+                    "accept should wait");
                 policy.listen.set(false);
                 let wake=std::net::TcpStream::connect_timeout(&revoked_address,Duration::from_secs(1))?;
                 assert!(matches!(waiting.await,Err(listener::Error::Denied)));
@@ -3734,7 +3735,8 @@ fn conversation_scenario_with_name_selection_inner(
                 let revoked_control=controller_listener::Listener::bind(task,cx,clock,&policy,bind,"fixture:camera",Duration::from_secs(5)).await?;
                 let revoked_control_address=SocketAddr::V4(revoked_control.local_addr());
                 let mut waiting_control=Box::pin(revoked_control.accept(4096,Duration::from_secs(5)));
-                poll_fn(|context| match waiting_control.as_mut().poll(context) {Poll::Pending=>Poll::Ready(()),Poll::Ready(_)=>panic!("controller accept should wait")}).await;
+                assert!(poll_fn(|context| Poll::Ready(waiting_control.as_mut().poll(context).is_pending())).await,
+                    "controller accept should wait");
                 policy.listen.set(false);
                 let wake_control=std::net::TcpStream::connect_timeout(&revoked_control_address,Duration::from_secs(1))?;
                 assert!(matches!(waiting_control.await,Err(listener::Error::Denied)));
@@ -4004,10 +4006,8 @@ fn conversation_scenario_with_name_selection_inner(
                         Ok((framer,recorder))
                     };
                     let mut interrupted=Box::pin(selection.select(&mut owner,&mut session,&start,&mut trace,None,&mut fresh));
-                    poll_fn(|context| match interrupted.as_mut().poll(context) {
-                        Poll::Pending=>Poll::Ready(()),
-                        Poll::Ready(_)=>panic!("selection unexpectedly finished before fixture release"),
-                    }).await;
+                    assert!(poll_fn(|context| Poll::Ready(interrupted.as_mut().poll(context).is_pending())).await,
+                        "selection unexpectedly finished before fixture release");
                     drop(interrupted);
                     selection_started_tx.send(())?;
                     selection.select(&mut owner,&mut session,&start,&mut trace,None,&mut fresh).await.map_err(|error|format!("resumed selection: {error:?}"))?;
@@ -4154,10 +4154,13 @@ fn conversation_scenario_with_name_selection_inner(
                     match supervisor.step(&mut owner,&operations[6],Duration::from_secs(5)).await {
                         supervisor::Step::Media(pipeline::Step::Recording(recording::Push::Source {record,disposition})) => {
                             originals.extend_from_slice(record.bytes());
-                            if archive_guard && disposition == recording::SourceDisposition::Configuration {
+                            // Each terminal archive path owns large, mutually exclusive retirement
+                            // values. Pin and await the selected path inline, on the same task, so
+                            // the unoptimized poll frame does not reserve space for every outcome.
+                            if archive_guard && disposition == recording::SourceDisposition::Configuration { return Box::pin(async {
                                 use fss_reference::unifi_direct::{av_recording, av_sink, evidence};
                                 let av_init=supervisor.av_initialization(&audio_config)?.ok_or("missing A/V initialization")?;
-                                if async_archive {
+                                if async_archive { return Box::pin(async {
                                     use fss_reference::unifi_direct::{archive, av_bootstrap, av_bootstrap_driver, av_owned_sink, av_worker, av_worker_guard};
                                     use std::sync::atomic::{AtomicBool, Ordering};
                                     struct Retention { block: AtomicBool, entered: AtomicBool, allow: AtomicBool }
@@ -4421,7 +4424,7 @@ fn conversation_scenario_with_name_selection_inner(
                                     })?;
                                     let replay=fss_reference::ReplayCx::from_context_authority(&replay_authority,temp.0.clone())?;
                                     let deployment=fss_reference::ReferenceDeployment::open(&temp.0.join("worker-guard-archive"),"site:worker-guard",&replay)?;
-                                    if unknown_archive {
+                                    if unknown_archive { return Box::pin(async {
                                         use fss_reference::unifi_direct::av_unknown_worker_guard as unknown;
                                         let store=FileEffectJournal::create(temp.0.join("unknown-guard-intent"),EffectJournalLimits::default(),Arc::new(HostSpoolIo))?;
                                         let journal=archive::journal::UnknownTimeJournal::create(Box::new(store),ContentDigest::sha256(b"unknown worker guard scope"),&replay)?;
@@ -4472,7 +4475,7 @@ fn conversation_scenario_with_name_selection_inner(
                                             let record=match framer.take()? {Next::Record(record)=>record,Next::NeedMore=>return Err("source header missing".into())};
                                             let key=SourceKey {connection:1,generation:1};
                                             let claim=ContentDigest::sha256(b"fixture camera");
-                                            if late_audio_change==11 {
+                                            if late_audio_change==11 { return Box::pin(async {
                                                 guard.start_archive(task,cx,clock,"fixture:archive",&BudgetVector::ZERO).map_err(|e|format!("A/V shutdown start: {e:?}"))?;
                                                 timeout(cx.now(),Duration::from_secs(5),async {while !access.entered.load(Ordering::Acquire) {asupersync::runtime::yield_now().await;}}).await.map_err(|_|"A/V shutdown worker did not enter")?;
                                                 let mut coordinator=source_coordinator::Coordinator::new(source,key,claim);
@@ -4503,8 +4506,8 @@ fn conversation_scenario_with_name_selection_inner(
                                                 assert_eq!(ContentDigest::sha256(segment.fragment().bytes()),first_digest);
                                                 drop(retired.supervisor);
                                                 peer.join().map_err(|_|"shutdown peer panic")??;
-                                                return Ok(());
-                                            }
+                                                Ok(())
+                                            }).await; }
                                             let completion=if late_audio_change==8 {
                                                 source.offer(source_worker::Input::Original {record,key,disposition:recording::SourceDisposition::Header,camera_claim:claim}).map_err(|_|"source offer refused")?;
                                                 assert!(matches!(guard.advance_with_source(&mut source,&mut owner,&operations[7],Duration::from_secs(5),task,cx,clock,"fixture:source",&BudgetVector::ZERO).await,unknown::SourceAdvance::SourcePending));
@@ -4579,7 +4582,7 @@ fn conversation_scenario_with_name_selection_inner(
                                         if late_audio_change!=9 {
                                             assert_eq!(ContentDigest::sha256(guard.held_segment().ok_or("unknown control consumed source")?.fragment().bytes()),first_digest);
                                         }
-                                        if late_audio_change==7 {
+                                        if late_audio_change==7 { return Box::pin(async {
                                             use fss_reference::unifi_direct::av_session_inbox::Inbox;
                                             use unknown::{Advance, Drive, SessionEvent, SessionStop};
                                             let mut inbox=Inbox::new("operation:session-inbox",0,8,8*1024*1024).map_err(|_|"session inbox configuration")?;
@@ -4637,9 +4640,9 @@ fn conversation_scenario_with_name_selection_inner(
                                             assert!(retired.worker.parts.sink.retire().pending.is_none());
                                             peer.join().map_err(|_|"session inbox peer panic")??;
                                             if camera_replay {println!("unknown_inbox_camera_replay=passed published_segments=2 source_handoffs={} capture_bounds=unknown controller=simulated",sources.len());}
-                                            return Ok(());
-                                        }
-                                        if late_audio_change==5 {
+                                            Ok(())
+                                        }).await; }
+                                        if late_audio_change==5 { return Box::pin(async {
                                             use unknown::{Advance, SessionDecision, SessionEvent, SessionObserver, SessionStop};
                                             struct Reject {operation:OperationId,access:Arc<Retention>}
                                             impl SessionObserver for Reject {
@@ -4661,9 +4664,9 @@ fn conversation_scenario_with_name_selection_inner(
                                             let segment=retired.worker.parts.sink.retire().pending.ok_or("refused session lost original")?;
                                             assert_eq!(ContentDigest::sha256(segment.fragment().bytes()),first_digest);
                                             peer.join().map_err(|_|"refused session peer panic")??;
-                                            return Ok(());
-                                        }
-                                        if late_audio_change==4 || late_audio_change==6 {
+                                            Ok(())
+                                        }).await; }
+                                        if late_audio_change==4 || late_audio_change==6 { return Box::pin(async {
                                             use unknown::{Advance, Drive, SessionDecision, SessionEvent, SessionObserver, SessionStop};
                                             struct Observer {
                                                 operation: OperationId,
@@ -4741,9 +4744,9 @@ fn conversation_scenario_with_name_selection_inner(
                                             assert!(retired.worker.parts.sink.retire().pending.is_none());
                                             peer.join().map_err(|_|"session slice peer panic")??;
                                             if camera_replay {println!("unknown_session_camera_replay=passed published_segments=2 capture_bounds=unknown controller=simulated");}
-                                            return Ok(());
-                                        }
-                                        if matches!(late_audio_change,15..=33) {
+                                            Ok(())
+                                        }).await; }
+                                        if matches!(late_audio_change,15..=33) { return Box::pin(async {
                                             use unknown::{Advance, Drive};
                                             let mut published=0;
                                             let mut originals=Vec::new();
@@ -4873,7 +4876,7 @@ fn conversation_scenario_with_name_selection_inner(
                                             if source_done.runtime.is_err() || !matches!(source_done.outcome,fss_reference::unifi_direct::source_worker::Outcome::Publication(fss_reference::unifi_direct::source_worker::Publication::Published {..})) {return Err("separate source not published".into());}
                                             let coordinator=fss_reference::unifi_direct::source_coordinator::Coordinator::new(source,source_key,source_claim);
                                             let session=fss_reference::unifi_direct::recording_session::Session::from_recording(coordinator,source_boundary_guard);
-                                            if matches!(late_audio_change,25..=33) {
+                                            if matches!(late_audio_change,25..=33) { return Box::pin(async {
                                                 use fss_reference::unifi_direct::recording_rollover::{AutomaticRollover,AutomaticOwners,AutomaticStep,Finished};
                                                 let mut auto=AutomaticRollover::prepare(session,supplies).map_err(|_|"automatic rollover preparation refused")?;
                                                 assert!(matches!(auto.start(task,cx,other_clock,"fixture:archive",&BudgetVector::ZERO),Err(fss_reference::unifi_direct::av_rollover_worker::StartError::Context)));
@@ -4899,7 +4902,7 @@ fn conversation_scenario_with_name_selection_inner(
                                                 timeout(cx.now(),Duration::from_secs(5),async {while !read.entered.load(Ordering::Acquire) {asupersync::runtime::yield_now().await;}}).await.map_err(|_|"automatic replay did not enter")?;
                                                 control_probe_tx.send(()).map_err(io::Error::other)?;
                                                 if !matches!(auto.step(&mut owner,&operations[10],Duration::from_secs(5),task,cx,clock,"fixture:archive",&BudgetVector::ZERO).await,AutomaticStep::Control(supervisor::Step::TimeSyncWritten {..})) {return Err("automatic replay control failed".into());}
-                                                if late_audio_change==26 {
+                                                if late_audio_change==26 { return Box::pin(async {
                                                     auto.abort();
                                                     timeout(cx.now(),Duration::from_secs(5),async {while !auto.cancellation_observed() {asupersync::runtime::yield_now().await;}}).await.map_err(|_|"automatic cancellation not observed")?;
                                                     read.release.store(true,Ordering::Release);
@@ -4916,8 +4919,8 @@ fn conversation_scenario_with_name_selection_inner(
                                                     assert_eq!(retired.rollover_need,Some(need));
                                                     drop(retired);drop(originals);
                                                     peer.join().map_err(|_|"automatic cancellation peer panic")??;
-                                                    return Ok(());
-                                                }
+                                                    Ok(())
+                                                }).await; }
                                                 pin_gate.armed.store(true,Ordering::Release);
                                                 read.release.store(true,Ordering::Release);
                                                 timeout(cx.now(),Duration::from_secs(5),async {while !pin_gate.entered.load(Ordering::Acquire) {asupersync::runtime::yield_now().await;}}).await.map_err(|_|"automatic custody did not enter")?;
@@ -4965,7 +4968,7 @@ fn conversation_scenario_with_name_selection_inner(
                                                     }
                                                 }
                                                 if !published {return Err("automatic pending segment timed out".into());}
-                                                if matches!(late_audio_change,29..=33) {
+                                                if matches!(late_audio_change,29..=33) { return Box::pin(async {
                                                     let mut visible=3;
                                                     let mut second_need=None;
                                                     let mut renewed_audio=false;
@@ -5030,7 +5033,7 @@ fn conversation_scenario_with_name_selection_inner(
                                                     owner.clock=clock;
                                                     if !matches!(wrong_owner_result,fss_reference::unifi_direct::recording_provision::Step::Managed(fss_reference::unifi_direct::recording_rollover::ManagedStep::Recording(fss_reference::unifi_direct::recording_session::AudioAllowanceStep::Session(fss_reference::unifi_direct::recording_session::Step::Recording(fss_reference::unifi_direct::source_coordinator::Step::Context))))) {return Err("provisioning admitted wrong owner clock".into());}
                                                     assert!(!supply_root.exists() && !supply_gate.entered.load(Ordering::Acquire));
-                                                    if late_audio_change==32 {
+                                                    if late_audio_change==32 { return Box::pin(async {
                                                         use fss_reference::unifi_direct::{recording_provision as provision, recording_rollover as managed, recording_session as session_mod};
                                                         provisioning.abort();
                                                         assert!(provisioning.control().is_none());
@@ -5060,8 +5063,8 @@ fn conversation_scenario_with_name_selection_inner(
                                                         assert!(retired.worker.parts.sink.retire().pending.is_some());
                                                         drop(retired.supervisor);drop(unstarted);drop(originals);
                                                         peer.join().map_err(|_|"aborted creator peer panic")??;
-                                                        return Ok(());
-                                                    }
+                                                        Ok(())
+                                                    }).await; }
                                                     if late_audio_change==30 {
                                                         let mut excessive=BudgetVector::ZERO; excessive.bytes=u64::MAX;
                                                         if !matches!(provisioning.step(&mut owner,&operations[6],Duration::from_millis(50),task,cx,clock,av,source,&excessive).await,fss_reference::unifi_direct::recording_provision::Step::SupplyStartRefused(fss_reference::unifi_direct::av_rollover_supplies::StartError::Task(_))) {return Err("supply budget refusal lost".into());}
@@ -5072,7 +5075,7 @@ fn conversation_scenario_with_name_selection_inner(
                                                     }
                                                     if !matches!(provisioning.step(&mut owner,&operations[6],Duration::from_millis(50),task,cx,clock,av,source,&BudgetVector::ZERO).await,fss_reference::unifi_direct::recording_provision::Step::SupplyStarted) {return Err("supply worker did not start".into());}
                                                     timeout(cx.now(),Duration::from_secs(5),async {while !supply_gate.entered.load(Ordering::Acquire) {asupersync::runtime::yield_now().await;}}).await.map_err(|_|"supply storage did not block")?;
-                                                    if late_audio_change==33 {
+                                                    if late_audio_change==33 { return Box::pin(async {
                                                         use fss_reference::unifi_direct::{recording_provision as provision, recording_rollover as managed, recording_session as session_mod};
                                                         supply_gate.release.store(true,Ordering::Release);
                                                         if !provisioning.join_supply().await {return Err("completed supply did not join".into());}
@@ -5095,11 +5098,11 @@ fn conversation_scenario_with_name_selection_inner(
                                                         assert!(retired.worker.parts.sink.retire().pending.is_some());
                                                         drop(retired.supervisor);drop(ready);drop(originals);
                                                         peer.join().map_err(|_|"late-abort peer panic")??;
-                                                        return Ok(());
-                                                    }
+                                                        Ok(())
+                                                    }).await; }
                                                     control_probe_tx.send(()).map_err(io::Error::other)?;
                                                     if !matches!(provisioning.step(&mut owner,&operations[15],Duration::from_secs(5),task,cx,clock,av,source,&BudgetVector::ZERO).await,fss_reference::unifi_direct::recording_provision::Step::Managed(fss_reference::unifi_direct::recording_rollover::ManagedStep::SuppliesRequired {need,control:supervisor::Step::TimeSyncWritten {..}}) if need==second_need) {return Err("blocked supply storage lost control".into());}
-                                                    if late_audio_change==30 {
+                                                    if late_audio_change==30 { return Box::pin(async {
                                                         let plan=fss_reference::unifi_direct::av_rollover_generation::Plan::new(fss_reference::unifi_direct::av_rollover_generation::Configuration {namespace:"abort_fixture".into(),scope_seed:ContentDigest::sha256(b"cancelled fixture plan"),first:3,count:1,journal_replay:Arc::new(fss_reference::ReplayCx::from_context_authority(&replay_authority,temp.0.clone())?),pin_replay:Arc::new(fss_reference::ReplayCx::from_context_authority(&replay_authority,temp.0.clone())?),journal_io:Arc::new(HostSpoolIo),pin_io:Arc::new(HostSpoolIo),journal_limits:limits,pin_limits:limits,read:access.clone(),object_limits:archive::StagedAvLimits {max_objects:8192,max_object_bytes:1024*1024,max_total_bytes:8*1024*1024},work_limit:100_000_000_000}).map_err(|_|"cancel fixture plan refused")?;
                                                         provisioning.set_plan(plan).map_err(|_|"cancel fixture plan not installed")?;
                                                         provisioning.abort();
@@ -5125,8 +5128,8 @@ fn conversation_scenario_with_name_selection_inner(
                                                         assert!(retired.worker.parts.sink.retire().pending.is_some());
                                                         drop(retired.supervisor);drop(failed);drop(originals);
                                                         peer.join().map_err(|_|"cancelled supply peer panic")??;
-                                                        return Ok(());
-                                                    }
+                                                        Ok(())
+                                                    }).await; }
                                                     supply_gate.release.store(true,Ordering::Release);
                                                     let mut installed=false;
                                                     for _ in 0..100 {
@@ -5151,7 +5154,7 @@ fn conversation_scenario_with_name_selection_inner(
                                                         let rejected=rejected.retire().map_err(|_|"rejected creator unexpectedly running")?;
                                                         assert!(rejected.outcome.is_none() && rejected.inputs.is_some());
                                                     }
-                                                    if late_audio_change==31 {
+                                                    if late_audio_change==31 { return Box::pin(async {
                                                         use fss_reference::unifi_direct::{recording_provision as provision, recording_rollover as managed, recording_session as session_mod, source_coordinator as source_mod, source_handoff, source_worker};
                                                         {
                                                             let mut control=provisioning.control().ok_or("recording control unavailable")?;
@@ -5331,8 +5334,9 @@ fn conversation_scenario_with_name_selection_inner(
                                                         }
                                                         drop(retired.supervisor);drop(originals);drop(third_custody);drop(fourth_custody);drop(unused);drop(custody);
                                                         peer.join().map_err(|_|"three-generation peer panic")??;
-                                                        return Ok(());
-                                                    }
+                                                        Ok(())
+                                                    }).await; }
+                                                    Box::pin(async {
                                                     let provisioned=provisioning.into_parts();
                                                     let staged=provisioned.worker.ok_or("future supply worker lost")?.retire().map_err(|_|"future creator unexpectedly running")?;
                                                     assert!(staged.outcome.is_none() && staged.inputs.is_some());
@@ -5394,8 +5398,9 @@ fn conversation_scenario_with_name_selection_inner(
                                                     assert!(retired.worker.parts.sink.retire().pending.is_none());
                                                     drop(retired.supervisor);drop(originals);
                                                     peer.join().map_err(|_|"second automatic peer panic")??;
-                                                    return Ok(());
-                                                }
+                                                    Ok(())
+                                                    }).await
+                                                }).await; }
                                                 let source=coordinator.take().ok_or("automatic coordinator lost")?.into_worker().retire().map_err(|_|"automatic source retirement refused")?;
                                                 assert!(source.pending.is_none());
                                                 let retired=guard.retire().map_err(|_|"automatic guard retirement refused")?;
@@ -5403,8 +5408,9 @@ fn conversation_scenario_with_name_selection_inner(
                                                 assert!(retired.worker.parts.sink.retire().pending.is_none());
                                                 drop(retired.supervisor);drop(originals);
                                                 peer.join().map_err(|_|"automatic rollover peer panic")??;
-                                                return Ok(());
-                                            }
+                                                Ok(())
+                                            }).await; }
+                                            Box::pin(async {
                                             let mut preflight=fss_reference::unifi_direct::recording_rollover::RecordingRolloverPreflight::prepare(session,supplies).map_err(|_|"session preflight preparation refused")?;
                                             assert!(matches!(preflight.start(task,cx,other_clock,"fixture:archive",&BudgetVector::ZERO),Err(fss_reference::unifi_direct::av_rollover_worker::StartError::Context)));
                                             let (session,supplies)=preflight.into_unstarted().map_err(|_|"unstarted session owners were lost")?;
@@ -5420,7 +5426,7 @@ fn conversation_scenario_with_name_selection_inner(
                                             timeout(cx.now(),Duration::from_secs(5),async {while !read.entered.load(Ordering::Acquire) {asupersync::runtime::yield_now().await;}}).await.map_err(|_|"background replay did not enter")?;
                                             control_probe_tx.send(()).map_err(io::Error::other)?;
                                             if !matches!(background.drive(&mut owner,&operations[10],Duration::from_secs(5)).await,unknown::BackgroundDrive::Control {step:supervisor::Step::TimeSyncWritten {..},completed:false}) {return Err("background control failed".into());}
-                                            if late_audio_change==17 {
+                                            if late_audio_change==17 { return Box::pin(async {
                                                 read.release.store(true,Ordering::Release);
                                                 if !background.join().await {return Err("panicked background completion missing".into());}
                                                 let unresolved=match background.finish().map_err(|_|"panicked background did not retire")? {
@@ -5434,9 +5440,9 @@ fn conversation_scenario_with_name_selection_inner(
                                                 drop(retired);
                                                 drop(originals);
                                                 peer.join().map_err(|_|"panicked rollover peer panic")??;
-                                                return Ok(());
-                                            }
-                                            if late_audio_change==16 {
+                                                Ok(())
+                                            }).await; }
+                                            if late_audio_change==16 { return Box::pin(async {
                                                 background.abort();
                                                 timeout(cx.now(),Duration::from_secs(5),async {while !background.cancellation_observed() {asupersync::runtime::yield_now().await;}}).await.map_err(|_|"background cancellation was not observed")?;
                                                 read.release.store(true,Ordering::Release);
@@ -5452,8 +5458,8 @@ fn conversation_scenario_with_name_selection_inner(
                                                 drop(retired);
                                                 drop(originals);
                                                 peer.join().map_err(|_|"cancelled rollover peer panic")??;
-                                                return Ok(());
-                                            }
+                                                Ok(())
+                                            }).await; }
                                             pin_gate.armed.store(true,Ordering::Release);
                                             read.release.store(true,Ordering::Release);
                                             timeout(cx.now(),Duration::from_secs(5),async {while !pin_gate.entered.load(Ordering::Acquire) {asupersync::runtime::yield_now().await;}}).await.map_err(|_|"attachment custody check did not enter")?;
@@ -5461,7 +5467,7 @@ fn conversation_scenario_with_name_selection_inner(
                                             if !matches!(background.drive(&mut owner,&operations[11],Duration::from_secs(5)).await,unknown::BackgroundDrive::Control {step:supervisor::Step::TimeSyncWritten {..},completed:false}) {return Err("attachment control failed".into());}
                                             pin_gate.release.store(true,Ordering::Release);
                                             if !background.join().await {return Err("background completion missing".into());}
-                                            if late_audio_change==19 {
+                                            if late_audio_change==19 { return Box::pin(async {
                                                 let (coordinator,unresolved)=match background.finish().map_err(|_|"refused attachment did not retire")? {
                                                     fss_reference::unifi_direct::recording_rollover::Finished::Unresolved {coordinator,rollover}=>(coordinator,rollover),
                                                     fss_reference::unifi_direct::recording_rollover::Finished::Resumed {..}=>return Err("refused attachment resumed".into()),
@@ -5475,9 +5481,9 @@ fn conversation_scenario_with_name_selection_inner(
                                                 drop(retired);
                                                 drop(originals);
                                                 peer.join().map_err(|_|"refused attachment peer panic")??;
-                                                return Ok(());
-                                            }
-                                            if late_audio_change==18 {
+                                                Ok(())
+                                            }).await; }
+                                            if late_audio_change==18 { return Box::pin(async {
                                                 let (coordinator,unresolved)=match background.finish().map_err(|_|"cancelled attachment did not retire")? {
                                                     fss_reference::unifi_direct::recording_rollover::Finished::Unresolved {coordinator,rollover}=>(coordinator,rollover),
                                                     fss_reference::unifi_direct::recording_rollover::Finished::Resumed {..}=>return Err("cancelled attachment resumed".into()),
@@ -5491,8 +5497,9 @@ fn conversation_scenario_with_name_selection_inner(
                                                 drop(retired);
                                                 drop(originals);
                                                 peer.join().map_err(|_|"cancelled attachment peer panic")??;
-                                                return Ok(());
-                                            }
+                                                Ok(())
+                                            }).await; }
+                                            Box::pin(async {
                                             let reads_before_finish=pin_gate.reads.load(Ordering::Acquire);
                                             let mut session=match background.finish().map_err(|_|"background did not retire")? {
                                                 fss_reference::unifi_direct::recording_rollover::Finished::Resumed {session,receipt}=>{assert_eq!(receipt.outcome,fss_publication::RootLedgerOutcome::AlreadyLedgered);session},
@@ -5506,12 +5513,16 @@ fn conversation_scenario_with_name_selection_inner(
                                                 pin_gate.release.store(false,Ordering::Release);
                                                 pin_gate.fail_after_release.store(matches!(late_audio_change,22|24),Ordering::Release);
                                                 pin_gate.panic_after_release.store(late_audio_change==23,Ordering::Release);
-                                                let before=pin_gate.reads.load(Ordering::Acquire);
-                                                let mut deferred=(*rolled_guard).defer_rollover_pause().map_err(|_|"deferred pause refused")?;
-                                                assert_eq!(pin_gate.reads.load(Ordering::Acquire),before,"deferred pause read custody on session task");
-                                                assert!(matches!(deferred.start(task,cx,other_clock,"fixture:archive",&BudgetVector::ZERO),Err(fss_reference::unifi_direct::av_rollover_worker::StartError::Context)));
-                                                let restored=deferred.into_unstarted().map_err(|_|"unstarted deferred pause lost owner")?;
-                                                let mut deferred=restored.defer_rollover_pause().map_err(|_|"deferred retry refused")?;
+                                                // Keep both unstarted owners out of the async poll frame.
+                                                let retry_pause = || -> Result<_, Box<dyn Error>> {
+                                                    let before=pin_gate.reads.load(Ordering::Acquire);
+                                                    let mut deferred=(*rolled_guard).defer_rollover_pause().map_err(|_|"deferred pause refused")?;
+                                                    assert_eq!(pin_gate.reads.load(Ordering::Acquire),before,"deferred pause read custody on session task");
+                                                    assert!(matches!(deferred.start(task,cx,other_clock,"fixture:archive",&BudgetVector::ZERO),Err(fss_reference::unifi_direct::av_rollover_worker::StartError::Context)));
+                                                    let restored=deferred.into_unstarted().map_err(|_|"unstarted deferred pause lost owner")?;
+                                                    Ok(restored.defer_rollover_pause().map_err(|_|"deferred retry refused")?)
+                                                };
+                                                let mut deferred=retry_pause()?;
                                                 deferred.start(task,cx,clock,"fixture:archive",&BudgetVector::ZERO).map_err(|e|format!("deferred start refused: {e:?}"))?;
                                                 timeout(cx.now(),Duration::from_secs(5),async {while !pin_gate.entered.load(Ordering::Acquire) {asupersync::runtime::yield_now().await;}}).await.map_err(|_|"prior custody check did not enter")?;
                                                 control_probe_tx.send(()).map_err(io::Error::other)?;
@@ -5529,6 +5540,7 @@ fn conversation_scenario_with_name_selection_inner(
                                                         let restored=unresolved.restore().map_err(|_|"cancelled preflight lost guard")?;
                                                         session=fss_reference::unifi_direct::recording_session::Session::from_recording(coordinator,Box::new(restored));
                                                     } else {
+                                                        let retire_failed = || -> Test {
                                                         let unresolved=unresolved.restore().err().ok_or("failed preflight restored without reconciliation")?;
                                                         let retired=unresolved.retire();
                                                         if matches!(late_audio_change,22|24) && !matches!(&retired.reason,unknown::DeferredPauseReason::Refused(_)) {return Err("custody refusal misclassified".into());}
@@ -5539,7 +5551,9 @@ fn conversation_scenario_with_name_selection_inner(
                                                         assert!(source.pending.is_none());
                                                         drop(retired);drop(originals);
                                                         peer.join().map_err(|_|"deferred failed peer panic")??;
-                                                        return Ok(());
+                                                        Ok(())
+                                                        };
+                                                        return retire_failed();
                                                     }
                                                 } else {
                                                 let (paused,previous)=match deferred.finish().map_err(|_|"deferred pause did not drain")? {unknown::DeferredPauseFinish::Ready {paused,previous}=>(paused,previous),unknown::DeferredPauseFinish::Unresolved(_)=>return Err("deferred pause unresolved".into())};
@@ -5548,11 +5562,12 @@ fn conversation_scenario_with_name_selection_inner(
                                                 session=fss_reference::unifi_direct::recording_session::Session::from_recording(coordinator,Box::new(restored));
                                                 }
                                             }
+                                            Box::pin(async {
                                             let av=fss_reference::unifi_direct::source_coordinator::ArchiveAdmission {resource:"fixture:archive",cost:&BudgetVector::ZERO};
                                             let source=fss_reference::unifi_direct::source_coordinator::ArchiveAdmission {resource:"fixture:source",cost:&BudgetVector::ZERO};
                                             assert!(matches!(session.step(&mut owner,&operations[6],Duration::from_millis(50),task,cx,clock,av,source).await,fss_reference::unifi_direct::recording_session::Step::Recording(fss_reference::unifi_direct::source_coordinator::Step::Session(unknown::SessionEvent::Advance(Advance::ArchiveStarted)))));
                                             let (coordinator,phase)=session.into_parts();
-                                            guard=match phase {fss_reference::unifi_direct::recording_session::Phase::Recording(guard)=>*guard,_=>return Err("rollover did not restore recording phase".into())};
+                                            let mut guard=match phase {fss_reference::unifi_direct::recording_session::Phase::Recording(guard)=>*guard,_=>return Err("rollover did not restore recording phase".into())};
                                             let source=coordinator.into_worker().retire().map_err(|_|"resumed source retirement refused")?;
                                             assert!(source.pending.is_none());
                                             let mut completed=false;
@@ -5575,9 +5590,12 @@ fn conversation_scenario_with_name_selection_inner(
                                             drop(originals);
                                             drop(retired.supervisor);
                                             peer.join().map_err(|_|"rollover peer panic")??;
-                                            return Ok(());
-                                        }
-                                        if late_audio_change==3 {
+                                            Ok(())
+                                            }).await
+                                            }).await
+                                            }).await
+                                        }).await; }
+                                        if late_audio_change==3 { return Box::pin(async {
                                             use unknown::{Advance, Drive};
                                             let cost=BudgetVector::ZERO;
                                             macro_rules! scheduled_completion {
@@ -5635,8 +5653,8 @@ fn conversation_scenario_with_name_selection_inner(
                                             assert!(retired.worker.parts.sink.retire().pending.is_none());
                                             peer.join().map_err(|_|"scheduler peer panic")??;
                                             if camera_replay {println!("unknown_scheduler_camera_replay=passed published_segments=2 capture_bounds=unknown controller=simulated");}
-                                            return Ok(());
-                                        }
+                                            Ok(())
+                                        }).await; }
                                         if late_audio_change!=9 {
                                             assert!(matches!(guard.step(&mut owner,&operations[6],Duration::from_secs(5)).await,unknown::Step::SourceQueued));
                                             assert_eq!(guard.archive_state(),av_worker_guard::ArchiveState::Pending);
@@ -5719,8 +5737,8 @@ fn conversation_scenario_with_name_selection_inner(
                                         assert_eq!(originals,expected[..originals.len()]);
                                         peer.join().map_err(|_|"unknown guard peer panic")??;
                                         if camera_replay {println!("unknown_guard_camera_replay=passed source_prefix_bytes={} capture_bounds=unknown controller=simulated", originals.len());}
-                                        return Ok(());
-                                    }
+                                        Ok(())
+                                    }).await; }
                                     let store=FileEffectJournal::create(temp.0.join("worker-guard-intent"),EffectJournalLimits::default(),Arc::new(HostSpoolIo))?;
                                     let journal=archive::journal::Journal::create(Box::new(store),ContentDigest::sha256(b"worker guard scope"),&replay)?;
                                     let store=FileEffectJournal::create(temp.0.join("worker-guard-anchor"),EffectJournalLimits::default(),Arc::new(HostSpoolIo))?;
@@ -5841,8 +5859,8 @@ fn conversation_scenario_with_name_selection_inner(
                                     if let Some(pending)=retired.supervisor.media.ingress.source.pending {originals.extend_from_slice(pending.bytes());}
                                     assert_eq!(originals,expected[..originals.len()]);
                                     peer.join().map_err(|_|"async guard peer panic")??;
-                                    return Ok(());
-                                }
+                                    Ok(())
+                                }).await; }
                                 let muxer=av_recording::Muxer::new(&av_init,&audio_config,0,0,8,8,fss_container::Mp4Limits::default())?;
                                 let sink=av_sink::Sink::new(&record,av_init,av_sink::Audio::SuppliedUnverified(&audio_config),muxer,ContentDigest::sha256(b"guard test retention"),evidence::Limits::default());
                                 let mut recording_guard=av_sink::Guard::new(supervisor,sink);
@@ -5918,8 +5936,8 @@ fn conversation_scenario_with_name_selection_inner(
                                 if let Some(pending)=retired.supervisor.media.ingress.source.pending {originals.extend_from_slice(pending.bytes());}
                                 assert_eq!(originals,expected[..originals.len()]);
                                 peer.join().map_err(|_|"guard peer panic")??;
-                                return Ok(());
-                            }
+                                Ok(())
+                            }).await; }
                         },
                         supervisor::Step::Media(pipeline::Step::Recording(recording::Push::Buffered) | pipeline::Step::Progress {..}) => (),
                         supervisor::Step::TimeSyncWritten { .. } => later_syncs+=1,
@@ -7778,6 +7796,9 @@ async fn drive_video_only_session<
                     },
                     video_worker::Outcome::Publication(video_worker::Publication::Refused { pending: Some(candidate), reason: video_worker::Refusal::BeforePublication(fss_reference::unifi_direct::av_worker::FailureReason::JournalCapacity) }) if bootstrap_mode == 10 && rollover_count == 0 => { rollover_candidate = Some(candidate); },
                     video_worker::Outcome::Publication(video_worker::Publication::Refused { pending: Some(candidate), reason: video_worker::Refusal::BeforePublication(fss_reference::unifi_direct::av_worker::FailureReason::JournalCapacity) }) if matches!(bootstrap_mode,13..=21) && rollover_count == 0 => {
+                        // Keep the retained provisioning state in its own poll frame. Await
+                        // it here so the original timeout, task and cancellation still apply.
+                        let cancelled = Box::pin(async {
                         use fss_reference::unifi_direct::{av_rollover_generation as generation, av_rollover_supplies, video_provision, video_retained_provision as retained};
                         use fss_runtime::effect_journal::PinRetainedEffectJournal;
                         let current = session.take().ok_or("session missing for retained provisioning")?;
@@ -8169,6 +8190,11 @@ async fn drive_video_only_session<
                         drop((first_retirement,owners.retirement,custody,bootstrap));
                         rollover_count+=1; rollover_candidate=Some(candidate);
                         println!("retained_video_provisioning=verified reservation_pending=true");
+                        Ok(false)
+                        }).await?;
+                        if cancelled {
+                            return Ok(true);
+                        }
                         continue;
                     },
                     video_worker::Outcome::Publication(video_worker::Publication::Refused { pending: Some(candidate), reason: video_worker::Refusal::BeforePublication(fss_reference::unifi_direct::av_worker::FailureReason::JournalCapacity) }) if bootstrap_mode == 11 && rollover_count == 0 => {
@@ -9258,8 +9284,7 @@ fn owned_boundary_survives_writer_process_exit() -> Test {
     std::fs::DirBuilder::new().mode(0o700).create(&root)?;
     let root = std::fs::canonicalize(root)?;
     let _temp = Temp(root.clone());
-    let exe = std::env::current_exe()?;
-    let writer = Command::new(&exe)
+    let writer = Command::new(std::env::current_exe()?)
         .arg("owned_session_camera_fixture_stack_control")
         .arg("--exact")
         .arg("--nocapture")
@@ -9291,7 +9316,7 @@ fn owned_boundary_survives_writer_process_exit() -> Test {
         return Err("boundary receipt shape".into());
     }
     let run = |head: &str, pin: &str| -> io::Result<std::process::Output> {
-        Command::new(&exe)
+        Command::new(std::env::current_exe()?)
             .arg("owned_boundary_child_reader")
             .arg("--ignored")
             .arg("--exact")
@@ -10128,6 +10153,9 @@ async fn lean_owned_session_task<'scope, 'task>(
         keeper: parts.keeper.anchor(),
     };
     drop(parts);
+    // The cold replay and the subsequent live session each retain large typed
+    // retirement outcomes. Poll the phases sequentially in separate frames.
+    Box::pin(async {
     use fss_runtime::effect_journal::EffectPinRetainer;
     let retained = |name: &str| -> Result<
         fss_runtime::effect_journal::EffectJournalPin,
@@ -10916,6 +10944,7 @@ async fn lean_owned_session_task<'scope, 'task>(
         }
     };
     peer.join().map_err(|_| "peer panic")??;
+    Box::pin(async {
     let control = controller_listener::Listener::bind(
         task,
         cx,
@@ -11300,6 +11329,8 @@ async fn lean_owned_session_task<'scope, 'task>(
         "owned_restart=second_connection_archived boundary_time=unknown boundary_custody=reopened boundary_evidence=cold_verified controller_effects=unsettled"
     );
     Ok(())
+    }).await
+    }).await
 }
 
 #[test]

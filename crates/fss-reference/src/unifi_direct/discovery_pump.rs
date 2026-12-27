@@ -126,118 +126,6 @@ impl<'a, T> CameraWorkSet<'a, T> {
     }
 }
 
-#[cfg(test)]
-mod work_set_tests {
-    use super::*;
-    use std::{
-        cell::{Cell, RefCell},
-        rc::Rc,
-        sync::Arc,
-        task::{Wake, Waker},
-    };
-
-    struct Noop;
-    #[allow(clippy::manual_noop_waker)]
-    impl Wake for Noop {
-        fn wake(self: Arc<Self>) {}
-    }
-
-    struct Parked(Rc<Cell<usize>>);
-    impl Future for Parked {
-        type Output = usize;
-        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<usize> {
-            Poll::Pending
-        }
-    }
-    impl Drop for Parked {
-        fn drop(&mut self) {
-            self.0.set(self.0.get() + 1);
-        }
-    }
-
-    struct TracePoll(usize, Rc<RefCell<Vec<usize>>>);
-    impl Future for TracePoll {
-        type Output = usize;
-        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<usize> {
-            self.1.borrow_mut().push(self.0);
-            Poll::Pending
-        }
-    }
-
-    #[test]
-    fn rotates_the_first_polled_camera() {
-        let order = Rc::new(RefCell::new(Vec::new()));
-        let mut set = CameraWorkSet::new(3).expect("bounded capacity");
-        for index in 0..3 {
-            assert!(
-                set.insert(index, Box::pin(TracePoll(index, order.clone())))
-                    .is_ok()
-            );
-        }
-        let waker = Waker::from(Arc::new(Noop));
-        let mut cx = Context::from_waker(&waker);
-        assert!(set.poll_next(&mut cx).is_pending());
-        assert!(set.poll_next(&mut cx).is_pending());
-        assert_eq!(&*order.borrow(), &[0, 1, 2, 1, 2, 0]);
-    }
-
-    #[test]
-    fn completed_camera_resubmission_does_not_starve_ready_peers() {
-        let mut set = CameraWorkSet::new(3).expect("bounded capacity");
-        for index in 0..3 {
-            assert!(
-                set.insert(index, Box::pin(std::future::ready(index)))
-                    .is_ok()
-            );
-        }
-        let waker = Waker::from(Arc::new(Noop));
-        let mut cx = Context::from_waker(&waker);
-        for expected in [0, 1, 2, 0, 1, 2] {
-            assert_eq!(set.poll_next(&mut cx), Poll::Ready((expected, expected)));
-            assert!(
-                set.insert(expected, Box::pin(std::future::ready(expected)))
-                    .is_ok()
-            );
-        }
-    }
-
-    #[test]
-    fn preserves_owners_on_refusal_and_dropped_wait() {
-        let drops = Rc::new(Cell::new(0));
-        let mut set = CameraWorkSet::new(2).expect("bounded capacity");
-        assert!(set.insert(1, Box::pin(Parked(drops.clone()))).is_ok());
-        let duplicate = set.insert(1, Box::pin(Parked(drops.clone())));
-        let (reason, duplicate) = match duplicate {
-            Err(value) => value,
-            Ok(()) => panic!("duplicate admitted"),
-        };
-        assert_eq!(reason, WorkRefusal::Duplicate);
-        assert_eq!(drops.get(), 0);
-        drop(duplicate);
-        assert!(set.insert(2, Box::pin(std::future::ready(7))).is_ok());
-        let overflow = set.insert(3, Box::pin(Parked(drops.clone())));
-        let (reason, overflow) = match overflow {
-            Err(value) => value,
-            Ok(()) => panic!("overflow admitted"),
-        };
-        assert_eq!(reason, WorkRefusal::Capacity);
-        assert_eq!(drops.get(), 1);
-        drop(overflow);
-        let waker = Waker::from(Arc::new(Noop));
-        let mut cx = Context::from_waker(&waker);
-        assert_eq!(set.poll_next(&mut cx), Poll::Ready((2, 7)));
-        let mut wait = Box::pin(set.next());
-        assert!(wait.as_mut().poll(&mut cx).is_pending());
-        drop(wait);
-        assert_eq!(drops.get(), 2);
-        let retained = set.into_pending();
-        assert_eq!(retained.len(), 1);
-        assert_eq!(retained[0].0, 1);
-        drop(retained);
-        assert_eq!(drops.get(), 3);
-    }
-}
-
 /// A bounded caller-owned connection driver that shares this scanner's fleet
 /// and task clock. Implementations must truthfully validate that binding and
 /// retain pending work across polls; this trait grants no network authority.
@@ -572,5 +460,117 @@ impl<'pump, 'fleet: 'pump, 'report: 'fleet, 'scope: 'fleet, 'task: 'fleet, D: Dr
             }
             self.poll_scan(cx)
         }
+    }
+}
+
+#[cfg(test)]
+mod work_set_tests {
+    use super::*;
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+        sync::Arc,
+        task::{Wake, Waker},
+    };
+
+    struct Noop;
+    #[allow(clippy::manual_noop_waker)]
+    impl Wake for Noop {
+        fn wake(self: Arc<Self>) {}
+    }
+
+    struct Parked(Rc<Cell<usize>>);
+    impl Future for Parked {
+        type Output = usize;
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<usize> {
+            Poll::Pending
+        }
+    }
+    impl Drop for Parked {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    struct TracePoll(usize, Rc<RefCell<Vec<usize>>>);
+    impl Future for TracePoll {
+        type Output = usize;
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<usize> {
+            self.1.borrow_mut().push(self.0);
+            Poll::Pending
+        }
+    }
+
+    #[test]
+    fn rotates_the_first_polled_camera() {
+        let order = Rc::new(RefCell::new(Vec::new()));
+        let mut set = CameraWorkSet::new(3).expect("bounded capacity");
+        for index in 0..3 {
+            assert!(
+                set.insert(index, Box::pin(TracePoll(index, order.clone())))
+                    .is_ok()
+            );
+        }
+        let waker = Waker::from(Arc::new(Noop));
+        let mut cx = Context::from_waker(&waker);
+        assert!(set.poll_next(&mut cx).is_pending());
+        assert!(set.poll_next(&mut cx).is_pending());
+        assert_eq!(&*order.borrow(), &[0, 1, 2, 1, 2, 0]);
+    }
+
+    #[test]
+    fn completed_camera_resubmission_does_not_starve_ready_peers() {
+        let mut set = CameraWorkSet::new(3).expect("bounded capacity");
+        for index in 0..3 {
+            assert!(
+                set.insert(index, Box::pin(std::future::ready(index)))
+                    .is_ok()
+            );
+        }
+        let waker = Waker::from(Arc::new(Noop));
+        let mut cx = Context::from_waker(&waker);
+        for expected in [0, 1, 2, 0, 1, 2] {
+            assert_eq!(set.poll_next(&mut cx), Poll::Ready((expected, expected)));
+            assert!(
+                set.insert(expected, Box::pin(std::future::ready(expected)))
+                    .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn preserves_owners_on_refusal_and_dropped_wait() {
+        let drops = Rc::new(Cell::new(0));
+        let mut set = CameraWorkSet::new(2).expect("bounded capacity");
+        assert!(set.insert(1, Box::pin(Parked(drops.clone()))).is_ok());
+        let duplicate = set.insert(1, Box::pin(Parked(drops.clone())));
+        let (reason, duplicate) = match duplicate {
+            Err(value) => value,
+            Ok(()) => panic!("duplicate admitted"),
+        };
+        assert_eq!(reason, WorkRefusal::Duplicate);
+        assert_eq!(drops.get(), 0);
+        drop(duplicate);
+        assert!(set.insert(2, Box::pin(std::future::ready(7))).is_ok());
+        let overflow = set.insert(3, Box::pin(Parked(drops.clone())));
+        let (reason, overflow) = match overflow {
+            Err(value) => value,
+            Ok(()) => panic!("overflow admitted"),
+        };
+        assert_eq!(reason, WorkRefusal::Capacity);
+        assert_eq!(drops.get(), 1);
+        drop(overflow);
+        let waker = Waker::from(Arc::new(Noop));
+        let mut cx = Context::from_waker(&waker);
+        assert_eq!(set.poll_next(&mut cx), Poll::Ready((2, 7)));
+        let mut wait = Box::pin(set.next());
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        drop(wait);
+        assert_eq!(drops.get(), 2);
+        let retained = set.into_pending();
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].0, 1);
+        drop(retained);
+        assert_eq!(drops.get(), 3);
     }
 }

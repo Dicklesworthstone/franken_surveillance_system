@@ -72,14 +72,16 @@ fn poll(
     authority: &Authority,
     now: u64,
     cancel: &dyn PublishCancellation,
-) -> Result<Step, LiveHevcArchiveFailure> {
+) -> PollResult {
     let credentials = DigestCredentials::new("test-user", "test-password").map_err(|_| {
         LiveHevcArchiveFailure {
             reason: LiveHevcArchiveError::Configuration,
             retirement: None,
         }
     })?;
-    driver.poll(ready(), &credentials, [0; 16], now, authority, cancel)
+    driver
+        .poll(ready(), &credentials, [0; 16], now, authority, cancel)
+        .map_err(Box::new)
 }
 fn until_admitted(
     driver: &mut JournaledLiveHevcArchive<'_, '_>,

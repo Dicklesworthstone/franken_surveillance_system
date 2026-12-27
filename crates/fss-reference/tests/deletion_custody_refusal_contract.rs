@@ -64,7 +64,7 @@ impl Harness {
         })
     }
 
-    fn commit(&mut self, plan: &DeletionPlan) -> Result<CommitReceipt, DeletionError> {
+    fn commit(&mut self, plan: &DeletionPlan) -> Result<CommitReceipt, Box<DeletionError>> {
         commit_deletion(
             &mut self.deployment,
             plan.digest()?,
@@ -72,6 +72,7 @@ impl Harness {
             PRINCIPAL,
             &self.context,
         )
+        .map_err(Box::new)
     }
 
     fn refusal(&self, digest: ContentDigest) -> ResultOf<String> {
@@ -346,10 +347,11 @@ fn retry_requires_all_deleted_names_to_remain_absent() -> TestResult {
     for path in [object_path, hold_path, record_path] {
         fs::write(&path, b"unexpected surviving entry")?;
         let before = snapshot(&harness.root)?;
-        assert!(matches!(
-            harness.commit(&plan),
-            Err(DeletionError::Incomplete { .. })
-        ));
+        let refusal = harness
+            .commit(&plan)
+            .err()
+            .ok_or("surviving entry accepted")?;
+        assert!(matches!(*refusal, DeletionError::Incomplete { .. }));
         assert_eq!(snapshot(&harness.root)?, before);
         fs::remove_file(&path)?;
     }
@@ -374,10 +376,11 @@ fn dangling_root_record_cannot_witness_deletion() -> TestResult {
         .join(format!("{slot}{}", fss_publication::ROOT_RECORD_SUFFIX));
     harness.commit(&plan)?;
     std::os::unix::fs::symlink("missing-root", &path)?;
-    assert!(matches!(
-        harness.commit(&plan),
-        Err(DeletionError::Incomplete { .. })
-    ));
+    let refusal = harness
+        .commit(&plan)
+        .err()
+        .ok_or("dangling root accepted")?;
+    assert!(matches!(*refusal, DeletionError::Incomplete { .. }));
     assert_eq!(fs::read_link(path)?, Path::new("missing-root"));
     Ok(())
 }
@@ -394,9 +397,15 @@ fn missing_custody_directory_cannot_witness_deletion() -> TestResult {
     let displaced = directory.with_file_name("displaced-root-records");
     let completion = harness.commit(&plan)?;
     fs::rename(&directory, &displaced)?;
-    assert!(matches!(harness.commit(&plan), Err(DeletionError::Publication(
-        fss_publication::LocalPublicationError::InvalidLayout { path }
-    )) if path == directory));
+    let refusal = harness
+        .commit(&plan)
+        .err()
+        .ok_or("missing custody directory accepted")?;
+    assert!(matches!(
+        *refusal,
+        DeletionError::Publication(fss_publication::LocalPublicationError::InvalidLayout { path })
+            if path == directory
+    ));
     fs::rename(displaced, directory)?;
     let retry = harness.commit(&plan)?;
     assert_eq!(retry.completion_digest, completion.completion_digest);

@@ -353,14 +353,15 @@ fn unknown_pending_forwarding_attempt_never_redispatches_even_after_reopen() -> 
     let key = ContentDigest::sha256(b"forward-retry-pending-key");
     let request = ContentDigest::sha256(b"forward-retry-pending-request");
     let binding = forward_payload_binding(request, &body)?;
-    let ForwardRequestReservation::Fresh(claim) =
-        fixture.storage.forward_requests.reserve(key, binding)?
-    else {
-        return Err("first forwarding reservation was not fresh".into());
-    };
+    {
+        let ForwardRequestReservation::Fresh(_claim) =
+            fixture.storage.forward_requests.reserve(key, binding)?
+        else {
+            return Err("first forwarding reservation was not fresh".into());
+        };
+    }
     // Losing the attempt owner supplies no terminal evidence. All source bytes are present,
     // so an accidental redispatch would succeed and visibly advance the canonical head.
-    drop(claim);
     let before = fixture.storage.projection().head_anchor();
     let error = fixture
         .storage

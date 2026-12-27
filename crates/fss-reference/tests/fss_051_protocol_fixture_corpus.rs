@@ -33,11 +33,17 @@ fn repo_root() -> PathBuf {
         .join("../..")
 }
 
-fn verify_manifest_entries(dir: &Path, expected_family: &str) -> Vec<(String, String, Vec<u8>)> {
-    let manifest_raw =
-        fs::read_to_string(dir.join("fixture_manifest.json")).expect("read fixture_manifest.json");
-    let manifest = parse(&manifest_raw).expect("parse fixture_manifest.json");
-    let obj = manifest.object().expect("manifest object");
+type VerifiedFixture = (String, String, Vec<u8>);
+
+fn verify_manifest_entries(
+    dir: &Path,
+    expected_family: &str,
+) -> Result<Vec<VerifiedFixture>, Box<dyn std::error::Error>> {
+    let manifest_raw = fs::read_to_string(dir.join("fixture_manifest.json"))?;
+    let manifest = parse(&manifest_raw)?;
+    let obj = manifest
+        .object()
+        .ok_or("expected fixture manifest object")?;
     assert_eq!(
         obj.get("family").and_then(Value::text),
         Some(expected_family)
@@ -45,7 +51,7 @@ fn verify_manifest_entries(dir: &Path, expected_family: &str) -> Vec<(String, St
     let fixtures = obj
         .get("fixtures")
         .and_then(Value::array)
-        .expect("fixtures array");
+        .ok_or("expected fixtures array")?;
     assert!(
         !fixtures.is_empty(),
         "{expected_family}: empty fixture list"
@@ -53,15 +59,25 @@ fn verify_manifest_entries(dir: &Path, expected_family: &str) -> Vec<(String, St
 
     let mut verified = Vec::new();
     for entry in fixtures {
-        let eo = entry.object().expect("entry obj");
-        let name = eo.get("name").and_then(Value::text).expect("name");
-        let variant = eo.get("variant").and_then(Value::text).expect("variant");
-        let expected_sha = eo.get("sha256").and_then(Value::text).expect("sha256");
-        let expected_len = eo
-            .get("byte_len")
-            .and_then(Value::integer)
-            .expect("byte_len") as usize;
-        let data = fs::read(dir.join(name)).unwrap_or_else(|e| panic!("read {name}: {e}"));
+        let eo = entry.object().ok_or("expected fixture entry object")?;
+        let name = eo
+            .get("name")
+            .and_then(Value::text)
+            .ok_or("missing fixture name")?;
+        let variant = eo
+            .get("variant")
+            .and_then(Value::text)
+            .ok_or("missing fixture variant")?;
+        let expected_sha = eo
+            .get("sha256")
+            .and_then(Value::text)
+            .ok_or("missing fixture SHA-256")?;
+        let expected_len = usize::try_from(
+            eo.get("byte_len")
+                .and_then(Value::integer)
+                .ok_or("missing fixture byte_len")?,
+        )?;
+        let data = fs::read(dir.join(name)).map_err(|e| format!("read {name}: {e}"))?;
         assert_eq!(data.len(), expected_len, "{name}: byte_len mismatch");
         let actual_sha = ContentDigest::sha256(&data)
             .to_text()
@@ -104,21 +120,23 @@ fn verify_manifest_entries(dir: &Path, expected_family: &str) -> Vec<(String, St
         }
         verified.push((name.to_owned(), variant.to_owned(), data));
     }
-    verified
+    Ok(verified)
 }
 
 #[test]
-fn fss_051_rtsp_and_onvif_fixture_corpora_sha256_and_zero_secret_verified() {
+fn fss_051_rtsp_and_onvif_fixture_corpora_sha256_and_zero_secret_verified()
+-> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     let root = repo_root();
 
-    let rtsp_fixtures = verify_manifest_entries(&root.join("tests/fixtures/media/rtsp"), "rtsp");
+    let rtsp_fixtures = verify_manifest_entries(&root.join("tests/fixtures/media/rtsp"), "rtsp")?;
     assert!(
         rtsp_fixtures.len() >= 8,
         "expected >= 8 RTSP fixtures, found {}",
         rtsp_fixtures.len()
     );
-    let onvif_fixtures = verify_manifest_entries(&root.join("tests/fixtures/media/onvif"), "onvif");
+    let onvif_fixtures =
+        verify_manifest_entries(&root.join("tests/fixtures/media/onvif"), "onvif")?;
     assert_eq!(onvif_fixtures.len(), 9);
 
     emit_caplog(
@@ -130,6 +148,7 @@ fn fss_051_rtsp_and_onvif_fixture_corpora_sha256_and_zero_secret_verified() {
             onvif_fixtures.len()
         ),
     );
+    Ok(())
 }
 
 #[test]

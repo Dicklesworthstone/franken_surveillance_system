@@ -37,13 +37,15 @@ type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 const GEN: Generation = Generation(150);
 
-fn build_detector_block() -> TestResult<(
-    ModelIrGraph,
-    BTreeMap<String, Vec<f32>>,
-    Vec<f32>,
-    Vec<f32>,
-    Vec<f32>,
-)> {
+struct DetectorBlock {
+    graph: ModelIrGraph,
+    constants: BTreeMap<String, Vec<f32>>,
+    x_vals: Vec<f32>,
+    w_vals: Vec<f32>,
+    b_vals: Vec<f32>,
+}
+
+fn build_detector_block() -> TestResult<DetectorBlock> {
     let mut attrs = AttributeMap::new();
     attrs.insert("strides".into(), AttrValue::IntList(vec![1, 1]));
     attrs.insert("padding".into(), AttrValue::IntList(vec![1, 1, 1, 1]));
@@ -55,14 +57,14 @@ fn build_detector_block() -> TestResult<(
         ModelIrVersion::V2,
         GEN,
         vec![
-            TensorPort::new("x", DType::F32, Shape::new(&[1, 8, 8, 8])?, GEN)?,
-            TensorPort::new("w", DType::F32, Shape::new(&[16, 8, 3, 3])?, GEN)?,
-            TensorPort::new("b", DType::F32, Shape::new(&[16])?, GEN)?,
+            TensorPort::new("x", DType::F32, Shape::new([1, 8, 8, 8])?, GEN)?,
+            TensorPort::new("w", DType::F32, Shape::new([16, 8, 3, 3])?, GEN)?,
+            TensorPort::new("b", DType::F32, Shape::new([16])?, GEN)?,
         ],
         vec![TensorPort::new(
             "y",
             DType::F32,
-            Shape::new(&[1, 16, 8, 8])?,
+            Shape::new([1, 16, 8, 8])?,
             GEN,
         )?],
         vec![
@@ -93,7 +95,13 @@ fn build_detector_block() -> TestResult<(
     let mut constants = BTreeMap::new();
     constants.insert("w".to_owned(), w_vals.clone());
     constants.insert("b".to_owned(), b_vals.clone());
-    Ok((graph, constants, x_vals, w_vals, b_vals))
+    Ok(DetectorBlock {
+        graph,
+        constants,
+        x_vals,
+        w_vals,
+        b_vals,
+    })
 }
 
 fn scheduler_policy() -> HardFloorPolicy {
@@ -145,15 +153,21 @@ fn job_spec(
 #[test]
 fn thermal_hard_floor_and_pressure_scalar_fallback_execute_bit_identically() -> TestResult {
     let start = Instant::now();
-    let (graph, constants, x_vals, w_vals, b_vals) = build_detector_block()?;
+    let DetectorBlock {
+        graph,
+        constants,
+        x_vals,
+        w_vals,
+        b_vals,
+    } = build_detector_block()?;
     let cx = ScalarExecCx::new();
     let prepared = OptimizedGraph::prepare(&graph, &constants, &cx)?;
     let scalar_dispatch_receipt = StaticDispatchReceipt::for_scalar_reference(&graph)?;
     let model_root = ContentDigest::sha256(&encode_canonical_model_ir(&graph)?);
 
-    let x_t = Tensor::from_values(Shape::new(&[1, 8, 8, 8])?, &x_vals, GEN)?;
-    let w_t = Tensor::from_values(Shape::new(&[16, 8, 3, 3])?, &w_vals, GEN)?;
-    let b_t = Tensor::from_values(Shape::new(&[16])?, &b_vals, GEN)?;
+    let x_t = Tensor::from_values(Shape::new([1, 8, 8, 8])?, &x_vals, GEN)?;
+    let w_t = Tensor::from_values(Shape::new([16, 8, 3, 3])?, &w_vals, GEN)?;
+    let b_t = Tensor::from_values(Shape::new([16])?, &b_vals, GEN)?;
 
     // Reference ground truth from ScalarExecutor.
     let scalar_truth = ScalarExecutor::run(

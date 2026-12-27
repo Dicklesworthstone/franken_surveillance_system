@@ -15,7 +15,8 @@ use fss_core::region::{
     TaskOutcome,
 };
 use fss_core::{
-    BudgetVector, BudgetVectorSpec, ContentDigest, ObligationId, OperationId, TimestampNs,
+    BudgetError, BudgetVector, BudgetVectorSpec, ContentDigest, ContractError, ObligationId,
+    OperationId, TimestampNs,
 };
 use fss_runtime::authority::AuthorityCx;
 use fss_runtime::obligation::{ObligationTerminal, new_obligation, tree_report};
@@ -26,10 +27,10 @@ fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     );
 }
 
-fn root_spec(_tag: &str, op: &str, budget: BudgetVector) -> RootAuthoritySpec {
-    RootAuthoritySpec {
+fn root_spec(op: &str, budget: BudgetVector) -> Result<RootAuthoritySpec, ContractError> {
+    Ok(RootAuthoritySpec {
         trace_id: "trace:formal001".to_owned(),
-        operation_id: OperationId::parse(op).expect("valid op id"),
+        operation_id: OperationId::parse(op)?,
         principal: "principal:formal-001".to_owned(),
         capabilities: vec!["CAP-AGENT-QUERY-001".to_owned()],
         deadline: Some(TimestampNs(10_000_000)),
@@ -39,10 +40,10 @@ fn root_spec(_tag: &str, op: &str, budget: BudgetVector) -> RootAuthoritySpec {
         retention_scope: "retention:formal001".to_owned(),
         anchor_universe: ContentDigest::sha256(b"formal-001-region-closure"),
         generation: 1,
-    }
+    })
 }
 
-fn big_budget() -> BudgetVector {
+fn big_budget() -> Result<BudgetVector, BudgetError> {
     BudgetVector::new(BudgetVectorSpec {
         latency_ms: 100_000,
         tokens: 100_000,
@@ -53,10 +54,9 @@ fn big_budget() -> BudgetVector {
         storage_operations: 10_000,
         ..BudgetVectorSpec::ZERO
     })
-    .expect("valid budget")
 }
 
-fn child_budget() -> BudgetVector {
+fn child_budget() -> Result<BudgetVector, BudgetError> {
     BudgetVector::new(BudgetVectorSpec {
         latency_ms: 10_000,
         tokens: 10_000,
@@ -67,10 +67,9 @@ fn child_budget() -> BudgetVector {
         storage_operations: 1_000,
         ..BudgetVectorSpec::ZERO
     })
-    .expect("valid child budget")
 }
 
-fn assert_formal_001_tree_invariant(tree: &RegionTree) {
+fn assert_formal_001_tree_invariant(tree: &RegionTree) -> Result<(), Box<dyn std::error::Error>> {
     for node in tree.iter() {
         if matches!(node.state, RegionState::Finalizing | RegionState::Closed) {
             assert!(
@@ -96,7 +95,7 @@ fn assert_formal_001_tree_invariant(tree: &RegionTree) {
                 }
             }
             for cid in &node.children {
-                let child = tree.get(cid).expect("child must exist");
+                let child = tree.get(cid)?;
                 assert_eq!(
                     child.state,
                     RegionState::Closed,
@@ -112,7 +111,7 @@ fn assert_formal_001_tree_invariant(tree: &RegionTree) {
             let proof = node
                 .quiescence_proof
                 .as_ref()
-                .expect("closed region must carry QuiescenceProof");
+                .ok_or_else(|| format!("closed region {} must carry QuiescenceProof", node.id))?;
             let recomputed = QuiescenceProof::compute_digest(
                 &proof.region_id,
                 proof.region_kind,
@@ -125,23 +124,27 @@ fn assert_formal_001_tree_invariant(tree: &RegionTree) {
             assert_eq!(proof.proof_digest, recomputed);
         }
     }
+    Ok(())
 }
 
 /// Replays the Lean 4 constructive liveness proof, 3-level subtree closure, obligation
 /// monotonicity, closed-region absorption, and all four minimized negative controls against
 /// real `fss_core::RegionTree` and `fss_runtime::AuthorityCx`.
 #[test]
-fn formal_001_lean_theorems_and_negative_controls_replay() {
+fn formal_001_lean_theorems_and_negative_controls_replay() -> Result<(), Box<dyn std::error::Error>>
+{
     let start = Instant::now();
     let proc_id = RegionId::new("region:f001-proc").unwrap();
     let prop_id = RegionId::new("region:f001-prop").unwrap();
     let ops_id = RegionId::new("region:f001-ops").unwrap();
+    let budget = big_budget()?;
+    let ops_budget = child_budget()?;
 
     let (mut proc_cx, mut tree) = AuthorityCx::root(
-        root_spec("proc", "op:f001-proc", big_budget()),
+        root_spec("op:f001-proc", budget)?,
         proc_id.clone(),
         RegionKind::Process,
-        big_budget(),
+        budget,
         TimestampNs(1),
     )
     .unwrap();
@@ -150,8 +153,8 @@ fn formal_001_lean_theorems_and_negative_controls_replay() {
             &mut tree,
             prop_id.clone(),
             RegionKind::Property,
-            big_budget(),
-            root_spec("prop", "op:f001-prop", big_budget()),
+            budget,
+            root_spec("op:f001-prop", budget)?,
             TimestampNs(2),
         )
         .unwrap();
@@ -160,8 +163,8 @@ fn formal_001_lean_theorems_and_negative_controls_replay() {
             &mut tree,
             ops_id.clone(),
             RegionKind::Operations,
-            child_budget(),
-            root_spec("ops", "op:f001-ops", child_budget()),
+            ops_budget,
+            root_spec("op:f001-ops", ops_budget)?,
             TimestampNs(3),
         )
         .unwrap();
@@ -396,7 +399,7 @@ fn formal_001_lean_theorems_and_negative_controls_replay() {
     assert_eq!(proc_proof.total_obligations, 2);
     assert_eq!(proc_proof.indeterminate_obligations, 1);
 
-    assert_formal_001_tree_invariant(&tree);
+    assert_formal_001_tree_invariant(&tree)?;
 
     emit_caplog(
         "formal_001_lean_theorems_and_negative_controls_replay",
@@ -406,6 +409,7 @@ fn formal_001_lean_theorems_and_negative_controls_replay() {
             proc_proof.proof_digest
         ),
     );
+    Ok(())
 }
 
 /// Closes the explicit abstraction gap between unbounded Lean 4 and production Rust:
@@ -413,11 +417,14 @@ fn formal_001_lean_theorems_and_negative_controls_replay() {
 /// invalid state-transition refusals, and deterministic seeded multi-step fuzz/schedule
 /// exploration across 500 schedules with invariant checks after EVERY transition.
 #[test]
-fn formal_001_finite_bounds_and_500_seeded_schedule_exploration() {
+fn formal_001_finite_bounds_and_500_seeded_schedule_exploration()
+-> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
 
     // 1. Finite capacity bounds (abstraction gap closure).
-    let auth = ContextAuthority::new_root(root_spec("cap", "op:f001-cap", big_budget())).unwrap();
+    let budget = big_budget()?;
+    let ops_budget = child_budget()?;
+    let auth = ContextAuthority::new_root(root_spec("op:f001-cap", budget)?)?;
     let cap_root = RegionId::new("region:f001-cap-root").unwrap();
     let mut cap_tree = RegionTree::new(cap_root.clone(), auth, TimestampNs(1)).unwrap();
 
@@ -476,10 +483,9 @@ fn formal_001_finite_bounds_and_500_seeded_schedule_exploration() {
         let p_id = RegionId::new(format!("region:s{sched}-proc")).unwrap();
         let prop_id = RegionId::new(format!("region:s{sched}-prop")).unwrap();
         let leaf_id = RegionId::new(format!("region:s{sched}-ops")).unwrap();
-        let root_auth = ContextAuthority::new_root(root_spec("s", "op:s", big_budget())).unwrap();
-        let prop_auth = ContextAuthority::new_root(root_spec("sp", "op:sp", big_budget())).unwrap();
-        let leaf_auth =
-            ContextAuthority::new_root(root_spec("sl", "op:sl", child_budget())).unwrap();
+        let root_auth = ContextAuthority::new_root(root_spec("op:s", budget)?)?;
+        let prop_auth = ContextAuthority::new_root(root_spec("op:sp", budget)?)?;
+        let leaf_auth = ContextAuthority::new_root(root_spec("op:sl", ops_budget)?)?;
 
         let mut tree = RegionTree::new(p_id.clone(), root_auth, TimestampNs(1)).unwrap();
         tree.attach_child(
@@ -590,7 +596,7 @@ fn formal_001_finite_bounds_and_500_seeded_schedule_exploration() {
                     tree = cloned;
                 }
             }
-            assert_formal_001_tree_invariant(&tree);
+            assert_formal_001_tree_invariant(&tree)?;
             total_steps += 1;
         }
 
@@ -610,7 +616,7 @@ fn formal_001_finite_bounds_and_500_seeded_schedule_exploration() {
                 tree.finalize(r, TimestampNs(110)).unwrap();
             }
         }
-        assert_formal_001_tree_invariant(&tree);
+        assert_formal_001_tree_invariant(&tree)?;
         assert_eq!(tree.get(&p_id).unwrap().state, RegionState::Closed);
         assert_eq!(
             tree_report(&tree)
@@ -630,4 +636,5 @@ fn formal_001_finite_bounds_and_500_seeded_schedule_exploration() {
             MAX_TASKS_PER_REGION, MAX_OBLIGATIONS_PER_REGION, total_steps, total_closed_roots
         ),
     );
+    Ok(())
 }

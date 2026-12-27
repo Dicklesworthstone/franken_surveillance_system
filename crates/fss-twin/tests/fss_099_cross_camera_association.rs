@@ -91,15 +91,28 @@ fn fixture_authority() -> CrossCameraAssocAuthority {
     }
 }
 
+struct CaptureTime {
+    start_ns: i128,
+    end_ns: i128,
+    basis: ClockBasis,
+    offset_unc_ns: u64,
+}
+
+fn utc_ns(start_ns: i128, end_ns: i128, offset_unc_ns: u64) -> CaptureTime {
+    CaptureTime {
+        start_ns,
+        end_ns,
+        basis: ClockBasis::UtcDisciplined,
+        offset_unc_ns,
+    }
+}
+
 fn make_tracklet(
     id: &str,
     sensor: &str,
     domain: &str,
     cal: CalibrationDisposition,
-    start_ns: i128,
-    end_ns: i128,
-    basis: ClockBasis,
-    offset_unc_ns: u64,
+    capture: CaptureTime,
     pos_mm: [i64; 3],
     emb: Option<Vec<i32>>,
 ) -> Result<CameraTrackletNode, Box<dyn std::error::Error>> {
@@ -110,10 +123,10 @@ fn make_tracklet(
         calibration_disposition: cal,
         class_id: 0,
         capture_interval: CaptureIntervalWithBasis::new(
-            CaptureInterval::new(TimestampNs(start_ns), TimestampNs(end_ns))?,
-            basis,
+            CaptureInterval::new(TimestampNs(capture.start_ns), TimestampNs(capture.end_ns))?,
+            capture.basis,
         ),
-        clock_offset_uncertainty_ns: offset_unc_ns,
+        clock_offset_uncertainty_ns: capture.offset_unc_ns,
         world_position_mm: pos_mm,
         position_uncertainty_mm: 200,
         source_custody_root: ContentDigest::sha256(format!("src:{id}").as_bytes()),
@@ -138,10 +151,7 @@ fn fss_099_geometry_time_gating_k_best_ambiguity_and_contradictions() -> TestRes
         "cam-north",
         "domain:poe-a",
         CalibrationDisposition::ValidUnderPolicy,
-        1_000_000_000,
-        1_100_000_000,
-        ClockBasis::UtcDisciplined,
-        20_000_000,
+        utc_ns(1_000_000_000, 1_100_000_000, 20_000_000),
         [0, 0, 0],
         Some(vec![950, 100, 0, 0]),
     )?;
@@ -150,10 +160,7 @@ fn fss_099_geometry_time_gating_k_best_ambiguity_and_contradictions() -> TestRes
         "cam-east",
         "domain:poe-b",
         CalibrationDisposition::ValidUnderPolicy,
-        3_000_000_000,
-        3_100_000_000,
-        ClockBasis::UtcDisciplined,
-        20_000_000,
+        utc_ns(3_000_000_000, 3_100_000_000, 20_000_000),
         [5_000, 0, 0],
         Some(vec![940, 120, 0, 0]),
     )?;
@@ -194,10 +201,7 @@ fn fss_099_geometry_time_gating_k_best_ambiguity_and_contradictions() -> TestRes
         "cam-north",
         "domain:poe-a",
         CalibrationDisposition::ValidUnderPolicy,
-        10_000_000_000,
-        10_100_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(10_000_000_000, 10_100_000_000, 10_000_000),
         [0, 0, 0],
         Some(vec![900, 100, 0, 0]),
     )?;
@@ -206,10 +210,7 @@ fn fss_099_geometry_time_gating_k_best_ambiguity_and_contradictions() -> TestRes
         "cam-east",
         "domain:poe-b",
         CalibrationDisposition::ValidUnderPolicy,
-        12_000_000_000,
-        12_100_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(12_000_000_000, 12_100_000_000, 10_000_000),
         [4_000, 0, 0],
         Some(vec![900, 110, 0, 0]),
     )?;
@@ -218,10 +219,7 @@ fn fss_099_geometry_time_gating_k_best_ambiguity_and_contradictions() -> TestRes
         "cam-east",
         "domain:poe-b",
         CalibrationDisposition::ValidUnderPolicy,
-        12_000_000_000,
-        12_100_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(12_000_000_000, 12_100_000_000, 10_000_000),
         [4_100, 0, 0],
         Some(vec![895, 115, 0, 0]),
     )?;
@@ -249,10 +247,7 @@ fn fss_099_geometry_time_gating_k_best_ambiguity_and_contradictions() -> TestRes
         "cam-west",
         "domain:poe-a",
         CalibrationDisposition::ValidUnderPolicy,
-        20_000_000_000,
-        20_100_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(20_000_000_000, 20_100_000_000, 10_000_000),
         [0, 0, 0],
         Some(vec![1000, 0, 0, 0]),
     )?;
@@ -261,10 +256,7 @@ fn fss_099_geometry_time_gating_k_best_ambiguity_and_contradictions() -> TestRes
         "cam-south",
         "domain:poe-b",
         CalibrationDisposition::ValidUnderPolicy,
-        20_000_000_000,
-        20_100_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(20_000_000_000, 20_100_000_000, 10_000_000),
         [25_000, 0, 0],
         Some(vec![1000, 0, 0, 0]),
     )?;
@@ -273,10 +265,7 @@ fn fss_099_geometry_time_gating_k_best_ambiguity_and_contradictions() -> TestRes
         "cam-east",
         "domain:poe-c",
         CalibrationDisposition::ValidUnderPolicy,
-        21_000_000_000,
-        21_100_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(21_000_000_000, 21_100_000_000, 10_000_000),
         [50_000, 0, 0],
         Some(vec![1000, 0, 0, 0]),
     )?;
@@ -354,10 +343,8 @@ fn fss_099_time_tolerance_calibration_exclusion_feature_space_privacy_and_pressu
         "cam-north",
         "domain:poe-a",
         CalibrationDisposition::ValidUnderPolicy,
-        1_000_000_000,
-        1_400_000_000, // 400 ms uncertainty
-        ClockBasis::UtcDisciplined,
-        200_000_000, // + 200 ms offset uncertainty -> exceeds 500 ms ceiling!
+        // 400 ms uncertainty + 200 ms offset uncertainty exceeds the 500 ms ceiling.
+        utc_ns(1_000_000_000, 1_400_000_000, 200_000_000),
         [0, 0, 0],
         Some(vec![1000, 0, 0, 0]),
     )?;
@@ -366,10 +353,7 @@ fn fss_099_time_tolerance_calibration_exclusion_feature_space_privacy_and_pressu
         "cam-east",
         "domain:poe-b",
         CalibrationDisposition::ValidUnderPolicy,
-        3_000_000_000,
-        3_100_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(3_000_000_000, 3_100_000_000, 10_000_000),
         [2_000, 0, 0],
         Some(vec![1000, 0, 0, 0]),
     )?;
@@ -398,10 +382,7 @@ fn fss_099_time_tolerance_calibration_exclusion_feature_space_privacy_and_pressu
         "cam-north",
         "domain:poe-a",
         CalibrationDisposition::ValidUnderPolicy,
-        5_000_000_000,
-        5_050_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(5_000_000_000, 5_050_000_000, 10_000_000),
         [0, 0, 0],
         Some(vec![1000, 0, 0, 0]),
     )?;
@@ -410,10 +391,7 @@ fn fss_099_time_tolerance_calibration_exclusion_feature_space_privacy_and_pressu
         "cam-east",
         "domain:poe-b",
         CalibrationDisposition::Invalidate,
-        7_000_000_000,
-        7_050_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(7_000_000_000, 7_050_000_000, 10_000_000),
         [2_000, 0, 0],
         Some(vec![1000, 0, 0, 0]),
     )?;
@@ -478,8 +456,7 @@ fn fss_099_time_tolerance_calibration_exclusion_feature_space_privacy_and_pressu
     ));
 
     let mut t_lab = t_cal_ok.clone();
-    t_lab.source_custody_root =
-        ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [3u8; 32]);
+    t_lab.source_custody_root = ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [3u8; 32]);
     assert!(matches!(
         assoc.associate_window(
             &AssocWindowRequest {
@@ -546,10 +523,7 @@ fn fss_099_checkpoint_recovery_cancel_drain_and_determinism() -> TestResult {
         "cam-north",
         "domain:poe-a",
         CalibrationDisposition::ValidUnderPolicy,
-        1_000_000_000,
-        1_050_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(1_000_000_000, 1_050_000_000, 10_000_000),
         [0, 0, 0],
         Some(vec![900, 100, 0, 0]),
     )?;
@@ -558,10 +532,7 @@ fn fss_099_checkpoint_recovery_cancel_drain_and_determinism() -> TestResult {
         "cam-east",
         "domain:poe-b",
         CalibrationDisposition::ValidUnderPolicy,
-        3_000_000_000,
-        3_050_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(3_000_000_000, 3_050_000_000, 10_000_000),
         [4_000, 0, 0],
         Some(vec![880, 120, 0, 0]),
     )?;
@@ -611,10 +582,7 @@ fn fss_099_checkpoint_recovery_cancel_drain_and_determinism() -> TestResult {
         "cam-north",
         "domain:poe-a",
         CalibrationDisposition::ValidUnderPolicy,
-        10_000_000_000,
-        10_050_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(10_000_000_000, 10_050_000_000, 10_000_000),
         [0, 0, 0],
         Some(vec![0, 900, 100, 0]),
     )?;
@@ -623,10 +591,7 @@ fn fss_099_checkpoint_recovery_cancel_drain_and_determinism() -> TestResult {
         "cam-east",
         "domain:poe-b",
         CalibrationDisposition::ValidUnderPolicy,
-        12_000_000_000,
-        12_050_000_000,
-        ClockBasis::UtcDisciplined,
-        10_000_000,
+        utc_ns(12_000_000_000, 12_050_000_000, 10_000_000),
         [3_000, 0, 0],
         Some(vec![0, 890, 110, 0]),
     )?;

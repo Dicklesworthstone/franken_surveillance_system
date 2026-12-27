@@ -11,8 +11,9 @@ use fss_core::agent_response::{ResponseOutcome, ResponseSafeRetry, ResponseTaskS
 use fss_core::agent_view::AgentView;
 use fss_core::effect::ObligationState;
 use fss_core::{
-    BudgetDimension, BudgetVector, BudgetVectorSpec, ContentDigest, KnowledgeState, LedgerAnchor,
-    ObligationId, OperationId, ProvenanceClass, ResourcePressure, TaskId, TimestampNs,
+    BudgetDimension, BudgetError, BudgetVector, BudgetVectorSpec, ContentDigest, KnowledgeState,
+    LedgerAnchor, ObligationId, OperationId, ProvenanceClass, ResourcePressure, TaskId,
+    TimestampNs,
 };
 use fss_runtime::cancellation::CancelOutcome;
 use fss_runtime::mcp_task::{
@@ -24,7 +25,7 @@ use fss_runtime::mcp_task::{
     verify_task_projection,
 };
 
-type Test = Result<(), Box<dyn std::error::Error>>;
+type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn emit_caplog(step: &str, seed: u64, audit: &McpDurableTaskAudit) {
     let head_seq = audit.journal_head_pin.map_or(0, |p| p.sequence);
@@ -69,7 +70,7 @@ fn pinned_epochs() -> TaskPolicyEpochs {
     }
 }
 
-fn default_budget_limit() -> BudgetVector {
+fn default_budget_limit() -> Result<BudgetVector, BudgetError> {
     BudgetVector::new(BudgetVectorSpec {
         latency_ms: 10_000,
         tokens: 10_000,
@@ -83,16 +84,14 @@ fn default_budget_limit() -> BudgetVector {
         privacy_exposure: 10.0,
         operator_attention_seconds: 120.0,
     })
-    .expect("valid default budget limit")
 }
 
-fn budget_delta(cpu_millis: u64, storage_operations: u64) -> BudgetVector {
+fn budget_delta(cpu_millis: u64, storage_operations: u64) -> Result<BudgetVector, BudgetError> {
     BudgetVector::new(BudgetVectorSpec {
         cpu_millis,
         storage_operations,
         ..BudgetVectorSpec::ZERO
     })
-    .expect("valid budget delta")
 }
 
 fn make_spec(
@@ -101,12 +100,12 @@ fn make_spec(
     op: AgentOperation,
     effectful: bool,
     obligations: Vec<TaskObligationRecord>,
-) -> DurableTaskSpec {
-    DurableTaskSpec {
-        task_id: TaskId::new(task_id).expect("valid task id"),
+) -> Test<DurableTaskSpec> {
+    Ok(DurableTaskSpec {
+        task_id: TaskId::new(task_id)?,
         idempotency_key: idempotency_key.to_owned(),
         operation: op,
-        operation_id: OperationId::parse(format!("op:{task_id}")).expect("valid op id"),
+        operation_id: OperationId::parse(format!("op:{task_id}"))?,
         principal: "principal:operator-alice".to_owned(),
         capabilities: vec!["archive:export".to_owned(), "task:cancel".to_owned()],
         privacy_scope: "scope:owner-full".to_owned(),
@@ -120,8 +119,8 @@ fn make_spec(
             ContentDigest::sha256(b"world:high-loss-intrusion-blindspot"),
             ContentDigest::sha256(b"world:tampered-power-feed"),
         ],
-        budget_limit: default_budget_limit(),
-    }
+        budget_limit: default_budget_limit()?,
+    })
 }
 
 fn owner_viewer(max_output_bytes: usize) -> McpViewerAuthority {
@@ -156,10 +155,10 @@ fn make_checkpoint(
 
 #[test]
 fn fss178_nominal_lifecycle_checkpoints_obligations_and_projection() -> Test {
-    let run_once = || -> Result<(String, ContentDigest, McpDurableTaskAudit), DurableTaskError> {
+    let run_once = || -> Test<(String, ContentDigest, McpDurableTaskAudit)> {
         let mut ledger = DurableTaskLedger::new(InMemoryTaskJournal::new())?;
         let ob = TaskObligationRecord::pending(
-            ObligationId::parse("ob:archive-root-sealed").expect("valid ob id"),
+            ObligationId::parse("ob:archive-root-sealed")?,
             "verify archive root digest matches staged manifest",
         )?;
         let spec = make_spec(
@@ -168,9 +167,9 @@ fn fss178_nominal_lifecycle_checkpoints_obligations_and_projection() -> Test {
             AgentOperation::Commit,
             true,
             vec![ob],
-        );
+        )?;
         let task_id = spec.task_id.clone();
-        let ob_id = ObligationId::parse("ob:archive-root-sealed").expect("ob id");
+        let ob_id = ObligationId::parse("ob:archive-root-sealed")?;
         let basis = basis_digest();
         let viewer = owner_viewer(32 * 1024);
 
@@ -199,7 +198,7 @@ fn fss178_nominal_lifecycle_checkpoints_obligations_and_projection() -> Test {
             1,
             basis,
             make_checkpoint(1, 25, Some(100), 1_300, "segment-copy"),
-            budget_delta(1_500, 50),
+            budget_delta(1_500, 50)?,
         )?;
         ledger.mark_waiting(
             &task_id,
@@ -226,7 +225,7 @@ fn fss178_nominal_lifecycle_checkpoints_obligations_and_projection() -> Test {
             1,
             basis,
             make_checkpoint(2, 100, Some(100), 1_600, "manifest-seal"),
-            budget_delta(1_500, 50),
+            budget_delta(1_500, 50)?,
         )?;
 
         let proof = ContentDigest::sha256(b"proof:archive-root-sealed-verified");
@@ -306,7 +305,7 @@ fn fss178_idempotency_conflicts_stale_fences_basis_epochs_and_secrets() -> Test 
         AgentOperation::Commit,
         true,
         vec![ob],
-    );
+    )?;
     let task_id = spec.task_id.clone();
     let basis = basis_digest();
 
@@ -344,7 +343,7 @@ fn fss178_idempotency_conflicts_stale_fences_basis_epochs_and_secrets() -> Test 
         AgentOperation::Query,
         false,
         vec![],
-    );
+    )?;
     bad_epoch.policy_epochs.model_epoch = 0;
     assert!(matches!(
         ledger.stage_task(bad_epoch, TimestampNs(1_080), "zero epoch"),
@@ -358,7 +357,7 @@ fn fss178_idempotency_conflicts_stale_fences_basis_epochs_and_secrets() -> Test 
         AgentOperation::Query,
         false,
         vec![],
-    );
+    )?;
     bad_lineage.basis_anchor.site_lineage = "site:password=TOPSECRET_LINEAGE".to_owned();
     assert_eq!(
         ledger.stage_task(bad_lineage, TimestampNs(1_085), "secret lineage"),
@@ -368,9 +367,10 @@ fn fss178_idempotency_conflicts_stale_fences_basis_epochs_and_secrets() -> Test 
     );
 
     // Secret-like markers refused without echoing the secret into error text.
-    let secret_payload = "password=SuperSecretValue12345";
+    const REDACTION_CANARY: &str = "SuperSecretValue12345";
+    let detail = format!("password={REDACTION_CANARY}");
     let err = ledger
-        .accept_task(&task_id, 1, basis, TimestampNs(1_100), secret_payload)
+        .accept_task(&task_id, 1, basis, TimestampNs(1_100), &detail)
         .unwrap_err();
     assert_eq!(
         err,
@@ -379,7 +379,7 @@ fn fss178_idempotency_conflicts_stale_fences_basis_epochs_and_secrets() -> Test 
         }
     );
     assert!(
-        !err.to_string().contains("SuperSecretValue12345"),
+        !err.to_string().contains(REDACTION_CANARY),
         "error display must never echo caller secret"
     );
 
@@ -502,7 +502,7 @@ fn fss178_cooperative_cancel_vs_noncooperative_drain_indeterminate_reconcile() -
         AgentOperation::Commit,
         true,
         vec![ob_a],
-    );
+    )?;
     let id_a = spec_a.task_id.clone();
     ledger.stage_task(spec_a, TimestampNs(1_000), "staged a")?;
     let proj_a = McpTaskProjectionAdapter::request_cancel_via_mcp(
@@ -529,7 +529,7 @@ fn fss178_cooperative_cancel_vs_noncooperative_drain_indeterminate_reconcile() -
         AgentOperation::Commit,
         true,
         vec![ob_b],
-    );
+    )?;
     let id_b = spec_b.task_id.clone();
     ledger.stage_task(spec_b, TimestampNs(2_000), "staged b")?;
     ledger.accept_task(&id_b, 1, basis, TimestampNs(2_100), "accepted b")?;
@@ -611,7 +611,7 @@ fn fss178_cooperative_cancel_vs_noncooperative_drain_indeterminate_reconcile() -
         AgentOperation::Commit,
         true,
         vec![ob_c],
-    );
+    )?;
     let id_c = spec_c.task_id.clone();
     ledger.stage_task(spec_c, TimestampNs(3_000), "staged c")?;
     ledger.accept_task(&id_c, 1, basis, TimestampNs(3_100), "accepted c")?;
@@ -706,7 +706,7 @@ fn fss178_panic_quarantine_and_domain_failure_orthogonal_states() -> Test {
         AgentOperation::Commit,
         true,
         vec![ob1],
-    );
+    )?;
     let id1 = s1.task_id.clone();
     ledger.stage_task(s1, TimestampNs(1_000), "stage fail")?;
     ledger.accept_task(&id1, 1, basis, TimestampNs(1_100), "accept")?;
@@ -736,7 +736,7 @@ fn fss178_panic_quarantine_and_domain_failure_orthogonal_states() -> Test {
         AgentOperation::Commit,
         true,
         vec![ob2],
-    );
+    )?;
     let id2 = s2.task_id.clone();
     ledger.stage_task(s2, TimestampNs(2_000), "stage panic")?;
     ledger.accept_task(&id2, 1, basis, TimestampNs(2_100), "accept")?;
@@ -790,7 +790,7 @@ fn fss178_cold_restart_recovery_rollback_corruption_and_ambiguous_write_poison()
         AgentOperation::Commit,
         true,
         vec![ob_eff],
-    );
+    )?;
     let id_eff = spec_eff.task_id.clone();
     ledger.stage_task(spec_eff, TimestampNs(1_000), "stage eff")?;
     ledger.accept_task(&id_eff, 1, basis, TimestampNs(1_100), "accept eff")?;
@@ -803,7 +803,7 @@ fn fss178_cold_restart_recovery_rollback_corruption_and_ambiguous_write_poison()
         AgentOperation::Query,
         false,
         vec![],
-    );
+    )?;
     let id_ro = spec_ro.task_id.clone();
     ledger.stage_task(spec_ro, TimestampNs(1_300), "stage ro")?;
     ledger.accept_task(&id_ro, 1, basis, TimestampNs(1_400), "accept ro")?;
@@ -813,14 +813,14 @@ fn fss178_cold_restart_recovery_rollback_corruption_and_ambiguous_write_poison()
         1,
         basis,
         make_checkpoint(1, 40, Some(100), 1_600, "scan-1"),
-        budget_delta(500, 10),
+        budget_delta(500, 10)?,
     )?;
     ledger.record_checkpoint(
         &id_ro,
         1,
         basis,
         make_checkpoint(2, 80, Some(100), 1_700, "scan-2"),
-        budget_delta(500, 10),
+        budget_delta(500, 10)?,
     )?;
 
     // 3) Already completed task stays terminal across restart.
@@ -830,7 +830,7 @@ fn fss178_cold_restart_recovery_rollback_corruption_and_ambiguous_write_poison()
         AgentOperation::Query,
         false,
         vec![],
-    );
+    )?;
     let id_done = spec_done.task_id.clone();
     ledger.stage_task(spec_done, TimestampNs(1_800), "stage done")?;
     ledger.accept_task(&id_done, 1, basis, TimestampNs(1_850), "accept done")?;
@@ -917,7 +917,7 @@ fn fss178_cold_restart_recovery_rollback_corruption_and_ambiguous_write_poison()
         2,
         basis,
         make_checkpoint(3, 100, Some(100), 5_300, "scan-3"),
-        budget_delta(500, 10),
+        budget_delta(500, 10)?,
     )?;
     recovered.complete_task(
         &id_ro,
@@ -991,7 +991,7 @@ fn fss178_cold_restart_recovery_rollback_corruption_and_ambiguous_write_poison()
         AgentOperation::Query,
         false,
         vec![],
-    );
+    )?;
     let id2 = spec2.task_id.clone();
     ledger2.stage_task(spec2, TimestampNs(1_000), "stage")?;
     ledger2.store_mut().arm_ambiguous_before_commit();
@@ -1031,7 +1031,7 @@ fn fss178_principal_isolation_privacy_redaction_and_protected_worlds_invariance(
         AgentOperation::Commit,
         true,
         vec![ob],
-    );
+    )?;
     let task_id = spec.task_id.clone();
     let expected_worlds = {
         let mut w = spec.protected_world_digests.clone();
@@ -1047,7 +1047,7 @@ fn fss178_principal_isolation_privacy_redaction_and_protected_worlds_invariance(
         1,
         basis,
         make_checkpoint(1, 50, Some(100), 1_300, "private-zone-clip"),
-        budget_delta(500, 10),
+        budget_delta(500, 10)?,
     )?;
     ledger.mark_indeterminate(
         &task_id,
@@ -1193,7 +1193,7 @@ fn fss178_non_truncating_output_ceiling_budget_pressure_and_advisory_progress() 
             AgentOperation::Query,
             false,
             vec![],
-        );
+        )?;
         let tid = spec.task_id.clone();
         ledger.stage_task(
             spec,
@@ -1212,7 +1212,7 @@ fn fss178_non_truncating_output_ceiling_budget_pressure_and_advisory_progress() 
         1,
         basis,
         make_checkpoint(1, 25, Some(100), 2_000, "step-1"),
-        budget_delta(6_500, 10),
+        budget_delta(6_500, 10)?,
     )?;
     assert_eq!(r1.pressure, ResourcePressure::Elevated);
     let r2 = ledger.record_checkpoint(
@@ -1220,7 +1220,7 @@ fn fss178_non_truncating_output_ceiling_budget_pressure_and_advisory_progress() 
         1,
         basis,
         make_checkpoint(2, 60, Some(100), 2_100, "step-2"),
-        budget_delta(2_000, 10),
+        budget_delta(2_000, 10)?,
     )?;
     assert_eq!(r2.pressure, ResourcePressure::Constrained);
     let r3 = ledger.record_checkpoint(
@@ -1228,7 +1228,7 @@ fn fss178_non_truncating_output_ceiling_budget_pressure_and_advisory_progress() 
         1,
         basis,
         make_checkpoint(3, 95, Some(100), 2_200, "step-3"),
-        budget_delta(1_200, 10),
+        budget_delta(1_200, 10)?,
     )?;
     assert_eq!(r3.pressure, ResourcePressure::Critical);
 
@@ -1239,7 +1239,7 @@ fn fss178_non_truncating_output_ceiling_budget_pressure_and_advisory_progress() 
             1,
             basis,
             make_checkpoint(4, 100, Some(100), 2_300, "step-4"),
-            budget_delta(500, 1),
+            budget_delta(500, 1)?,
         ),
         Err(DurableTaskError::BudgetOverdraft {
             dimension: BudgetDimension::CpuMillis,
@@ -1422,7 +1422,7 @@ fn fss178_randomized_32_seed_differential_oracle_parity_and_tamper_detection() -
                 },
                 effectful,
                 obs,
-            );
+            )?;
             now += 10;
             ledger.stage_task(spec, TimestampNs(now), "staged")?;
             oracle.tasks.insert(
@@ -1526,7 +1526,7 @@ fn fss178_randomized_32_seed_differential_oracle_parity_and_tamper_detection() -
                                 now,
                                 "cp",
                             ),
-                            budget_delta(10, 1),
+                            budget_delta(10, 1)?,
                         )?;
                     }
                     (DurableTaskState::Running, 2) => {

@@ -26,7 +26,9 @@ use fss_core::semantic_observer::{
     BoundQuestion, ObserverAnswerValue, ObserverBeatReceipt, ObserverExecutionTier,
     ObserverLineage, ObserverResetReason, ProviderRetentionClass, QuestionContract, QuestionSpec,
 };
-use fss_core::{CaptureInterval, ClockBasis, ContentDigest, ProvenanceClass, SensorId, TimestampNs};
+use fss_core::{
+    CaptureInterval, ClockBasis, ContentDigest, ProvenanceClass, SensorId, TimestampNs,
+};
 use fss_vault::{EntropySource, constant_time_eq};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -497,8 +499,9 @@ impl RespanSpan03Config {
                 } else {
                     Err(ObserverTransportError::EgressDenied {
                         zone_error_id: None,
-                        detail: "NoneLocalLan authentication is forbidden outside OwnerHostedLanSidecar"
-                            .to_owned(),
+                        detail:
+                            "NoneLocalLan authentication is forbidden outside OwnerHostedLanSidecar"
+                                .to_owned(),
                     })
                 }
             }
@@ -590,7 +593,12 @@ impl<C: Span03WireCodec + Clone> RespanSpan03Driver<C> {
                 detail: "session config tier mismatches span-03 dns_policy tier".to_owned(),
             });
         }
-        if self.config.privacy_opt_out.ephemeral_epoch_customer_id.is_some() {
+        if self
+            .config
+            .privacy_opt_out
+            .ephemeral_epoch_customer_id
+            .is_some()
+        {
             return Err(ObserverTransportError::InvalidInput {
                 detail: "span-03 forbids customer_identifier inside X-Data-Respan-Params"
                     .to_owned(),
@@ -627,7 +635,10 @@ impl<C: Span03WireCodec + Clone> RespanSpan03Driver<C> {
             None
         };
 
-        let endpoint = self.config.dns_policy.validate_endpoint(&cfg.endpoint_url)?;
+        let endpoint = self
+            .config
+            .dns_policy
+            .validate_endpoint(&cfg.endpoint_url)?;
         if !endpoint.is_websocket() {
             return Err(ObserverTransportError::InvalidInput {
                 detail: "span-03 endpoint scheme must be wss (or loopback-only ws)".to_owned(),
@@ -728,11 +739,10 @@ impl<C: Span03WireCodec + Clone> RespanSpan03Driver<C> {
         send_text_with_deadline(&mut ws, &init_payload, init_budget)
             .map_err(|err| map_ws_error(err, cfg.is_respan_gateway))?;
 
-        let poll_timeout = Duration::from_millis(
-            self.config
-                .poll_timeout_ms
-                .clamp(1, u64::from(cfg.deadline_ms).min(MAX_SPAN03_POLL_TIMEOUT_MS)),
-        );
+        let poll_timeout = Duration::from_millis(self.config.poll_timeout_ms.clamp(
+            1,
+            u64::from(cfg.deadline_ms).min(MAX_SPAN03_POLL_TIMEOUT_MS),
+        ));
         ws.transport_ref()
             .inner_stream()
             .set_read_timeout(Some(poll_timeout))
@@ -779,7 +789,10 @@ impl<C: Span03WireCodec + Clone> RespanSpan03Driver<C> {
         #[cfg(test)]
         if let Some(loopback) = self.config.loopback_test_addr {
             if let Some(ref raw) = self.config.extra_resolved_addrs {
-                let _ = self.config.dns_policy.filter_resolved_addrs(endpoint, raw)?;
+                let _ = self
+                    .config
+                    .dns_policy
+                    .filter_resolved_addrs(endpoint, raw)?;
             }
             if !loopback.ip().is_loopback() {
                 return Err(ObserverTransportError::DnsBlocked {
@@ -909,7 +922,9 @@ impl<S: Read + Write, C: Span03WireCodec> RespanSpan03Session<S, C> {
         if self.closed || self.fatal || self.ws.is_none() {
             return None;
         }
-        self.timeout_socket.as_ref().and_then(|s| s.try_clone().ok())
+        self.timeout_socket
+            .as_ref()
+            .and_then(|s| s.try_clone().ok())
     }
 
     fn require_open(&self) -> Result<(), ObserverTransportError> {
@@ -1320,8 +1335,7 @@ fn resolve_privacy_posture(
     tier: ObserverExecutionTier,
 ) -> (RespanPrivacyOptOut, bool, ProviderRetentionClass) {
     let effective_allow_logging = session_allow_logging && driver_privacy.allow_provider_logging;
-    let emit_opt_out =
-        is_respan_gateway && supports_disable_log_header && !effective_allow_logging;
+    let emit_opt_out = is_respan_gateway && supports_disable_log_header && !effective_allow_logging;
     let effective_privacy = RespanPrivacyOptOut {
         allow_provider_logging: effective_allow_logging,
         ephemeral_epoch_customer_id: None,
@@ -1568,7 +1582,9 @@ fn verify_streaming_receipt(
     Ok(())
 }
 
-fn map_close_code(code: Option<u16>) -> Result<Option<ObserverBeatReceipt>, ObserverTransportError> {
+fn map_close_code(
+    code: Option<u16>,
+) -> Result<Option<ObserverBeatReceipt>, ObserverTransportError> {
     match code {
         None | Some(1000 | 1001) => Ok(None),
         Some(1008) => Err(ObserverTransportError::EgressDenied {
@@ -1900,7 +1916,11 @@ mod tests {
             err_mode,
             ObserverTransportError::EgressDenied { .. }
         ));
-        assert!(err_mode.to_string().contains(ERR_OBSERVER_AUDIO_FORBIDDEN_001));
+        assert!(
+            err_mode
+                .to_string()
+                .contains(ERR_OBSERVER_AUDIO_FORBIDDEN_001)
+        );
 
         let mut cfg_stage = RespanSpan03Config::cloud_default(
             TlsTrustPolicy::from_ca_certs_der(vec![vec![0x30, 0x03]]),
@@ -1912,7 +1932,11 @@ mod tests {
             .open_session(&base_session)
             .err()
             .ok_or("expected audio remote_transfer refusal")?;
-        assert!(err_stage.to_string().contains(ERR_OBSERVER_AUDIO_FORBIDDEN_001));
+        assert!(
+            err_stage
+                .to_string()
+                .contains(ERR_OBSERVER_AUDIO_FORBIDDEN_001)
+        );
         Ok(())
     }
 
@@ -2021,64 +2045,67 @@ mod tests {
         }
     }
 
+    type LoopbackSession = (
+        RespanSpan03Session<TcpStream, StubOpenCodec>,
+        std::thread::JoinHandle<Result<(), Box<dyn std::error::Error + Send + Sync>>>,
+    );
+
     fn open_loopback_session_sending(
         opcode: u8,
         payload: &'static [u8],
-    ) -> TestResult<(
-        RespanSpan03Session<TcpStream, StubOpenCodec>,
-        std::thread::JoinHandle<Result<(), Box<dyn std::error::Error + Send + Sync>>>,
-    )> {
+    ) -> TestResult<LoopbackSession> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
         let handle = std::thread::spawn(
             move || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-            let (mut stream, _) = listener.accept()?;
-            let io_timeout = Some(Duration::from_secs(3));
-            stream.set_read_timeout(io_timeout)?;
-            stream.set_write_timeout(io_timeout)?;
-            let mut req = Vec::new();
-            let mut chunk = [0_u8; 512];
-            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
-                let n = stream.read(&mut chunk)?;
-                if n == 0 {
-                    return Err("client closed before completing upgrade request".into());
+                let (mut stream, _) = listener.accept()?;
+                let io_timeout = Some(Duration::from_secs(3));
+                stream.set_read_timeout(io_timeout)?;
+                stream.set_write_timeout(io_timeout)?;
+                let mut req = Vec::new();
+                let mut chunk = [0_u8; 512];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut chunk)?;
+                    if n == 0 {
+                        return Err("client closed before completing upgrade request".into());
+                    }
+                    req.extend_from_slice(&chunk[..n]);
+                    if req.len() > 16 * 1024 {
+                        return Err("upgrade request exceeded 16 KiB".into());
+                    }
                 }
-                req.extend_from_slice(&chunk[..n]);
-                if req.len() > 16 * 1024 {
-                    return Err("upgrade request exceeded 16 KiB".into());
+                let req_text = core::str::from_utf8(&req)?;
+                let key = req_text
+                    .split("\r\n")
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("sec-websocket-key")
+                            .then_some(value.trim())
+                    })
+                    .ok_or("missing Sec-WebSocket-Key header")?;
+                let accept = compute_websocket_accept(key);
+                let resp = format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                );
+                stream.write_all(resp.as_bytes())?;
+                let len_byte = u8::try_from(payload.len())?;
+                if len_byte >= 126 {
+                    return Err("test server helper supports payloads < 126 bytes".into());
                 }
-            }
-            let req_text = core::str::from_utf8(&req)?;
-            let key = req_text
-                .split("\r\n")
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("sec-websocket-key")
-                        .then_some(value.trim())
-                })
-                .ok_or("missing Sec-WebSocket-Key header")?;
-            let accept = compute_websocket_accept(key);
-            let resp = format!(
-                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
-            );
-            stream.write_all(resp.as_bytes())?;
-            let len_byte = u8::try_from(payload.len())?;
-            if len_byte >= 126 {
-                return Err("test server helper supports payloads < 126 bytes".into());
-            }
-            let header = [0x80_u8 | opcode, len_byte];
-            stream.write_all(&header)?;
-            stream.write_all(payload)?;
-            stream.flush()?;
-            let mut drain = [0_u8; 256];
-            loop {
-                match stream.read(&mut drain) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
+                let header = [0x80_u8 | opcode, len_byte];
+                stream.write_all(&header)?;
+                stream.write_all(payload)?;
+                stream.flush()?;
+                let mut drain = [0_u8; 256];
+                loop {
+                    match stream.read(&mut drain) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
                 }
-            }
-            Ok(())
-        });
+                Ok(())
+            },
+        );
 
         let mut cfg = RespanSpan03Config::cloud_default(
             TlsTrustPolicy::from_ca_certs_der(vec![vec![0x30, 0x03]]),
@@ -2179,7 +2206,10 @@ mod tests {
             .open_session(&lan_wss_session)
             .err()
             .ok_or("expected is_respan_gateway refusal off ExternalCloudApi")?;
-        assert!(matches!(err_tier, ObserverTransportError::EgressDenied { .. }));
+        assert!(matches!(
+            err_tier,
+            ObserverTransportError::EgressDenied { .. }
+        ));
         assert!(err_tier.to_string().contains("is_respan_gateway"));
 
         let lan_ws_session = sample_session_config(
@@ -2218,7 +2248,8 @@ mod tests {
 
         let mut over_deadline = cloud_session;
         over_deadline.deadline_ms = MAX_SPAN03_DEADLINE_MS + 1;
-        let text_driver = RespanSpan03Driver::with_codec(cloud_cfg, StubOpenCodec { binary: false });
+        let text_driver =
+            RespanSpan03Driver::with_codec(cloud_cfg, StubOpenCodec { binary: false });
         let err_deadline = text_driver
             .open_session(&over_deadline)
             .err()

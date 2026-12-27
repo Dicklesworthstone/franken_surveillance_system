@@ -54,7 +54,14 @@ fn sample_event(
     state: EventState,
     zone: &str,
 ) -> Result<EventHypothesis, Box<dyn std::error::Error>> {
-    sample_event_with_zones_and_domains(id, rev, kind, state, vec![zone.to_owned()], &["sensor:front"])
+    sample_event_with_zones_and_domains(
+        id,
+        rev,
+        kind,
+        state,
+        vec![zone.to_owned()],
+        &["sensor:front"],
+    )
 }
 
 fn sample_event_with_zones_and_domains(
@@ -174,9 +181,8 @@ fn retained_alert_replays_independent_proof_before_enqueuing()
     let verified = verify_live_explanation(event, proof.explanation_digest(), proof.objects())?;
     assert_eq!(verified.fusion_outcome.supporting_clusters, 2);
     assert_eq!(event.state, EventState::Corroborated);
-    let mut engine = StandingAlertEngine::new(vec![sample_rule(
-        AlertPolicyBasis::CorroboratedTwoSensor,
-    )?]);
+    let mut engine =
+        StandingAlertEngine::new(vec![sample_rule(AlertPolicyBasis::CorroboratedTwoSensor)?]);
     let root = ContentDigest::sha256(b"committed-alert-authority");
     let decisions = engine.evaluate_retained_and_enqueue(
         event,
@@ -217,7 +223,13 @@ fn retained_alert_missing_proof_cannot_fall_back_to_single_sensor_policy()
     ] {
         let mut engine = StandingAlertEngine::new(vec![sample_rule(basis)?]);
         assert_retained_suppression(
-            &engine.evaluate_retained_and_enqueue(event, root, event.revision_digest(), None, 1_000),
+            &engine.evaluate_retained_and_enqueue(
+                event,
+                root,
+                event.revision_digest(),
+                None,
+                1_000,
+            ),
             SuppressionReason::InvalidRetainedEvidence,
         );
         assert_eq!(engine.pending_count(), 0);
@@ -248,9 +260,8 @@ fn retained_alert_refuses_substituted_receipts_and_stale_revision_bindings()
     let other = retained_alert_decision(&[&["power:a"], &["power:b"]], "substitution", false)?;
     let event = decision.outcome.event().ok_or("event missing")?;
     let root = ContentDigest::sha256(b"committed-alert-authority");
-    let mut engine = StandingAlertEngine::new(vec![sample_rule(
-        AlertPolicyBasis::CorroboratedTwoSensor,
-    )?]);
+    let mut engine =
+        StandingAlertEngine::new(vec![sample_rule(AlertPolicyBasis::CorroboratedTwoSensor)?]);
     assert_retained_suppression(
         &engine.evaluate_retained_and_enqueue(
             event,
@@ -285,7 +296,7 @@ fn retained_alert_refuses_substituted_receipts_and_stale_revision_bindings()
         ),
         SuppressionReason::InvalidRetainedEvidence,
     );
-    let zero = ContentDigest::parse(&format!("sha256:{}", "0".repeat(64)))?;
+    let zero = ContentDigest::parse(format!("sha256:{}", "0".repeat(64)))?;
     assert_retained_suppression(
         &engine.evaluate_retained_and_enqueue(
             event,
@@ -321,7 +332,10 @@ fn retained_alert_holds_shared_model_provider_and_transitive_failure_domains()
 -> Result<(), Box<dyn std::error::Error>> {
     let cases: &[&[&[&str]]] = &[
         &[&["power:a", "model:shared"], &["power:b", "model:shared"]],
-        &[&["power:a", "provider:shared"], &["power:b", "provider:shared"]],
+        &[
+            &["power:a", "provider:shared"],
+            &["power:b", "provider:shared"],
+        ],
         // The observed cameras have disjoint raw domains but an unobserved bridge camera
         // joins their complete common-cause components in the retained topology.
         &[&["power:a"], &["provider:b"], &["power:a", "provider:b"]],
@@ -376,9 +390,8 @@ fn retained_alert_refuses_forged_cluster_labels_and_substituted_support_sources(
     forged.verify()?;
     assert!(has_two_normalized_supporting_clusters(&forged));
     let root = ContentDigest::sha256(b"committed-alert-authority");
-    let mut engine = StandingAlertEngine::new(vec![sample_rule(
-        AlertPolicyBasis::CorroboratedTwoSensor,
-    )?]);
+    let mut engine =
+        StandingAlertEngine::new(vec![sample_rule(AlertPolicyBasis::CorroboratedTwoSensor)?]);
     assert_retained_suppression(
         &engine.evaluate_retained_and_enqueue(
             &forged,
@@ -428,9 +441,8 @@ fn retained_alert_cannot_use_one_source_capsule_as_two_sensors()
     let proof = decision.retained_proof().ok_or("proof missing")?;
     let verified = verify_live_explanation(event, proof.explanation_digest(), proof.objects())?;
     assert_eq!(verified.fusion_outcome.supporting_clusters, 1);
-    let mut engine = StandingAlertEngine::new(vec![sample_rule(
-        AlertPolicyBasis::CorroboratedTwoSensor,
-    )?]);
+    let mut engine =
+        StandingAlertEngine::new(vec![sample_rule(AlertPolicyBasis::CorroboratedTwoSensor)?]);
     assert_retained_suppression(
         &engine.evaluate_retained_and_enqueue(
             event,
@@ -445,9 +457,11 @@ fn retained_alert_cannot_use_one_source_capsule_as_two_sensors()
     Ok(())
 }
 
+type ReceivedRequest = (String, Vec<(String, String)>, Vec<u8>);
+
 fn read_http_request_over_tls(
     tls: &mut fss_reference::notify::tls13::Tls13Stream<std::net::TcpStream>,
-) -> Result<(String, Vec<(String, String)>, Vec<u8>), String> {
+) -> Result<ReceivedRequest, String> {
     let mut raw = Vec::new();
     let mut buf = [0_u8; 4096];
     loop {
@@ -497,9 +511,8 @@ fn default_two_sensor_refuses_single_cam_while_single_sensor_rule_labels_honestl
     let rev_digest = ContentDigest::sha256(b"rev1");
 
     // Default rule strictly requires Corroborated (>= 2 sensors).
-    let mut two_cam = StandingAlertEngine::new(vec![sample_rule(
-        AlertPolicyBasis::CorroboratedTwoSensor,
-    )?]);
+    let mut two_cam =
+        StandingAlertEngine::new(vec![sample_rule(AlertPolicyBasis::CorroboratedTwoSensor)?]);
     let d = two_cam.evaluate(&ev, root, rev_digest, 1_000_000_000_000);
     assert_eq!(
         d,
@@ -526,7 +539,11 @@ fn default_two_sensor_refuses_single_cam_while_single_sensor_rule_labels_honestl
             .structured_metadata_json
             .contains("\"corroboration\":\"none_single_sensor\"")
     );
-    assert!(intent.structured_metadata_json.contains("\"op\":\"AOP-013\""));
+    assert!(
+        intent
+            .structured_metadata_json
+            .contains("\"op\":\"AOP-013\"")
+    );
 
     // Exact same (rule, event, rev) is deduplicated even after cooldown expires.
     let dup = one_cam.evaluate(&ev, root, rev_digest, 2_000_000_000_000);
@@ -950,11 +967,41 @@ fn cooldown_rate_limit_circuit_breaker_half_open_probe_and_retry_bounds_hold()
 
     let root = ContentDigest::sha256(b"r");
     let rev = ContentDigest::sha256(b"v");
-    let e1 = sample_event("evt:s:1", 1, EventKind::UnknownPresence, EventState::Witnessed, "zone:front")?;
-    let e2 = sample_event("evt:s:2", 1, EventKind::UnknownPresence, EventState::Witnessed, "zone:front")?;
-    let e3 = sample_event("evt:s:3", 1, EventKind::PerimeterBreach, EventState::Witnessed, "zone:front")?;
-    let e4 = sample_event("evt:s:4", 1, EventKind::CovertApproach, EventState::Witnessed, "zone:front")?;
-    let e5 = sample_event("evt:s:5", 1, EventKind::SensorTamper, EventState::Witnessed, "zone:front")?;
+    let e1 = sample_event(
+        "evt:s:1",
+        1,
+        EventKind::UnknownPresence,
+        EventState::Witnessed,
+        "zone:front",
+    )?;
+    let e2 = sample_event(
+        "evt:s:2",
+        1,
+        EventKind::UnknownPresence,
+        EventState::Witnessed,
+        "zone:front",
+    )?;
+    let e3 = sample_event(
+        "evt:s:3",
+        1,
+        EventKind::PerimeterBreach,
+        EventState::Witnessed,
+        "zone:front",
+    )?;
+    let e4 = sample_event(
+        "evt:s:4",
+        1,
+        EventKind::CovertApproach,
+        EventState::Witnessed,
+        "zone:front",
+    )?;
+    let e5 = sample_event(
+        "evt:s:5",
+        1,
+        EventKind::SensorTamper,
+        EventState::Witnessed,
+        "zone:front",
+    )?;
 
     // 1st admitted (tokens: 2 -> 1).
     assert!(matches!(
@@ -984,9 +1031,21 @@ fn cooldown_rate_limit_circuit_breaker_half_open_probe_and_retry_bounds_hold()
     );
 
     // Two pre-send failures open circuit breaker for 30s.
-    eng.record_outcome("rule:front:person", "evt:s:1", 1, StandingDeliveryOutcome::FailedBeforeSend, 200_000_000_000);
+    eng.record_outcome(
+        "rule:front:person",
+        "evt:s:1",
+        1,
+        StandingDeliveryOutcome::FailedBeforeSend,
+        200_000_000_000,
+    );
     assert!(!eng.is_circuit_open("rule:front:person", 200_000_000_000));
-    eng.record_outcome("rule:front:person", "evt:s:3", 1, StandingDeliveryOutcome::FailedBeforeSend, 201_000_000_000);
+    eng.record_outcome(
+        "rule:front:person",
+        "evt:s:3",
+        1,
+        StandingDeliveryOutcome::FailedBeforeSend,
+        201_000_000_000,
+    );
     assert!(eng.is_circuit_open("rule:front:person", 210_000_000_000));
     assert_eq!(
         eng.evaluate(&e4, root, rev, 210_000_000_000)[0],
@@ -1007,7 +1066,13 @@ fn cooldown_rate_limit_circuit_breaker_half_open_probe_and_retry_bounds_hold()
             reason: SuppressionReason::CircuitOpen,
         }
     );
-    eng.record_outcome("rule:front:person", "evt:s:4", 1, StandingDeliveryOutcome::Delivered, 241_000_000_000);
+    eng.record_outcome(
+        "rule:front:person",
+        "evt:s:4",
+        1,
+        StandingDeliveryOutcome::Delivered,
+        241_000_000_000,
+    );
     assert!(!eng.is_circuit_open("rule:front:person", 241_000_000_000));
 
     // Retry delay is bounded & stops at max_retries.
@@ -1033,7 +1098,13 @@ fn high_m1_indeterminate_survives_fifo_eviction_and_queue_full_preserves_unsent(
     let rev = ContentDigest::sha256(b"v-m1");
 
     // Admit evt:indet:0 and record Indeterminate outcome.
-    let indet = sample_event("evt:indet:0", 1, EventKind::UnknownPresence, EventState::Witnessed, "zone:front")?;
+    let indet = sample_event(
+        "evt:indet:0",
+        1,
+        EventKind::UnknownPresence,
+        EventState::Witnessed,
+        "zone:front",
+    )?;
     assert!(matches!(
         eng.evaluate(&indet, root, rev, 10_000_000_000)[0],
         StandingAlertDecision::Dispatch(_)
@@ -1138,7 +1209,13 @@ fn high_m2_tuning_knobs_preserve_standing_ids_and_high_m3_strict_corroboration()
     rule_b.approval_digest = rule_b.commitment_digest();
     assert_ne!(rule_a.approval_digest, rule_b.approval_digest);
 
-    let ev = sample_event("evt:tune:1", 2, EventKind::UnknownPresence, EventState::Witnessed, "zone:front")?;
+    let ev = sample_event(
+        "evt:tune:1",
+        2,
+        EventKind::UnknownPresence,
+        EventState::Witnessed,
+        "zone:front",
+    )?;
     let root = ContentDigest::sha256(b"root-tune");
     let rev = ev.revision_digest();
 
@@ -1164,7 +1241,12 @@ fn high_m2_tuning_knobs_preserve_standing_ids_and_high_m3_strict_corroboration()
         "zone:front",
     )?;
     assert_eq!(
-        eng_a.evaluate(&delivered_ev, root, delivered_ev.revision_digest(), 200_000_000_000)[0],
+        eng_a.evaluate(
+            &delivered_ev,
+            root,
+            delivered_ev.revision_digest(),
+            200_000_000_000
+        )[0],
         StandingAlertDecision::Suppressed {
             rule_id: rule_a.rule_id.clone(),
             reason: SuppressionReason::TerminalOrRejectedState,
@@ -1188,9 +1270,8 @@ fn high_m2_tuning_knobs_preserve_standing_ids_and_high_m3_strict_corroboration()
         vec!["zone:front".to_owned()],
         &["poe:switch-1", "wifi:home"],
     )?;
-    let mut two_eng = StandingAlertEngine::new(vec![sample_rule(
-        AlertPolicyBasis::CorroboratedTwoSensor,
-    )?]);
+    let mut two_eng =
+        StandingAlertEngine::new(vec![sample_rule(AlertPolicyBasis::CorroboratedTwoSensor)?]);
     assert_eq!(
         two_eng.evaluate(&adj_one, root, adj_one.revision_digest(), 300_000_000_000)[0],
         StandingAlertDecision::Suppressed {
@@ -1408,12 +1489,14 @@ fn validation_multizone_cooldown_reload_clamp_and_crit_m2_m4_m5_high_m4_m7()
         .clone()
         .with_standing_metadata(WebhookStandingMetadata::default());
     assert_eq!(base_target.route_digest, empty_target.route_digest);
-    let tagged_target = base_target.clone().with_standing_metadata(WebhookStandingMetadata {
-        corroboration: Some("none_single_sensor".to_owned()),
-        policy_basis: Some("operator_standing_single_sensor_rule".to_owned()),
-        rule_id: Some("rule:1".to_owned()),
-        feedback: None,
-    });
+    let tagged_target = base_target
+        .clone()
+        .with_standing_metadata(WebhookStandingMetadata {
+            corroboration: Some("none_single_sensor".to_owned()),
+            policy_basis: Some("operator_standing_single_sensor_rule".to_owned()),
+            rule_id: Some("rule:1".to_owned()),
+            feedback: None,
+        });
     assert_ne!(base_target.route_digest, tagged_target.route_digest);
     Ok(())
 }
@@ -1427,9 +1510,7 @@ fn live_loopback_tls13_standing_single_camera_webhook_dispatch_and_idempotent_de
     use fss_reference::notify::SystemDnsResolver;
     use fss_reference::notify::ed25519::Ed25519SigningKey;
     use fss_reference::notify::tls13::Tls13Stream;
-    use fss_reference::notify::x509::{
-        CertBuilderParams, build_ed25519_x509_der, parse_x509_der,
-    };
+    use fss_reference::notify::x509::{CertBuilderParams, build_ed25519_x509_der, parse_x509_der};
     use fss_vault::{
         CAP_SECRET_WRITE_001, KdfParams, LabEntropy, LocalEncryptedVault, SecretBytes,
     };
@@ -1577,7 +1658,10 @@ fn live_loopback_tls13_standing_single_camera_webhook_dispatch_and_idempotent_de
     assert_eq!(dispatched.delivery_receipt.observation.protocol_status, 200);
     let (headers, body) = rx.recv_timeout(Duration::from_secs(5))?;
     assert!(body.contains("[UNCORROBORATED · 1 camera] "), "{body}");
-    assert!(body.contains("\"corroboration\":\"none_single_sensor\""), "{body}");
+    assert!(
+        body.contains("\"corroboration\":\"none_single_sensor\""),
+        "{body}"
+    );
     assert!(
         body.contains("\"policy_basis\":\"operator_standing_single_sensor_rule\""),
         "{body}"
@@ -1650,7 +1734,9 @@ fn run_single_camera_receiver(lose_second_reply: bool) -> Result<(), Box<dyn std
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use fss_codec_jpeg_encode::{EncodeBudget, EncodeConfig, EncodeLimits, PixelFormat, encode_jpeg};
+    use fss_codec_jpeg_encode::{
+        EncodeBudget, EncodeConfig, EncodeLimits, PixelFormat, encode_jpeg,
+    };
     use fss_core::SensorId;
     use fss_ipc::ControlPostcondition;
     use fss_reference::ingest::osd_mask::ImageRect;
@@ -1658,9 +1744,7 @@ fn run_single_camera_receiver(lose_second_reply: bool) -> Result<(), Box<dyn std
     use fss_reference::notify::ed25519::Ed25519SigningKey;
     use fss_reference::notify::tls13::Tls13Stream;
     use fss_reference::notify::webhook::verify_webhook_signature;
-    use fss_reference::notify::x509::{
-        CertBuilderParams, build_ed25519_x509_der, parse_x509_der,
-    };
+    use fss_reference::notify::x509::{CertBuilderParams, build_ed25519_x509_der, parse_x509_der};
     use fss_vault::{
         CAP_SECRET_WRITE_001, KdfParams, LabEntropy, LocalEncryptedVault, SecretBytes,
     };
@@ -1707,7 +1791,11 @@ fn run_single_camera_receiver(lose_second_reply: bool) -> Result<(), Box<dyn std
     for y in 0..16_u32 {
         for x in 0..16_u32 {
             let idx = ((y * width + x) * 3) as usize;
-            assert_eq!(&rgb[idx..idx + 3], &[0, 0, 0], "masked region must be redacted");
+            assert_eq!(
+                &rgb[idx..idx + 3],
+                &[0, 0, 0],
+                "masked region must be redacted"
+            );
         }
     }
     let jpeg_limits = EncodeLimits {
@@ -1784,9 +1872,13 @@ fn run_single_camera_receiver(lose_second_reply: bool) -> Result<(), Box<dyn std
             tcp.set_write_timeout(Some(Duration::from_secs(10)))
                 .map_err(|e| e.to_string())?;
             let mut entropy = LabEntropy::from_seed([0x72_u8.wrapping_add(conn_idx); 32]);
-            let mut tls =
-                Tls13Stream::accept_server(tcp, std::slice::from_ref(&srv_cert), &leaf_sk, &mut entropy)
-                    .map_err(|e| e.to_string())?;
+            let mut tls = Tls13Stream::accept_server(
+                tcp,
+                std::slice::from_ref(&srv_cert),
+                &leaf_sk,
+                &mut entropy,
+            )
+            .map_err(|e| e.to_string())?;
             let (req_line, headers, body) = read_http_request_over_tls(&mut tls)?;
             if !req_line.starts_with("POST /hook HTTP/1.1") {
                 return Err(format!("unexpected request line: {req_line}"));
@@ -1878,8 +1970,8 @@ fn run_single_camera_receiver(lose_second_reply: bool) -> Result<(), Box<dyn std
         ca_pem_digest: None,
         use_system_roots: false,
         visual_approval: Some(visual_approval),
-        cooldown_ns: 1_000_000_000,      // 1s cooldown
-        burst_capacity: 2,               // allow 2 alerts, storm-refuse 3rd+
+        cooldown_ns: 1_000_000_000,       // 1s cooldown
+        burst_capacity: 2,                // allow 2 alerts, storm-refuse 3rd+
         refill_period_ns: 60_000_000_000, // 60s per token
         max_retries: 2,
         circuit_breaker_threshold: 3,
@@ -1954,7 +2046,10 @@ fn run_single_camera_receiver(lose_second_reply: bool) -> Result<(), Box<dyn std
     let mut drivers: BTreeMap<SensorId, Box<dyn SensorDriver>> = BTreeMap::new();
     drivers.insert(
         sid,
-        Box::new(SyntheticCameraDriver::new(&manifest.cameras[0], Arc::clone(&cam_ctrl))),
+        Box::new(SyntheticCameraDriver::new(
+            &manifest.cameras[0],
+            Arc::clone(&cam_ctrl),
+        )),
     );
     let mut cfg = DaemonStartConfig::new(manifest);
     cfg.manifest_path = Some(manifest_path.clone());
@@ -2000,7 +2095,13 @@ fn run_single_camera_receiver(lose_second_reply: bool) -> Result<(), Box<dyn std
     // 4. Warm up 2 quiescent ticks, then inject real motion + detection -> automatic TLS 1.3 send!
     let _ = supervisor.step_tick(t0_ns + 100_000_000)?;
     let _ = supervisor.step_tick(t0_ns + 200_000_000)?;
-    cam_ctrl.inject_motion(ImageRect::new(10, 10, 12, 12)?, "person", 930_000, None, 101);
+    cam_ctrl.inject_motion(
+        ImageRect::new(10, 10, 12, 12)?,
+        "person",
+        930_000,
+        None,
+        101,
+    );
     let _ = supervisor.step_tick(t0_ns + 300_000_000)?;
     assert_eq!(supervisor.standing_alerts().pending_count(), 1);
 
@@ -2028,7 +2129,10 @@ fn run_single_camera_receiver(lose_second_reply: bool) -> Result<(), Box<dyn std
         first_body.contains("\"corroboration\":\"none_single_sensor\""),
         "{first_body}"
     );
-    assert!(first_body.contains("[UNCORROBORATED · 1 camera] "), "{first_body}");
+    assert!(
+        first_body.contains("[UNCORROBORATED · 1 camera] "),
+        "{first_body}"
+    );
     assert!(
         first_body.contains("\"policy_basis\":\"operator_standing_single_sensor_rule\""),
         "{first_body}"
@@ -2055,7 +2159,13 @@ fn run_single_camera_receiver(lose_second_reply: bool) -> Result<(), Box<dyn std
     //    inside the 60s refill period are storm-refused with ZERO extra wire POSTs!
     cam_ctrl.push_spec(SyntheticFrameSpec::Quiescent { is_keyframe: true });
     let _ = supervisor.step_tick(t0_ns + 1_500_000_000)?;
-    cam_ctrl.inject_motion(ImageRect::new(10, 10, 12, 12)?, "person", 930_000, None, 102);
+    cam_ctrl.inject_motion(
+        ImageRect::new(10, 10, 12, 12)?,
+        "person",
+        930_000,
+        None,
+        102,
+    );
     let _ = supervisor.step_tick(t0_ns + 2_000_000_000)?;
     let second = supervisor
         .standing_alerts()
@@ -2104,6 +2214,7 @@ fn run_single_camera_receiver(lose_second_reply: bool) -> Result<(), Box<dyn std
         let mut cold = StandingAlertEngine::new(vec![rule.clone()]);
         assert!(cold.requeue_pending_front(second.clone()));
         let mut replay = StandingAlertDispatcher::default();
+        let visual_reads = AtomicUsize::new(0);
         let held = replay.dispatch_batch(
             &mut cold,
             &mut journal,
@@ -2112,7 +2223,15 @@ fn run_single_camera_receiver(lose_second_reply: bool) -> Result<(), Box<dyn std
             &mut client_entropy,
             TimestampNs(t0_ns + 3_000_000_000),
             &never_cancelled,
-            |_| panic!("replayed uncertainty must precede visual access"),
+            |_| {
+                visual_reads.fetch_add(1, Ordering::SeqCst);
+                None
+            },
+        );
+        assert_eq!(
+            visual_reads.load(Ordering::SeqCst),
+            0,
+            "replayed uncertainty must precede visual access"
         );
         assert_eq!(held.indeterminate, 1);
         assert_eq!(held.attempted, 0);
@@ -2159,8 +2278,10 @@ fn run_single_camera_receiver(lose_second_reply: bool) -> Result<(), Box<dyn std
         .control_shared
         .as_ref()
         .ok_or("missing control_shared")?;
-    let reload_approval = shared
-        .expected_manifest_reload_approval(supervisor.manifest.digest(), revoked_candidate.digest());
+    let reload_approval = shared.expected_manifest_reload_approval(
+        supervisor.manifest.digest(),
+        revoked_candidate.digest(),
+    );
     let post = supervisor.handle_reload_manifest(
         &OperationId::parse("op:rc06:reload:revoke")?,
         reload_approval,
@@ -2173,7 +2294,13 @@ fn run_single_camera_receiver(lose_second_reply: bool) -> Result<(), Box<dyn std
     // Even after token bucket refills (+70s), revoked rule fires ZERO alerts & ZERO wire POSTs!
     cam_ctrl.push_spec(SyntheticFrameSpec::Quiescent { is_keyframe: true });
     let _ = supervisor.step_tick(t0_ns + 75_000_000_000)?;
-    cam_ctrl.inject_motion(ImageRect::new(10, 10, 12, 12)?, "person", 950_000, None, 200);
+    cam_ctrl.inject_motion(
+        ImageRect::new(10, 10, 12, 12)?,
+        "person",
+        950_000,
+        None,
+        200,
+    );
     let _ = supervisor.step_tick(t0_ns + 76_000_000_000)?;
     assert_eq!(supervisor.standing_alerts().pending_count(), 0);
     let rep_after_revoke = supervisor.dispatch_standing_alerts_step(
@@ -2214,7 +2341,13 @@ fn run_single_camera_receiver(lose_second_reply: bool) -> Result<(), Box<dyn std
     )?;
     cam_ctrl.push_spec(SyntheticFrameSpec::Quiescent { is_keyframe: true });
     let _ = supervisor.step_tick(t0_ns + 80_000_000_000)?;
-    cam_ctrl.inject_motion(ImageRect::new(10, 10, 12, 12)?, "person", 950_000, None, 201);
+    cam_ctrl.inject_motion(
+        ImageRect::new(10, 10, 12, 12)?,
+        "person",
+        950_000,
+        None,
+        201,
+    );
     let _ = supervisor.step_tick(t0_ns + 81_000_000_000)?;
     assert_eq!(supervisor.standing_alerts().pending_count(), 0);
     assert_eq!(hit_count.load(Ordering::SeqCst), 2);
@@ -2224,8 +2357,19 @@ fn run_single_camera_receiver(lose_second_reply: bool) -> Result<(), Box<dyn std
     no_vault_rule.rule_id = "rule:front:novault".to_owned();
     no_vault_rule.approval_digest = no_vault_rule.commitment_digest();
     let mut nv_engine = StandingAlertEngine::new(vec![no_vault_rule]);
-    let nv_ev = sample_event("evt:nv:1", 1, EventKind::UnknownPresence, EventState::Witnessed, "zone:entry")?;
-    let _ = nv_engine.evaluate_and_enqueue(&nv_ev, ContentDigest::sha256(b"nvr"), nv_ev.revision_digest(), t0_ns);
+    let nv_ev = sample_event(
+        "evt:nv:1",
+        1,
+        EventKind::UnknownPresence,
+        EventState::Witnessed,
+        "zone:entry",
+    )?;
+    let _ = nv_engine.evaluate_and_enqueue(
+        &nv_ev,
+        ContentDigest::sha256(b"nvr"),
+        nv_ev.revision_digest(),
+        t0_ns,
+    );
     let nv_rep = dispatcher.dispatch_batch(
         &mut nv_engine,
         &mut journal,
@@ -2311,7 +2455,10 @@ fn pass2_half_open_probe_release_retry_gating_and_single_sensor_counter()
         ContentDigest::sha256(b"w2"),
         t1,
     );
-    assert!(matches!(d2.as_slice(), [StandingAlertDecision::Dispatch(_)]));
+    assert!(matches!(
+        d2.as_slice(),
+        [StandingAlertDecision::Dispatch(_)]
+    ));
     assert!(engine.is_circuit_open(&single.rule_id, t1));
     let mut updated = single.clone();
     updated.timeout_ms = single.timeout_ms + 500;
@@ -2349,14 +2496,18 @@ fn build_pass3_vault(
     secret_id: &SecretId,
     now: TimestampNs,
 ) -> Result<fss_vault::LocalEncryptedVault<fss_vault::LabEntropy>, Box<dyn std::error::Error>> {
-    use fss_vault::{CAP_SECRET_WRITE_001, KdfParams, LabEntropy, LocalEncryptedVault, SecretBytes};
+    use fss_vault::{
+        CAP_SECRET_WRITE_001, KdfParams, LabEntropy, LocalEncryptedVault, SecretBytes,
+    };
 
     let mut vault = LocalEncryptedVault::open_with_entropy(
         dir.join("vault"),
         KdfParams::for_testing(1)?,
         LabEntropy::from_seed([0x81; 32]),
     );
-    vault.initialize(&SecretBytes::from_slice(b"pass3-standing-vault-passphrase")?)?;
+    vault.initialize(&SecretBytes::from_slice(
+        b"pass3-standing-vault-passphrase",
+    )?)?;
     let scope = SecretScope::new(AdapterFamily::AlertWebhook, target_id, endpoint_scope)?;
     let auth = ContextAuthority::new_root(RootAuthoritySpec {
         trace_id: "trace:p3:vault".to_owned(),
@@ -2418,7 +2569,13 @@ fn pass3_high1_same_batch_open_stop_has_due_work_half_open_probe_fifo_and_corrob
     // Enqueue 3 fresh non-probe intents for the same rule.
     let mut engine = StandingAlertEngine::new(vec![rule.clone()]);
     for (idx, id) in ["evt:p3:1", "evt:p3:2", "evt:p3:3"].iter().enumerate() {
-        let ev = sample_event(id, 1, EventKind::UnknownPresence, EventState::Witnessed, "zone:front")?;
+        let ev = sample_event(
+            id,
+            1,
+            EventKind::UnknownPresence,
+            EventState::Witnessed,
+            "zone:front",
+        )?;
         let d = engine.evaluate_and_enqueue(
             &ev,
             root,
@@ -2477,14 +2634,22 @@ fn pass3_high1_same_batch_open_stop_has_due_work_half_open_probe_fifo_and_corrob
     assert_eq!(rep_probe.attempted, 1, "{rep_probe:?}");
     assert_eq!(rep_probe.failed_before_send, 1, "{rep_probe:?}");
     assert_eq!(engine.pending_count(), 1);
-    let remaining = engine.pop_pending().ok_or("expected evt:p3:3 still queued")?;
+    let remaining = engine
+        .pop_pending()
+        .ok_or("expected evt:p3:3 still queued")?;
     assert_eq!(remaining.event_id.as_str(), "evt:p3:3");
     assert!(!remaining.is_half_open_probe);
 
     // Mid-batch cancellation requeues fresh intents in reverse so FIFO [f1, f2] holds.
     let mut fifo_engine = StandingAlertEngine::new(vec![rule.clone()]);
     for (idx, id) in ["evt:p3:f1", "evt:p3:f2"].iter().enumerate() {
-        let ev = sample_event(id, 1, EventKind::PerimeterBreach, EventState::Witnessed, "zone:front")?;
+        let ev = sample_event(
+            id,
+            1,
+            EventKind::PerimeterBreach,
+            EventState::Witnessed,
+            "zone:front",
+        )?;
         let _ = fifo_engine.evaluate_and_enqueue(
             &ev,
             root,
@@ -2506,11 +2671,17 @@ fn pass3_high1_same_batch_open_stop_has_due_work_half_open_probe_fifo_and_corrob
     );
     assert_eq!(rep_cancel.attempted, 0);
     assert_eq!(
-        fifo_engine.pop_pending().map(|i| i.event_id.as_str().to_owned()).as_deref(),
+        fifo_engine
+            .pop_pending()
+            .map(|i| i.event_id.as_str().to_owned())
+            .as_deref(),
         Some("evt:p3:f1")
     );
     assert_eq!(
-        fifo_engine.pop_pending().map(|i| i.event_id.as_str().to_owned()).as_deref(),
+        fifo_engine
+            .pop_pending()
+            .map(|i| i.event_id.as_str().to_owned())
+            .as_deref(),
         Some("evt:p3:f2")
     );
 
@@ -2539,9 +2710,8 @@ fn pass3_high1_same_batch_open_stop_has_due_work_half_open_probe_fifo_and_corrob
         AlertPolicyBasis::CorroboratedTwoSensor.corroboration_label_for_event(&corr_two),
         "multi_sensor"
     );
-    let mut two_eng = StandingAlertEngine::new(vec![sample_rule(
-        AlertPolicyBasis::CorroboratedTwoSensor,
-    )?]);
+    let mut two_eng =
+        StandingAlertEngine::new(vec![sample_rule(AlertPolicyBasis::CorroboratedTwoSensor)?]);
     assert_eq!(
         two_eng.evaluate(&corr_one, root, corr_one.revision_digest(), t0)[0],
         StandingAlertDecision::Suppressed {
@@ -2586,14 +2756,25 @@ fn pass3_high2_rogue_extra_spki_pin_and_unset_trust_anchors_rejected()
     rule.pin_spki = Some(pin);
     rule.approval_digest = rule.commitment_digest();
     let mut eng = StandingAlertEngine::new(vec![rule]);
-    let ev = sample_event("evt:p3:h2:1", 1, EventKind::UnknownPresence, EventState::Witnessed, "zone:front")?;
-    let StandingAlertDecision::Dispatch(intent) =
-        &eng.evaluate(&ev, ContentDigest::sha256(b"r"), ev.revision_digest(), 1_000)[0]
-    else {
+    let ev = sample_event(
+        "evt:p3:h2:1",
+        1,
+        EventKind::UnknownPresence,
+        EventState::Witnessed,
+        "zone:front",
+    )?;
+    let StandingAlertDecision::Dispatch(intent) = &eng.evaluate(
+        &ev,
+        ContentDigest::sha256(b"r"),
+        ev.revision_digest(),
+        1_000,
+    )[0] else {
         return Err("expected Dispatch".into());
     };
 
-    assert!(validate_trust_against_intent(intent, &TlsTrustPolicy::from_pinned_leaf_spki(pin)).is_ok());
+    assert!(
+        validate_trust_against_intent(intent, &TlsTrustPolicy::from_pinned_leaf_spki(pin)).is_ok()
+    );
     let with_rogue = TlsTrustPolicy::from_pinned_leaf_spki(pin).with_pinned_leaf_spki(rogue_pin);
     assert!(
         validate_trust_against_intent(intent, &with_rogue).is_err(),
@@ -2640,18 +2821,42 @@ fn pass3_high3_reopened_terminal_journal_ops_do_not_trip_breaker_or_schedule_ret
         now,
     )?;
     let root = ContentDigest::sha256(b"p3-h3-root");
-    let ev_acc = sample_event("evt:p3:h3:acc", 1, EventKind::UnknownPresence, EventState::Witnessed, "zone:front")?;
-    let ev_fail = sample_event("evt:p3:h3:fail", 1, EventKind::UnknownPresence, EventState::Witnessed, "zone:front")?;
-    let ev_ind = sample_event("evt:p3:h3:ind", 1, EventKind::UnknownPresence, EventState::Witnessed, "zone:front")?;
+    let ev_acc = sample_event(
+        "evt:p3:h3:acc",
+        1,
+        EventKind::UnknownPresence,
+        EventState::Witnessed,
+        "zone:front",
+    )?;
+    let ev_fail = sample_event(
+        "evt:p3:h3:fail",
+        1,
+        EventKind::UnknownPresence,
+        EventState::Witnessed,
+        "zone:front",
+    )?;
+    let ev_ind = sample_event(
+        "evt:p3:h3:ind",
+        1,
+        EventKind::UnknownPresence,
+        EventState::Witnessed,
+        "zone:front",
+    )?;
 
     let mut engine = StandingAlertEngine::new(vec![rule.clone()]);
-    let StandingAlertDecision::Dispatch(intent_acc) =
-        engine.evaluate_and_enqueue(&ev_acc, root, ev_acc.revision_digest(), t0).remove(0)
+    let StandingAlertDecision::Dispatch(intent_acc) = engine
+        .evaluate_and_enqueue(&ev_acc, root, ev_acc.revision_digest(), t0)
+        .remove(0)
     else {
         return Err("expected acc dispatch".into());
     };
     let StandingAlertDecision::Dispatch(intent_fail) = engine
-        .evaluate_and_enqueue(&ev_fail, root, ev_fail.revision_digest(), t0 + 2_000_000_000)
+        .evaluate_and_enqueue(
+            &ev_fail,
+            root,
+            ev_fail.revision_digest(),
+            t0 + 2_000_000_000,
+        )
         .remove(0)
     else {
         return Err("expected fail dispatch".into());
@@ -2796,7 +3001,10 @@ fn pass4_stale_half_open_probe_cleared_and_single_probe_enforced_plus_ipv6_scope
         "zone:front",
     )?;
     let d1 = engine.evaluate_and_enqueue(&ev_probe, root, ev_probe.revision_digest(), t_half);
-    assert!(matches!(d1.as_slice(), [StandingAlertDecision::Dispatch(_)]));
+    assert!(matches!(
+        d1.as_slice(),
+        [StandingAlertDecision::Dispatch(_)]
+    ));
     assert!(engine.has_active_half_open_probe(&rule.rule_id));
 
     // Another outcome re-opens the breaker while `evt:p4:probe1` is still queued.
@@ -2845,7 +3053,10 @@ fn pass4_stale_half_open_probe_cleared_and_single_probe_enforced_plus_ipv6_scope
         "zone:front",
     )?;
     let d_a = engine.evaluate_and_enqueue(&ev_a, root, ev_a.revision_digest(), t_half2);
-    assert!(matches!(d_a.as_slice(), [StandingAlertDecision::Dispatch(_)]));
+    assert!(matches!(
+        d_a.as_slice(),
+        [StandingAlertDecision::Dispatch(_)]
+    ));
     assert!(engine.has_active_half_open_probe(&rule.rule_id));
     let mut dup_second = after_open;
     dup_second.is_half_open_probe = true;
@@ -2865,7 +3076,9 @@ fn pass4_stale_half_open_probe_cleared_and_single_probe_enforced_plus_ipv6_scope
     );
     assert_eq!(rep_single.attempted, 1, "{rep_single:?}");
     assert_eq!(engine.pending_count(), 1);
-    let leftover = engine.pop_pending().ok_or("expected second intent deferred")?;
+    let leftover = engine
+        .pop_pending()
+        .ok_or("expected second intent deferred")?;
     assert!(!leftover.is_half_open_probe);
 
     // 4. IPv6 webhook `build_standing_secret_cx` matches `ValidatedHttpsUrl::canonical_endpoint_scope`.
@@ -2880,7 +3093,6 @@ fn pass4_stale_half_open_probe_cleared_and_single_probe_enforced_plus_ipv6_scope
     let _ = fs::remove_dir_all(&tmp);
     Ok(())
 }
-
 
 mod dispatch_authority {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -2915,11 +3127,7 @@ mod dispatch_authority {
             self.inner.store(cx, id, value)
         }
 
-        fn fetch(
-            &self,
-            cx: &SecretAccessCx,
-            id: &SecretId,
-        ) -> Result<FetchedSecret, SecretError> {
+        fn fetch(&self, cx: &SecretAccessCx, id: &SecretId) -> Result<FetchedSecret, SecretError> {
             self.fetches.fetch_add(1, Ordering::SeqCst);
             self.inner.fetch(cx, id)
         }
@@ -3103,8 +3311,12 @@ mod dispatch_authority {
         }
 
         fn circuit(&self) -> TestResult<CircuitState> {
-            Ok(self.engine.runtime.get(&self.rule.rule_id)
-                .ok_or("missing rule runtime")?.circuit)
+            Ok(self
+                .engine
+                .runtime
+                .get(&self.rule.rule_id)
+                .ok_or("missing rule runtime")?
+                .circuit)
         }
 
         fn assert_first_pre_send_failure(&self, report: StandingAlertDispatchReport) -> TestResult {
@@ -3114,14 +3326,23 @@ mod dispatch_authority {
             assert_eq!(report.skipped_authority, 0, "{report:?}");
             assert_eq!(self.dispatcher.pending_retry_count(), 1);
             assert_eq!(self.dns.calls.load(Ordering::SeqCst), 1);
-            assert_eq!(self.visual_attempts, [self.intent.operation_id.clone()]);
             assert_eq!(
-                self.journal.operation(&self.intent.operation_id)
-                    .ok_or("missing failed operation")?.state.as_str(),
+                self.visual_attempts.as_slice(),
+                std::slice::from_ref(&self.intent.operation_id)
+            );
+            assert_eq!(
+                self.journal
+                    .operation(&self.intent.operation_id)
+                    .ok_or("missing failed operation")?
+                    .state
+                    .as_str(),
                 "failed"
             );
             assert_eq!(self.next_retry()?.attempt, 1);
-            assert_eq!(self.next_retry()?.last_operation_id, self.intent.operation_id);
+            assert_eq!(
+                self.next_retry()?.last_operation_id,
+                self.intent.operation_id
+            );
             Ok(())
         }
     }
@@ -3228,7 +3449,12 @@ mod dispatch_authority {
         assert!(f.journal.operation(&f.intent.operation_id).is_none());
         assert_eq!(f.engine.pending_count(), 0);
         assert_eq!(f.dispatcher.pending_retry_count(), 0);
-        assert_eq!(f.circuit()?, CircuitState::Closed { consecutive_failures: 0 });
+        assert_eq!(
+            f.circuit()?,
+            CircuitState::Closed {
+                consecutive_failures: 0
+            }
+        );
         assert_eq!(f.engine.indeterminate_count(), 0);
         Ok(())
     }
@@ -3258,7 +3484,10 @@ mod dispatch_authority {
             assert_eq!(f.authority_calls, 2, "{invalidation}");
             assert_eq!(f.counts(), counts_before, "{invalidation}");
             assert_eq!(f.journal_bytes()?, journal_before, "{invalidation}");
-            assert!(f.journal.operation(&retry_operation).is_none(), "{invalidation}");
+            assert!(
+                f.journal.operation(&retry_operation).is_none(),
+                "{invalidation}"
+            );
             assert_eq!(f.circuit()?, circuit_before, "{invalidation}");
             assert_eq!(f.engine.pending_count(), 0, "{invalidation}");
             assert_eq!(f.dispatcher.pending_retry_count(), 0, "{invalidation}");
@@ -3293,22 +3522,33 @@ mod dispatch_authority {
             };
             let mut budget = EncodeBudget::new(limits.work_bound(PixelFormat::Rgb));
             let encoded = encode_jpeg(
-                32, 32, &rgb, ContentDigest::sha256(&rgb).bytes(),
-                EncodeConfig { quality: 85, format: PixelFormat::Rgb },
-                &limits, &mut budget,
+                32,
+                32,
+                &rgb,
+                ContentDigest::sha256(&rgb).bytes(),
+                EncodeConfig {
+                    quality: 85,
+                    format: PixelFormat::Rgb,
+                },
+                &limits,
+                &mut budget,
             )?;
             f.visuals.push_back(H3VisualAttachment::build_redacted(
-                import, source, &sensor,
+                import,
+                source,
+                &sensor,
                 ContentDigest::sha256(b"guarded-test-redaction:0,0,16,16"),
-                32, 32, encoded.into_bytes(),
+                32,
+                32,
+                encoded.into_bytes(),
             )?);
         }
         let first = f.step(START_NS);
         f.assert_first_pre_send_failure(first)?;
         assert_eq!(f.visuals.len(), 1);
         let due_at = f.next_retry()?.next_attempt_ns;
-        let (retry_operation, _) = derive_standing_retry_ids(&f.intent, 1)
-            .map_err(|_| "cannot derive retry identity")?;
+        let (retry_operation, _) =
+            derive_standing_retry_ids(&f.intent, 1).map_err(|_| "cannot derive retry identity")?;
         f.native.advance_head()?;
         assert_ne!(
             f.native.storage.head_snapshot()?.state_root,
@@ -3320,12 +3560,21 @@ mod dispatch_authority {
         assert_eq!(report.failed_before_send, 1, "{report:?}");
         assert_eq!(report.retry_scheduled, 1, "{report:?}");
         assert_eq!(report.skipped_authority, 0, "{report:?}");
-        assert_eq!(f.visual_attempts, [f.intent.operation_id.clone(), retry_operation.clone()]);
-        assert!(f.visuals.is_empty(), "the retry must resolve a fresh visual");
+        assert_eq!(
+            f.visual_attempts,
+            [f.intent.operation_id.clone(), retry_operation.clone()]
+        );
+        assert!(
+            f.visuals.is_empty(),
+            "the retry must resolve a fresh visual"
+        );
         assert_eq!(f.dns.calls.load(Ordering::SeqCst), 2);
         assert_eq!(
-            f.journal.operation(&retry_operation)
-                .ok_or("missing retried operation")?.state.as_str(),
+            f.journal
+                .operation(&retry_operation)
+                .ok_or("missing retried operation")?
+                .state
+                .as_str(),
             "failed"
         );
         assert_eq!(f.next_retry()?.attempt, 2);
@@ -3360,7 +3609,12 @@ mod dispatch_authority {
         let journal_before = f.journal_bytes()?;
         let counts_before = f.counts();
         assert_terminal_authority_refusal(f.step(due_at));
-        assert_eq!(f.circuit()?, CircuitState::HalfOpen { probe_in_flight: false });
+        assert_eq!(
+            f.circuit()?,
+            CircuitState::HalfOpen {
+                probe_in_flight: false
+            }
+        );
         assert!(!f.engine.has_active_half_open_probe(&f.rule.rule_id));
         assert_eq!(f.dispatcher.pending_retry_count(), 0);
         assert_eq!(f.counts(), counts_before);
@@ -3377,7 +3631,9 @@ mod dispatch_authority {
                 f.assert_first_pre_send_failure(first)?;
             }
             let prior_retry = f.dispatcher.retry_queue.front().cloned();
-            let due_at = prior_retry.as_ref().map_or(START_NS, |entry| entry.next_attempt_ns);
+            let due_at = prior_retry
+                .as_ref()
+                .map_or(START_NS, |entry| entry.next_attempt_ns);
             let counts_before = f.counts();
             let journal_before = f.journal_bytes()?;
             let circuit_before = f.circuit()?;
@@ -3428,7 +3684,6 @@ mod dispatch_authority {
     }
 }
 
-
 #[test]
 fn retained_latest_revision_admits_after_stale_epoch_revision_without_spending_budget()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -3452,7 +3707,11 @@ fn retained_latest_revision_admits_after_stale_epoch_revision_without_spending_b
     let mut config = LiveCorroborationConfig::default_config()?;
     config.fusion = config.fusion.with_calibration(
         "person",
-        ScoreCalibration::from_counts("cal:standing-revision", &[0, 500_000], &[(1, 999), (999, 1)])?,
+        ScoreCalibration::from_counts(
+            "cal:standing-revision",
+            &[0, 500_000],
+            &[(1, 999), (999, 1)],
+        )?,
     );
     let mut live = LiveCorroborationEngine::new(topology, config)?;
     let observation =
@@ -3467,7 +3726,9 @@ fn retained_latest_revision_admits_after_stale_epoch_revision_without_spending_b
                 class_label: "person".to_owned(),
                 score_ppm: 950_000,
                 bounded_capture: BoundedCaptureInterval::new(
-                    start, start + 10, ClockBasis::AuthenticatedNtp,
+                    start,
+                    start + 10,
+                    ClockBasis::AuthenticatedNtp,
                 )?,
                 source_capsule_digest: ContentDigest::sha256(
                     format!("revision-source:{sensor}:{ordinal}").as_bytes(),
@@ -3482,7 +3743,10 @@ fn retained_latest_revision_admits_after_stale_epoch_revision_without_spending_b
         };
     let scope_a = ContentDigest::sha256(b"revision-camera-a-generation1-model1");
     let scope_b = ContentDigest::sha256(b"revision-camera-b-generation1-model1");
-    assert!(live.ingest_tracked_observation(observation(0, 0)?, scope_a)?.is_empty());
+    assert!(
+        live.ingest_tracked_observation(observation(0, 0)?, scope_a)?
+            .is_empty()
+    );
     let first = live.ingest_tracked_observation(observation(1, 0)?, scope_b)?;
     let [first] = first.as_slice() else {
         return Err("expected first tracked incident revision".into());
@@ -3529,14 +3793,28 @@ fn retained_latest_revision_admits_after_stale_epoch_revision_without_spending_b
         second.retained_proof(),
         1_000,
     );
-    assert!(matches!(decisions.as_slice(), [StandingAlertDecision::Dispatch(_)]));
+    assert!(matches!(
+        decisions.as_slice(),
+        [StandingAlertDecision::Dispatch(_)]
+    ));
     assert_eq!(alerts.total_admitted(), 1);
     assert_eq!(alerts.pending_count(), 1);
     assert_eq!(
-        alerts.pending_intents.front().ok_or("latest event was not queued")?.event_revision,
+        alerts
+            .pending_intents
+            .front()
+            .ok_or("latest event was not queued")?
+            .event_revision,
         2
     );
-    assert_eq!(alerts.runtime.get(&rule_id).ok_or("missing runtime")?.tokens, 0);
+    assert_eq!(
+        alerts
+            .runtime
+            .get(&rule_id)
+            .ok_or("missing runtime")?
+            .tokens,
+        0
+    );
     assert_eq!(alerts.cooldowns.len(), 1);
     assert_eq!(alerts.dispatched_set.len(), 1);
     Ok(())
@@ -3560,26 +3838,46 @@ fn single_sensor_preflight_uses_admission_predicates_without_spending_state()
     let before = format!("{engine:?}");
     for _ in 0..3 {
         assert!(engine.could_admit_single_sensor_witness(
-            &first, EventKind::PerimeterBreach, &zones, now,
+            &first,
+            EventKind::PerimeterBreach,
+            &zones,
+            now,
         ));
     }
     assert!(!engine.could_admit_single_sensor_witness(
-        &first, EventKind::UnknownPresence, &zones, now,
+        &first,
+        EventKind::UnknownPresence,
+        &zones,
+        now,
     ));
     assert!(!engine.could_admit_single_sensor_witness(
-        &first, EventKind::PerimeterBreach, &["zone:elsewhere".to_owned()], now,
+        &first,
+        EventKind::PerimeterBreach,
+        &["zone:elsewhere".to_owned()],
+        now,
     ));
     assert_eq!(format!("{engine:?}"), before);
 
     let root = ContentDigest::sha256(b"preflight-source-authority");
     let witness = ContentDigest::sha256(b"preflight-witness");
     let decisions = engine.evaluate_single_sensor_witness_and_enqueue(
-        &first, EventKind::PerimeterBreach, &zones, root, witness, now,
+        &first,
+        EventKind::PerimeterBreach,
+        &zones,
+        root,
+        witness,
+        now,
     );
-    assert!(matches!(decisions.as_slice(), [StandingAlertDecision::Dispatch(_)]));
+    assert!(matches!(
+        decisions.as_slice(),
+        [StandingAlertDecision::Dispatch(_)]
+    ));
     let before = format!("{engine:?}");
     assert!(!engine.could_admit_single_sensor_witness(
-        &next, EventKind::PerimeterBreach, &zones, now + 1,
+        &next,
+        EventKind::PerimeterBreach,
+        &zones,
+        now + 1,
     ));
     // Past cooldown but before refill: an empty bucket still withholds source preparation.
     assert!(!engine.could_admit_single_sensor_witness(
@@ -3590,48 +3888,106 @@ fn single_sensor_preflight_uses_admission_predicates_without_spending_state()
     ));
     let refill_at = now + i128::from(rule.refill_period_ns);
     assert!(!engine.could_admit_single_sensor_witness(
-        &first, EventKind::PerimeterBreach, &zones, refill_at,
+        &first,
+        EventKind::PerimeterBreach,
+        &zones,
+        refill_at,
     ));
     assert!(engine.could_admit_single_sensor_witness(
-        &next, EventKind::PerimeterBreach, &zones, refill_at,
+        &next,
+        EventKind::PerimeterBreach,
+        &zones,
+        refill_at,
     ));
-    assert_eq!(format!("{engine:?}"), before, "preflight must not apply projected refill");
-    let decisions = engine.evaluate_single_sensor_witness_and_enqueue(
-        &next, EventKind::PerimeterBreach, &zones, root, witness, refill_at,
+    assert_eq!(
+        format!("{engine:?}"),
+        before,
+        "preflight must not apply projected refill"
     );
-    assert!(matches!(decisions.as_slice(), [StandingAlertDecision::Dispatch(_)]));
+    let decisions = engine.evaluate_single_sensor_witness_and_enqueue(
+        &next,
+        EventKind::PerimeterBreach,
+        &zones,
+        root,
+        witness,
+        refill_at,
+    );
+    assert!(matches!(
+        decisions.as_slice(),
+        [StandingAlertDecision::Dispatch(_)]
+    ));
 
     let ready_at = refill_at + i128::from(rule.refill_period_ns);
-    let pending = engine.pending_intents.front().ok_or("missing pending witness")?.clone();
-    engine.pending_intents.resize(MAX_PENDING_STANDING_ALERTS, pending);
+    let pending = engine
+        .pending_intents
+        .front()
+        .ok_or("missing pending witness")?
+        .clone();
+    engine
+        .pending_intents
+        .resize(MAX_PENDING_STANDING_ALERTS, pending);
     let before = format!("{engine:?}");
     assert!(!engine.could_admit_single_sensor_witness(
-        &later, EventKind::PerimeterBreach, &zones, ready_at,
+        &later,
+        EventKind::PerimeterBreach,
+        &zones,
+        ready_at,
     ));
     assert_eq!(format!("{engine:?}"), before);
     engine.pending_intents.clear();
     for circuit in [
-        CircuitState::Open { reopen_at_ns: ready_at + 1 },
-        CircuitState::HalfOpen { probe_in_flight: true },
+        CircuitState::Open {
+            reopen_at_ns: ready_at + 1,
+        },
+        CircuitState::HalfOpen {
+            probe_in_flight: true,
+        },
     ] {
-        engine.runtime.get_mut(&rule.rule_id).ok_or("missing runtime")?.circuit = circuit;
+        engine
+            .runtime
+            .get_mut(&rule.rule_id)
+            .ok_or("missing runtime")?
+            .circuit = circuit;
         let before = format!("{engine:?}");
         assert!(!engine.could_admit_single_sensor_witness(
-            &later, EventKind::PerimeterBreach, &zones, ready_at,
+            &later,
+            EventKind::PerimeterBreach,
+            &zones,
+            ready_at,
         ));
         assert_eq!(format!("{engine:?}"), before);
     }
-    engine.runtime.get_mut(&rule.rule_id).ok_or("missing runtime")?.circuit =
-        CircuitState::Open { reopen_at_ns: ready_at - 1 };
+    engine
+        .runtime
+        .get_mut(&rule.rule_id)
+        .ok_or("missing runtime")?
+        .circuit = CircuitState::Open {
+        reopen_at_ns: ready_at - 1,
+    };
     let before = format!("{engine:?}");
     assert!(engine.could_admit_single_sensor_witness(
-        &later, EventKind::PerimeterBreach, &zones, ready_at,
+        &later,
+        EventKind::PerimeterBreach,
+        &zones,
+        ready_at,
     ));
-    assert_eq!(format!("{engine:?}"), before, "preflight must not claim the half-open probe");
-    let decisions = engine.evaluate_single_sensor_witness_and_enqueue(
-        &later, EventKind::PerimeterBreach, &zones, root, witness, ready_at,
+    assert_eq!(
+        format!("{engine:?}"),
+        before,
+        "preflight must not claim the half-open probe"
     );
-    assert!(matches!(decisions.as_slice(), [StandingAlertDecision::Dispatch(_)]));
+    let decisions = engine.evaluate_single_sensor_witness_and_enqueue(
+        &later,
+        EventKind::PerimeterBreach,
+        &zones,
+        root,
+        witness,
+        ready_at,
+    );
+    assert!(matches!(
+        decisions.as_slice(),
+        [StandingAlertDecision::Dispatch(_)]
+    ));
     assert!(engine.has_active_half_open_probe(&rule.rule_id));
     assert_eq!(engine.total_admitted(), 3);
     assert_eq!(engine.pending_count(), 1);

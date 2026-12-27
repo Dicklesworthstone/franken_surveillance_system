@@ -21,46 +21,51 @@ use fss_runtime::authority::AuthorityCx;
 use fss_runtime::effect::{EffectCoordError, EffectCoordinator};
 use fss_runtime::lease::{LeaseError, LeaseRegistry};
 
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     println!(
         "CAPLOG {{\"step\":\"{step}\",\"verdict\":\"pass\",\"exit\":0,\"duration_ms\":{duration_ms},\"expected\":{summary_json},\"observed\":{summary_json}}}"
     );
 }
 
-fn make_authority(region: &str, caps: &[&str], now: TimestampNs) -> (AuthorityCx, RegionTree) {
+fn make_authority(
+    region: &str,
+    caps: &[&str],
+    now: TimestampNs,
+) -> TestResult<(AuthorityCx, RegionTree)> {
     let budgets = BudgetVector::builder()
         .bytes(4 * 1024 * 1024)
         .storage_operations(512)
-        .build()
-        .unwrap();
+        .build()?;
     let spec = RootAuthoritySpec {
         trace_id: "trace:fss-050-ptz".to_owned(),
-        operation_id: OperationId::parse("operation:fss-050-root").unwrap(),
+        operation_id: OperationId::parse("operation:fss-050-root")?,
         principal: "operator:ptz-control".to_owned(),
         capabilities: caps.iter().map(|s| (*s).to_owned()).collect(),
         deadline: Some(TimestampNs(now.0 + 60_000_000_000)),
         priority: 10,
-        budgets: budgets.clone(),
+        budgets,
         privacy_scope: "privacy:site-perimeter".to_owned(),
         retention_scope: "retention:standard".to_owned(),
         anchor_universe: ContentDigest::sha256(b"site:fss-050-test"),
         generation: 1,
     };
-    AuthorityCx::root(
+    Ok(AuthorityCx::root(
         spec,
-        RegionId::new(region).unwrap(),
+        RegionId::new(region)?,
         RegionKind::Process,
         budgets,
         now,
-    )
-    .unwrap()
+    )?)
 }
 
 fn sample_policy(policy_generation: u64) -> PtzSafetyPolicy {
+    const PROFILE_ID: &str = "prof_ptz_main";
     PtzSafetyPolicy {
         policy_generation,
         sensor_id: "sensor:driveway-ptz".to_owned(),
-        profile_token: "prof_ptz_main".to_owned(),
+        profile_token: PROFILE_ID.to_owned(),
         pan_range_ppm: (-900_000, 900_000),
         tilt_range_ppm: (-500_000, 500_000),
         zoom_range_ppm: (0, 800_000),
@@ -88,14 +93,14 @@ fn status_xml(pan: &str, tilt: &str, zoom: &str, pt_status: &str, z_status: &str
 }
 
 #[test]
-fn fss_050_ptz_leased_two_phase_prepare_commit_observe_verify_and_reconcile_e2e() {
+fn fss_050_ptz_leased_two_phase_prepare_commit_observe_verify_and_reconcile_e2e() -> TestResult {
     let start = Instant::now();
     let t0 = TimestampNs(1_000_000_000);
     let (auth, mut tree) = make_authority(
         "region:ptz-owner-a",
         &["CAP-PTZ-PREPARE-001", "CAP-PTZ-COMMIT-001"],
         t0,
-    );
+    )?;
     let mut leases = LeaseRegistry::new();
     let mut coord = EffectCoordinator::new();
     let binding = coord.binding();
@@ -336,17 +341,18 @@ fn fss_050_ptz_leased_two_phase_prepare_commit_observe_verify_and_reconcile_e2e(
         start.elapsed().as_millis(),
         "{\"verified_moves\":2,\"cancelled_moves\":1,\"indeterminate_reconciled\":true,\"exclusive_lease_fenced\":true,\"all_obligations_terminal\":true}",
     );
+    Ok(())
 }
 
 #[test]
-fn fss_050_stale_fence_privacy_keepout_moving_drift_and_auth_failures_fail_closed() {
+fn fss_050_stale_fence_privacy_keepout_moving_drift_and_auth_failures_fail_closed() -> TestResult {
     let start = Instant::now();
     let t0 = TimestampNs(2_000_000_000);
     let (auth, mut tree) = make_authority(
         "region:ptz-fence-test",
         &["CAP-PTZ-PREPARE-001", "CAP-PTZ-COMMIT-001"],
         t0,
-    );
+    )?;
     let mut leases = LeaseRegistry::new();
     let mut coord = EffectCoordinator::new();
     let policy = sample_policy(2);
@@ -527,7 +533,7 @@ fn fss_050_stale_fence_privacy_keepout_moving_drift_and_auth_failures_fail_close
 
     // 6. Missing CAP-PTZ-PREPARE-001 refused!
     let (readonly_auth, mut readonly_tree) =
-        make_authority("region:ptz-readonly", &["CAP-AGENT-QUERY-001"], t0);
+        make_authority("region:ptz-readonly", &["CAP-AGENT-QUERY-001"], t0)?;
     let mut ro_leases = LeaseRegistry::new();
     let ro_lease = acquire_ptz_lease(
         &mut ro_leases,
@@ -560,4 +566,5 @@ fn fss_050_stale_fence_privacy_keepout_moving_drift_and_auth_failures_fail_close
         start.elapsed().as_millis(),
         "{\"keepout_blocked\":true,\"stale_fence_blocked\":true,\"policy_drift_blocked\":true,\"position_mismatch_failed\":true,\"missing_grant_blocked\":true}",
     );
+    Ok(())
 }

@@ -98,7 +98,7 @@ impl LoopbackRelay {
         let mut entropy = LabEntropy::from_seed([0x54; 32]);
         let mut tls = Tls13Stream::accept_server(
             socket,
-            &[self.certificate.clone()],
+            std::slice::from_ref(&self.certificate),
             &self.signing_key,
             &mut entropy,
         )

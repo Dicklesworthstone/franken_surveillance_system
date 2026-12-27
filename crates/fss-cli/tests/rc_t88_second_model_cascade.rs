@@ -19,7 +19,7 @@
 //!    `env.json`, `manifest.json`, and `repro.lock`.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use fss_core::ContentDigest;
@@ -39,27 +39,27 @@ use fss_reference::squeezenet_verifier_package::{
     SQUEEZENET11_UPSTREAM_ONNX_SHA256_HEX, SqueezeNetPackageError, VerifiedSqueezeNet11Package,
     preprocess_rgb_u8_to_squeezenet_tensor, squeezenet11_license_policy,
 };
-use fss_reference::{
-    ExecBudget, ExecThreads, QuantExecMode, QuantScratchArena, ScalarExecCx,
-};
+use fss_reference::{ExecBudget, ExecThreads, QuantExecMode, QuantScratchArena, ScalarExecCx};
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn repo_root() -> TestResult<&'static Path> {
+    Ok(Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .expect("crates dir")
+        .ok_or("missing crates directory")?
         .parent()
-        .expect("repo root")
-        .to_path_buf()
+        .ok_or("missing repository root")?)
 }
 
-fn load_committed_squeezenet(cx: &ScalarExecCx) -> (Vec<u8>, VerifiedSqueezeNet11Package) {
-    let path = repo_root().join(SQUEEZENET11_PACKAGE_REL_PATH);
-    let bytes = fs::read(&path).expect("read committed squeezenet11_verifier_v1.fmpk");
+fn load_committed_squeezenet(
+    cx: &ScalarExecCx,
+) -> TestResult<(Vec<u8>, VerifiedSqueezeNet11Package)> {
+    let path = repo_root()?.join(SQUEEZENET11_PACKAGE_REL_PATH);
+    let bytes = fs::read(path).map_err(|e| format!("read {SQUEEZENET11_PACKAGE_REL_PATH}: {e}"))?;
     let digest = ContentDigest::sha256(&bytes);
-    let policy = squeezenet11_license_policy().expect("squeezenet license policy");
-    let pkg = VerifiedSqueezeNet11Package::load(&bytes, digest, &policy, cx)
-        .expect("verify & load committed SqueezeNet 1.1 .fmpk");
-    (bytes, pkg)
+    let policy = squeezenet11_license_policy()?;
+    let pkg = VerifiedSqueezeNet11Package::load(&bytes, digest, &policy, cx)?;
+    Ok((bytes, pkg))
 }
 
 fn synthetic_diverse_crop(variant: usize) -> Vec<u8> {
@@ -70,7 +70,7 @@ fn synthetic_diverse_crop(variant: usize) -> Vec<u8> {
             let idx = (y * side + x) * 3;
             let (r, g, b) = match variant % 8 {
                 0 => (((x * 3 + y) % 256) as u8, ((y * 2) % 256) as u8, 40),
-                1 => (15, 18, 22), // dark night IR baseline
+                1 => (15, 18, 22),    // dark night IR baseline
                 2 => (220, 210, 200), // bright daylight glare
                 3 => {
                     // upright high-contrast silhouette in center
@@ -146,9 +146,9 @@ impl SplitMix64 {
 }
 
 #[test]
-fn rc_t88_01_and_02_second_model_differential_conformance_and_cascade_telemetry() {
+fn rc_t88_01_and_02_second_model_differential_conformance_and_cascade_telemetry() -> TestResult {
     let cx = ScalarExecCx::new();
-    let (_sq_bytes, sq_pkg) = load_committed_squeezenet(&cx);
+    let (_sq_bytes, sq_pkg) = load_committed_squeezenet(&cx)?;
     assert_eq!(sq_pkg.manifest().model_id().as_str(), SQUEEZENET11_MODEL_ID);
     assert_eq!(sq_pkg.parameter_count(), 54);
     assert_ne!(
@@ -156,12 +156,14 @@ fn rc_t88_01_and_02_second_model_differential_conformance_and_cascade_telemetry(
         SQUEEZENET11_COMPANION_YOLOX_DOMAIN
     );
 
-    let yolox_bytes =
-        fs::read(repo_root().join("models/yolox-nano/yolox_nano.fmpk")).expect("read yolox");
+    let yolox_bytes = fs::read(repo_root()?.join("models/yolox-nano/yolox_nano.fmpk"))
+        .map_err(|e| format!("read yolox: {e}"))?;
     let yolox_digest = ContentDigest::sha256(&yolox_bytes);
     assert_ne!(yolox_digest, sq_pkg.archive_digest());
 
-    let opt = sq_pkg.prepare_optimized(&cx).expect("prepare OptimizedGraph");
+    let opt = sq_pkg
+        .prepare_optimized(&cx)
+        .expect("prepare OptimizedGraph");
     let fast_f32 = sq_pkg
         .prepare_quantized(QuantExecMode::FastF32Simd, &cx)
         .expect("prepare FastF32Simd");
@@ -272,6 +274,7 @@ fn rc_t88_01_and_02_second_model_differential_conformance_and_cascade_telemetry(
     }
     assert_eq!(jsonl_lines.len(), 16);
     assert!(jsonl_lines[0].contains("\"quality_claim\":\"none\""));
+    Ok(())
 }
 
 #[test]
@@ -382,9 +385,9 @@ fn rc_t88_04_shared_failure_domain_honesty_single_obstructed_camera() {
 }
 
 #[test]
-fn rc_t88_05_tampered_fmpk_budget_exhaustion_and_cx_cancel() {
+fn rc_t88_05_tampered_fmpk_budget_exhaustion_and_cx_cancel() -> TestResult {
     let cx = ScalarExecCx::new();
-    let (bytes, pkg) = load_committed_squeezenet(&cx);
+    let (bytes, pkg) = load_committed_squeezenet(&cx)?;
     let pinned_digest = pkg.archive_digest();
     let policy = squeezenet11_license_policy().expect("policy");
 
@@ -429,11 +432,12 @@ fn rc_t88_05_tampered_fmpk_budget_exhaustion_and_cx_cancel() {
         format!("{cancel_err:?}").contains("Cancel"),
         "expected Cancelled error, got {cancel_err:?}"
     );
+    Ok(())
 }
 
 #[test]
-fn rc_t88_06_tropical_min_plus_latency_certificate_and_burst_degradation() {
-    let env_path = repo_root().join("models/stage_envelopes.json");
+fn rc_t88_06_tropical_min_plus_latency_certificate_and_burst_degradation() -> TestResult {
+    let env_path = repo_root()?.join("models/stage_envelopes.json");
     let raw = fs::read_to_string(&env_path).expect("read models/stage_envelopes.json");
     assert!(raw.contains("\"sloId\": \"SLO-DETECT-001\""));
     assert!(raw.contains("\"modelId\": \"MOD-SQUEEZENET11-001\""));
@@ -475,6 +479,7 @@ fn rc_t88_06_tropical_min_plus_latency_certificate_and_burst_degradation() {
     assert!(card.tropical_equation.contains("D_max"));
     assert!(card.eprocess_equation.contains("ln(M_t)"));
     assert_eq!(card.quality_claim, "none");
+    Ok(())
 }
 
 #[test]
@@ -531,8 +536,8 @@ fn rc_t88_07_long_quiet_night_100k_underflow_safety_and_bocpd_shift_abstention()
 }
 
 #[test]
-fn rc_t88_08_mandatory_repro_and_legal_pack_gate() {
-    let model_dir = repo_root().join("models/squeezenet11-verifier");
+fn rc_t88_08_mandatory_repro_and_legal_pack_gate() -> TestResult {
+    let model_dir = repo_root()?.join("models/squeezenet11-verifier");
     let legal = fs::read_to_string(model_dir.join("LEGAL.md")).expect("LEGAL.md");
     let license = fs::read(model_dir.join("LICENSE")).expect("LICENSE");
     let notice = fs::read_to_string(model_dir.join("NOTICE")).expect("NOTICE");
@@ -542,7 +547,10 @@ fn rc_t88_08_mandatory_repro_and_legal_pack_gate() {
     assert!(legal.contains(SQUEEZENET11_UPSTREAM_ONNX_SHA256_HEX));
     assert!(legal.contains("Apache-2.0"));
     assert!(notice.contains("Apache-2.0"));
-    assert!(fmpk.len() > 1_000_000, "real trained SqueezeNet .fmpk must be > 1 MiB");
+    assert!(
+        fmpk.len() > 1_000_000,
+        "real trained SqueezeNet .fmpk must be > 1 MiB"
+    );
 
     // Emit and hash-verify repro pack (`env.json`, `manifest.json`, `repro.lock`).
     let repro_dir = std::env::temp_dir().join(format!("rc_t88_repro_{}", std::process::id()));
@@ -569,4 +577,5 @@ fn rc_t88_08_mandatory_repro_and_legal_pack_gate() {
     assert!(repro_dir.join("repro.lock").exists());
     assert!(repro_dir.join("manifest.json").exists());
     let _ = fs::remove_dir_all(&repro_dir);
+    Ok(())
 }

@@ -55,6 +55,7 @@ use fss_reference::rtsp::tcp::{
 use hevc_recording_support::*;
 
 type Test<T = ()> = Result<T, Error>;
+type PollResult = Result<Step, Box<LiveHevcArchiveFailure>>;
 const LEASE: u64 = 100_000_000_000;
 const START: u64 = LEASE - 1_000_000;
 const KEY: StreamKey = StreamKey {
@@ -343,7 +344,7 @@ impl<'a> Fixture<'a> {
         self.now += 1;
         self.now
     }
-    fn poll(&mut self, readiness: SocketReadiness) -> Result<Step, LiveHevcArchiveFailure> {
+    fn poll(&mut self, readiness: SocketReadiness) -> PollResult {
         let nonce = if self.driver.needs_credentials() {
             self.nonce += 1;
             self.nonce.to_be_bytes()
@@ -359,14 +360,16 @@ impl<'a> Fixture<'a> {
                 retirement: None,
             }
         })?;
-        self.driver.poll(
-            readiness,
-            &credentials,
-            nonce,
-            now,
-            &self.authority,
-            &NeverCancel,
-        )
+        self.driver
+            .poll(
+                readiness,
+                &credentials,
+                nonce,
+                now,
+                &self.authority,
+                &NeverCancel,
+            )
+            .map_err(Box::new)
     }
     fn command(&mut self) -> Test<(QueuedHevcRequest, Vec<u8>)> {
         assert!(self.driver.needs_credentials());

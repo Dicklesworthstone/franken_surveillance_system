@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 //! Real deployment/session recovery and metadata custody, without a source-media reader.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -608,7 +607,7 @@ fn stored_grants_and_privacy_cannot_be_recreated_by_metadata_request() -> Test {
         let mut capabilities = session.capabilities.clone();
         let mut privacy_scope = session.privacy_scope.clone();
         if removed == "privacy" {
-            privacy_scope = BTreeSet::new();
+            privacy_scope.clear();
         } else {
             capabilities.remove(removed);
         }

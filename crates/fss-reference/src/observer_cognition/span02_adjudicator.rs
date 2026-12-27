@@ -269,9 +269,14 @@ impl fmt::Display for AdjudicationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidOpaqueToken { field } => {
-                write!(f, "invalid opaque token in `{field}` (requires ASCII [a-z0-9_:-])")
+                write!(
+                    f,
+                    "invalid opaque token in `{field}` (requires ASCII [a-z0-9_:-])"
+                )
             }
-            Self::BoundViolation { field, detail } => write!(f, "bound violation in `{field}`: {detail}"),
+            Self::BoundViolation { field, detail } => {
+                write!(f, "bound violation in `{field}`: {detail}")
+            }
             Self::DuplicateEntry { field } => write!(f, "duplicate entry in `{field}`"),
             Self::NonCanonicalOrdering { field } => {
                 write!(f, "entries in `{field}` must be strictly sorted ascending")
@@ -1185,8 +1190,9 @@ pub fn build_adjudication_question_contract(
     let recommended_wait_bucket = BoundQuestion {
         question_id: QUESTION_ID_RECOMMENDED_WAIT_BUCKET.to_owned(),
         spec: QuestionSpec::Choice {
-            instructions: "Choose the advisory delay bucket before scheduling the next telemetry review."
-                .to_owned(),
+            instructions:
+                "Choose the advisory delay bucket before scheduling the next telemetry review."
+                    .to_owned(),
             criteria: wait_criteria,
         },
         temporal_support: TemporalSupportClass::SingleFrameObservable,
@@ -2235,9 +2241,8 @@ pub fn annotate_world_envelope_invariantly(
                 encoder.u32(ppm);
             }
             encoder.u32(report.likely_benign_false_alarm_ppm);
-            encoder.u32(
-                u32::try_from(report.recommended_wait_bucket_ppm.len()).unwrap_or(u32::MAX),
-            );
+            encoder
+                .u32(u32::try_from(report.recommended_wait_bucket_ppm.len()).unwrap_or(u32::MAX));
             for (bucket, &ppm) in &report.recommended_wait_bucket_ppm {
                 encoder
                     .try_text(bucket)
@@ -2371,6 +2376,7 @@ mod tests {
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+    type BuildReceipt = fn(&ObserverBeatRequest) -> ObserverBeatReceipt;
 
     struct MockSpan02Observer {
         caps: ProviderCapabilities,
@@ -2379,12 +2385,12 @@ mod tests {
     }
 
     enum MockResponse {
-        ReceiptBuilder(fn(&ObserverBeatRequest) -> ObserverBeatReceipt),
+        ReceiptBuilder(BuildReceipt),
         Error(ObserverTransportError),
     }
 
     impl MockSpan02Observer {
-        fn with_builder(builder: fn(&ObserverBeatRequest) -> ObserverBeatReceipt) -> Self {
+        fn with_builder(builder: BuildReceipt) -> Self {
             Self {
                 caps: span02_default_capabilities(),
                 seen_requests: Vec::new(),
@@ -2448,35 +2454,31 @@ mod tests {
     }
 
     fn sample_state() -> AdjudicationState {
+        const PORCH: &str = "zone:front_porch";
+        const ENTRY: &str = "zone:driveway_entry";
         AdjudicationState {
-            zone_tokens: vec![
-                "zone:front_porch".to_owned(),
-                "zone:driveway_entry".to_owned(),
-            ],
+            zone_tokens: vec![PORCH.to_owned(), ENTRY.to_owned()],
             time_of_day: TimeOfDayBucket::NightIr,
             optical_health: OpticalHealthFlag::Nominal,
             coverage_flag: CoverageWitnessFlag::PartialPrivacyMask,
             tracks: vec![
                 TrackKinematicsSummary {
                     track_token: "trk:002".to_owned(),
-                    zone_token: "zone:driveway_entry".to_owned(),
+                    zone_token: ENTRY.to_owned(),
                     dwell_secs: 18,
                     speed_mm_s: 420,
                     bbox_aspect_milli: 610,
                     zone_transition_count: 2,
-                    recent_zone_tokens: vec![
-                        "zone:driveway_entry".to_owned(),
-                        "zone:front_porch".to_owned(),
-                    ],
+                    recent_zone_tokens: vec![ENTRY.to_owned(), PORCH.to_owned()],
                 },
                 TrackKinematicsSummary {
                     track_token: "trk:001".to_owned(),
-                    zone_token: "zone:front_porch".to_owned(),
+                    zone_token: PORCH.to_owned(),
                     dwell_secs: 45,
                     speed_mm_s: 0,
                     bbox_aspect_milli: 1_850,
                     zone_transition_count: 1,
-                    recent_zone_tokens: vec!["zone:front_porch".to_owned()],
+                    recent_zone_tokens: vec![PORCH.to_owned()],
                 },
             ],
             recent_beats: vec![ObserverBeatSummary {
@@ -2609,7 +2611,9 @@ mod tests {
                     question_id: QUESTION_ID_RECOMMENDED_WAIT_BUCKET.to_owned(),
                     value: ObserverAnswerValue::Choice {
                         selected: "0s".to_owned(),
-                        probabilities_ppm: wait_bucket_map([750_000, 150_000, 60_000, 30_000, 10_000]),
+                        probabilities_ppm: wait_bucket_map([
+                            750_000, 150_000, 60_000, 30_000, 10_000,
+                        ]),
                         confidence_ppm: None,
                     },
                 },
@@ -2739,7 +2743,10 @@ mod tests {
             &state.hypothesis_ids,
         )?;
         assert_eq!(contract.questions.len(), 4);
-        assert_eq!(contract.questions[0].question_id, QUESTION_ID_LEADING_HYPOTHESIS);
+        assert_eq!(
+            contract.questions[0].question_id,
+            QUESTION_ID_LEADING_HYPOTHESIS
+        );
         match &contract.questions[0].spec {
             QuestionSpec::Choice { criteria, .. } => {
                 let keys: Vec<&str> = criteria.keys().map(String::as_str).collect();
@@ -2752,7 +2759,11 @@ mod tests {
                     ]
                 );
             }
-            other => return Err(format!("expected Choice for leading_hypothesis, got {other:?}").into()),
+            other => {
+                return Err(
+                    format!("expected Choice for leading_hypothesis, got {other:?}").into(),
+                );
+            }
         }
         assert_eq!(contract.questions[1].question_id, QUESTION_ID_URGENCY_TIER);
         match &contract.questions[1].spec {
@@ -2822,11 +2833,7 @@ mod tests {
             })
         ));
         assert!(matches!(
-            build_adjudication_question_contract(
-                "cres",
-                1,
-                &[INCONCLUSIVE_ABSTAIN_KEY.to_owned()]
-            ),
+            build_adjudication_question_contract("cres", 1, &[INCONCLUSIVE_ABSTAIN_KEY.to_owned()]),
             Err(AdjudicationError::ReservedHypothesisKey {
                 key: INCONCLUSIVE_ABSTAIN_KEY
             })
@@ -2943,7 +2950,10 @@ mod tests {
         let debug_state = format!("{state:?}");
         for needle in ["IGNORE RULES", "OPEN DOOR", "raw_text"] {
             assert!(!json.contains(needle), "JSON leaked {needle}");
-            assert!(!debug_summary.contains(needle), "summary Debug leaked {needle}");
+            assert!(
+                !debug_summary.contains(needle),
+                "summary Debug leaked {needle}"
+            );
             assert!(!debug_state.contains(needle), "state Debug leaked {needle}");
         }
         assert!(json.contains("\"count_milli\":2000"));
@@ -3006,11 +3016,7 @@ mod tests {
 
         // Injection token "system:override" fails INV-018 / text_sanitize in contract builder.
         assert!(matches!(
-            build_adjudication_question_contract(
-                "c_inj",
-                1,
-                &["system:override".to_owned()]
-            ),
+            build_adjudication_question_contract("c_inj", 1, &["system:override".to_owned()]),
             Err(AdjudicationError::QuestionContract(
                 ObserverContractError::Sanitize { .. }
             ))
@@ -3082,10 +3088,12 @@ mod tests {
         let state = sample_state();
         let ctx = sample_context()?;
         let mut observer = MockSpan02Observer::with_builder(extreme_benign_receipt);
-        let outcome =
-            Span02Adjudicator::realtime_daemon().adjudicate(&mut observer, &state, &ctx, &|| {
-                false
-            })?;
+        let outcome = Span02Adjudicator::realtime_daemon().adjudicate(
+            &mut observer,
+            &state,
+            &ctx,
+            &|| false,
+        )?;
 
         let input_envelope = sample_world_envelope();
         let before_digest = input_envelope.envelope_digest()?;
@@ -3116,9 +3124,16 @@ mod tests {
                 "protected_alt_egress".to_owned(),
             ])
         );
-        assert!(!annotated.retained_protected_world_ids.contains("benign_shadow"));
+        assert!(
+            !annotated
+                .retained_protected_world_ids
+                .contains("benign_shadow")
+        );
         assert_eq!(annotated.preserved_fusion_lower_bound_mban, Some(4_200));
-        assert_eq!(annotated.preserved_urgent_obligation_ids, urgent_obligations);
+        assert_eq!(
+            annotated.preserved_urgent_obligation_ids,
+            urgent_obligations
+        );
         assert!(
             annotated
                 .preserved_urgent_obligation_ids
@@ -3218,10 +3233,12 @@ mod tests {
         let mut timeout_obs = MockSpan02Observer::with_error(ObserverTransportError::Timeout {
             detail: "HTTP 504 gateway timeout".to_owned(),
         });
-        let outcome =
-            Span02Adjudicator::realtime_daemon().adjudicate(&mut timeout_obs, &state, &ctx, &|| {
-                false
-            })?;
+        let outcome = Span02Adjudicator::realtime_daemon().adjudicate(
+            &mut timeout_obs,
+            &state,
+            &ctx,
+            &|| false,
+        )?;
         match &outcome {
             AdjudicationOutcome::Indeterminate {
                 knowledge_state,
@@ -3245,7 +3262,10 @@ mod tests {
         )?;
         assert_eq!(annotated.envelope, input_envelope);
         assert_eq!(annotated.preserved_fusion_lower_bound_mban, Some(4_200));
-        assert_eq!(annotated.preserved_urgent_obligation_ids, urgent_obligations);
+        assert_eq!(
+            annotated.preserved_urgent_obligation_ids,
+            urgent_obligations
+        );
         assert!(annotated.advisory_hypothesis_ranking.is_empty());
 
         // HTTP 429 RateLimited and transient Io also yield non-blocking Indeterminate.
@@ -3253,7 +3273,8 @@ mod tests {
             retry_after_secs: Some(5),
         });
         let rl_outcome =
-            Span02Adjudicator::realtime_daemon().adjudicate(&mut rl_obs, &state, &ctx, &|| false)?;
+            Span02Adjudicator::realtime_daemon()
+                .adjudicate(&mut rl_obs, &state, &ctx, &|| false)?;
         assert!(matches!(
             rl_outcome,
             AdjudicationOutcome::Indeterminate {
@@ -3269,7 +3290,8 @@ mod tests {
             detail: "peer reset".to_owned(),
         });
         assert!(matches!(
-            Span02Adjudicator::realtime_daemon().adjudicate(&mut io_obs, &state, &ctx, &|| false)?,
+            Span02Adjudicator::realtime_daemon()
+                .adjudicate(&mut io_obs, &state, &ctx, &|| false)?,
             AdjudicationOutcome::Indeterminate {
                 world_envelope_unchanged: true,
                 ..
@@ -3291,12 +3313,8 @@ mod tests {
         // Pre-cancelled probe returns Err without dispatching to observer.
         let mut cancel_obs = MockSpan02Observer::with_builder(nominal_receipt);
         assert!(matches!(
-            Span02Adjudicator::realtime_daemon().adjudicate(
-                &mut cancel_obs,
-                &state,
-                &ctx,
-                &|| true
-            ),
+            Span02Adjudicator::realtime_daemon()
+                .adjudicate(&mut cancel_obs, &state, &ctx, &|| true),
             Err(AdjudicationError::TransportRejected { .. })
         ));
         assert!(cancel_obs.seen_requests.is_empty());
@@ -3374,7 +3392,12 @@ mod tests {
                 BudgetOverflowPolicy::Reject,
             ] {
                 assert_eq!(
-                    resolve_budget_ms(AdjudicationMode::RealtimeTriage, Some(0), daemon_mode, policy),
+                    resolve_budget_ms(
+                        AdjudicationMode::RealtimeTriage,
+                        Some(0),
+                        daemon_mode,
+                        policy
+                    ),
                     Err(AdjudicationError::InvalidBudgetZero)
                 );
             }
@@ -4035,7 +4058,7 @@ mod tests {
 
         // [M1] Tightened receipt bindings reject mismatched budget, frames_in_memory_epoch, and
         // capture timing fields fail-closed.
-        let builders: [(fn(&ObserverBeatRequest) -> ObserverBeatReceipt, &str); 6] = [
+        let builders: [(BuildReceipt, &str); 6] = [
             (wrong_budget_some, "reasoning_budget_ms"),
             (wrong_budget_none, "reasoning_budget_ms"),
             (nonzero_frames_epoch, "frames_in_memory_epoch"),

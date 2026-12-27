@@ -15,7 +15,8 @@ use std::fs::OpenOptions;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
-const TOKEN: &str = "PRIVATE_REPLAY_RECORDING_TOKEN";
+const RECORDING_CANARY: &str = "PRIVATE_REPLAY_RECORDING_TOKEN";
+const TRACK_CANARY: &str = "private-recorded-video";
 const PRIVATE_NAME: &str = "PRIVATE_REPLAY_SOURCE_NAME";
 const URI_MARKER: &str = "PRIVATE_REPLAY_URI_TICKET";
 const PRESENTATION: &str = "/live/?ticket=PRIVATE_REPLAY_URI_TICKET%2Bexact";
@@ -33,7 +34,7 @@ fn selection(peer: SocketAddr) -> RecordingReplay {
             response_body_digest: ContentDigest::sha256(b"complete services observation"),
         },
         information: RecordingInformation {
-            token: TOKEN.into(),
+            token: RECORDING_CANARY.into(),
             source: RecordingSource {
                 source_id: "urn:fixture:recorded-source".into(),
                 name: PRIVATE_NAME.into(),
@@ -45,7 +46,7 @@ fn selection(peer: SocketAddr) -> RecordingReplay {
             content: "recorder metadata never chooses a codec".into(),
             range: AdvertisedRecordingRange::default(),
             tracks: vec![RecordingTrackInformation {
-                token: "private-recorded-video".into(),
+                token: TRACK_CANARY.into(),
                 kind: RecordingTrackType::Video,
                 description: "explicit video family; codec unknown".into(),
                 range: AdvertisedRecordingRange::default(),
@@ -104,7 +105,8 @@ fn arguments(
         "--onvif-digest".into(),
         ContentDigest::sha256(bytes).to_text().into(),
     ];
-    for pair in direct.chunks_exact(2) {
+    let (pairs, _) = direct.as_chunks::<2>();
+    for pair in pairs {
         if ![
             "--peer",
             "--authority",
@@ -139,7 +141,13 @@ fn private_preview(arguments: &[OsString]) -> Test<Value> {
 fn redacted(output: &Output) -> Test {
     for bytes in [&output.stdout, &output.stderr] {
         let text = String::from_utf8_lossy(bytes);
-        for secret in [TOKEN, PRIVATE_NAME, URI_MARKER, PRESENTATION] {
+        for secret in [
+            RECORDING_CANARY,
+            TRACK_CANARY,
+            PRIVATE_NAME,
+            URI_MARKER,
+            PRESENTATION,
+        ] {
             assert!(
                 !text.contains(secret),
                 "private recording selection leaked in process output"
@@ -224,7 +232,7 @@ fn onvif_selected_avc_and_hevc_replay_preserve_outer_approval_private_source_and
         );
         assert_eq!(
             text(source, "recording_token_digest")?,
-            ContentDigest::sha256(TOKEN.as_bytes()).to_text()
+            ContentDigest::sha256(RECORDING_CANARY.as_bytes()).to_text()
         );
         assert_eq!(
             text(source, "information_digest")?,

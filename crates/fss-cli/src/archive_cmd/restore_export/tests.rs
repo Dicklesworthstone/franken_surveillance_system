@@ -320,7 +320,7 @@ fn both_native_codecs_restore_after_source_loss_and_old_verification_stays_read_
                 &original_windows,
                 &report,
                 0..210_000,
-                &[original_windows[0].interval.end..210_000],
+                std::slice::from_ref(&(original_windows[0].interval.end..210_000)),
             )?,
             Codec::Hevc => assert_cold_query::<HevcArchiveCodec>(
                 &fixture,
@@ -378,7 +378,7 @@ fn zero_selected_windows_create_an_empty_archive_without_absence_or_coverage_cla
         &[],
         &report,
         100_000..200_000,
-        &[100_000..200_000],
+        std::slice::from_ref(&(100_000..200_000)),
     )?;
     fixture.assert_input_unchanged()
 }
@@ -415,7 +415,7 @@ fn empty_restore_reserves_scan_capacity_for_both_completion_names_before_creatio
         &[],
         &report,
         100_000..200_000,
-        &[100_000..200_000],
+        std::slice::from_ref(&(100_000..200_000)),
     )?;
     fixture.assert_input_unchanged()
 }

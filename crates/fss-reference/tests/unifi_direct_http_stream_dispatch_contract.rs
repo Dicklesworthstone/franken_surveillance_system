@@ -1,10 +1,8 @@
 #![forbid(unsafe_code)]
 //! Synthetic journaled local serializer dispatch and reconciliation contracts.
 #![cfg(target_os = "linux")]
-#[path = "../../../experiments/unifi_tls_scoped_entropy_lab/src/bin/trial_http_checkpoint/mod.rs"]
+#[path = "unifi_direct_http_stream_dispatch_contract/checkpoint.rs"]
 mod trial_http_checkpoint;
-#[path = "../../../experiments/unifi_tls_scoped_entropy_lab/src/bin/trial_local_history/mod.rs"]
-mod trial_local_history;
 use asupersync::{
     http::h1::Response,
     io::{AsyncRead, AsyncWrite, ReadBuf},
@@ -59,6 +57,8 @@ use std::{
 };
 
 type Test = Result<(), Box<dyn Error>>;
+type FixtureFuture<'a, T> =
+    Pin<Box<dyn std::future::Future<Output = Result<T, Box<dyn Error>>> + 'a>>;
 
 struct ArchiveAccess;
 struct DeniedArchiveAccess;
@@ -152,12 +152,7 @@ fn preflight_archive_storage_for<'scope, 'task>(
         source_deployment_limits: DeploymentLimits::standard(),
         av_deployment_limits: DeploymentLimits::standard(),
         source_history_limits: EffectJournalLimits::default(),
-        av_history_limits: if label == "http-av-rollover" {
-            EffectJournalLimits {
-                max_records: 5,
-                ..EffectJournalLimits::default()
-            }
-        } else if label == "checkpointed-av-rollover" {
+        av_history_limits: if matches!(label, "http-av-rollover" | "checkpointed-av-rollover") {
             EffectJournalLimits {
                 max_records: 5,
                 ..EffectJournalLimits::default()
@@ -589,227 +584,253 @@ impl AsyncWrite for Sink {
 
 #[test]
 fn one_track_dispatch_requires_full_readback() -> Test {
-    exercise(false, false, false, false, false, false, false, 0)
+    exercise(Scenario::default())
 }
 #[test]
 fn partial_write_fences_and_leaves_effect_open() -> Test {
-    exercise(true, false, false, false, false, false, false, 0)
+    exercise(Scenario {
+        partial: true,
+        ..Scenario::default()
+    })
 }
 #[test]
 fn unsuccessful_response_fences_and_leaves_effect_open() -> Test {
-    exercise(false, true, false, false, false, false, false, 0)
+    exercise(Scenario {
+        bad_response: true,
+        ..Scenario::default()
+    })
 }
 #[test]
 fn owned_http_checks_policy_and_requires_private_readback() -> Test {
-    exercise(false, false, true, false, false, false, false, 0)
+    exercise(Scenario {
+        owned: true,
+        ..Scenario::default()
+    })
 }
 #[test]
 fn owned_http_observes_requested_fields_without_settling() -> Test {
-    exercise(false, false, true, true, false, false, false, 0)
+    exercise(Scenario {
+        owned: true,
+        match_request: true,
+        ..Scenario::default()
+    })
 }
 #[test]
 fn owned_http_starts_native_media_listener() -> Test {
-    exercise(false, false, true, true, true, false, false, 0)
+    exercise(Scenario::native(0))
 }
 #[test]
 fn response_custody_refusal_retains_permit_and_stops_before_readback() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 0, false, 55)
+    exercise_rollover(Scenario::native(0), false, 55)
 }
 #[test]
 fn owned_http_refuses_unmatched_readback_before_media_accept() -> Test {
-    exercise(false, false, true, false, true, false, false, 0)
+    exercise(Scenario {
+        match_request: false,
+        ..Scenario::native(0)
+    })
 }
 
 #[test]
 fn owned_http_media_publishes_and_reads_native_video() -> Test {
-    exercise(false, false, true, true, true, true, false, 0)
+    exercise(Scenario {
+        archive_media: true,
+        ..Scenario::native(0)
+    })
 }
 
 #[test]
 fn owned_http_archive_starts_media_with_preflight() -> Test {
-    exercise(false, false, true, true, true, false, true, 0)
+    exercise(Scenario {
+        combined_start: true,
+        ..Scenario::native(0)
+    })
 }
 
 #[test]
 fn owned_http_preflight_starts_and_archives_high_resolution_video() -> Test {
-    exercise(false, false, true, true, true, true, true, 0)
+    exercise(Scenario {
+        archive_media: true,
+        combined_start: true,
+        ..Scenario::native(0)
+    })
 }
 
 #[test]
 fn owned_http_bootstraps_in_band_audio_with_video() -> Test {
-    exercise(false, false, true, true, true, false, false, 1)
+    exercise(Scenario::native(1))
 }
 
 #[test]
 fn owned_http_fences_duplicate_audio_configuration() -> Test {
-    exercise(false, false, true, true, true, false, false, 2)
+    exercise(Scenario::native(2))
 }
 
 #[test]
 fn owned_http_audio_archive_refusal_preserves_custody() -> Test {
-    exercise(false, false, true, true, true, false, false, 3)
+    exercise(Scenario::native(3))
 }
 
 #[test]
 fn owned_http_archives_multiple_audio_video_segments_and_prefix() -> Test {
-    exercise(false, false, true, true, true, false, false, 4)
+    exercise(Scenario::native(4))
 }
 
 #[test]
 fn http_reconnect_fences_refused_tail_and_preserves_originals() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 4, false, 42)
+    exercise_rollover(Scenario::native(4), false, 42)
 }
 
 #[test]
 fn http_reconnect_refuses_wrong_successor_storage_without_losing_owners() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 4, false, 43)
+    exercise_rollover(Scenario::native(4), false, 43)
 }
 
 #[test]
 fn http_reconnect_reuses_settled_storage_for_successor_av() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 4, false, 44)
+    exercise_rollover(Scenario::native(4), false, 44)
 }
 
 #[test]
 fn managed_supervisor_reconnects_and_records_successor_av() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 4, false, 46)
+    exercise_rollover(Scenario::native(4), false, 46)
 }
 
 #[test]
 fn managed_supervisor_fences_accept_failures_until_explicit_retry() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 4, false, 47)
+    exercise_rollover(Scenario::native(4), false, 47)
 }
 
 #[test]
 fn managed_supervisor_detached_recovery_cancels_and_joins_running_tail() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 4, false, 50)
+    exercise_rollover(Scenario::native(4), false, 50)
 }
 
 #[test]
 fn managed_supervisor_general_recovery_retains_running_tail() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 4, false, 51)
+    exercise_rollover(Scenario::native(4), false, 51)
 }
 
 #[test]
 fn managed_supervisor_general_recovery_retains_running_verification() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 4, false, 52)
+    exercise_rollover(Scenario::native(4), false, 52)
 }
 
 #[test]
 fn managed_supervisor_general_drain_retains_running_av_completion() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 4, false, 53)
+    exercise_rollover(Scenario::native(4), false, 53)
 }
 
 #[test]
 fn managed_supervisor_general_drain_retains_reuse_refusal() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 4, false, 54)
+    exercise_rollover(Scenario::native(4), false, 54)
 }
 
 #[test]
 fn managed_supervisor_reconnects_after_real_archive_rollover() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 4, false, 48)
+    exercise_rollover(Scenario::native(4), false, 48)
 }
 
 #[test]
 fn managed_supervisor_retries_refused_rollover_verification() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 4, false, 49)
+    exercise_rollover(Scenario::native(4), false, 49)
 }
 
 #[test]
 fn http_reconnect_reuse_refuses_wrong_retention_without_losing_owners() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 4, false, 45)
+    exercise_rollover(Scenario::native(4), false, 45)
 }
 
 #[test]
 fn owned_http_bootstraps_and_archives_high_resolution_audio_video() -> Test {
-    exercise(false, false, true, true, true, false, false, 5)
+    exercise(Scenario::native(5))
 }
 
 #[test]
 fn recovered_rollover_starts_and_archives_high_resolution_audio_video() -> Test {
-    exercise(false, false, true, true, true, false, false, 6)
+    exercise(Scenario::native(6))
 }
 
 #[test]
 fn supplied_unverified_audio_starts_and_archives_high_resolution_video() -> Test {
-    exercise(false, false, true, true, true, false, false, 7)
+    exercise(Scenario::native(7))
 }
 
 #[test]
 fn supplied_unverified_audio_fences_later_in_band_configuration() -> Test {
-    exercise(false, false, true, true, true, false, false, 8)
+    exercise(Scenario::native(8))
 }
 
 #[test]
 #[ignore = "requires owner-authorized bounded camera-derived FLV on stdin"]
 fn private_camera_audio_video_http_start_replay() -> Test {
-    exercise(false, false, true, true, true, false, false, 9)
+    exercise(Scenario::native(9))
 }
 
 #[test]
 fn checkpointed_http_av_start_archives_supplied_audio() -> Test {
-    exercise(false, false, true, true, true, false, false, 10)
+    exercise(Scenario::native(10))
 }
 
 #[test]
 fn checkpointed_http_av_rollover_denial_retains_pending_media() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 10, true, 0)
+    exercise_rollover(Scenario::native(10), true, 0)
 }
 
 #[test]
 fn checkpointed_http_av_automatically_provisions_and_rolls() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 10, false, 1)
+    exercise_rollover(Scenario::native(10), false, 1)
 }
 
 #[test]
 fn checkpointed_http_av_creator_collision_retains_pending_media() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 10, false, 2)
+    exercise_rollover(Scenario::native(10), false, 2)
 }
 
 #[test]
 fn checkpointed_http_av_automatic_cancel_joins_av_worker() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 10, false, 3)
+    exercise_rollover(Scenario::native(10), false, 3)
 }
 
 #[test]
 fn checkpointed_http_av_eof_does_not_plan_another_generation() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 10, false, 4)
+    exercise_rollover(Scenario::native(10), false, 4)
 }
 
 #[test]
 fn checkpointed_http_av_eof_batches_original_tail() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 10, false, 5)
+    exercise_rollover(Scenario::native(10), false, 5)
 }
 
 #[test]
 fn checkpointed_http_av_network_exhaustion_preserves_original_tail() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 10, false, 9)
+    exercise_rollover(Scenario::native(10), false, 9)
 }
 
 #[test]
 fn checkpointed_http_av_bootstrap_network_exhaustion_retains_collector_and_tail() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 10, false, 10)
+    exercise_rollover(Scenario::native(10), false, 10)
 }
 
 #[test]
 fn checkpointed_http_av_batch_start_refusal_preserves_tail_for_retry() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 10, false, 6)
+    exercise_rollover(Scenario::native(10), false, 6)
 }
 
 #[test]
 fn checkpointed_http_av_batch_cancel_before_start_retains_originals() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 10, false, 7)
+    exercise_rollover(Scenario::native(10), false, 7)
 }
 
 #[test]
 fn checkpointed_http_av_batch_cancel_after_start_drains_and_accounts() -> Test {
-    exercise_rollover(false, false, true, true, true, false, false, 10, false, 8)
+    exercise_rollover(Scenario::native(10), false, 8)
 }
 
 #[test]
 #[ignore = "requires owner-authorized bounded camera-derived FLV on stdin"]
 fn private_camera_checkpointed_http_av_replay() -> Test {
-    exercise(false, false, true, true, true, false, false, 11)
+    exercise(Scenario::native(11))
 }
 
 struct SeededRollover {
@@ -2006,6 +2027,30 @@ async fn exercise_original_tail_readback<'scope, 'task>(
     Ok(())
 }
 
+struct FixtureContext<'scope, 'task> {
+    task: &'scope fss_runtime::execution::TaskCx<'task>,
+    cx: &'scope asupersync::Cx,
+    clock: MeteredClock<'scope, 'task>,
+    admission: fss_reference::unifi_direct::source_coordinator::ArchiveAdmission<'scope>,
+    policy: fss_reference::unifi_direct::av_owned_sink::BootstrapPolicy,
+}
+
+struct ReuseHistory {
+    old_pins: Vec<fss_reference::unifi_direct::archive::UnknownTimePin>,
+    old_offers: Vec<(
+        fss_reference::unifi_direct::archive::UnknownTimePin,
+        (u64, usize, usize),
+    )>,
+    old_expected: Vec<(
+        u64,
+        usize,
+        fss_reference::unifi_direct::recording::SourceDisposition,
+    )>,
+    old_key: SourceKey,
+    next_key: SourceKey,
+    effect: ContentDigest,
+}
+
 struct ReuseFixture<'scope, 'task, 'policy> {
     bootstrap: Option<Box<fss_reference::unifi_direct::http_stream::media_av_startup::Driver>>,
     recorder: Option<Box<fss_reference::unifi_direct::http_stream::media_av_archive::Driver>>,
@@ -2156,10 +2201,12 @@ struct SupervisorFixture<'scope, 'task, 'policy> {
 enum SupervisorRun<'scope, 'task, 'policy> {
     Recorded(Box<SupervisorFixture<'scope, 'task, 'policy>>),
     GeneralStopped {
-        scope: fss_reference::unifi_direct::http_stream::media_av_recovery::Scope<
-            'scope,
-            'task,
-            'policy,
+        scope: Box<
+            fss_reference::unifi_direct::http_stream::media_av_recovery::Scope<
+                'scope,
+                'task,
+                'policy,
+            >,
         >,
         recovery: Box<fss_reference::unifi_direct::http_stream::media_av_recovery::Recovery>,
         pins: Vec<fss_reference::unifi_direct::archive::UnknownTimePin>,
@@ -2168,10 +2215,12 @@ enum SupervisorRun<'scope, 'task, 'policy> {
         observations: Vec<Option<fss_reference::unifi_direct::pipeline::AudioEvent>>,
     },
     RetryStopped {
-        scope: fss_reference::unifi_direct::http_stream::media_av_supervisor::ReconnectingScope<
-            'scope,
-            'task,
-            'policy,
+        scope: Box<
+            fss_reference::unifi_direct::http_stream::media_av_supervisor::ReconnectingScope<
+                'scope,
+                'task,
+                'policy,
+            >,
         >,
         recovery: Box<
             fss_reference::unifi_direct::http_stream::media_av_supervisor::ReconnectingRecovery,
@@ -2186,14 +2235,17 @@ enum SupervisorRun<'scope, 'task, 'policy> {
 async fn exercise_managed_supervisor<'scope, 'task: 'scope, 'policy: 'scope>(
     manager: Box<fss_reference::unifi_direct::http_stream::media_av_managed::Managed>,
     listener: listener::Listener<'scope, 'task, 'policy>,
-    task: &'scope fss_runtime::execution::TaskCx<'task>,
-    cx: &'scope asupersync::Cx,
-    clock: MeteredClock<'scope, 'task>,
-    admission: fss_reference::unifi_direct::source_coordinator::ArchiveAdmission<'_>,
-    policy: fss_reference::unifi_direct::av_owned_sink::BootstrapPolicy,
+    context: FixtureContext<'scope, 'task>,
     effect: ContentDigest,
     scenario: u8,
 ) -> Result<SupervisorRun<'scope, 'task, 'policy>, Box<dyn Error>> {
+    let FixtureContext {
+        task,
+        cx,
+        clock,
+        admission,
+        policy,
+    } = context;
     use fss_reference::unifi_direct::{
         av_worker,
         http_stream::{
@@ -2292,7 +2344,7 @@ async fn exercise_managed_supervisor<'scope, 'task: 'scope, 'policy: 'scope>(
                                 supervisor,
                             );
                         return Ok(SupervisorRun::GeneralStopped {
-                            scope,
+                            scope: Box::new(scope),
                             recovery,
                             pins,
                             source_receipts,
@@ -2382,7 +2434,7 @@ async fn exercise_managed_supervisor<'scope, 'task: 'scope, 'policy: 'scope>(
                             supervisor,
                         );
                     return Ok(SupervisorRun::GeneralStopped {
-                        scope,
+                        scope: Box::new(scope),
                         recovery,
                         pins,
                         source_receipts,
@@ -2425,7 +2477,7 @@ async fn exercise_managed_supervisor<'scope, 'task: 'scope, 'policy: 'scope>(
                             supervisor,
                         );
                     return Ok(SupervisorRun::GeneralStopped {
-                        scope,
+                        scope: Box::new(scope),
                         recovery,
                         pins,
                         source_receipts,
@@ -2443,7 +2495,7 @@ async fn exercise_managed_supervisor<'scope, 'task: 'scope, 'policy: 'scope>(
                         return Err("active tail recovery lost its owners".into());
                     }
                     return Ok(SupervisorRun::RetryStopped {
-                        scope,
+                        scope: Box::new(scope),
                         recovery,
                         pins,
                         source_receipts,
@@ -2503,7 +2555,7 @@ async fn exercise_managed_supervisor<'scope, 'task: 'scope, 'policy: 'scope>(
                         return Err("attempt limit lost retained owners".into());
                     }
                     return Ok(SupervisorRun::RetryStopped {
-                        scope,
+                        scope: Box::new(scope),
                         recovery,
                         pins,
                         source_receipts,
@@ -2545,7 +2597,7 @@ async fn exercise_managed_supervisor<'scope, 'task: 'scope, 'policy: 'scope>(
                 let (scope, recovery) =
                     fss_reference::unifi_direct::http_stream::media_av_recovery::detach(supervisor);
                 return Ok(SupervisorRun::GeneralStopped {
-                    scope,
+                    scope: Box::new(scope),
                     recovery,
                     pins,
                     source_receipts,
@@ -2753,22 +2805,12 @@ async fn finish_managed_supervisor<'scope, 'task, 'policy>(
 fn boxed_managed_supervisor<'scope, 'task: 'scope, 'policy: 'scope>(
     manager: Box<fss_reference::unifi_direct::http_stream::media_av_managed::Managed>,
     listener: listener::Listener<'scope, 'task, 'policy>,
-    task: &'scope fss_runtime::execution::TaskCx<'task>,
-    cx: &'scope asupersync::Cx,
-    clock: MeteredClock<'scope, 'task>,
-    admission: fss_reference::unifi_direct::source_coordinator::ArchiveAdmission<'scope>,
-    policy: fss_reference::unifi_direct::av_owned_sink::BootstrapPolicy,
+    context: FixtureContext<'scope, 'task>,
     effect: ContentDigest,
     scenario: u8,
-) -> Pin<
-    Box<
-        dyn std::future::Future<
-                Output = Result<SupervisorRun<'scope, 'task, 'policy>, Box<dyn Error>>,
-            > + 'scope,
-    >,
-> {
+) -> FixtureFuture<'scope, SupervisorRun<'scope, 'task, 'policy>> {
     Box::pin(exercise_managed_supervisor(
-        manager, listener, task, cx, clock, admission, policy, effect, scenario,
+        manager, listener, context, effect, scenario,
     ))
 }
 
@@ -2793,27 +2835,26 @@ async fn exercise_reuse_bootstrap<'scope, 'task, 'policy>(
             'policy,
         >,
     >,
-    task: &'scope fss_runtime::execution::TaskCx<'task>,
-    cx: &'scope asupersync::Cx,
-    clock: MeteredClock<'scope, 'task>,
-    admission: fss_reference::unifi_direct::source_coordinator::ArchiveAdmission<'_>,
-    policy: fss_reference::unifi_direct::av_owned_sink::BootstrapPolicy,
-    old_pins: Vec<fss_reference::unifi_direct::archive::UnknownTimePin>,
-    old_offers: Vec<(
-        fss_reference::unifi_direct::archive::UnknownTimePin,
-        (u64, usize, usize),
-    )>,
-    old_expected: Vec<(
-        u64,
-        usize,
-        fss_reference::unifi_direct::recording::SourceDisposition,
-    )>,
-    old_key: SourceKey,
-    next_key: SourceKey,
-    effect: ContentDigest,
+    context: FixtureContext<'scope, 'task>,
+    history: ReuseHistory,
     parked: Box<fss_reference::unifi_direct::http_stream::media_av_managed::Parked<'scope, 'task>>,
 ) -> Result<Box<ReuseFixture<'scope, 'task, 'policy>>, Box<dyn Error>> {
     use fss_reference::unifi_direct::{http_stream::media_av_startup as startup, source_worker};
+    let FixtureContext {
+        task,
+        cx,
+        clock,
+        admission,
+        policy,
+    } = context;
+    let ReuseHistory {
+        old_pins,
+        old_offers,
+        old_expected,
+        old_key,
+        next_key,
+        effect,
+    } = history;
     let reused = transition
         .finish_reusing(ContentDigest::sha256(b"preflight retention"), policy, None)
         .map_err(|_| "settled archives could not be reused")?;
@@ -2899,46 +2940,12 @@ fn boxed_reuse_bootstrap<'scope, 'task: 'scope, 'policy: 'scope>(
             'policy,
         >,
     >,
-    task: &'scope fss_runtime::execution::TaskCx<'task>,
-    cx: &'scope asupersync::Cx,
-    clock: MeteredClock<'scope, 'task>,
-    admission: fss_reference::unifi_direct::source_coordinator::ArchiveAdmission<'scope>,
-    policy: fss_reference::unifi_direct::av_owned_sink::BootstrapPolicy,
-    old_pins: Vec<fss_reference::unifi_direct::archive::UnknownTimePin>,
-    old_offers: Vec<(
-        fss_reference::unifi_direct::archive::UnknownTimePin,
-        (u64, usize, usize),
-    )>,
-    old_expected: Vec<(
-        u64,
-        usize,
-        fss_reference::unifi_direct::recording::SourceDisposition,
-    )>,
-    old_key: SourceKey,
-    next_key: SourceKey,
-    effect: ContentDigest,
+    context: FixtureContext<'scope, 'task>,
+    history: ReuseHistory,
     parked: Box<fss_reference::unifi_direct::http_stream::media_av_managed::Parked<'scope, 'task>>,
-) -> Pin<
-    Box<
-        dyn std::future::Future<
-                Output = Result<Box<ReuseFixture<'scope, 'task, 'policy>>, Box<dyn Error>>,
-            > + 'scope,
-    >,
-> {
+) -> FixtureFuture<'scope, Box<ReuseFixture<'scope, 'task, 'policy>>> {
     Box::pin(exercise_reuse_bootstrap(
-        transition,
-        task,
-        cx,
-        clock,
-        admission,
-        policy,
-        old_pins,
-        old_offers,
-        old_expected,
-        old_key,
-        next_key,
-        effect,
-        parked,
+        transition, context, history, parked,
     ))
 }
 
@@ -2976,16 +2983,8 @@ fn boxed_reuse_managed_step<'scope, 'task: 'scope>(
     cx: &'scope asupersync::Cx,
     clock: MeteredClock<'scope, 'task>,
     admission: fss_reference::unifi_direct::source_coordinator::ArchiveAdmission<'scope>,
-) -> Pin<
-    Box<
-        dyn std::future::Future<
-                Output = Result<
-                    Box<fss_reference::unifi_direct::http_stream::media_av_managed::Managed>,
-                    Box<dyn Error>,
-                >,
-            > + 'scope,
-    >,
-> {
+) -> FixtureFuture<'scope, Box<fss_reference::unifi_direct::http_stream::media_av_managed::Managed>>
+{
     Box::pin(async move {
         use fss_reference::unifi_direct::http_stream::media_av_managed as managed;
         match Box::pin(manager.step(
@@ -3043,6 +3042,12 @@ async fn exercise_reuse_archive<'scope, 'task, 'policy>(
         archive, av_worker, http_stream::media_av_archive as av_archive, source_worker,
     };
     let recorder = fixture.recorder.take().ok_or("reused recorder missing")?;
+    // The bootstrap has finished. No delayed retirement or prior source work
+    // may follow the listener into the reused archive.
+    assert_ne!(fixture.listener.local_addr().port(), 0);
+    assert!(fixture.previous.source_plan.is_empty());
+    assert!(!fixture.previous.sink.has_pending());
+    assert!(fixture.retired.is_empty());
     let parked = fixture.parked.take().ok_or("parked manager missing")?;
     let wrong_clock = MeteredClock::new(task, cx, TimestampNs(1))?;
     let (parked, recorder) = match parked.resume(recorder, task, cx, wrong_clock) {
@@ -3292,10 +3297,7 @@ async fn exercise_http_av_bootstrap_exhaustion<'scope, 'task>(
                         source_worker::Outcome::Publication(
                             source_worker::Publication::Published { .. }
                         )
-                    ) =>
-            {
-                ()
-            }
+                    ) => {}
             _ => return Err("unexpected bootstrap stop before network exhaustion".into()),
         }
     }
@@ -3998,7 +4000,7 @@ async fn exercise_automatic_rollover_tail<'scope, 'task>(
     }
     let _assets = retired.assets;
     let _custody = custody;
-    return Ok(());
+    Ok(())
 }
 
 #[inline(never)]
@@ -4038,15 +4040,9 @@ fn boxed_manual_av_rollover<'scope, 'task: 'scope>(
     clock: MeteredClock<'scope, 'task>,
     dir: &'scope std::path::Path,
     deny: bool,
-) -> Pin<
-    Box<
-        dyn std::future::Future<
-                Output = Result<
-                    Box<fss_reference::unifi_direct::http_stream::media_av_archive::RolloverResult>,
-                    Box<dyn Error>,
-                >,
-            > + 'scope,
-    >,
+) -> FixtureFuture<
+    'scope,
+    Box<fss_reference::unifi_direct::http_stream::media_av_archive::RolloverResult>,
 > {
     Box::pin(async move {
         use fss_reference::unifi_direct::{archive, http_stream::media_av_archive as av_archive};
@@ -4138,7 +4134,8 @@ fn boxed_manual_av_rollover<'scope, 'task: 'scope>(
     })
 }
 
-fn exercise(
+#[derive(Default)]
+struct Scenario {
     partial: bool,
     bad_response: bool,
     owned: bool,
@@ -4147,8 +4144,46 @@ fn exercise(
     archive_media: bool,
     combined_start: bool,
     audio_mode: u8,
+}
+
+impl Scenario {
+    fn native(audio_mode: u8) -> Self {
+        Self {
+            owned: true,
+            match_request: true,
+            native_media: true,
+            audio_mode,
+            ..Self::default()
+        }
+    }
+}
+
+fn exercise(scenario: Scenario) -> Test {
+    exercise_rollover(scenario, false, 0)
+}
+
+fn exercise_rollover(scenario: Scenario, rollover_deny: bool, automatic_rollover: u8) -> Test {
+    // The shared unoptimized debug future in exercise_rollover_inner exceeds the
+    // default 2 MiB Rust test-thread stack on rollover paths; run with an explicit
+    // 16 MiB stack matching unifi_direct_task_effect_contract.
+    let task = std::thread::Builder::new()
+        .name("http-serializer-rollover".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            exercise_rollover_inner(scenario, rollover_deny, automatic_rollover)
+                .map_err(|error| error.to_string())
+        })?;
+    task.join()
+        .map_err(|_| "http serializer rollover fixture thread panicked")?
+        .map_err(Into::into)
+}
+
+fn exercise_rollover_inner(
+    scenario: Scenario,
+    rollover_deny: bool,
+    automatic_rollover: u8,
 ) -> Test {
-    exercise_rollover(
+    let Scenario {
         partial,
         bad_response,
         owned,
@@ -4157,61 +4192,7 @@ fn exercise(
         archive_media,
         combined_start,
         audio_mode,
-        false,
-        0,
-    )
-}
-
-fn exercise_rollover(
-    partial: bool,
-    bad_response: bool,
-    owned: bool,
-    match_request: bool,
-    native_media: bool,
-    archive_media: bool,
-    combined_start: bool,
-    audio_mode: u8,
-    rollover_deny: bool,
-    automatic_rollover: u8,
-) -> Test {
-    // The shared unoptimized debug future in exercise_rollover_inner exceeds the
-    // default 2 MiB Rust test-thread stack on rollover paths; run with an explicit
-    // 16 MiB stack matching unifi_direct_task_effect_contract.
-    let task = std::thread::Builder::new()
-        .name("http-serializer-rollover".into())
-        .stack_size(16 * 1024 * 1024)
-        .spawn(move || {
-            exercise_rollover_inner(
-                partial,
-                bad_response,
-                owned,
-                match_request,
-                native_media,
-                archive_media,
-                combined_start,
-                audio_mode,
-                rollover_deny,
-                automatic_rollover,
-            )
-            .map_err(|error| error.to_string())
-        })?;
-    task.join()
-        .map_err(|_| "http serializer rollover fixture thread panicked")?
-        .map_err(Into::into)
-}
-
-fn exercise_rollover_inner(
-    partial: bool,
-    bad_response: bool,
-    owned: bool,
-    match_request: bool,
-    native_media: bool,
-    archive_media: bool,
-    combined_start: bool,
-    audio_mode: u8,
-    rollover_deny: bool,
-    automatic_rollover: u8,
-) -> Test {
+    } = scenario;
     let private_media = if audio_mode == 9 || audio_mode == 11 {
         let mut bytes = Vec::new();
         let limit = if audio_mode == 11 {
@@ -4709,7 +4690,7 @@ fn exercise_rollover_inner(
                                 Duration::from_secs(5),
                             )
                             .await
-                            .expect_err("missing checkpoint must not write");
+                                .err().ok_or("missing checkpoint must not write")?;
                         assert_eq!(missing.reason, HandoffError::CheckpointRequired);
                         if native_media {
                             policy.0.set(true);
@@ -4972,6 +4953,7 @@ fn exercise_rollover_inner(
                                 };
                             }
                             if combined_start && archive_media {
+                                use fss_reference::unifi_direct::http_stream::media_archive;
                                 let (storage, archive_policy) = preflight_archive_storage(
                                     task, cx, clock, &dir, "combined-archive", conditions.camera,
                                 )?;
@@ -4986,44 +4968,46 @@ fn exercise_rollover_inner(
                                     observed,
                                     ContentDigest::sha256(b"fixture certificate"),
                                 ).await?;
-                                let capture = trial_http_checkpoint::Capture {
+                                let mut wrong = conditions;
+                                wrong.listener.set_port(if wrong.listener.port() == u16::MAX { 1 } else { wrong.listener.port() + 1 });
+                                let request = media::Request {
+                                    plan: &checkpoint.plan,
+                                    current: wrong,
+                                    baseline: &checkpoint.baseline,
+                                    checkpoint: &checkpoint.anchored,
+                                    authority: &Guard(true),
                                     framer: Framer::new(FlvLimits::default(), 1024 * 1024)?,
                                     recorder: recording::Recorder::new(
                                         SourceKey { connection: 1, generation: 1 },
                                         recording::Limits::default(),
                                     )?,
-                                    storage,
-                                    policy: archive_policy,
                                     wait: Duration::from_secs(5),
                                     chunk_bytes: 4096,
                                     max_bytes: 1024 * 1024,
                                 };
-                                let mut wrong = conditions;
-                                wrong.listener.set_port(if wrong.listener.port() == u16::MAX { 1 } else { wrong.listener.port() + 1 });
-                                let refused = trial_http_checkpoint::start(
+                                let mut retain = |permit: &mut CommittedEffect, observation| {
+                                    trial_http_checkpoint::retain_start_response(task, cx, clock, &mut effects, &resource, permit, observation)
+                                };
+                                let refused = Box::pin(media_archive::start_with_response(
                                     task, cx, clock, &mut owner,
                                     native_listener.as_mut().ok_or("missing media listener")?,
-                                    checkpoint, wrong, &Guard(true), capture, permit, &mut effects, &resource,
-                                    |p, g| p == peer && g == 1,
-                                ).await;
-                                let (capture, permit) = match refused.state {
-                                    trial_http_checkpoint::StartState::Preflight { reason, capture, permit } => {
-                                        assert_eq!(reason, fss_reference::unifi_direct::http_stream::media_archive::StartPreflight::Binding);
-                                        (capture, permit)
+                                    media_archive::Start { request, storage, policy: archive_policy }, permit,
+                                    |p, g| p == peer && g == 1, &mut retain,
+                                )).await;
+                                let (mut inputs, permit) = match refused {
+                                    Err(media_archive::StartRefusal::Preflight { reason, inputs, permit }) => {
+                                        assert_eq!(reason, media_archive::StartPreflight::Binding);
+                                        (inputs, permit)
                                     }
                                     _ => return Err("checkpointed start accepted wrong listener".into()),
                                 };
-                                let started = trial_http_checkpoint::start(
+                                inputs.request.current = conditions;
+                                let driver = Box::pin(media_archive::start_with_response(
                                     task, cx, clock, &mut owner,
                                     native_listener.as_mut().ok_or("missing media listener")?,
-                                    refused.checkpoint, conditions, &Guard(true), capture, permit, &mut effects, &resource,
-                                    |p, g| p == peer && g == 1,
-                                ).await;
-                                let driver = match started.state {
-                                    trial_http_checkpoint::StartState::Started(driver) => driver,
-                                    _ => return Err("checkpointed archive start refused".into()),
-                                };
-                                let _checkpoint = started.checkpoint;
+                                    *inputs, permit, |p, g| p == peer && g == 1, &mut retain,
+                                )).await.map_err(|_| "checkpointed archive start refused")?;
+                                let _checkpoint = checkpoint.owners;
                                 Box::pin(archive_http_media(None, Some(driver), task, cx, clock, &dir, conditions.camera)).await?;
                                 drop(owner);
                                 fixture.join().map_err(|_| "fixture panic")??;
@@ -5071,36 +5055,44 @@ fn exercise_rollover_inner(
                                 let checkpoint_parent = dir.join("av-checkpoint-parent");
                                 std::fs::DirBuilder::new().mode(0o700).create(&checkpoint_parent)?;
                                 let checkpoint = trial_http_checkpoint::prepare(task, cx, clock, checkpoint_parent.join("checkpoint"), fresh_plan, fresh, ContentDigest::sha256(b"fixture certificate")).await?;
-                                let capture = trial_http_checkpoint::AvCapture {
+                                let mut wrong = conditions;
+                                wrong.listener.set_port(if wrong.listener.port() == u16::MAX { 1 } else { wrong.listener.port() + 1 });
+                                let request = media::Request {
+                                    plan: &checkpoint.plan,
+                                    current: wrong,
+                                    baseline: &checkpoint.baseline,
+                                    checkpoint: &checkpoint.anchored,
+                                    authority: &Guard(true),
                                     framer: if audio_mode == 11 {
                                         Framer::with_mode(FlvLimits::default(), 8 * 1024 * 1024, fss_packet::extended_flv::stream::SearchMode::ZeroStreamId)?
                                     } else { Framer::new(FlvLimits::default(), 1024 * 1024)? },
                                     recorder: recording::Recorder::new(SourceKey { connection: 1, generation: 1 }, recording::Limits::default())?,
-                                    storage, retention: ContentDigest::sha256(b"preflight retention"), policy: av_policy,
-                                    supplied_unverified_audio: Some([0x14, 0x08]), wait: Duration::from_secs(5), chunk_bytes: 4096,
+                                    wait: Duration::from_secs(5), chunk_bytes: 4096,
                                     max_bytes: if audio_mode == 11 { 8 * 1024 * 1024 } else { 1024 * 1024 },
                                 };
-                                let mut wrong = conditions;
-                                wrong.listener.set_port(if wrong.listener.port() == u16::MAX { 1 } else { wrong.listener.port() + 1 });
-                                let refused = Box::pin(trial_http_checkpoint::start_av(task, cx, clock, &mut owner,
-                                    native_listener.as_mut().ok_or("missing media listener")?, checkpoint, wrong, &Guard(true), capture, permit, &mut effects, &resource,
-                                    |p, g| p == peer && g == 1)).await;
-                                let (capture, permit) = match refused.state {
-                                    trial_http_checkpoint::AvStartState::Preflight { reason, capture, permit } => {
+                                let inputs = Box::new(startup::Start {
+                                    request, storage, retention: ContentDigest::sha256(b"preflight retention"),
+                                    policy: av_policy, supplied_unverified_audio: Some([0x14, 0x08]),
+                                });
+                                let mut retain = |permit: &mut CommittedEffect, observation| {
+                                    trial_http_checkpoint::retain_start_response(task, cx, clock, &mut effects, &resource, permit, observation)
+                                };
+                                let refused = Box::pin(startup::start_with_response(task, cx, clock, &mut owner,
+                                    native_listener.as_mut().ok_or("missing media listener")?, inputs, permit,
+                                    |p, g| p == peer && g == 1, &mut retain)).await;
+                                let (mut inputs, permit) = match refused.err().map(|failure| *failure) {
+                                    Some(startup::StartRefusal::Preflight { reason, inputs, permit }) => {
                                         assert_eq!(reason, startup::StartPreflight::Binding);
-                                        assert_eq!(capture.supplied_unverified_audio, Some([0x14, 0x08]));
-                                        (capture, permit)
+                                        assert_eq!(inputs.supplied_unverified_audio, Some([0x14, 0x08]));
+                                        (inputs, permit)
                                     }
                                     _ => return Err("checkpointed A/V accepted wrong listener".into()),
                                 };
-                                let started = Box::pin(trial_http_checkpoint::start_av(task, cx, clock, &mut owner,
-                                    native_listener.as_mut().ok_or("missing media listener")?, refused.checkpoint, conditions, &Guard(true), capture, permit, &mut effects, &resource,
-                                    |p, g| p == peer && g == 1)).await;
-                                coordinated_start = Some(match started.state {
-                                    trial_http_checkpoint::AvStartState::Started(driver) => driver,
-                                    _ => return Err("checkpointed A/V start refused".into()),
-                                });
-                                av_checkpoint = Some(Box::new(started.checkpoint));
+                                inputs.request.current = conditions;
+                                coordinated_start = Some(Box::pin(startup::start_with_response(task, cx, clock, &mut owner,
+                                    native_listener.as_mut().ok_or("missing media listener")?, inputs, permit,
+                                    |p, g| p == peer && g == 1, &mut retain)).await.map_err(|_| "checkpointed A/V start refused")?);
+                                av_checkpoint = Some(Box::new(checkpoint));
                                 None
                             } else if (5..=9).contains(&audio_mode) {
                                 use fss_reference::unifi_direct::{av_owned_sink, http_stream::media_av_startup as startup};
@@ -5229,6 +5221,8 @@ fn exercise_rollover_inner(
                                 None => None,
                             };
                             if audio_mode != 0 {
+                                // Keep separate audio pipelines out of the control-only poll frame.
+                                return Box::pin(async {
                                 use fss_reference::unifi_direct::{av_owned_sink, http_stream::media_av_bootstrap};
                                 let policy = av_owned_sink::BootstrapPolicy {
                                     allow_initial_video_only: false,
@@ -5240,6 +5234,7 @@ fn exercise_rollover_inner(
                                     evidence_limits: fss_reference::unifi_direct::evidence::Limits::default(),
                                 };
                                 if (5..=11).contains(&audio_mode) {
+                                    return Box::pin(async {
                                     use fss_reference::unifi_direct::{archive, av_worker, http_stream::{media_av_archive as av_archive, media_av_startup as startup}, source_coordinator::ArchiveAdmission, source_worker};
                                     let mut bootstrap = coordinated_start.ok_or("missing coordinated startup")?;
                                     bootstrap = match bootstrap.finish() {
@@ -5446,7 +5441,8 @@ fn exercise_rollover_inner(
                                     let _retained_custody = (parts.connected, parts.source, archive_parts, source_pins, observations, seed_owners, av_checkpoint);
                                     drop(owner);
                                     fixture.join().map_err(|_| "fixture panic")??;
-                                    return Ok(());
+                                    Ok(())
+                                    }).await;
                                 }
                                 let connected = connected.ok_or("missing connected media")?;
                                 let connected = if audio_mode == 4 {
@@ -5504,7 +5500,7 @@ fn exercise_rollover_inner(
                                     Err(media_av_bootstrap::HandoffRefusal::NotReady(_)) => return Err("audio bootstrap unexpectedly incomplete".into()),
                                     Err(media_av_bootstrap::HandoffRefusal::Bootstrap { refusal, .. }) => return Err(format!("audio bootstrap refused: {:?}", refusal.reason).into()),
                                 };
-                                assert!(handoff.bootstrap.first_segment.fragment().bytes().len() > 0);
+                                    assert!(!handoff.bootstrap.first_segment.fragment().bytes().is_empty());
                                 use fss_reference::unifi_direct::{archive, av_worker};
                                 let (mut storage, _) = preflight_archive_storage(
                                     task, cx, clock, &dir,
@@ -5533,6 +5529,7 @@ fn exercise_rollover_inner(
                                 let mut archive_handoff = handoff.into_archive(*storage.av)
                                     .map_err(|_| "audio archive worker construction refused")?;
                                 if audio_mode == 4 {
+                                    return Box::pin(async {
                                     use fss_reference::unifi_direct::{http_stream::media_av_archive as av_archive, source_coordinator::ArchiveAdmission, source_worker};
                                     let mut archive = av_archive::Driver::attach(archive_handoff, storage.coordinator)
                                         .map_err(|_| "HTTP audio archive attachment refused")?;
@@ -5565,10 +5562,10 @@ fn exercise_rollover_inner(
                                         }
                                     }
                                     if source_pins.is_empty() || !archive.seal_prefix() { return Err("bootstrap prefix was not published".into()); }
-                                    if matches!(automatic_rollover, 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54) {
+                                    if matches!(automatic_rollover, 46..=54) {
                                         let manager = build_reuse_manager(archive, &dir)?;
                                         let bound = native_listener.take().ok_or("missing supervisor listener")?;
-                                        let result = boxed_managed_supervisor(manager, bound, task, cx, clock, admission, policy,
+                                        let result = boxed_managed_supervisor(manager, bound, FixtureContext { task, cx, clock, admission, policy },
                                             expected_effect_digest, automatic_rollover).await?;
                                         let completed = match result {
                                             SupervisorRun::Recorded(fixture) if matches!(automatic_rollover, 46 | 48 | 49) => fixture,
@@ -5624,9 +5621,9 @@ fn exercise_rollover_inner(
                                                     std::future::pending::<()>().await;
                                                 });
                                                 std::future::poll_fn(|cx| match std::future::Future::poll(interrupted.as_mut(), cx) {
-                                                    Poll::Pending => Poll::Ready(()),
-                                                    Poll::Ready(()) => panic!("interrupted drain unexpectedly completed"),
-                                                }).await;
+                                                    Poll::Pending => Poll::Ready(Ok(())),
+                                                    Poll::Ready(()) => Poll::Ready(Err("interrupted drain unexpectedly completed")),
+                                                }).await?;
                                                 drop(interrupted);
                                                 assert_eq!(Box::pin(drain.join_av()).await, general::JoinResult::Retained);
                                                 let report = Box::pin(drain.join_available()).await;
@@ -5955,9 +5952,9 @@ fn exercise_rollover_inner(
                                     }
                                     let mut interrupted = Box::pin(transition.step_auto(task, cx, clock, admission, auto));
                                     std::future::poll_fn(|context| match std::future::Future::poll(interrupted.as_mut(), context) {
-                                        Poll::Pending => Poll::Ready(()),
-                                        Poll::Ready(_) => panic!("automatic accept did not wait"),
-                                    }).await;
+                                            Poll::Pending => Poll::Ready(Ok(())),
+                                            Poll::Ready(_) => Poll::Ready(Err("automatic accept did not wait")),
+                                        }).await?;
                                     drop(interrupted);
                                     assert!(matches!(transition.step_auto(task, cx, clock, admission, auto).await, reconnect::AutoStep::Interrupted));
                                     assert_eq!(transition.acknowledge_interrupted(), Some(canceled_key));
@@ -5973,8 +5970,8 @@ fn exercise_rollover_inner(
                                         reconnect::AutoStep::Ready(key) if key == next_key));
                                     if automatic_rollover == 44 {
                                         if dir.join("http-reconnected-av").exists() { return Err("reuse created a successor root".into()); }
-                                        let reuse_state = boxed_reuse_bootstrap(transition, task, cx, clock, admission, policy,
-                                            pins, offers, expected, old_key, next_key, expected_effect_digest,
+                                        let reuse_state = boxed_reuse_bootstrap(transition, FixtureContext { task, cx, clock, admission, policy },
+                                            ReuseHistory { old_pins: pins, old_offers: offers, old_expected: expected, old_key, next_key, effect: expected_effect_digest },
                                             parked.ok_or("parked manager missing")?).await?;
                                         let reuse_state = finish_reuse_bootstrap(reuse_state)?;
                                         boxed_reuse_archive(reuse_state, task, cx, clock, admission).await?;
@@ -6125,7 +6122,8 @@ fn exercise_rollover_inner(
                                         source_pins, observations, next_source_pins, next_observations);
                                     drop(owner);
                                     fixture.join().map_err(|_| "fixture panic")??;
-                                    return Ok(());
+                                    Ok(())
+                                    }).await;
                                 }
                                 archive_handoff.worker.offer(archive_handoff.first_segment)
                                     .map_err(|_| "audio archive segment refused")?;
@@ -6162,7 +6160,8 @@ fn exercise_rollover_inner(
                                 let _retained_custody = (archive_handoff.connected, archive_handoff.origin, parts, storage.coordinator, forwarded);
                                 drop(owner);
                                 fixture.join().map_err(|_| "fixture panic")??;
-                                return Ok(());
+                                Ok(())
+                                }).await;
                             }
                             let connected = connected.ok_or("missing connected media")?;
                             if archive_media {
@@ -6273,7 +6272,7 @@ fn exercise_rollover_inner(
                                 Duration::from_secs(5),
                             )
                             .await
-                            .expect_err("owner must deny write");
+                                .err().ok_or("owner must deny write")?;
                         assert_eq!(denied.reason, HandoffError::Denied);
                         policy.0.set(true);
                         let permit = match owner
@@ -6388,7 +6387,7 @@ fn exercise_rollover_inner(
                             Duration::from_secs(1),
                         )
                         .await
-                        .expect_err("missing checkpoint must not write");
+                            .err().ok_or("missing checkpoint must not write")?;
                     assert_eq!(missing.reason, HandoffError::CheckpointRequired);
                     assert!(!polled.get());
                     let wrong = session
@@ -6404,7 +6403,7 @@ fn exercise_rollover_inner(
                             Duration::from_secs(1),
                         )
                         .await
-                        .expect_err("mismatched checkpoint must not write");
+                            .err().ok_or("mismatched checkpoint must not write")?;
                     assert_eq!(wrong.reason, HandoffError::CheckpointRequired);
                     assert!(!polled.get());
                     let refusal = session
@@ -6420,7 +6419,7 @@ fn exercise_rollover_inner(
                             Duration::from_secs(1),
                         )
                         .await
-                        .expect_err("denied must not write");
+                            .err().ok_or("denied must not write")?;
                     assert_eq!(refusal.reason, HandoffError::Denied);
                     assert!(!polled.get());
                     let stale = Preconditions {
@@ -6440,7 +6439,7 @@ fn exercise_rollover_inner(
                             Duration::from_secs(1),
                         )
                         .await
-                        .expect_err("stale fence must not write");
+                            .err().ok_or("stale fence must not write")?;
                     assert_eq!(refusal.reason, HandoffError::Stale);
                     assert!(!polled.get());
                     let refusal = session
@@ -6456,7 +6455,7 @@ fn exercise_rollover_inner(
                             Duration::from_secs(1),
                         )
                         .await
-                        .expect_err("changed other track must not write");
+                            .err().ok_or("changed other track must not write")?;
                     assert_eq!(refusal.reason, HandoffError::Stale);
                     assert!(!polled.get());
                     let result = session

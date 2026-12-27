@@ -476,17 +476,28 @@ fn t85_manifest(root: &Path) -> TestResult<SiteManifest> {
     Ok(manifest)
 }
 
-fn build_event(
-    event_id: &str,
+struct EventRevision<'a> {
+    event_id: &'a str,
     revision: u64,
     supersedes: Option<ContentDigest>,
     state: EventState,
     kind: EventKind,
+}
+
+fn build_event(
+    event: EventRevision<'_>,
     zone: &str,
     evidence_digest: ContentDigest,
     failure_domain: &str,
     ts_ns: i128,
 ) -> TestResult<EventHypothesis> {
+    let EventRevision {
+        event_id,
+        revision,
+        supersedes,
+        state,
+        kind,
+    } = event;
     let ev = EventHypothesis {
         schema: EventHypothesis::SCHEMA.to_owned(),
         event_id: EventId::parse(event_id)?,
@@ -681,11 +692,13 @@ fn rc_t85_sigkill_producer_child() -> TestResult {
 
             // 1. Publish Event A (rev 1) -> writes delta + checkpoint #1
             let ev_a1 = build_event(
-                "event:t85-alpha",
-                1,
-                None,
-                EventState::Witnessed,
-                EventKind::UnknownPresence,
+                EventRevision {
+                    event_id: "event:t85-alpha",
+                    revision: 1,
+                    supersedes: None,
+                    state: EventState::Witnessed,
+                    kind: EventKind::UnknownPresence,
+                },
                 "north_gate_initial",
                 digest_a,
                 "sensor:t85-north",
@@ -695,11 +708,13 @@ fn rc_t85_sigkill_producer_child() -> TestResult {
 
             // 2. Add Event B (canary secret) -> writes delta + checkpoint #2
             let ev_b1 = build_event(
-                "event:t85-beta-canary",
-                1,
-                None,
-                EventState::Witnessed,
-                EventKind::UnknownPresence,
+                EventRevision {
+                    event_id: "event:t85-beta-canary",
+                    revision: 1,
+                    supersedes: None,
+                    state: EventState::Witnessed,
+                    kind: EventKind::UnknownPresence,
+                },
                 "canary_vault_secret_7719",
                 digest_b,
                 "sensor:t85-vault",
@@ -735,11 +750,13 @@ fn rc_t85_sigkill_producer_child() -> TestResult {
                 .live_search_mut()
                 .set_checkpoint_publish_paused(true);
             let ev_a2 = build_event(
-                "event:t85-alpha",
-                2,
-                Some(ev_a1.revision_digest()),
-                EventState::Indeterminate,
-                EventKind::PerimeterBreach,
+                EventRevision {
+                    event_id: "event:t85-alpha",
+                    revision: 2,
+                    supersedes: Some(ev_a1.revision_digest()),
+                    state: EventState::Indeterminate,
+                    kind: EventKind::PerimeterBreach,
+                },
                 "north_gate_verified",
                 digest_a,
                 "sensor:t85-north",
@@ -771,8 +788,7 @@ fn rc_t85_sigkill_producer_child() -> TestResult {
 }
 
 fn run_sigkill_producer(root: &Path, phase: &str, ready_marker: &str) -> TestResult {
-    let exe = std::env::current_exe()?;
-    let mut child = Command::new(&exe)
+    let mut child = Command::new(std::env::current_exe()?)
         .arg("--exact")
         .arg("rc_t85_sigkill_producer_child")
         .arg("--nocapture")
@@ -1259,11 +1275,13 @@ fn case_10_adversarial_skipped_batch_stale_model_redaction_tiny_budget_and_corru
             )?,
         )?;
         let ev = build_event(
-            "event:t85-case10",
-            1,
-            None,
-            EventState::Witnessed,
-            EventKind::UnknownPresence,
+            EventRevision {
+                event_id: "event:t85-case10",
+                revision: 1,
+                supersedes: None,
+                state: EventState::Witnessed,
+                kind: EventKind::UnknownPresence,
+            },
             "courtyard_sensor",
             digest_a,
             "sensor:t85-north",

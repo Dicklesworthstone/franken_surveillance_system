@@ -16,9 +16,10 @@
 //!    evidence-localized concept verification (`INV-013`) + prompt-injection quarantine;
 //! 6. [`PerceptionEvalHarness`] (`FSS-080` in `fss-model-ir`) — zero-leakage sealed 9-slice
 //!    held-out AUPRC / recall Wilson 95% LCB / FAR / ECE / Brier / `RISK-007` / `COST-ANALYZE-001`
-//!    reporting;
-//! Plus canonical single-camera [`EventHypothesis`] (`FSS-007`) verifying single-sensor genesis
-//! stays strictly `Hypothesized` (never silently `Corroborated`, never granting effect authority).
+//!    reporting.
+//!
+//! The canonical single-camera [`EventHypothesis`] (`FSS-007`) check verifies that single-sensor
+//! genesis stays `Hypothesized`, never becomes `Corroborated` on its own and grants no effect authority.
 
 use std::error::Error;
 use std::time::Instant;
@@ -905,7 +906,7 @@ fn wpq_090_end_to_end_six_stage_perception_cascade() -> TestResult {
         "{{\"stages_integrated\":6,\"canonical_slices\":{},\"degraded_false_certainty\":{},\"single_sensor_hypothesized\":{},\"zero_effect_authority\":{}}}",
         report.slices.len(),
         report.degraded_false_certainty_count,
-        hyp.state == EventState::Hypothesized,
+        matches!(hyp.state, EventState::Hypothesized),
         !report.grants_effect_authority,
     );
     assert_eq!(expected, observed);

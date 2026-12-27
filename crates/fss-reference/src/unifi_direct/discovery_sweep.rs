@@ -25,48 +25,6 @@ use std::{
 const CANCEL_POLL: Duration = Duration::from_millis(100);
 const MAX_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
-#[cfg(test)]
-mod host_plan_tests {
-    use super::host_plans;
-    use std::{collections::BTreeSet, net::Ipv4Addr};
-
-    #[test]
-    fn covers_each_other_host_once_across_all_supported_scopes() {
-        for prefix in 20..=30 {
-            let mask = u32::MAX << (32 - prefix);
-            let base = u32::from(Ipv4Addr::new(10, 32, 0, 0)) & mask;
-            let last = base | !mask;
-            for own in [base + 1, last - 1] {
-                for limited in [false, true] {
-                    let pages = host_plans(Ipv4Addr::from(own), prefix, 12345, limited).unwrap();
-                    assert!(pages.len() <= 17);
-                    let mut hosts = BTreeSet::new();
-                    for page in pages {
-                        assert!((1..=4).contains(&page.len()));
-                        for window in page {
-                            assert!(window.len() <= 64);
-                            assert_eq!(*window[0].ip(), Ipv4Addr::from(last));
-                            assert!(window.iter().all(|target| target.port() == 12345));
-                            if limited {
-                                assert_eq!(*window[1].ip(), Ipv4Addr::BROADCAST);
-                            }
-                            for target in window.iter().skip(1 + usize::from(limited)) {
-                                let address = u32::from(*target.ip());
-                                assert!(address > base && address < last && address != own);
-                                assert!(hosts.insert(address));
-                            }
-                        }
-                    }
-                    assert_eq!(hosts.len(), usize::try_from(last - base - 2).unwrap());
-                }
-            }
-        }
-        assert!(host_plans(Ipv4Addr::new(10, 0, 0, 1), 19, 10001, false).is_err());
-        assert!(host_plans(Ipv4Addr::new(10, 0, 0, 0), 24, 10001, false).is_err());
-        assert!(host_plans(Ipv4Addr::new(10, 0, 0, 1), 24, 0, false).is_err());
-    }
-}
-
 /// Construct bounded windows covering each usable address other than the
 /// selected interface address. A planned target is not proof of delivery,
 /// device absence, identity, or authority to configure a discovered device.
@@ -530,5 +488,47 @@ impl<'scope, 'task> Runner<'scope, 'task> {
             },
             refresh,
         })
+    }
+}
+
+#[cfg(test)]
+mod host_plan_tests {
+    use super::host_plans;
+    use std::{collections::BTreeSet, net::Ipv4Addr};
+
+    #[test]
+    fn covers_each_other_host_once_across_all_supported_scopes() {
+        for prefix in 20..=30 {
+            let mask = u32::MAX << (32 - prefix);
+            let base = u32::from(Ipv4Addr::new(10, 32, 0, 0)) & mask;
+            let last = base | !mask;
+            for own in [base + 1, last - 1] {
+                for limited in [false, true] {
+                    let pages = host_plans(Ipv4Addr::from(own), prefix, 12345, limited).unwrap();
+                    assert!(pages.len() <= 17);
+                    let mut hosts = BTreeSet::new();
+                    for page in pages {
+                        assert!((1..=4).contains(&page.len()));
+                        for window in page {
+                            assert!(window.len() <= 64);
+                            assert_eq!(*window[0].ip(), Ipv4Addr::from(last));
+                            assert!(window.iter().all(|target| target.port() == 12345));
+                            if limited {
+                                assert_eq!(*window[1].ip(), Ipv4Addr::BROADCAST);
+                            }
+                            for target in window.iter().skip(1 + usize::from(limited)) {
+                                let address = u32::from(*target.ip());
+                                assert!(address > base && address < last && address != own);
+                                assert!(hosts.insert(address));
+                            }
+                        }
+                    }
+                    assert_eq!(hosts.len(), usize::try_from(last - base - 2).unwrap());
+                }
+            }
+        }
+        assert!(host_plans(Ipv4Addr::new(10, 0, 0, 1), 19, 10001, false).is_err());
+        assert!(host_plans(Ipv4Addr::new(10, 0, 0, 0), 24, 10001, false).is_err());
+        assert!(host_plans(Ipv4Addr::new(10, 0, 0, 1), 24, 0, false).is_err());
     }
 }

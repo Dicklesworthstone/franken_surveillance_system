@@ -227,7 +227,7 @@ fn foreign_or_malformed_outcome_preserves_original_retry_uncertainty() -> TestRe
             2 => foreign.target_camera_id = Some("sensor:unapproved".into()),
             3 => {
                 foreign.observed_history_root =
-                    ContentDigest::parse(&format!("sha256:{}", "0".repeat(64)))?
+                    ContentDigest::parse(format!("sha256:{}", "0".repeat(64)))?
             }
             4 => {
                 foreign.postcondition = ControlPostcondition::ManifestApplied {

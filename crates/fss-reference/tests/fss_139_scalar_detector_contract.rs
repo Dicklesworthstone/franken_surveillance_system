@@ -700,11 +700,7 @@ fn stale_generation_and_incompatible_version_refuse_without_partial_outputs() ->
     let cx = ScalarExecCx::new();
 
     // Replace one input with a stale generation tensor: both direct and planned executors must refuse.
-    inputs[0].1 = Tensor::from_values(
-        Shape::new(vec![1, 2, 4, 4])?,
-        &vec![0.25_f32; 32],
-        stale_gen,
-    )?;
+    inputs[0].1 = Tensor::from_values(Shape::new(vec![1, 2, 4, 4])?, &[0.25_f32; 32], stale_gen)?;
     let stale_direct = matches!(
         ScalarExecutor::run(&graph, &inputs, ExecBudget::unlimited(), &cx),
         Err(ExecError::GenerationMismatch {

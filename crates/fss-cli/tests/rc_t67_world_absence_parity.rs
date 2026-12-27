@@ -259,7 +259,8 @@ fn rc_t67_single_witness_ablation_truth_table_and_common_cause_guard() -> TestRe
 
     // Independent finite truth table: degrade EACH single witness separately and assert exact
     // completeness, exact refusal token, residual injection, and action refusal!
-    let cases: Vec<(&str, &str, Box<dyn Fn(&mut CertifiedAbsenceInput)>, u64)> = vec![
+    type WitnessAblation = Box<dyn Fn(&mut CertifiedAbsenceInput)>;
+    let cases: Vec<(&str, &str, WitnessAblation, u64)> = vec![
         (
             "clock_uncertainty",
             "clock_uncertainty_exceeded",

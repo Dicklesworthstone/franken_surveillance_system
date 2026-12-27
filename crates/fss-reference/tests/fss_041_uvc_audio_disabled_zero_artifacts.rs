@@ -25,21 +25,21 @@ use fss_reference::adapter_uvc_mode::{
 use fss_reference::adapter_uvc_session::{
     CAP_UVC_CAPTURE, UvcCaptureSession, UvcSessionError, UvcSessionState,
 };
+use uvc::TestResult;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 struct TempDir(PathBuf);
 
 impl TempDir {
-    fn new(tag: &str) -> Self {
+    fn new(tag: &str) -> std::io::Result<Self> {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
             "fss-041-audio-off-{tag}-{}-{n}",
             std::process::id()
         ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
+        fs::create_dir(&dir)?;
+        Ok(Self(dir))
     }
 }
 
@@ -55,41 +55,39 @@ fn emit_caplog(step: &str, duration_ms: u128, payload: &str) {
     );
 }
 
-fn build_synthetic_composite_uvc_uac_sysfs(root: &Path) -> PathBuf {
+fn build_synthetic_composite_uvc_uac_sysfs(root: &Path) -> TestResult<PathBuf> {
     let usb_dev = root.join("usb_1_7");
     let v0_iface = usb_dev.join("1-7:1.0");
     let audio_iface = usb_dev.join("1-7:1.2");
-    fs::create_dir_all(&v0_iface).unwrap();
-    fs::create_dir_all(&audio_iface).unwrap();
+    fs::create_dir_all(&v0_iface)?;
+    fs::create_dir_all(&audio_iface)?;
 
-    fs::write(usb_dev.join("idVendor"), "2e1a\n").unwrap();
-    fs::write(usb_dev.join("idProduct"), "4c01\n").unwrap();
-    fs::write(usb_dev.join("bcdDevice"), "0104\n").unwrap();
-    fs::write(usb_dev.join("busnum"), "1\n").unwrap();
-    fs::write(usb_dev.join("devnum"), "7\n").unwrap();
-    fs::write(usb_dev.join("manufacturer"), "Arashi Vision\n").unwrap();
-    fs::write(usb_dev.join("product"), "Insta360 Link\n").unwrap();
+    fs::write(usb_dev.join("idVendor"), "2e1a\n")?;
+    fs::write(usb_dev.join("idProduct"), "4c01\n")?;
+    fs::write(usb_dev.join("bcdDevice"), "0104\n")?;
+    fs::write(usb_dev.join("busnum"), "1\n")?;
+    fs::write(usb_dev.join("devnum"), "7\n")?;
+    fs::write(usb_dev.join("manufacturer"), "Arashi Vision\n")?;
+    fs::write(usb_dev.join("product"), "Insta360 Link\n")?;
     fs::write(
         usb_dev.join("serial"),
         "RAW-PRIVATE-SERIAL-NEVER-IN-RECEIPT\n",
-    )
-    .unwrap();
-    fs::write(v0_iface.join("bInterfaceClass"), "0e\n").unwrap();
+    )?;
+    fs::write(v0_iface.join("bInterfaceClass"), "0e\n")?;
     fs::write(
         v0_iface.join("uvc_vs_descriptors.bin"),
-        uvc::descriptors(&[(1920, 1080, &[333_333])], &[]),
-    )
-    .unwrap();
+        uvc::descriptors(&[(1920, 1080, &[333_333])], &[])?,
+    )?;
     // Sibling USB Audio Class interface (01) physically present -> MUST stay unclaimed!
-    fs::write(audio_iface.join("bInterfaceClass"), "01\n").unwrap();
+    fs::write(audio_iface.join("bInterfaceClass"), "01\n")?;
 
     let v4l = root.join("video4linux");
-    fs::create_dir_all(v4l.join("video0")).unwrap();
-    fs::write(v4l.join("video0/name"), "Insta360 Link Composite UVC+UAC\n").unwrap();
-    fs::write(v4l.join("video0/index"), "0\n").unwrap();
+    fs::create_dir_all(v4l.join("video0"))?;
+    fs::write(v4l.join("video0/name"), "Insta360 Link Composite UVC+UAC\n")?;
+    fs::write(v4l.join("video0/index"), "0\n")?;
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&v0_iface, v4l.join("video0/device")).unwrap();
-    v4l
+    std::os::unix::fs::symlink(&v0_iface, v4l.join("video0/device"))?;
+    Ok(v4l)
 }
 
 fn default_audio_off_policy() -> UvcModePolicy {
@@ -124,8 +122,8 @@ fn negotiate_committed(
     dev: &UvcDeviceRecord,
     pol: &UvcModePolicy,
     stream_gen: u64,
-) -> UvcModeNegotiationReceipt {
-    let neg_auth = EffectAuthority::new("svc:uvc-neg", CAP_UVC_NEGOTIATE, Some(9)).unwrap();
+) -> TestResult<UvcModeNegotiationReceipt> {
+    let neg_auth = EffectAuthority::new("svc:uvc-neg", CAP_UVC_NEGOTIATE, Some(9))?;
     let UvcProbeStageResult::Staged { probe, .. } = stage_uvc_mode_probe(
         dev,
         pol,
@@ -135,11 +133,11 @@ fn negotiate_committed(
         TimestampNs(1_000),
         ResourcePressure::Nominal,
         false,
-    )
-    .expect("stage probe") else {
-        panic!("expected Staged probe");
+    )?
+    else {
+        return Err(format!("expected staged probe for stream generation {stream_gen}").into());
     };
-    commit_verified_probe_reply(
+    Ok(commit_verified_probe_reply(
         &probe,
         pol,
         9,
@@ -148,13 +146,12 @@ fn negotiate_committed(
         TimestampNs(2_000),
         ResourcePressure::Nominal,
         false,
-    )
-    .expect("commit probe")
+    )?)
 }
 
 /// Recursively audit an entire artifact/spool directory proving ZERO audio files, extensions,
 /// or audio container magic headers exist anywhere on disk (`INV-008`, `FSS-041`).
-fn audit_directory_for_zero_audio_artifacts(root: &Path) -> (usize, usize) {
+fn audit_directory_for_zero_audio_artifacts(root: &Path) -> TestResult<(usize, usize)> {
     let forbidden_exts = [
         "wav", "pcm", "opus", "aac", "flac", "ogg", "mp3", "m4a", "uac", "alaw", "ulaw",
     ];
@@ -164,18 +161,20 @@ fn audit_directory_for_zero_audio_artifacts(root: &Path) -> (usize, usize) {
     let mut files_audited = 0usize;
     let mut total_bytes = 0usize;
     while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir).expect("read_dir") {
-            let entry = entry.expect("dir entry");
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
             let path = entry.path();
-            if path.is_dir() {
+            let file_type = entry.file_type()?;
+            if file_type.is_dir() {
                 stack.push(path);
                 continue;
             }
+            assert!(file_type.is_file(), "unexpected non-file in video spool");
             files_audited += 1;
             let name = path
                 .file_name()
                 .and_then(|s| s.to_str())
-                .unwrap_or("")
+                .ok_or("unreadable filename in video spool")?
                 .to_ascii_lowercase();
             assert!(
                 !name.contains("audio") && !name.contains("uac") && !name.contains("mic"),
@@ -190,7 +189,7 @@ fn audit_directory_for_zero_audio_artifacts(root: &Path) -> (usize, usize) {
                     path.display()
                 );
             }
-            let bytes = fs::read(&path).expect("read artifact");
+            let bytes = fs::read(&path)?;
             total_bytes += bytes.len();
             for magic in forbidden_magics {
                 assert!(
@@ -201,18 +200,19 @@ fn audit_directory_for_zero_audio_artifacts(root: &Path) -> (usize, usize) {
             }
         }
     }
-    (files_audited, total_bytes)
+    Ok((files_audited, total_bytes))
 }
 
 #[test]
-fn fss_041_audio_disabled_uvc_pipeline_emits_zero_audio_artifacts_on_disk_and_receipts() {
+fn fss_041_audio_disabled_uvc_pipeline_emits_zero_audio_artifacts_on_disk_and_receipts()
+-> TestResult {
     let start = Instant::now();
-    let sysfs = TempDir::new("sysfs");
-    let spool = TempDir::new("spool");
-    let v4l_dir = build_synthetic_composite_uvc_uac_sysfs(&sysfs.0);
+    let sysfs = TempDir::new("sysfs")?;
+    let spool = TempDir::new("spool")?;
+    let v4l_dir = build_synthetic_composite_uvc_uac_sysfs(&sysfs.0)?;
 
     // 1. FSS-038 Enumerate composite UVC+UAC device -> audio present yet UNCLAIMED & disabled!
-    let enum_auth = EffectAuthority::new("svc:uvc-enum", CAP_UVC_ENUMERATE, Some(9)).unwrap();
+    let enum_auth = EffectAuthority::new("svc:uvc-enum", CAP_UVC_ENUMERATE, Some(9))?;
     let enum_receipt = enumerate_sysfs_video4linux(
         &v4l_dir,
         9,
@@ -220,9 +220,8 @@ fn fss_041_audio_disabled_uvc_pipeline_emits_zero_audio_artifacts_on_disk_and_re
         TimestampNs(500),
         ResourcePressure::Nominal,
         false,
-    )
-    .expect("enumerate synthetic composite UVC+UAC sysfs");
-    enum_receipt.verify().expect("verify enumeration receipt");
+    )?;
+    enum_receipt.verify()?;
     assert_eq!(enum_receipt.devices.len(), 1);
     let dev = enum_receipt.devices[0].clone();
     assert_eq!(
@@ -235,14 +234,14 @@ fn fss_041_audio_disabled_uvc_pipeline_emits_zero_audio_artifacts_on_disk_and_re
 
     // 2. FSS-039 Negotiate under INV-008 audio-off lock
     let pol = default_audio_off_policy();
-    let neg1 = negotiate_committed(&dev, &pol, 1);
-    neg1.verify().expect("verify negotiation gen 1");
+    let neg1 = negotiate_committed(&dev, &pol, 1)?;
+    neg1.verify()?;
     assert!(!neg1.audio_capture_enabled);
     assert!(neg1.audio_off_verified);
 
     // 3. FSS-040 Run full capture lifecycle including unplug/replug, backpressure, and drain,
     // persisting every retained video frame and receipt into the isolated spool directory.
-    let cap_auth = EffectAuthority::new("svc:uvc-cap", CAP_UVC_CAPTURE, Some(9)).unwrap();
+    let cap_auth = EffectAuthority::new("svc:uvc-cap", CAP_UVC_CAPTURE, Some(9))?;
     let mut sess = UvcCaptureSession::start(
         &neg1,
         9,
@@ -250,30 +249,26 @@ fn fss_041_audio_disabled_uvc_pipeline_emits_zero_audio_artifacts_on_disk_and_re
         &cap_auth,
         TimestampNs(10_000),
         ResourcePressure::Nominal,
-    )
-    .expect("start UVC session");
+    )?;
 
     for seq in 0u64..5 {
         let frame = valid_mjpeg((seq + 1) as u8);
         let t0 = 20_000 + i128::from(seq) * 33_333_333;
-        let rec = sess
-            .ingest_raw_frame(
-                seq,
-                CaptureInterval::new(TimestampNs(t0), TimestampNs(t0 + 1_000)).unwrap(),
-                &frame,
-                ResourcePressure::Nominal,
-            )
-            .expect("ingest video frame");
+        let rec = sess.ingest_raw_frame(
+            seq,
+            CaptureInterval::new(TimestampNs(t0), TimestampNs(t0 + 1_000))?,
+            &frame,
+            ResourcePressure::Nominal,
+        )?;
         assert_eq!(rec.provenance, ProvenanceClass::Observed);
         assert_eq!(rec.audio_bytes_retained, 0);
-        fs::write(spool.0.join(format!("video_gen1_seq{seq:04}.mjpg")), &frame).unwrap();
+        fs::write(spool.0.join(format!("video_gen1_seq{seq:04}.mjpg")), &frame)?;
         let _ = sess.pop_buffered_frame();
     }
 
     // Unplug & replug on generation 2 -> still ZERO audio bytes or artifacts!
-    sess.record_unplug(TimestampNs(250_000_000))
-        .expect("record unplug");
-    let neg2 = negotiate_committed(&dev, &pol, 2);
+    sess.record_unplug(TimestampNs(250_000_000))?;
+    let neg2 = negotiate_committed(&dev, &pol, 2)?;
     assert!(!neg2.audio_capture_enabled);
     assert!(neg2.audio_off_verified);
     sess.reconnect_after_replug(
@@ -281,26 +276,22 @@ fn fss_041_audio_disabled_uvc_pipeline_emits_zero_audio_artifacts_on_disk_and_re
         9,
         TimestampNs(300_000_000),
         ResourcePressure::Nominal,
-    )
-    .expect("replug gen 2");
+    )?;
 
     let frame_g2 = valid_mjpeg(0x5A);
-    let rec2 = sess
-        .ingest_raw_frame(
-            0,
-            CaptureInterval::new(TimestampNs(320_000_000), TimestampNs(320_001_000)).unwrap(),
-            &frame_g2,
-            ResourcePressure::Nominal,
-        )
-        .expect("ingest gen 2 video frame");
+    let rec2 = sess.ingest_raw_frame(
+        0,
+        CaptureInterval::new(TimestampNs(320_000_000), TimestampNs(320_001_000))?,
+        &frame_g2,
+        ResourcePressure::Nominal,
+    )?;
     assert_eq!(rec2.audio_bytes_retained, 0);
-    fs::write(spool.0.join("video_gen2_seq0000.mjpg"), &frame_g2).unwrap();
+    fs::write(spool.0.join("video_gen2_seq0000.mjpg"), &frame_g2)?;
 
     // Cooperative cancel & drain
-    sess.request_cancel_and_drain(TimestampNs(400_000_000))
-        .expect("request cancel and drain");
+    sess.request_cancel_and_drain(TimestampNs(400_000_000))?;
     let receipt = sess.finalize(TimestampNs(400_001_000));
-    receipt.verify().expect("verify finalized session receipt");
+    receipt.verify()?;
 
     assert_eq!(receipt.final_state, UvcSessionState::Closed);
     assert_eq!(
@@ -317,9 +308,8 @@ fn fss_041_audio_disabled_uvc_pipeline_emits_zero_audio_artifacts_on_disk_and_re
     fs::write(
         spool.0.join("session_receipt_digest.txt"),
         format!("{}\n", receipt.receipt_digest),
-    )
-    .unwrap();
-    let (files_audited, total_bytes) = audit_directory_for_zero_audio_artifacts(&spool.0);
+    )?;
+    let (files_audited, total_bytes) = audit_directory_for_zero_audio_artifacts(&spool.0)?;
     assert_eq!(files_audited, 7); // 6 video frames + 1 digest record
     assert!(total_bytes > 0);
 
@@ -330,13 +320,14 @@ fn fss_041_audio_disabled_uvc_pipeline_emits_zero_audio_artifacts_on_disk_and_re
             "{{\"files_audited\":{files_audited},\"video_frames_admitted\":6,\"audio_bytes_retained\":0,\"audio_artifacts_emitted\":0,\"audio_off_verified\":true}}"
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn fss_041_audio_enable_or_tainted_receipt_attempts_refused_fail_closed() {
+fn fss_041_audio_enable_or_tainted_receipt_attempts_refused_fail_closed() -> TestResult {
     let start = Instant::now();
-    let neg_auth = EffectAuthority::new("svc:uvc-neg", CAP_UVC_NEGOTIATE, Some(9)).unwrap();
-    let cap_auth = EffectAuthority::new("svc:uvc-cap", CAP_UVC_CAPTURE, Some(9)).unwrap();
+    let neg_auth = EffectAuthority::new("svc:uvc-neg", CAP_UVC_NEGOTIATE, Some(9))?;
+    let cap_auth = EffectAuthority::new("svc:uvc-cap", CAP_UVC_CAPTURE, Some(9))?;
 
     let clean_dev = UvcDeviceRecord::from_vs_descriptors(
         UvcHardwareIdentity {
@@ -352,9 +343,8 @@ fn fss_041_audio_enable_or_tainted_receipt_attempts_refused_fail_closed() {
             serial_hash: Some(ContentDigest::sha256(b"serial-041")),
         },
         UvcAudioInterfaceState::AudioPresentUnclaimed,
-        Some(&uvc::descriptors(&[(1920, 1080, &[333_333])], &[])),
-    )
-    .unwrap();
+        Some(&uvc::descriptors(&[(1920, 1080, &[333_333])], &[])?),
+    )?;
 
     // 1. Policy attempting require_audio_off = false MUST be refused fail-closed (INV-008)!
     let mut bad_pol = default_audio_off_policy();
@@ -369,9 +359,8 @@ fn fss_041_audio_enable_or_tainted_receipt_attempts_refused_fail_closed() {
             TimestampNs(1_000),
             ResourcePressure::Nominal,
             false,
-        )
-        .unwrap_err(),
-        UvcModeNegotiationError::AudioOptInRequired
+        ),
+        Err(UvcModeNegotiationError::AudioOptInRequired)
     );
 
     // 2. Device record claiming audio_capture_enabled = true MUST be refused fail-closed!
@@ -393,7 +382,7 @@ fn fss_041_audio_enable_or_tainted_receipt_attempts_refused_fail_closed() {
 
     // 3. Tampered negotiation receipt trying to flip audio_capture_enabled = true MUST be refused
     //    at UvcCaptureSession::start!
-    let mut tainted_receipt = negotiate_committed(&clean_dev, &default_audio_off_policy(), 1);
+    let mut tainted_receipt = negotiate_committed(&clean_dev, &default_audio_off_policy(), 1)?;
     tainted_receipt.audio_capture_enabled = true;
     assert!(matches!(
         UvcCaptureSession::start(
@@ -408,7 +397,7 @@ fn fss_041_audio_enable_or_tainted_receipt_attempts_refused_fail_closed() {
     ));
 
     // 4. Tampered finalized receipt flipping audio_artifacts_emitted > 0 fails verify()!
-    let clean_receipt_neg = negotiate_committed(&clean_dev, &default_audio_off_policy(), 1);
+    let clean_receipt_neg = negotiate_committed(&clean_dev, &default_audio_off_policy(), 1)?;
     let sess = UvcCaptureSession::start(
         &clean_receipt_neg,
         9,
@@ -416,8 +405,7 @@ fn fss_041_audio_enable_or_tainted_receipt_attempts_refused_fail_closed() {
         &cap_auth,
         TimestampNs(10_000),
         ResourcePressure::Nominal,
-    )
-    .unwrap();
+    )?;
     let mut finalized = sess.finalize(TimestampNs(11_000));
     finalized.audio_artifacts_emitted = 1;
     assert_eq!(finalized.verify(), Err(UvcSessionError::ReceiptTampered));
@@ -427,4 +415,5 @@ fn fss_041_audio_enable_or_tainted_receipt_attempts_refused_fail_closed() {
         start.elapsed().as_millis(),
         "{\"policy_audio_on_refused\":true,\"tainted_device_refused\":true,\"tainted_negotiation_refused\":true,\"tampered_audio_artifact_count_detected\":true}",
     );
+    Ok(())
 }

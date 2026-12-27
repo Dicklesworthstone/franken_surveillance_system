@@ -475,8 +475,12 @@ fn cancel_session_in(
         .cloned()
         .ok_or_else(|| DeploymentSessionError::StoreInvalid("session workspace missing".into()))?;
     let (plan, previous) = if let Some(receipt) = previous {
-        // ubs:ignore[rust.security.constant-time-compare] Both sides are public canonical record digests.
-        if !retained.closed || receipt.plan.session_digest != session.session_digest() {
+        if !retained.closed
+            || !crate::matches_authority_digest(
+                receipt.plan.session_digest,
+                session.session_digest(),
+            )
+        {
             return Err(DurableSessionError::InvalidHistory.into());
         }
         (receipt.plan.clone(), Some(receipt))
@@ -552,8 +556,7 @@ fn cancel_session_in(
         (plan, None)
     };
     let exact = plan.approval_digest()?;
-    // ubs:ignore[rust.security.constant-time-compare] The preview publishes this digest. authorize checks the live grant.
-    if approval.is_some_and(|approved| approved != exact) {
+    if approval.is_some_and(|approved| !crate::matches_authority_digest(exact, approved)) {
         return Err(SessionCancellationError::ApprovalMismatch);
     }
     authorize(authority)?;

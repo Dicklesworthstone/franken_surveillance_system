@@ -308,10 +308,9 @@ fn manifest(addr: SocketAddr) -> Result<SiteManifest, Box<dyn Error>> {
     ))?)
 }
 
-fn capture(
-    fixture: Fixture,
-    generation: u64,
-) -> Result<(SiteManifest, Vec<Arc<CameraFrame>>, SensorDisconnectReason), Box<dyn Error>> {
+type CapturedSession = (SiteManifest, Vec<Arc<CameraFrame>>, SensorDisconnectReason);
+
+fn capture(fixture: Fixture, generation: u64) -> Result<CapturedSession, Box<dyn Error>> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let mut manifest = manifest(listener.local_addr()?)?;
     match fixture {

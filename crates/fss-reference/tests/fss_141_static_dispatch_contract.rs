@@ -388,26 +388,26 @@ fn mixed_dispatch_classes_and_fallback_reasons_preserve_bit_identical_scalar_par
     let runtime_inputs = [
         (
             "x",
-            Tensor::from_values(Shape::new(&[1, 2, 4, 4])?, &x_vals, GEN)?,
+            Tensor::from_values(Shape::new([1, 2, 4, 4])?, &x_vals, GEN)?,
         ),
         (
             "w_dyn",
-            Tensor::from_values(Shape::new(&[2, 2, 1, 1])?, &w_dyn_vals, GEN)?,
+            Tensor::from_values(Shape::new([2, 2, 1, 1])?, &w_dyn_vals, GEN)?,
         ),
         (
             "mm_rhs",
-            Tensor::from_values(Shape::new(&[1, 8, 3])?, &mm_rhs_vals, GEN)?,
+            Tensor::from_values(Shape::new([1, 8, 3])?, &mm_rhs_vals, GEN)?,
         ),
     ];
     let all_inputs = [
         ("x", runtime_inputs[0].1.clone()),
         (
             "w_const",
-            Tensor::from_values(Shape::new(&[2, 2, 3, 3])?, &w_const_vals, GEN)?,
+            Tensor::from_values(Shape::new([2, 2, 3, 3])?, &w_const_vals, GEN)?,
         ),
         (
             "b_const",
-            Tensor::from_values(Shape::new(&[2])?, &b_const_vals, GEN)?,
+            Tensor::from_values(Shape::new([2])?, &b_const_vals, GEN)?,
         ),
         ("w_dyn", runtime_inputs[1].1.clone()),
         ("mm_rhs", runtime_inputs[2].1.clone()),

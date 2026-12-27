@@ -7,7 +7,7 @@ mod common;
 use std::time::Instant;
 
 use fss_core::{ContentDigest, KnowledgeState, ProvenanceClass, TimestampNs};
-use fss_geometry::{GeometryBasis, PinholeIntrinsics, RigidPose, WorkBudget};
+use fss_geometry::{GeometryBasis, GeometryError, PinholeIntrinsics, RigidPose, WorkBudget};
 use fss_twin::calibration_monitor::CalibrationDisposition;
 use fss_twin::coverage_map::{
     CellCoverageClass, CoverageMapError, CoverageMapPolicy, CoverageSensorSpec,
@@ -15,7 +15,9 @@ use fss_twin::coverage_map::{
     MetricScaleStatus, SampleSensorVisibility, SensorOperationalState,
     TWIN_COVERAGE_MAP_RECEIPT_DOMAIN, build_coverage_map, validate_coverage_map,
 };
-use fss_twin::{ImportExpectation, ImportLimits, PropertyTwin, ScaleEvidence, import_twin};
+use fss_twin::{
+    ImportExpectation, ImportLimits, PropertyTwin, ScaleEvidence, TwinError, import_twin,
+};
 
 fn emit_caplog(step: &str, duration_ms: u128, payload: &str) {
     println!(
@@ -25,7 +27,7 @@ fn emit_caplog(step: &str, duration_ms: u128, payload: &str) {
 
 /// Build a real `MeasuredAnchor` (1.0 m/unit) evaluated `PropertyTwin` containing a ground
 /// surface at `z = 0` plus an opaque vertical occluder wall at `x = 1.0, y in [-3..3], z in [0..4]`.
-fn metric_twin_with_wall() -> PropertyTwin {
+fn metric_twin_with_wall() -> Result<PropertyTwin, TwinError> {
     let mut b = vec![7u8; 32]; // source_scene_sha256
     for text in ["test/metric-Z-up", "2026-11-22T00:00:00Z"] {
         b.extend_from_slice(&(text.len() as u16).to_le_bytes());
@@ -80,15 +82,14 @@ fn metric_twin_with_wall() -> PropertyTwin {
         ImportExpectation {
             package_sha256: ContentDigest::sha256(&bytes).bytes(),
             source_scene_sha256: [7u8; 32],
-            basis: GeometryBasis::new(2, 1).unwrap(),
+            basis: GeometryBasis::new(2, 1)?,
         },
         ImportLimits::default(),
         &mut WorkBudget::new(1_000_000),
     )
-    .expect("import metric twin with opaque wall")
 }
 
-fn look_at_pose(eye: [f64; 3], target: [f64; 3]) -> RigidPose {
+fn look_at_pose(eye: [f64; 3], target: [f64; 3]) -> Result<RigidPose, GeometryError> {
     let f = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
     let fn_len = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
     let z = [f[0] / fn_len, f[1] / fn_len, f[2] / fn_len];
@@ -111,20 +112,19 @@ fn look_at_pose(eye: [f64; 3], target: [f64; 3]) -> RigidPose {
         -(rot[1][0] * eye[0] + rot[1][1] * eye[1] + rot[1][2] * eye[2]),
         -(rot[2][0] * eye[0] + rot[2][1] * eye[1] + rot[2][2] * eye[2]),
     ];
-    RigidPose::new(rot, t).expect("valid look_at RigidPose")
+    RigidPose::new(rot, t)
 }
 
 fn make_sensor(
     id: &str,
     domain: &str,
-    eye: [f64; 3],
-    target: [f64; 3],
+    pose: RigidPose,
     basis: GeometryBasis,
     disposition: CalibrationDisposition,
     state: SensorOperationalState,
     privacy_rects: Vec<ImagePrivacyRect>,
-) -> CoverageSensorSpec {
-    CoverageSensorSpec {
+) -> Result<CoverageSensorSpec, GeometryError> {
+    Ok(CoverageSensorSpec {
         sensor_id: id.to_owned(),
         shared_failure_domain: domain.to_owned(),
         calibration_generation: 7,
@@ -132,17 +132,18 @@ fn make_sensor(
         calibration_disposition: disposition,
         operational_state: state,
         geometry_basis: basis,
-        intrinsics: PinholeIntrinsics::new(1920, 1080, 900.0, 900.0, 960.0, 540.0).unwrap(),
-        pose: look_at_pose(eye, target),
+        intrinsics: PinholeIntrinsics::new(1920, 1080, 900.0, 900.0, 960.0, 540.0)?,
+        pose,
         privacy_mask_generation: if privacy_rects.is_empty() { 0 } else { 3 },
         privacy_rects,
-    }
+    })
 }
 
 #[test]
-fn fss_098_multicamera_visibility_occlusion_privacy_redundancy_and_validation_e2e() {
+fn fss_098_multicamera_visibility_occlusion_privacy_redundancy_and_validation_e2e()
+-> Result<(), TwinError> {
     let start = Instant::now();
-    let twin = metric_twin_with_wall();
+    let twin = metric_twin_with_wall()?;
     let basis = twin.basis();
     let mut budget = WorkBudget::new(50_000_000);
 
@@ -156,43 +157,39 @@ fn fss_098_multicamera_visibility_occlusion_privacy_redundancy_and_validation_e2
     let cam_east = make_sensor(
         "sensor:cam_east",
         "power_rail_a",
-        [8.0, 0.0, 2.5],
-        [2.0, 0.0, 0.0],
+        look_at_pose([8.0, 0.0, 2.5], [2.0, 0.0, 0.0])?,
         basis,
         CalibrationDisposition::ValidUnderPolicy,
         SensorOperationalState::Online,
         vec![],
-    );
+    )?;
     let cam_north_east = make_sensor(
         "sensor:cam_north_east",
         "power_rail_b",
-        [5.0, -7.0, 5.0],
-        [3.5, 0.0, 0.0],
+        look_at_pose([5.0, -7.0, 5.0], [3.5, 0.0, 0.0])?,
         basis,
         CalibrationDisposition::ValidUnderPolicy,
         SensorOperationalState::Online,
         vec![],
-    );
+    )?;
     let cam_tampered = make_sensor(
         "sensor:cam_tampered",
         "power_rail_c",
-        [4.0, 8.0, 5.0],
-        [3.5, 0.0, 0.0],
+        look_at_pose([4.0, 8.0, 5.0], [3.5, 0.0, 0.0])?,
         basis,
         CalibrationDisposition::ValidUnderPolicy,
         SensorOperationalState::Tampered,
         vec![],
-    );
+    )?;
     let cam_invalidated = make_sensor(
         "sensor:cam_invalidated",
         "power_rail_d",
-        [4.0, -6.0, 4.0],
-        [3.5, 0.0, 0.0],
+        look_at_pose([4.0, -6.0, 4.0], [3.5, 0.0, 0.0])?,
         basis,
         CalibrationDisposition::Invalidate,
         SensorOperationalState::Online,
         vec![],
-    );
+    )?;
     let sensors = vec![cam_east, cam_north_east, cam_tampered, cam_invalidated];
 
     let zones = vec![
@@ -391,13 +388,15 @@ fn fss_098_multicamera_visibility_occlusion_privacy_redundancy_and_validation_e2
             front.independent_corroborated_cells, behind.mesh_occluded_cells, blind.uncovered_cells
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn fss_098_shared_failure_domain_privacy_mask_relative_scale_and_basis_faults_fail_closed() {
+fn fss_098_shared_failure_domain_privacy_mask_relative_scale_and_basis_faults_fail_closed()
+-> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     // Relative-only twin: must NEVER fabricate metric pixel density or pass metric floor!
-    let twin = common::twin(&[0.0], None).expect("build relative twin");
+    let twin = common::twin(&[0.0], None)?;
     assert_eq!(twin.scale(), ScaleEvidence::Relative);
     let basis = twin.basis();
     let mut budget = WorkBudget::new(20_000_000);
@@ -407,8 +406,7 @@ fn fss_098_shared_failure_domain_privacy_mask_relative_scale_and_basis_faults_fa
     let cam_masked = make_sensor(
         "sensor:cam_masked",
         "poe_switch_1",
-        [4.0, -8.0, 5.0],
-        [4.0, 0.0, 0.0],
+        look_at_pose([4.0, -8.0, 5.0], [4.0, 0.0, 0.0])?,
         basis,
         CalibrationDisposition::ValidUnderPolicy,
         SensorOperationalState::Online,
@@ -418,27 +416,25 @@ fn fss_098_shared_failure_domain_privacy_mask_relative_scale_and_basis_faults_fa
             min_y: 0,
             max_y: 1080,
         }],
-    );
+    )?;
     let cam_s1 = make_sensor(
         "sensor:cam_s1",
         "poe_switch_1",
-        [4.0, -8.0, 5.0],
-        [4.0, 0.0, 0.0],
+        look_at_pose([4.0, -8.0, 5.0], [4.0, 0.0, 0.0])?,
         basis,
         CalibrationDisposition::ValidUnderPolicy,
         SensorOperationalState::Online,
         vec![],
-    );
+    )?;
     let cam_s2 = make_sensor(
         "sensor:cam_s2",
         "poe_switch_1",
-        [8.0, -6.0, 5.0],
-        [4.0, 0.0, 0.0],
+        look_at_pose([8.0, -6.0, 5.0], [4.0, 0.0, 0.0])?,
         basis,
         CalibrationDisposition::ValidUnderPolicy,
         SensorOperationalState::Online,
         vec![],
-    );
+    )?;
     let zones = vec![CoverageZoneSpec {
         zone_id: "zone:driveway".to_owned(),
         min_x: 3.0,
@@ -489,7 +485,7 @@ fn fss_098_shared_failure_domain_privacy_mask_relative_scale_and_basis_faults_fa
 
     // GeometryBasis mismatch refused fail-closed!
     let mut bad_basis_cam = cam_s1.clone();
-    bad_basis_cam.geometry_basis = GeometryBasis::new(999, 999).unwrap();
+    bad_basis_cam.geometry_basis = GeometryBasis::new(999, 999)?;
     assert_eq!(
         build_coverage_map(
             &twin,
@@ -530,4 +526,5 @@ fn fss_098_shared_failure_domain_privacy_mask_relative_scale_and_basis_faults_fa
         start.elapsed().as_millis(),
         "{\"shared_domain_detected\":true,\"privacy_mask_enforced\":true,\"relative_scale_honest\":true,\"basis_mismatch_refused\":true,\"insufficient_probes_refused\":true}",
     );
+    Ok(())
 }

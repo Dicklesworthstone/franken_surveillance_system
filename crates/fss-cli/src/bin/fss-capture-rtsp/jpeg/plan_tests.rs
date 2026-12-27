@@ -113,12 +113,8 @@ fn automatic_selection_cannot_reuse_a_pinned_sender_approval_including_zero() ->
     automatic.approval = Some(automatic.digest()?);
     automatic.admit()?;
     let mut reordered = arguments("auto");
-    let mut pairs: Vec<_> = reordered
-        .chunks_exact(2)
-        .map(|pair| pair.to_vec())
-        .collect();
-    pairs.reverse();
-    reordered = pairs.into_iter().flatten().collect();
+    let (pairs, _) = reordered.as_chunks::<2>();
+    reordered = pairs.iter().rev().flatten().cloned().collect();
     assert_eq!(Options::parse(&reordered)?.digest()?, automatic.digest()?);
     // An automatic-sender plan approved without a privacy deployment is still refused.
     automatic.privacy = None;

@@ -1034,113 +1034,117 @@ fn async_video_worker_scenario(rollover: bool, background: u8) -> TestResult {
                 }
                 let first=first.ok_or("first publication custody missing")?;
                 if first.pin == second.pin { return Err("distinct segments share a pin".into()); }
-                let third_pin = if let Some(third) = third {
-                    use fss_object::effect_journal::FileTrustedRootPinRetainer;
-                    use fss_runtime::effect_journal::PinRetainedEffectJournal;
-                    let original = ContentDigest::sha256(third.fragment().bytes());
-                    worker.offer(third).map_err(|_| "third offer refused")?;
-                    worker.start(task, cx, clock, "fixture:video", &cost).map_err(|e| format!("capacity attempt: {e:?}"))?;
-                    let capacity = worker.join().await.ok_or("capacity completion missing")?;
-                    if capacity.runtime.is_err() { return Err("capacity runtime failed".into()); }
-                    let candidate = match capacity.outcome {
-                        video_worker::Outcome::Publication(video_worker::Publication::Refused {
-                            pending: Some(pin), reason: video_worker::Refusal::BeforePublication(av_worker::FailureReason::JournalCapacity),
-                        }) => pin,
-                        _ => return Err("video journal capacity did not retain its candidate".into()),
-                    };
-                    let retired = worker.retire().map_err(|_| "worker did not retire for rollover")?;
-                    let (mut resources, previous) = if background == 0 {
-                        retired.into_rollover().map_err(|_| "video rollover refused")?
-                    } else {
-                        let mut preflight = video_rollover_preflight::Worker::new(retired);
-                        if !matches!(preflight.start(task, &other, clock, "fixture:video", &cost), Err(video_rollover_preflight::StartError::Context)) {
-                            return Err("preflight accepted foreign context".into());
-                        }
-                        preflight.start(task, cx, clock, "fixture:video", &cost).map_err(|e|format!("preflight start: {e:?}"))?;
-                        if !matches!(preflight.start(task, cx, clock, "fixture:video", &cost), Err(video_rollover_preflight::StartError::Running)) {
-                            return Err("preflight accepted overlapping start".into());
-                        }
-                        let completion = timeout(cx.now(), Duration::from_secs(20), preflight.join()).await.map_err(|_| "preflight timeout")?.ok_or("preflight completion missing")?;
-                        if completion.runtime.is_err() { return Err("preflight runtime failed".into()); }
-                        let proof = match completion.outcome {
-                            video_rollover_preflight::Outcome::Verified(proof) => proof,
-                            _ => return Err("preflight verification refused".into()),
+                // Keep rollover temporaries separate from recovery and readback.
+                let (worker, third_pin) = Box::pin(async {
+                    let third_pin = if let Some(third) = third {
+                        use fss_object::effect_journal::FileTrustedRootPinRetainer;
+                        use fss_runtime::effect_journal::PinRetainedEffectJournal;
+                        let original = ContentDigest::sha256(third.fragment().bytes());
+                        worker.offer(third).map_err(|_| "third offer refused")?;
+                        worker.start(task, cx, clock, "fixture:video", &cost).map_err(|e| format!("capacity attempt: {e:?}"))?;
+                        let capacity = worker.join().await.ok_or("capacity completion missing")?;
+                        if capacity.runtime.is_err() { return Err("capacity runtime failed".into()); }
+                        let candidate = match capacity.outcome {
+                            video_worker::Outcome::Publication(video_worker::Publication::Refused {
+                                pending: Some(pin), reason: video_worker::Refusal::BeforePublication(av_worker::FailureReason::JournalCapacity),
+                            }) => pin,
+                            _ => return Err("video journal capacity did not retain its candidate".into()),
                         };
-                        preflight.retire().map_err(|_| "preflight failed to drain")?.into_rollover(proof).map_err(|_| "preflight transfer refused")?
-                    };
-                    if !resources.has_pending() { return Err("rollover lost the pending video".into()); }
-                    let make_store = |name: &str| -> Result<Box<dyn fss_runtime::effect_journal::EffectJournalStore>, String> {
-                        Ok(Box::new(FileEffectJournal::create(temp.0.join(name), EffectJournalLimits::default(), Arc::new(HostSpoolIo)).map_err(|e|e.to_string())?))
-                    };
-                    let retainer = FileTrustedRootPinRetainer::create(temp.0.join("switch-retainer"), EffectJournalLimits::default(), Arc::new(HostSpoolIo), ContentDigest::sha256(b"video-switch-custody"))
-                        .map_err(|e|e.to_string())?;
-                    let switch = PinRetainedEffectJournal::new(make_store("switch")?, Box::new(retainer)).map_err(|e|e.to_string())?;
-                    let object_limits = archive::StagedAvLimits { max_objects: 8192, max_object_bytes: 64 * 1024 * 1024, max_total_bytes: 128 * 1024 * 1024 };
-                    if background == 0 {
-                        let staged = archive::journal::rollover::Staged::begin(previous, make_store("next-journal")?, make_store("next-keeper")?, resources.replay())
-                        .map_err(|_| "video rollover staging refused")?;
-                    let mut active = staged.commit(switch, resources.replay()).map_err(|_| "video switch refused")?;
-                    let confirmed = active.binding().confirmed;
-                    if confirmed != second.pin { return Err("rollover changed confirmed video root".into()); }
-                    (resources, active) = match resources.attach(active) {
-                        Err(refusal) => (refusal.resources, refusal.active),
-                        Ok(_) => return Err("video attached before exact-root replay".into()),
-                    };
-                    access.allow.store(false, Ordering::Release);
-                    if resources.replay_confirmed_video(&mut active, access.as_ref(), object_limits, &mut WorkBudget::new(4_000_000_000)).is_ok() { return Err("denied video replay succeeded".into()); }
-                    if active.successor().0.replay_pin() != Some(confirmed) { return Err("denial cleared video replay fence".into()); }
-                    (resources, active) = match resources.attach(active) {
-                        Err(refusal) => (refusal.resources, refusal.active),
-                        Ok(_) => return Err("denied replay allowed video attachment".into()),
-                    };
-                    access.allow.store(true, Ordering::Release);
-                    let replayed = resources.replay_confirmed_video(&mut active, access.as_ref(), object_limits, &mut WorkBudget::new(4_000_000_000)).map_err(|e|e.to_string())?;
-                    if replayed.outcome != fss_publication::RootLedgerOutcome::AlreadyLedgered { return Err("video replay was not idempotent".into()); }
-                    worker = resources.attach(active).map_err(|_| "replayed video successor refused")?;
-                    } else {
-                        let inputs = video_rollover_worker::Inputs {
-                            previous, next_journal: make_store("next-journal")?, next_keeper: make_store("next-keeper")?,
-                            switch, read: access.clone(), object_limits, work_limit: 4_000_000_000,
-                        };
-                        if background == 2 { access.allow.store(false, Ordering::Release); }
-                        let mut transition = video_rollover_worker::Worker::new(resources, inputs);
-                        if !matches!(transition.start(task, &other, clock, "fixture:video", &cost), Err(video_rollover_worker::StartError::Context)) {
-                            return Err("rollover accepted foreign context".into());
-                        }
-                        transition.start(task, cx, clock, "fixture:video", &cost).map_err(|e|format!("rollover start: {e:?}"))?;
-                        if !matches!(transition.start(task, cx, clock, "fixture:video", &cost), Err(video_rollover_worker::StartError::Running)) {
-                            return Err("rollover accepted overlapping start".into());
-                        }
-                        let completion = timeout(cx.now(), Duration::from_secs(20), transition.join()).await.map_err(|_| "rollover timeout")?.ok_or("rollover completion missing")?;
-                        if completion.runtime.is_err() { return Err("rollover runtime failed".into()); }
-                        let retirement = transition.retire().map_err(|_| "rollover did not retire")?;
-                        if retirement.fenced || retirement.inputs.is_some() || !retirement.resources.has_pending() { return Err("rollover lost pending custody".into()); }
-                        worker = match completion.outcome {
-                            video_rollover_worker::Outcome::Prepared { attachment, receipt } if background == 1 => {
-                                if receipt.outcome != fss_publication::RootLedgerOutcome::AlreadyLedgered { return Err("rollover replay was not idempotent".into()); }
-                                retirement.attach(attachment).map_err(|_| "prepared attachment refused")?
+                        let retired = worker.retire().map_err(|_| "worker did not retire for rollover")?;
+                        let (mut resources, previous) = if background == 0 {
+                            retired.into_rollover().map_err(|_| "video rollover refused")?
+                        } else {
+                            let mut preflight = video_rollover_preflight::Worker::new(retired);
+                            if !matches!(preflight.start(task, &other, clock, "fixture:video", &cost), Err(video_rollover_preflight::StartError::Context)) {
+                                return Err("preflight accepted foreign context".into());
                             }
-                            video_rollover_worker::Outcome::ReplayRefused { mut active, .. } if background == 2 => {
-                                if active.successor().0.replay_pin() != Some(second.pin) { return Err("denied replay cleared fence".into()); }
-                                let mut resources = retirement.resources;
-                                access.allow.store(true, Ordering::Release);
-                                let receipt = resources.replay_confirmed_video(&mut active, access.as_ref(), object_limits, &mut WorkBudget::new(4_000_000_000)).map_err(|e|e.to_string())?;
-                                if receipt.outcome != fss_publication::RootLedgerOutcome::AlreadyLedgered { return Err("retry was not idempotent".into()); }
-                                resources.attach(active).map_err(|_| "retry attachment refused")?
+                            preflight.start(task, cx, clock, "fixture:video", &cost).map_err(|e|format!("preflight start: {e:?}"))?;
+                            if !matches!(preflight.start(task, cx, clock, "fixture:video", &cost), Err(video_rollover_preflight::StartError::Running)) {
+                                return Err("preflight accepted overlapping start".into());
                             }
-                            _ => return Err("unexpected rollover outcome".into()),
+                            let completion = timeout(cx.now(), Duration::from_secs(20), preflight.join()).await.map_err(|_| "preflight timeout")?.ok_or("preflight completion missing")?;
+                            if completion.runtime.is_err() { return Err("preflight runtime failed".into()); }
+                            let proof = match completion.outcome {
+                                video_rollover_preflight::Outcome::Verified(proof) => proof,
+                                _ => return Err("preflight verification refused".into()),
+                            };
+                            preflight.retire().map_err(|_| "preflight failed to drain")?.into_rollover(proof).map_err(|_| "preflight transfer refused")?
                         };
-                    }
-                    worker.start(task, cx, clock, "fixture:video", &cost).map_err(|e|format!("third start: {e:?}"))?;
-                    let completion = worker.join().await.ok_or("third completion missing")?;
-                    if completion.runtime.is_err() { return Err("third runtime failed".into()); }
-                    let published = match completion.outcome {
-                        video_worker::Outcome::Publication(video_worker::Publication::Published(value)) => value,
-                        _ => return Err("third publication failed".into()),
-                    };
-                    if published.pin != candidate || ContentDigest::sha256(published.segment.fragment().bytes()) != original { return Err("rollover changed pending candidate or source".into()); }
-                    Some(published.pin)
-                } else { None };
+                        if !resources.has_pending() { return Err("rollover lost the pending video".into()); }
+                        let make_store = |name: &str| -> Result<Box<dyn fss_runtime::effect_journal::EffectJournalStore>, String> {
+                            Ok(Box::new(FileEffectJournal::create(temp.0.join(name), EffectJournalLimits::default(), Arc::new(HostSpoolIo)).map_err(|e|e.to_string())?))
+                        };
+                        let retainer = FileTrustedRootPinRetainer::create(temp.0.join("switch-retainer"), EffectJournalLimits::default(), Arc::new(HostSpoolIo), ContentDigest::sha256(b"video-switch-custody"))
+                            .map_err(|e|e.to_string())?;
+                        let switch = PinRetainedEffectJournal::new(make_store("switch")?, Box::new(retainer)).map_err(|e|e.to_string())?;
+                        let object_limits = archive::StagedAvLimits { max_objects: 8192, max_object_bytes: 64 * 1024 * 1024, max_total_bytes: 128 * 1024 * 1024 };
+                        if background == 0 {
+                            let staged = archive::journal::rollover::Staged::begin(previous, make_store("next-journal")?, make_store("next-keeper")?, resources.replay())
+                                .map_err(|_| "video rollover staging refused")?;
+                            let mut active = staged.commit(switch, resources.replay()).map_err(|_| "video switch refused")?;
+                            let confirmed = active.binding().confirmed;
+                            if confirmed != second.pin { return Err("rollover changed confirmed video root".into()); }
+                            (resources, active) = match resources.attach(active) {
+                                Err(refusal) => (refusal.resources, refusal.active),
+                                Ok(_) => return Err("video attached before exact-root replay".into()),
+                            };
+                            access.allow.store(false, Ordering::Release);
+                            if resources.replay_confirmed_video(&mut active, access.as_ref(), object_limits, &mut WorkBudget::new(4_000_000_000)).is_ok() { return Err("denied video replay succeeded".into()); }
+                            if active.successor().0.replay_pin() != Some(confirmed) { return Err("denial cleared video replay fence".into()); }
+                            (resources, active) = match resources.attach(active) {
+                                Err(refusal) => (refusal.resources, refusal.active),
+                                Ok(_) => return Err("denied replay allowed video attachment".into()),
+                            };
+                            access.allow.store(true, Ordering::Release);
+                            let replayed = resources.replay_confirmed_video(&mut active, access.as_ref(), object_limits, &mut WorkBudget::new(4_000_000_000)).map_err(|e|e.to_string())?;
+                            if replayed.outcome != fss_publication::RootLedgerOutcome::AlreadyLedgered { return Err("video replay was not idempotent".into()); }
+                            worker = resources.attach(active).map_err(|_| "replayed video successor refused")?;
+                        } else {
+                            let inputs = video_rollover_worker::Inputs {
+                                previous, next_journal: make_store("next-journal")?, next_keeper: make_store("next-keeper")?,
+                                switch, read: access.clone(), object_limits, work_limit: 4_000_000_000,
+                            };
+                            if background == 2 { access.allow.store(false, Ordering::Release); }
+                            let mut transition = video_rollover_worker::Worker::new(resources, inputs);
+                            if !matches!(transition.start(task, &other, clock, "fixture:video", &cost), Err(video_rollover_worker::StartError::Context)) {
+                                return Err("rollover accepted foreign context".into());
+                            }
+                            transition.start(task, cx, clock, "fixture:video", &cost).map_err(|e|format!("rollover start: {e:?}"))?;
+                            if !matches!(transition.start(task, cx, clock, "fixture:video", &cost), Err(video_rollover_worker::StartError::Running)) {
+                                return Err("rollover accepted overlapping start".into());
+                            }
+                            let completion = timeout(cx.now(), Duration::from_secs(20), transition.join()).await.map_err(|_| "rollover timeout")?.ok_or("rollover completion missing")?;
+                            if completion.runtime.is_err() { return Err("rollover runtime failed".into()); }
+                            let retirement = transition.retire().map_err(|_| "rollover did not retire")?;
+                            if retirement.fenced || retirement.inputs.is_some() || !retirement.resources.has_pending() { return Err("rollover lost pending custody".into()); }
+                            worker = match completion.outcome {
+                                video_rollover_worker::Outcome::Prepared { attachment, receipt } if background == 1 => {
+                                    if receipt.outcome != fss_publication::RootLedgerOutcome::AlreadyLedgered { return Err("rollover replay was not idempotent".into()); }
+                                    retirement.attach(attachment).map_err(|_| "prepared attachment refused")?
+                                }
+                                video_rollover_worker::Outcome::ReplayRefused { mut active, .. } if background == 2 => {
+                                    if active.successor().0.replay_pin() != Some(second.pin) { return Err("denied replay cleared fence".into()); }
+                                    let mut resources = retirement.resources;
+                                    access.allow.store(true, Ordering::Release);
+                                    let receipt = resources.replay_confirmed_video(&mut active, access.as_ref(), object_limits, &mut WorkBudget::new(4_000_000_000)).map_err(|e|e.to_string())?;
+                                    if receipt.outcome != fss_publication::RootLedgerOutcome::AlreadyLedgered { return Err("retry was not idempotent".into()); }
+                                    resources.attach(active).map_err(|_| "retry attachment refused")?
+                                }
+                                _ => return Err("unexpected rollover outcome".into()),
+                            };
+                        }
+                        worker.start(task, cx, clock, "fixture:video", &cost).map_err(|e|format!("third start: {e:?}"))?;
+                        let completion = worker.join().await.ok_or("third completion missing")?;
+                        if completion.runtime.is_err() { return Err("third runtime failed".into()); }
+                        let published = match completion.outcome {
+                            video_worker::Outcome::Publication(video_worker::Publication::Published(value)) => value,
+                            _ => return Err("third publication failed".into()),
+                        };
+                        if published.pin != candidate || ContentDigest::sha256(published.segment.fragment().bytes()) != original { return Err("rollover changed pending candidate or source".into()); }
+                        Some(published.pin)
+                    } else { None };
+                    Ok::<_, String>((worker, third_pin))
+                }).await?;
                 let retirement = worker.retire().map_err(|_| "worker failed to retire")?;
                 if retirement.fenced || retirement.report.is_some() { return Err("retired worker requires reconciliation".into()); }
                 if rollover && retirement.rollover_custody.as_ref().is_none_or(|custody| custody.transition_count() != 1) { return Err("video rollover custody missing".into()); }
@@ -8101,176 +8105,182 @@ fn av_worker_rollover_scenario(
                     else {
                         return Ok(());
                     };
-                    let mut worker = av_worker::UnknownTimeWorker::from_recovered(*parts, custody)
-                        .map_err(|_| "settled recovered worker attachment refused")?;
-                    worker
-                        .offer(fault_segment)
-                        .map_err(|_| "second rollover pending segment refused")?;
-                    let retired = worker.retire().map_err(|_| "first rollover worker busy")?;
-                    let (resources, previous) = retired
-                        .into_rollover()
-                        .map_err(|_| "second A/V detach refused")?;
-                    assert!(resources.has_pending());
-                    let stage = archive::journal::rollover::Staged::begin(
-                        previous,
-                        store("second-abort-journal")?,
-                        store("second-abort-keeper")?,
-                        resources.replay(),
-                    )
-                    .map_err(|_| "second A/V abort stage refused")?;
-                    let retired = resources
-                        .restore(stage.abort())
-                        .map_err(|_| "second A/V restore refused")?;
-                    assert_eq!(
-                        retired
-                            .rollover_custody
-                            .as_ref()
-                            .ok_or("lost first A/V transition")?
-                            .transition_count(),
-                        1
-                    );
-                    let (mut resources, previous) = retired
-                        .into_rollover()
-                        .map_err(|_| "second A/V redetach refused")?;
-                    let stage = archive::journal::rollover::Staged::begin(
-                        previous,
-                        store("second-journal")?,
-                        store("second-keeper")?,
-                        resources.replay(),
-                    )
-                    .map_err(|_| "second A/V stage refused")?;
-                    let root = FileTrustedRootPinRetainer::create(
-                        temp.0.join("second-switch-root"),
-                        store_limits,
-                        Arc::new(HostSpoolIo),
-                        ContentDigest::sha256(b"second av switch custody"),
-                    )?;
-                    let switch =
-                        PinRetainedEffectJournal::new(store("second-switch")?, Box::new(root))?;
-                    let mut active = stage
-                        .commit(switch, resources.replay())
-                        .map_err(|_| "second A/V switch refused")?;
-                    if pre_replay_fault {
-                        switch_fail.store(true, Ordering::Release);
-                        assert!(
-                            resources
-                                .replay_confirmed_av(
-                                    &mut active,
-                                    access.as_ref(),
-                                    objects,
-                                    &mut WorkBudget::new(4_000_000_000)
-                                )
-                                .is_err()
-                        );
+                    // Keep the second rollover out of the first rollover's debug stack frame.
+                    Box::pin(async {
+                        let mut worker =
+                            av_worker::UnknownTimeWorker::from_recovered(*parts, custody)
+                                .map_err(|_| "settled recovered worker attachment refused")?;
+                        worker
+                            .offer(fault_segment)
+                            .map_err(|_| "second rollover pending segment refused")?;
+                        let retired = worker.retire().map_err(|_| "first rollover worker busy")?;
+                        let (resources, previous) = retired
+                            .into_rollover()
+                            .map_err(|_| "second A/V detach refused")?;
                         assert!(resources.has_pending());
-                        let refusal = match resources.attach(active) {
-                            Err(refusal) => refusal,
-                            Ok(_) => return Err("poisoned prior attached".into()),
-                        };
-                        assert!(refusal.resources.has_pending());
-                        return Ok(());
-                    }
-                    resources.replay_confirmed_av(
-                        &mut active,
-                        access.as_ref(),
-                        objects,
-                        &mut WorkBudget::new(4_000_000_000),
-                    )?;
-                    let mut worker = resources
-                        .attach(active)
-                        .map_err(|_| "second A/V attach refused")?;
-                    switch_fail.store(true, Ordering::Release);
-                    worker
-                        .start(task, cx, clock, "fixture:av-rollover", &BudgetVector::ZERO)
-                        .map_err(|e| format!("fault start: {e:?}"))?;
-                    let failed = worker.join().await.ok_or("fault completion")?;
-                    if failed.runtime.is_err()
-                        || !matches!(
-                            failed.outcome,
-                            av_worker::UnknownTimeOutcome::Publication(
-                                av_worker::UnknownTimePublication::Refused {
-                                    stage: av_worker::UnknownTimeFailureStage::BeforePublication,
-                                    reason: av_worker::FailureReason::Storage,
-                                    ..
-                                }
-                            )
+                        let stage = archive::journal::rollover::Staged::begin(
+                            previous,
+                            store("second-abort-journal")?,
+                            store("second-abort-keeper")?,
+                            resources.replay(),
                         )
-                    {
-                        return Err("switch failure was not retained".into());
-                    }
-                    let mut retired = worker.retire().map_err(|_| "worker still running")?;
-                    assert!(
-                        !retired.fenced
-                            && retired.rollover_custody.is_some()
-                            && retired.parts.sink.has_pending()
-                    );
-                    assert_eq!(
-                        retired
-                            .rollover_custody
-                            .as_ref()
-                            .ok_or("lost A/V transition chain")?
-                            .transition_count(),
-                        2
-                    );
-                    assert_eq!(
-                        retired.parts.deployment.publisher().visible_roots().count(),
-                        3
-                    );
-                    // Measure the actual replay work after the indexed-length
-                    // read bound; a fixed four-billion-unit failure is no
-                    // longer expected for these small source objects.
-                    let mut sufficient = WorkBudget::new(4_000_000_000);
-                    let sequence = archive::read_unknown_time_av_sequence(
-                        &mut retired.parts.deployment,
-                        &pins,
-                        access.as_ref(),
-                        archive::Limits::default(),
-                        archive::AvSequenceLimits {
-                            max_fragments: 3,
-                            max_bytes: 8 * 1024 * 1024,
-                        },
-                        &mut sufficient,
-                        &retired.parts.replay,
-                    )?;
-                    let required = sufficient.used();
-                    if required == 0 {
-                        return Err("sequence read charged no work".into());
-                    }
-                    let insufficient = archive::read_unknown_time_av_sequence(
-                        &mut retired.parts.deployment,
-                        &pins,
-                        access.as_ref(),
-                        archive::Limits::default(),
-                        archive::AvSequenceLimits {
-                            max_fragments: 3,
-                            max_bytes: 8 * 1024 * 1024,
-                        },
-                        &mut WorkBudget::new(required - 1),
-                        &retired.parts.replay,
-                    );
-                    assert!(matches!(
-                        insufficient,
-                        Err(archive::Error::Work(
-                            fss_geometry::GeometryError::BudgetExhausted
-                        ))
-                    ));
-                    assert_eq!(sequence.parts().len(), 3);
-                    assert_eq!(sequence.parts()[2].video_samples, pending_samples);
-                    let retired = match retired.into_rollover() {
-                        Err(retired) => retired,
-                        Ok(_) => return Err("second rollover lost retained custody".into()),
-                    };
-                    let pending = retired
-                        .parts
-                        .sink
-                        .retire()
-                        .pending
-                        .ok_or("fault segment lost")?;
-                    assert_eq!(
-                        ContentDigest::sha256(pending.fragment().bytes()),
-                        fault_fragment
-                    );
-                    Ok(())
+                        .map_err(|_| "second A/V abort stage refused")?;
+                        let retired = resources
+                            .restore(stage.abort())
+                            .map_err(|_| "second A/V restore refused")?;
+                        assert_eq!(
+                            retired
+                                .rollover_custody
+                                .as_ref()
+                                .ok_or("lost first A/V transition")?
+                                .transition_count(),
+                            1
+                        );
+                        let (mut resources, previous) = retired
+                            .into_rollover()
+                            .map_err(|_| "second A/V redetach refused")?;
+                        let stage = archive::journal::rollover::Staged::begin(
+                            previous,
+                            store("second-journal")?,
+                            store("second-keeper")?,
+                            resources.replay(),
+                        )
+                        .map_err(|_| "second A/V stage refused")?;
+                        let root = FileTrustedRootPinRetainer::create(
+                            temp.0.join("second-switch-root"),
+                            store_limits,
+                            Arc::new(HostSpoolIo),
+                            ContentDigest::sha256(b"second av switch custody"),
+                        )?;
+                        let switch =
+                            PinRetainedEffectJournal::new(store("second-switch")?, Box::new(root))?;
+                        let mut active = stage
+                            .commit(switch, resources.replay())
+                            .map_err(|_| "second A/V switch refused")?;
+                        if pre_replay_fault {
+                            switch_fail.store(true, Ordering::Release);
+                            assert!(
+                                resources
+                                    .replay_confirmed_av(
+                                        &mut active,
+                                        access.as_ref(),
+                                        objects,
+                                        &mut WorkBudget::new(4_000_000_000)
+                                    )
+                                    .is_err()
+                            );
+                            assert!(resources.has_pending());
+                            let refusal = match resources.attach(active) {
+                                Err(refusal) => refusal,
+                                Ok(_) => return Err("poisoned prior attached".into()),
+                            };
+                            assert!(refusal.resources.has_pending());
+                            return Ok(());
+                        }
+                        resources.replay_confirmed_av(
+                            &mut active,
+                            access.as_ref(),
+                            objects,
+                            &mut WorkBudget::new(4_000_000_000),
+                        )?;
+                        let mut worker = resources
+                            .attach(active)
+                            .map_err(|_| "second A/V attach refused")?;
+                        switch_fail.store(true, Ordering::Release);
+                        worker
+                            .start(task, cx, clock, "fixture:av-rollover", &BudgetVector::ZERO)
+                            .map_err(|e| format!("fault start: {e:?}"))?;
+                        let failed = worker.join().await.ok_or("fault completion")?;
+                        if failed.runtime.is_err()
+                            || !matches!(
+                                failed.outcome,
+                                av_worker::UnknownTimeOutcome::Publication(
+                                    av_worker::UnknownTimePublication::Refused {
+                                        stage:
+                                            av_worker::UnknownTimeFailureStage::BeforePublication,
+                                        reason: av_worker::FailureReason::Storage,
+                                        ..
+                                    }
+                                )
+                            )
+                        {
+                            return Err("switch failure was not retained".into());
+                        }
+                        let mut retired = worker.retire().map_err(|_| "worker still running")?;
+                        assert!(
+                            !retired.fenced
+                                && retired.rollover_custody.is_some()
+                                && retired.parts.sink.has_pending()
+                        );
+                        assert_eq!(
+                            retired
+                                .rollover_custody
+                                .as_ref()
+                                .ok_or("lost A/V transition chain")?
+                                .transition_count(),
+                            2
+                        );
+                        assert_eq!(
+                            retired.parts.deployment.publisher().visible_roots().count(),
+                            3
+                        );
+                        // Measure the actual replay work after the indexed-length
+                        // read bound; a fixed four-billion-unit failure is no
+                        // longer expected for these small source objects.
+                        let mut sufficient = WorkBudget::new(4_000_000_000);
+                        let sequence = archive::read_unknown_time_av_sequence(
+                            &mut retired.parts.deployment,
+                            &pins,
+                            access.as_ref(),
+                            archive::Limits::default(),
+                            archive::AvSequenceLimits {
+                                max_fragments: 3,
+                                max_bytes: 8 * 1024 * 1024,
+                            },
+                            &mut sufficient,
+                            &retired.parts.replay,
+                        )?;
+                        let required = sufficient.used();
+                        if required == 0 {
+                            return Err("sequence read charged no work".into());
+                        }
+                        let insufficient = archive::read_unknown_time_av_sequence(
+                            &mut retired.parts.deployment,
+                            &pins,
+                            access.as_ref(),
+                            archive::Limits::default(),
+                            archive::AvSequenceLimits {
+                                max_fragments: 3,
+                                max_bytes: 8 * 1024 * 1024,
+                            },
+                            &mut WorkBudget::new(required - 1),
+                            &retired.parts.replay,
+                        );
+                        assert!(matches!(
+                            insufficient,
+                            Err(archive::Error::Work(
+                                fss_geometry::GeometryError::BudgetExhausted
+                            ))
+                        ));
+                        assert_eq!(sequence.parts().len(), 3);
+                        assert_eq!(sequence.parts()[2].video_samples, pending_samples);
+                        let retired = match retired.into_rollover() {
+                            Err(retired) => retired,
+                            Ok(_) => return Err("second rollover lost retained custody".into()),
+                        };
+                        let pending = retired
+                            .parts
+                            .sink
+                            .retire()
+                            .pending
+                            .ok_or("fault segment lost")?;
+                        assert_eq!(
+                            ContentDigest::sha256(pending.fragment().bytes()),
+                            fault_fragment
+                        );
+                        Ok(())
+                    })
+                    .await
                 })
                 .await;
                 let outcome = if output.is_ok() {

@@ -365,7 +365,11 @@ fn conjunctive_source_native_overlap_keeps_unknown_windows_and_empty_is_not_abse
     req.filter.from_ns = Some(2_000_000_001);
     req.filter.through_ns = Some(2_000_000_010);
     let gap = query(&root, &req)?;
-    assert_eq!(gap.metadata_gaps, Some(vec![2_000_000_001..=2_000_000_010]));
+    let expected_gap = 2_000_000_001..=2_000_000_010;
+    assert_eq!(
+        gap.metadata_gaps.as_deref(),
+        Some(std::slice::from_ref(&expected_gap))
+    );
     let epistemic = gap.epistemic();
     assert!(epistemic.propositions.iter().any(|p| {
         p.id == "claim:footage:metadata-gap:0"

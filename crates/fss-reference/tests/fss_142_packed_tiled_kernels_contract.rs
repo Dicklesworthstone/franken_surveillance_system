@@ -218,7 +218,7 @@ fn packed_conv2d_families_and_fused_silu_match_scalar_bit_for_bit() -> TestResul
 
         let x_t = Tensor::from_values(Shape::new(x_dims.as_slice())?, &x_vals, GEN)?;
         let w_t = Tensor::from_values(Shape::new(w_dims.as_slice())?, &w_vals, GEN)?;
-        let b_t = Tensor::from_values(Shape::new(&[w_dims[0]])?, &b_vals, GEN)?;
+        let b_t = Tensor::from_values(Shape::new([w_dims[0]])?, &b_vals, GEN)?;
 
         let (opt_out, report) =
             prepared.run_with_report(&[("x", x_t.clone())], ExecBudget::unlimited(), &cx)?;
@@ -411,7 +411,7 @@ fn structured_threading_and_fail_closed_fault_matrix() -> TestResult {
     let prepared = OptimizedGraph::prepare(&graph, &consts, &cx)?;
     let x_t = Tensor::from_values(Shape::new(x_dims.as_slice())?, &x_vals, GEN)?;
     let w_t = Tensor::from_values(Shape::new(w_dims.as_slice())?, &w_vals, GEN)?;
-    let b_t = Tensor::from_values(Shape::new(&[32])?, &b_vals, GEN)?;
+    let b_t = Tensor::from_values(Shape::new([32])?, &b_vals, GEN)?;
 
     let scalar = ScalarExecutor::run(
         &graph,
@@ -449,7 +449,7 @@ fn structured_threading_and_fail_closed_fault_matrix() -> TestResult {
         prepared.run(&[("x", stale_x)], ExecBudget::unlimited(), &cx),
         Err(ExecError::GenerationMismatch { .. })
     ));
-    let wrong_shape_x = Tensor::from_values(Shape::new(&[1, 16, 8, 8])?, &x_vals[..1024], GEN)?;
+    let wrong_shape_x = Tensor::from_values(Shape::new([1, 16, 8, 8])?, &x_vals[..1024], GEN)?;
     assert!(matches!(
         prepared.run(&[("x", wrong_shape_x)], ExecBudget::unlimited(), &cx),
         Err(ExecError::ShapeMismatch { .. })

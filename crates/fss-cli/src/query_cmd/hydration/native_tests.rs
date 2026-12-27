@@ -45,6 +45,12 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 
 mod event_tests;
 mod h2;
+// Exercise one copy of the actual MCP parser and argument translator across
+// H2 and H3. Both transport suites use the same closed JSON value type.
+#[path = "../../bin/fss_mcp/json.rs"]
+mod json;
+#[path = "../../bin/fss_mcp/event_hydration.rs"]
+mod mcp_hydration;
 mod prediction;
 
 struct Fixture {
@@ -657,9 +663,9 @@ fn native_h3_final_revalidation_refuses_new_object_deletion_and_read_budget_exha
         max_read_objects: 3,
     };
     let result = ImmutableRetainedSource::open_cancellable(&fresh.root, limits, &cx, &cancelled);
-    match result {
-        Ok(owner) => assert!(NativeRetainedImport::open(&owner, fresh.import.import_id).is_err()),
-        Err(_) => {} // Opening metadata itself may consume the deliberately tiny allowance.
+    // Opening metadata itself may consume the deliberately tiny allowance.
+    if let Ok(owner) = result {
+        assert!(NativeRetainedImport::open(&owner, fresh.import.import_id).is_err());
     }
     Ok(())
 }

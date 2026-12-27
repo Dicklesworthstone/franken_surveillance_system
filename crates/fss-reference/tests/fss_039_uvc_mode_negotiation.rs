@@ -20,6 +20,7 @@ use fss_reference::adapter_uvc_mode::{
     UvcNegotiationOutcome, UvcProbeCommitControl, UvcProbeStageResult, commit_verified_probe_reply,
     estimate_bandwidth_bytes_per_sec, stage_uvc_mode_probe,
 };
+use uvc::TestResult;
 
 fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     println!(
@@ -27,8 +28,8 @@ fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     );
 }
 
-fn insta360_like_device() -> UvcDeviceRecord {
-    UvcDeviceRecord::from_vs_descriptors(
+fn insta360_like_device() -> TestResult<UvcDeviceRecord> {
+    Ok(UvcDeviceRecord::from_vs_descriptors(
         UvcHardwareIdentity {
             usb_vid: 0x2e1a,
             usb_pid: 0x4c01,
@@ -49,9 +50,8 @@ fn insta360_like_device() -> UvcDeviceRecord {
                 (1920, 1080, &[333_333]),
                 (640, 480, &[333_333]),
             ],
-        )),
-    )
-    .unwrap()
+        )?),
+    )?)
 }
 
 fn default_policy() -> UvcModePolicy {
@@ -75,13 +75,17 @@ fn default_policy() -> UvcModePolicy {
     }
 }
 
-fn auth() -> EffectAuthority {
-    EffectAuthority::new("svc:uvc-negotiator", CAP_UVC_NEGOTIATE, Some(3)).unwrap()
+fn auth() -> TestResult<EffectAuthority> {
+    Ok(EffectAuthority::new(
+        "svc:uvc-negotiator",
+        CAP_UVC_NEGOTIATE,
+        Some(3),
+    )?)
 }
 
 #[test]
-fn staging_refuses_detached_mode_or_descriptor_evidence() {
-    let device = insta360_like_device();
+fn staging_refuses_detached_mode_or_descriptor_evidence() -> TestResult {
+    let device = insta360_like_device()?;
     let mut detached = device.clone();
     detached.descriptor_digest = None;
     let mut swapped = device.clone();
@@ -89,8 +93,7 @@ fn staging_refuses_detached_mode_or_descriptor_evidence() {
     let mut changed = device.clone();
     changed.supported_modes[0].frame_interval_100ns += 1;
     let mut invented =
-        UvcDeviceRecord::from_vs_descriptors(device.hardware.clone(), device.audio_state, None)
-            .unwrap();
+        UvcDeviceRecord::from_vs_descriptors(device.hardware.clone(), device.audio_state, None)?;
     invented.supported_modes = device.supported_modes;
     for dev in [detached, swapped, changed, invented] {
         assert!(matches!(
@@ -99,7 +102,7 @@ fn staging_refuses_detached_mode_or_descriptor_evidence() {
                 &default_policy(),
                 3,
                 11,
-                &auth(),
+                &auth()?,
                 TimestampNs(1),
                 ResourcePressure::Nominal,
                 false
@@ -107,14 +110,15 @@ fn staging_refuses_detached_mode_or_descriptor_evidence() {
             Err(UvcModeNegotiationError::InvalidDeviceRecord(_))
         ));
     }
+    Ok(())
 }
 
 #[test]
-fn fss_039_deterministic_selection_probe_commit_wire_and_audio_off_e2e() {
+fn fss_039_deterministic_selection_probe_commit_wire_and_audio_off_e2e() -> TestResult {
     let start = Instant::now();
-    let dev = insta360_like_device();
+    let dev = insta360_like_device()?;
     let pol = default_policy();
-    let a = auth();
+    let a = auth()?;
 
     // Phase 1: stage probe
     let stage = stage_uvc_mode_probe(
@@ -126,18 +130,17 @@ fn fss_039_deterministic_selection_probe_commit_wire_and_audio_off_e2e() {
         TimestampNs(10_000),
         ResourcePressure::Nominal,
         false,
-    )
-    .expect("stage probe");
+    )?;
 
     let (probe, staged_receipt) = match stage {
         UvcProbeStageResult::Staged {
             probe,
             staged_receipt,
         } => (probe, staged_receipt),
-        other => panic!("expected Staged, got {other:?}"),
+        other => return Err(format!("expected Staged, got {other:?}").into()),
     };
 
-    staged_receipt.verify().expect("staged receipt verifies");
+    staged_receipt.verify()?;
     assert_eq!(staged_receipt.outcome, UvcNegotiationOutcome::StagedProbe);
     assert!(staged_receipt.committed_control.is_none());
     assert!(staged_receipt.audio_off_verified);
@@ -173,7 +176,7 @@ fn fss_039_deterministic_selection_probe_commit_wire_and_audio_off_e2e() {
     // Verify canonical 48-byte UVC 1.5 probe wire roundtrip
     let wire = probe.probe_wire_bytes();
     assert_eq!(wire.len(), UVC15_PROBE_COMMIT_LEN);
-    let parsed_wire = UvcProbeCommitControl::decode_wire(&wire).expect("decode UVC 1.5 wire");
+    let parsed_wire = UvcProbeCommitControl::decode_wire(&wire)?;
     assert_eq!(parsed_wire, probe.staged_probe);
 
     // Simulate camera firmware returning an acceptable tighter dwMaxVideoFrameSize & clock
@@ -193,15 +196,14 @@ fn fss_039_deterministic_selection_probe_commit_wire_and_audio_off_e2e() {
         TimestampNs(20_000),
         ResourcePressure::Nominal,
         false,
-    )
-    .expect("commit verified probe");
-    committed.verify().expect("committed receipt verifies");
+    )?;
+    committed.verify()?;
     assert_eq!(committed.outcome, UvcNegotiationOutcome::CommittedMode);
     assert_eq!(committed.stream_generation, 11);
     assert_eq!(committed.committed_control, Some(fw_reply));
     assert_eq!(
         committed.effective_bandwidth_bytes_per_sec,
-        Some(estimate_bandwidth_bytes_per_sec(512 * 1024, 333_333).unwrap())
+        Some(estimate_bandwidth_bytes_per_sec(512 * 1024, 333_333)?)
     );
     assert!(committed.audio_off_verified);
     assert!(!committed.audio_capture_enabled);
@@ -217,8 +219,7 @@ fn fss_039_deterministic_selection_probe_commit_wire_and_audio_off_e2e() {
         TimestampNs(20_000),
         ResourcePressure::Nominal,
         false,
-    )
-    .unwrap();
+    )?;
     assert_eq!(committed.receipt_digest, committed_again.receipt_digest);
 
     // Tamper check: mutating committed stream_generation or audio_capture_enabled fails verify()!
@@ -241,17 +242,12 @@ fn fss_039_deterministic_selection_probe_commit_wire_and_audio_off_e2e() {
         TimestampNs(25_000),
         ResourcePressure::Nominal,
         false,
-    )
-    .unwrap()
-    {
+    )? {
         let w11 = p11.probe_wire_bytes();
         assert_eq!(w11.len(), UVC11_PROBE_COMMIT_LEN);
-        assert_eq!(
-            UvcProbeCommitControl::decode_wire(&w11).unwrap(),
-            p11.staged_probe
-        );
+        assert_eq!(UvcProbeCommitControl::decode_wire(&w11)?, p11.staged_probe);
     } else {
-        panic!("expected UVC 1.1 Staged");
+        return Err("expected UVC 1.1 Staged".into());
     }
 
     emit_caplog(
@@ -259,14 +255,16 @@ fn fss_039_deterministic_selection_probe_commit_wire_and_audio_off_e2e() {
         start.elapsed().as_millis(),
         "{\"selected_mode\":\"mjpeg_1920x1080_30fps\",\"bandwidth_rejections\":3,\"uvc15_wire_bytes\":48,\"uvc11_wire_bytes\":34,\"audio_off_verified\":true}",
     );
+    Ok(())
 }
 
 #[test]
-fn fss_039_firmware_clamps_negative_evidence_auth_cancellation_and_hostile_wire_fail_closed() {
+fn fss_039_firmware_clamps_negative_evidence_auth_cancellation_and_hostile_wire_fail_closed()
+-> TestResult {
     let start = Instant::now();
-    let dev = insta360_like_device();
+    let dev = insta360_like_device()?;
     let pol = default_policy();
-    let a = auth();
+    let a = auth()?;
 
     // 1. Hostile wire payloads refused
     assert!(matches!(
@@ -288,9 +286,9 @@ fn fss_039_firmware_clamps_negative_evidence_auth_cancellation_and_hostile_wire_
         TimestampNs(100),
         ResourcePressure::Nominal,
         false,
-    )
-    .unwrap() else {
-        panic!("expected staged");
+    )?
+    else {
+        return Err("expected staged probe before firmware checks".into());
     };
 
     // 2a. Firmware silently switches bFormatIndex
@@ -305,9 +303,8 @@ fn fss_039_firmware_clamps_negative_evidence_auth_cancellation_and_hostile_wire_
         TimestampNs(110),
         ResourcePressure::Nominal,
         false,
-    )
-    .unwrap();
-    r_fmt.verify().unwrap();
+    )?;
+    r_fmt.verify()?;
     assert_eq!(r_fmt.outcome, UvcNegotiationOutcome::FirmwareClampRejected);
     assert_eq!(
         r_fmt.firmware_clamp_violation,
@@ -327,8 +324,7 @@ fn fss_039_firmware_clamps_negative_evidence_auth_cancellation_and_hostile_wire_
         TimestampNs(120),
         ResourcePressure::Nominal,
         false,
-    )
-    .unwrap();
+    )?;
     assert_eq!(
         r_fps.firmware_clamp_violation,
         Some(FirmwareClampViolation::IntervalClampedOutOfPolicy)
@@ -346,8 +342,7 @@ fn fss_039_firmware_clamps_negative_evidence_auth_cancellation_and_hostile_wire_
         TimestampNs(130),
         ResourcePressure::Nominal,
         false,
-    )
-    .unwrap();
+    )?;
     assert_eq!(
         r_frame.firmware_clamp_violation,
         Some(FirmwareClampViolation::MaxVideoFrameSizeExceeded)
@@ -365,8 +360,7 @@ fn fss_039_firmware_clamps_negative_evidence_auth_cancellation_and_hostile_wire_
         TimestampNs(140),
         ResourcePressure::Nominal,
         false,
-    )
-    .unwrap();
+    )?;
     assert_eq!(
         r_bw.firmware_clamp_violation,
         Some(FirmwareClampViolation::EffectiveBandwidthExceeded)
@@ -382,9 +376,8 @@ fn fss_039_firmware_clamps_negative_evidence_auth_cancellation_and_hostile_wire_
         TimestampNs(150),
         ResourcePressure::Nominal,
         true,
-    )
-    .unwrap();
-    r_cancel.verify().unwrap();
+    )?;
+    r_cancel.verify()?;
     assert_eq!(r_cancel.outcome, UvcNegotiationOutcome::Cancelled);
     assert!(r_cancel.committed_control.is_none());
 
@@ -400,11 +393,11 @@ fn fss_039_firmware_clamps_negative_evidence_auth_cancellation_and_hostile_wire_
         TimestampNs(160),
         ResourcePressure::Nominal,
         false,
-    )
-    .unwrap() else {
-        panic!("expected NoCompatibleMode");
+    )?
+    else {
+        return Err("expected NoCompatibleMode".into());
     };
-    no_match.verify().unwrap();
+    no_match.verify()?;
     assert_eq!(no_match.outcome, UvcNegotiationOutcome::NoCompatibleMode);
     assert_eq!(no_match.rejected_modes.len(), dev.supported_modes.len());
 
@@ -424,7 +417,7 @@ fn fss_039_firmware_clamps_negative_evidence_auth_cancellation_and_hostile_wire_
         ),
         Err(UvcModeNegotiationError::AudioOptInRequired)
     );
-    let wrong_auth = EffectAuthority::new("svc:other", "CAP-UVC-ENUMERATE-001", Some(3)).unwrap();
+    let wrong_auth = EffectAuthority::new("svc:other", "CAP-UVC-ENUMERATE-001", Some(3))?;
     assert!(matches!(
         stage_uvc_mode_probe(
             &dev,
@@ -470,4 +463,5 @@ fn fss_039_firmware_clamps_negative_evidence_auth_cancellation_and_hostile_wire_
         start.elapsed().as_millis(),
         "{\"firmware_clamp_cases_blocked\":4,\"negative_evidence_verified\":true,\"audio_off_enforced\":true,\"cancel_and_pressure_verified\":true}",
     );
+    Ok(())
 }

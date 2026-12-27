@@ -23,7 +23,7 @@ fn source_page(start: u32, total: u32) -> Result<NotificationAdmissionPage, Daem
     let mut entries = Vec::new();
     let mut admissions = Vec::new();
     for index in start..stop {
-        let event_id = EventId::parse(&format!("event:{index:04}"))?;
+        let event_id = EventId::parse(format!("event:{index:04}"))?;
         let candidate_id =
             codec::candidate_id(&scope, &event_id).map_err(|_| invalid_notification_reply())?;
         let latest = NotificationReviewObservation {

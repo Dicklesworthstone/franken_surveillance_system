@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::error::Error;
 use std::fs;
 
@@ -9,6 +11,24 @@ use crate::{
     DeliveryDirective, DeliveryPlan, ReferenceError, VirtualCameraSpec, generate_source,
     run_reference_capture,
 };
+
+#[test]
+fn approval_and_handle_matching_preserves_typed_digest_equality() {
+    use fss_core::{ContentDigest, DigestAlgorithm};
+
+    let bound = ContentDigest::sha256(b"synthetic approval");
+    let alternatives = [
+        bound,
+        bound.with_laboratory(true),
+        ContentDigest::new(DigestAlgorithm::Blake3, bound.bytes()),
+        ContentDigest::sha256(b"different approval"),
+    ];
+    for left in alternatives {
+        for right in alternatives {
+            assert_eq!(crate::matches_authority_digest(left, right), left == right);
+        }
+    }
+}
 
 fn spec() -> Result<VirtualCameraSpec, Box<dyn Error>> {
     Ok(VirtualCameraSpec {

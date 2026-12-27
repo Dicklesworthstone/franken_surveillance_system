@@ -62,139 +62,6 @@ impl Fingerprint {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::unifi_direct::{
-        AudioCodec, StreamStart, VideoChannel, VideoCodec,
-        handoff::Framing,
-        http_stream::{
-            Plan,
-            checkpoint::{Sealed, Stored},
-            tests::{conditions, snapshot},
-        },
-    };
-    use asupersync::runtime::RuntimeBuilder;
-    use fss_core::ContentDigest;
-    use fss_object::{SpoolLimits, StagingSpool};
-    use std::{
-        net::{Ipv4Addr, SocketAddrV4},
-        os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
-    };
-
-    struct Policy(bool);
-    impl Authority for Policy {
-        fn permits(&self, _: &Cx, _: &Scope, _: Action) -> bool {
-            self.0
-        }
-    }
-    struct Deny(Action);
-    impl Authority for Deny {
-        fn permits(&self, _: &Cx, _: &Scope, action: Action) -> bool {
-            self.0 != action
-        }
-    }
-
-    #[test]
-    fn private_file_survives_reopen_and_refuses_links_and_denied_use()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let dir =
-            std::env::temp_dir().join(format!("fss-checkpoint-keyfile-{}", std::process::id()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-        let peer = Ipv4Addr::new(192, 168, 44, 20);
-        let listener = SocketAddrV4::new(Ipv4Addr::new(192, 168, 44, 10), 17777);
-        let baseline = snapshot(
-            peer,
-            1,
-            br#"{"av":{"video":{"video1":{"avSerializer":null}}}}"#,
-        );
-        let start = StreamStart::new(
-            VideoChannel::Video1,
-            listener,
-            VideoCodec::H264,
-            AudioCodec::Aac,
-            "0123456789abcdef",
-        )?;
-        let plan = Plan::new(
-            peer,
-            &start,
-            conditions(&baseline, listener),
-            &baseline,
-            Framing::ContentLength,
-        )?;
-        let scope = Scope::from_plan(&plan, ContentDigest::sha256(b"fixture certificate"))?;
-        let other_scope = Scope::from_plan(&plan, ContentDigest::sha256(b"different certificate"))?;
-        let key_path = dir.join("private-key");
-        let mut spool = StagingSpool::open(
-            dir.join("spool"),
-            SpoolLimits::new(4, 1_000_000, 100_000, 8),
-        )?;
-        let runtime = RuntimeBuilder::current_thread().build()?;
-        runtime.block_on(async {
-            let cx = Cx::current().ok_or("missing runtime")?;
-            let denied = dir.join("denied");
-            assert!(KeyLease::create(&cx, &Policy(false), scope, &denied).is_err());
-            assert!(!denied.exists());
-            let lease = KeyLease::create(&cx, &Policy(true), scope, &key_path)?;
-            assert_eq!(format!("{lease:?}"), "CheckpointKeyLease(<redacted>)");
-            assert!(KeyLease::create(&cx, &Policy(true), scope, &key_path).is_err());
-            assert!(lease.with_key(&cx, &Deny(Action::KeyUse), |_| ()).is_err());
-            let stored = Stored::capture_with_keyfile(
-                &cx,
-                &Policy(true),
-                scope,
-                &lease,
-                &plan,
-                &baseline,
-                &mut spool,
-            )?;
-            assert!(
-                Stored::capture_with_keyfile(
-                    &cx,
-                    &Policy(true),
-                    other_scope,
-                    &lease,
-                    &plan,
-                    &baseline,
-                    &mut spool
-                )
-                .is_err()
-            );
-            let encrypted = spool.read_bounded(stored.digest(), 100_000)?;
-            drop(lease);
-            let reopened = KeyLease::load(&cx, &Policy(true), scope, &key_path)?;
-            reopened.with_key(&cx, &Policy(true), |key| {
-                Sealed::from_bytes(&encrypted)?.open(&cx, &Policy(true), scope, key)
-            })??;
-            let alias = dir.join("symlink");
-            symlink(&key_path, &alias)?;
-            assert!(KeyLease::load(&cx, &Policy(true), scope, &alias).is_err());
-            let public = dir.join("public-key");
-            let mut public_file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&public)?;
-            public_file.write_all(&[1; KEY_BYTES])?;
-            std::fs::set_permissions(&public, std::fs::Permissions::from_mode(0o644))?;
-            assert!(KeyLease::load(&cx, &Policy(true), scope, &public).is_err());
-            let short = dir.join("short-key");
-            let mut short_file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&short)?;
-            short_file.write_all(&[1; KEY_BYTES - 1])?;
-            assert!(KeyLease::load(&cx, &Policy(true), scope, &short).is_err());
-            std::fs::hard_link(&key_path, dir.join("hardlink"))?;
-            assert!(reopened.revalidate(&cx, &Policy(true)).is_err());
-            assert!(KeyLease::load(&cx, &Policy(true), scope, &key_path).is_err());
-            Ok::<(), Box<dyn std::error::Error>>(())
-        })?;
-        Ok(())
-    }
-}
-
 fn parent(path: &Path) -> Result<(&Path, Metadata), Error> {
     if !path.is_absolute() || path.file_name().is_none() {
         return Err(Error::Invalid);
@@ -408,5 +275,138 @@ impl KeyLease {
 
     pub(super) fn matches_scope(&self, scope: Scope) -> bool {
         self.scope == scope
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::unifi_direct::{
+        AudioCodec, StreamStart, VideoChannel, VideoCodec,
+        handoff::Framing,
+        http_stream::{
+            Plan,
+            checkpoint::{Sealed, Stored},
+            tests::{conditions, snapshot},
+        },
+    };
+    use asupersync::runtime::RuntimeBuilder;
+    use fss_core::ContentDigest;
+    use fss_object::{SpoolLimits, StagingSpool};
+    use std::{
+        net::{Ipv4Addr, SocketAddrV4},
+        os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
+    };
+
+    struct Policy(bool);
+    impl Authority for Policy {
+        fn permits(&self, _: &Cx, _: &Scope, _: Action) -> bool {
+            self.0
+        }
+    }
+    struct Deny(Action);
+    impl Authority for Deny {
+        fn permits(&self, _: &Cx, _: &Scope, action: Action) -> bool {
+            self.0 != action
+        }
+    }
+
+    #[test]
+    fn private_file_survives_reopen_and_refuses_links_and_denied_use()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir =
+            std::env::temp_dir().join(format!("fss-checkpoint-keyfile-{}", std::process::id()));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let peer = Ipv4Addr::new(192, 168, 44, 20);
+        let listener = SocketAddrV4::new(Ipv4Addr::new(192, 168, 44, 10), 17777);
+        let baseline = snapshot(
+            peer,
+            1,
+            br#"{"av":{"video":{"video1":{"avSerializer":null}}}}"#,
+        );
+        let start = StreamStart::new(
+            VideoChannel::Video1,
+            listener,
+            VideoCodec::H264,
+            AudioCodec::Aac,
+            "0123456789abcdef",
+        )?;
+        let plan = Plan::new(
+            peer,
+            &start,
+            conditions(&baseline, listener),
+            &baseline,
+            Framing::ContentLength,
+        )?;
+        let scope = Scope::from_plan(&plan, ContentDigest::sha256(b"fixture certificate"))?;
+        let other_scope = Scope::from_plan(&plan, ContentDigest::sha256(b"different certificate"))?;
+        let key_path = dir.join("private-key");
+        let mut spool = StagingSpool::open(
+            dir.join("spool"),
+            SpoolLimits::new(4, 1_000_000, 100_000, 8),
+        )?;
+        let runtime = RuntimeBuilder::current_thread().build()?;
+        runtime.block_on(async {
+            let cx = Cx::current().ok_or("missing runtime")?;
+            let denied = dir.join("denied");
+            assert!(KeyLease::create(&cx, &Policy(false), scope, &denied).is_err());
+            assert!(!denied.exists());
+            let lease = KeyLease::create(&cx, &Policy(true), scope, &key_path)?;
+            assert_eq!(format!("{lease:?}"), "CheckpointKeyLease(<redacted>)");
+            assert!(KeyLease::create(&cx, &Policy(true), scope, &key_path).is_err());
+            assert!(lease.with_key(&cx, &Deny(Action::KeyUse), |_| ()).is_err());
+            let stored = Stored::capture_with_keyfile(
+                &cx,
+                &Policy(true),
+                scope,
+                &lease,
+                &plan,
+                &baseline,
+                &mut spool,
+            )?;
+            assert!(
+                Stored::capture_with_keyfile(
+                    &cx,
+                    &Policy(true),
+                    other_scope,
+                    &lease,
+                    &plan,
+                    &baseline,
+                    &mut spool
+                )
+                .is_err()
+            );
+            let encrypted = spool.read_bounded(stored.digest(), 100_000)?;
+            drop(lease);
+            let reopened = KeyLease::load(&cx, &Policy(true), scope, &key_path)?;
+            reopened.with_key(&cx, &Policy(true), |key| {
+                Sealed::from_bytes(&encrypted)?.open(&cx, &Policy(true), scope, key)
+            })??;
+            let alias = dir.join("symlink");
+            symlink(&key_path, &alias)?;
+            assert!(KeyLease::load(&cx, &Policy(true), scope, &alias).is_err());
+            let public = dir.join("public-key");
+            let mut public_file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&public)?;
+            public_file.write_all(&[1; KEY_BYTES])?;
+            std::fs::set_permissions(&public, std::fs::Permissions::from_mode(0o644))?;
+            assert!(KeyLease::load(&cx, &Policy(true), scope, &public).is_err());
+            let short = dir.join("short-key");
+            let mut short_file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&short)?;
+            short_file.write_all(&[1; KEY_BYTES - 1])?;
+            assert!(KeyLease::load(&cx, &Policy(true), scope, &short).is_err());
+            std::fs::hard_link(&key_path, dir.join("hardlink"))?;
+            assert!(reopened.revalidate(&cx, &Policy(true)).is_err());
+            assert!(KeyLease::load(&cx, &Policy(true), scope, &key_path).is_err());
+            Ok::<(), Box<dyn std::error::Error>>(())
+        })?;
+        Ok(())
     }
 }

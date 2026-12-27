@@ -126,7 +126,7 @@ impl Owner for FixtureOwner {
     fn checkpoint(&self, effect: Effect) -> Result<u64, &'static str> {
         self.effects.borrow_mut().push(effect);
         if self.deny == Some(effect)
-            || effect == Effect::Secret
+            || matches!(effect, Effect::Secret)
             || (effect == Effect::Network && !self.network)
         {
             return Err("ERR-CAPTURE-RTSP-AUTHORITY-001");
@@ -509,8 +509,9 @@ fn jpeg_privacy_authority_refusals_precede_source_and_network_effects() -> Test 
 
     let directory = Directory::new()?;
     let args = arguments(&directory.source(), "127.0.0.1:8554".parse()?)?;
-    let unbound: Vec<_> = args
-        .chunks_exact(2)
+    let (pairs, _) = args.as_chunks::<2>();
+    let unbound: Vec<_> = pairs
+        .iter()
         .filter(|pair| !pair[0].to_string_lossy().starts_with("--privacy-"))
         .flatten()
         .cloned()
@@ -870,7 +871,7 @@ fn jpeg_live_probation_duplicates_rtcp_and_fragmented_picture_survive_disk_and_e
             .all(|(&actual, &reference)| actual.abs_diff(reference) <= 1)
     );
     let mut masked = expected.pixels().to_vec();
-    for row in masked.chunks_exact_mut(32).take(6) {
+    for row in masked.as_chunks_mut::<32>().0.iter_mut().take(6) {
         row[..8].fill(MASK_FILL_LUMA);
     }
     assert_ne!(masked.as_slice(), expected.pixels());
@@ -1005,7 +1006,13 @@ fn jpeg_live_probation_duplicates_rtcp_and_fragmented_picture_survive_disk_and_e
     let current_output = std::str::from_utf8(&current.bytes)?;
     let current_picture = row(current_output, "picture_validated")?;
     let mut new_masked = expected.pixels().to_vec();
-    for row in new_masked.chunks_exact_mut(32).skip(6).take(6) {
+    for row in new_masked
+        .as_chunks_mut::<32>()
+        .0
+        .iter_mut()
+        .skip(6)
+        .take(6)
+    {
         row[8..16].fill(MASK_FILL_LUMA);
     }
     assert_eq!(

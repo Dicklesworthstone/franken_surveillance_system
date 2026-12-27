@@ -527,7 +527,7 @@ fn independent_verify_dro_certificate(
     worlds: &[DroWorldPoint],
     config: DroGuardConfig,
     cert: &DroTailCertificate,
-) {
+) -> TestResult {
     assert!(
         cert.primal_dual_certified,
         "certificate must be primal-dual certified"
@@ -546,10 +546,10 @@ fn independent_verify_dro_certificate(
         assert!(t.mass_bps_den > 0);
         let from = by_id
             .get(t.from_world_id.as_str())
-            .expect("unknown from_world_id");
+            .ok_or("unknown from_world_id")?;
         let to = by_id
             .get(t.to_world_id.as_str())
-            .expect("unknown to_world_id");
+            .ok_or("unknown to_world_id")?;
         let dist = from.metric_coord_bps.abs_diff(to.metric_coord_bps);
         assert_eq!(t.distance_bps, dist, "transport distance mismatch");
         let mass = Rat::new(t.mass_bps_num, t.mass_bps_den);
@@ -620,10 +620,11 @@ fn independent_verify_dro_certificate(
         "strong duality failed: primal {:?} != dual {:?}",
         primal_obj, dual_obj
     );
+    Ok(())
 }
 
 #[test]
-fn case_7_independent_finite_transport_primal_dual_oracle_two_and_three_worlds() {
+fn case_7_independent_finite_transport_primal_dual_oracle_two_and_three_worlds() -> TestResult {
     // 1. Two-world distribution: (9800, 0, 0) & (200, 1000, 5000) at radii 0, 1, 500, 4900 bp.
     let two_worlds = vec![
         DroWorldPoint {
@@ -664,7 +665,7 @@ fn case_7_independent_finite_transport_primal_dual_oracle_two_and_three_worlds()
             cert.cvar_alpha_loss_bps, 4_000_000,
             "CVaR_95 must equal 400"
         );
-        independent_verify_dro_certificate(&two_worlds, cfg, &cert);
+        independent_verify_dro_certificate(&two_worlds, cfg, &cert)?;
     }
 
     // Threshold transitions just below (119), at (120), and above (121) under nonbinding tail (500).
@@ -681,7 +682,7 @@ fn case_7_independent_finite_transport_primal_dual_oracle_two_and_three_worlds()
         };
         let cert = evaluate_dro_cvar_guard("action:threshold", &two_worlds, cfg);
         assert_eq!(cert.classified_as, expected_cls, "budget={budget}");
-        independent_verify_dro_certificate(&two_worlds, cfg, &cert);
+        independent_verify_dro_certificate(&two_worlds, cfg, &cert)?;
     }
 
     // 2. Three-world distribution A=(9800,2000,0), B=(100,0,40), C=(100,7000,70)
@@ -729,7 +730,7 @@ fn case_7_independent_finite_transport_primal_dual_oracle_two_and_three_worlds()
             cert.dro_worst_case_loss_bps, expected_bps,
             "radius={radius_bp}"
         );
-        independent_verify_dro_certificate(&three_worlds, cfg, &cert);
+        independent_verify_dro_certificate(&three_worlds, cfg, &cert)?;
         if radius_bp == 3_430 {
             assert_eq!(cert.dual_price_num, 100);
             assert_eq!(cert.dual_price_den, 1);
@@ -804,7 +805,8 @@ fn case_7_independent_finite_transport_primal_dual_oracle_two_and_three_worlds()
             .unsafe_world_ids
             .contains(&"world:tie_right_clamp".to_owned())
     );
-    independent_verify_dro_certificate(&zero_mass_worlds, cfg_zm, &cert_zm);
+    independent_verify_dro_certificate(&zero_mass_worlds, cfg_zm, &cert_zm)?;
+    Ok(())
 }
 
 /// Independent brute-force undirected path-enumeration backdoor oracle in G_{\underline{X}}:

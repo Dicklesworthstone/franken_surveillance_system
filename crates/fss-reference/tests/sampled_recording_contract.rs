@@ -186,13 +186,14 @@ fn changed_mask_resets_comparison_and_only_same_binding_frames_spend_work() -> T
     let mut f = fixture("mask", 3)?;
     let mut sampler = ActivitySampler::new(policy(3), 64)?;
     let mut budget = DecodeBudget::new(1_000_000);
-    let mut frame = |f: &mut Fixture, index| {
+    let mut frame = |f: &mut Fixture, index| -> TestResult<RecordedFrame> {
         RecordedFrame::decode_and_publish(
             &mut f.deployment,
             &source(&f.request, index),
             &mut budget,
             &f.cx,
         )
+        .map_err(Into::into)
     };
     let original = frame(&mut f, 0)?;
     let first = sampler.push(&original, None, &f.cx)?;

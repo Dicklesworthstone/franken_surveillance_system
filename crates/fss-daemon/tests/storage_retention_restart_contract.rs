@@ -2229,13 +2229,15 @@ fn byte_bounded_gops_preserve_frames_across_rollover_refusal_and_restart() -> Te
     let mut storage = StorageEngine::open(&config, Some(dir.path()))?;
     let ingest =
         |storage: &mut StorageEngine, source: &Arc<CameraFrame>, regions: &DaemonRegionTree| {
-            storage.ingest_frame(
-                Arc::clone(source),
-                CameraAdapterKind::Synthetic,
-                100,
-                regions.storage_ledger_cx(),
-                regions.region_tree(),
-            )
+            storage
+                .ingest_frame(
+                    Arc::clone(source),
+                    CameraAdapterKind::Synthetic,
+                    100,
+                    regions.storage_ledger_cx(),
+                    regions.region_tree(),
+                )
+                .map_err(Box::new)
         };
     assert!(ingest(&mut storage, &a, &regions)?.is_none());
     assert!(ingest(&mut storage, &b, &regions)?.is_none());
@@ -2243,7 +2245,7 @@ fn byte_bounded_gops_preserve_frames_across_rollover_refusal_and_restart() -> Te
     // An impossible frame must not poison or prematurely publish the buffered pair.
     let oversized = frame(SENSOR_A, 3, 30, limit)?;
     assert!(matches!(
-        ingest(&mut storage, &oversized, &regions),
+        ingest(&mut storage, &oversized, &regions).map_err(|error| *error),
         Err(DaemonError::Pack(
             fss_pack::PackError::ObjectTooLarge { .. }
         ))
@@ -2253,7 +2255,7 @@ fn byte_bounded_gops_preserve_frames_across_rollover_refusal_and_restart() -> Te
     // Rollover failure leaves both the original group and the incoming frame retryable.
     regions.request_shutdown(TimestampNs(31))?;
     assert!(matches!(
-        ingest(&mut storage, &c, &regions),
+        ingest(&mut storage, &c, &regions).map_err(|error| *error),
         Err(DaemonError::Combiner(
             fss_projection_store::CombinerError::Cancelled
         ))

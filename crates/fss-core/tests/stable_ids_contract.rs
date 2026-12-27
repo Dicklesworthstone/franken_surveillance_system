@@ -1024,9 +1024,8 @@ fn split_toml_sections(clean_text: &str) -> Vec<(String, String)> {
         let trimmed = line.trim();
         if trimmed.starts_with('[') && trimmed.ends_with(']') && !trimmed.starts_with("[[") {
             let header = trimmed[1..trimmed.len() - 1].trim().to_string();
-            sections.push((current_header, current_body));
+            sections.push((current_header, std::mem::take(&mut current_body)));
             current_header = header;
-            current_body = String::new();
         } else {
             current_body.push_str(line);
             current_body.push('\n');

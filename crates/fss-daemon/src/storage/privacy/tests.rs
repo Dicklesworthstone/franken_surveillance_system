@@ -326,7 +326,12 @@ fn declared_masks_never_fall_back_to_absence_when_policy_custody_is_unusable() -
         storage.declare_privacy_policy_for_test(&regions, &sensor, digest)?;
         let head = storage.projection().head_anchor();
         let budget = PackReadBudget::new(MAX_PRIVACY_READ_BYTES);
-        assert_privacy_refusal(resolve(&storage, &regions, &[sensor.clone()], &budget));
+        assert_privacy_refusal(resolve(
+            &storage,
+            &regions,
+            std::slice::from_ref(&sensor),
+            &budget,
+        ));
         assert_eq!(storage.projection().head_anchor(), head);
         let snapshot = storage.projection().try_snapshot_latest()?;
         let retained = snapshot
@@ -358,7 +363,7 @@ fn corruption_after_admission_is_refused_by_the_final_custody_read() -> TestResu
     let record_bytes = retain_policy(&storage, &policy)?;
     storage.declare_privacy_policy_for_test(&regions, &sensor, policy.digest())?;
     let budget = PackReadBudget::new(record_bytes * 2);
-    let expected = resolve(&storage, &regions, &[sensor.clone()], &budget)?;
+    let expected = resolve(&storage, &regions, std::slice::from_ref(&sensor), &budget)?;
     let location = storage
         .pack_store()
         .lookup(&policy.digest())?
@@ -409,7 +414,7 @@ fn deletion_after_the_final_read_is_refused_inside_the_publication_gate() -> Tes
     let record_bytes = retain_policy(&storage, &policy)?;
     storage.declare_privacy_policy_for_test(&regions, &sensor, policy.digest())?;
     let budget = PackReadBudget::new(record_bytes * 2);
-    let expected = resolve(&storage, &regions, &[sensor.clone()], &budget)?;
+    let expected = resolve(&storage, &regions, std::slice::from_ref(&sensor), &budget)?;
     storage.revalidate_privacy_bindings(
         &expected,
         &budget,

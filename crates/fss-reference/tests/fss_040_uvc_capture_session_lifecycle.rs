@@ -22,6 +22,7 @@ use fss_reference::adapter_uvc_mode::{
 use fss_reference::adapter_uvc_session::{
     CAP_UVC_CAPTURE, UvcCaptureSession, UvcCoverageGapReason, UvcSessionError, UvcSessionState,
 };
+use uvc::TestResult;
 
 fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     println!(
@@ -29,7 +30,10 @@ fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     );
 }
 
-fn committed_negotiation(stream_generation: u64, serial_tag: &[u8]) -> UvcModeNegotiationReceipt {
+fn committed_negotiation(
+    stream_generation: u64,
+    serial_tag: &[u8],
+) -> TestResult<UvcModeNegotiationReceipt> {
     let dev = UvcDeviceRecord::from_vs_descriptors(
         UvcHardwareIdentity {
             usb_vid: 0x2e1a,
@@ -44,9 +48,8 @@ fn committed_negotiation(stream_generation: u64, serial_tag: &[u8]) -> UvcModeNe
             serial_hash: Some(ContentDigest::sha256(serial_tag)),
         },
         UvcAudioInterfaceState::AudioPresentUnclaimed,
-        Some(&uvc::descriptors(&[(1920, 1080, &[333_333])], &[])),
-    )
-    .unwrap();
+        Some(&uvc::descriptors(&[(1920, 1080, &[333_333])], &[])?),
+    )?;
     let pol = UvcModePolicy {
         policy_generation: 5,
         control_revision: UvcControlRevision::Uvc15,
@@ -65,7 +68,7 @@ fn committed_negotiation(stream_generation: u64, serial_tag: &[u8]) -> UvcModeNe
         max_firmware_interval_relaxation_pct: 0,
         require_audio_off: true,
     };
-    let neg_auth = EffectAuthority::new("svc:uvc-neg", CAP_UVC_NEGOTIATE, Some(5)).unwrap();
+    let neg_auth = EffectAuthority::new("svc:uvc-neg", CAP_UVC_NEGOTIATE, Some(5))?;
     let UvcProbeStageResult::Staged { probe, .. } = stage_uvc_mode_probe(
         &dev,
         &pol,
@@ -75,11 +78,11 @@ fn committed_negotiation(stream_generation: u64, serial_tag: &[u8]) -> UvcModeNe
         TimestampNs(1_000),
         ResourcePressure::Nominal,
         false,
-    )
-    .unwrap() else {
-        panic!("expected Staged");
+    )?
+    else {
+        return Err(format!("stream generation {stream_generation} was not staged").into());
     };
-    commit_verified_probe_reply(
+    Ok(commit_verified_probe_reply(
         &probe,
         &pol,
         5,
@@ -88,8 +91,7 @@ fn committed_negotiation(stream_generation: u64, serial_tag: &[u8]) -> UvcModeNe
         TimestampNs(2_000),
         ResourcePressure::Nominal,
         false,
-    )
-    .unwrap()
+    )?)
 }
 
 fn valid_mjpeg(seed: u8) -> Vec<u8> {
@@ -100,10 +102,10 @@ fn valid_mjpeg(seed: u8) -> Vec<u8> {
 }
 
 #[test]
-fn fss_040_session_lifecycle_first_frame_unplug_replug_gap_custody_and_drain_e2e() {
+fn fss_040_session_lifecycle_first_frame_unplug_replug_gap_custody_and_drain_e2e() -> TestResult {
     let start = Instant::now();
-    let cap_auth = EffectAuthority::new("svc:uvc-cap", CAP_UVC_CAPTURE, Some(5)).unwrap();
-    let neg1 = committed_negotiation(1, b"insta360-serial-A");
+    let cap_auth = EffectAuthority::new("svc:uvc-cap", CAP_UVC_CAPTURE, Some(5))?;
+    let neg1 = committed_negotiation(1, b"insta360-serial-A")?;
 
     let mut sess = UvcCaptureSession::start(
         &neg1,
@@ -112,42 +114,37 @@ fn fss_040_session_lifecycle_first_frame_unplug_replug_gap_custody_and_drain_e2e
         &cap_auth,
         TimestampNs(10_000),
         ResourcePressure::Nominal,
-    )
-    .expect("start capture session");
+    )?;
     // Adapter acceptance is NOT streaming!
     assert_eq!(sess.state(), UvcSessionState::FirstFramePending);
     assert_eq!(sess.stream_generation(), 1);
 
     // First valid MJPEG frame promotes FirstFramePending -> Streaming with raw source custody!
-    let f1 = sess
-        .ingest_raw_frame(
-            1,
-            CaptureInterval::new(TimestampNs(11_000), TimestampNs(11_100)).unwrap(),
-            &valid_mjpeg(1),
-            ResourcePressure::Nominal,
-        )
-        .expect("ingest frame 1");
+    let f1 = sess.ingest_raw_frame(
+        1,
+        CaptureInterval::new(TimestampNs(11_000), TimestampNs(11_100))?,
+        &valid_mjpeg(1),
+        ResourcePressure::Nominal,
+    )?;
     assert_eq!(sess.state(), UvcSessionState::Streaming);
     assert_eq!(f1.provenance, ProvenanceClass::Observed);
     assert_eq!(f1.audio_bytes_retained, 0);
 
     // Sequence jump (1 -> 4) emits explicit SequenceDiscontinuity coverage gap witness!
-    let _f4 = sess
-        .ingest_raw_frame(
-            4,
-            CaptureInterval::new(TimestampNs(14_000), TimestampNs(14_100)).unwrap(),
-            &valid_mjpeg(4),
-            ResourcePressure::Nominal,
-        )
-        .expect("ingest frame 4");
+    let _f4 = sess.ingest_raw_frame(
+        4,
+        CaptureInterval::new(TimestampNs(14_000), TimestampNs(14_100))?,
+        &valid_mjpeg(4),
+        ResourcePressure::Nominal,
+    )?;
 
     // USB Unplug -> UnpluggedCoverageGap; frames refused while unplugged!
-    sess.record_unplug(TimestampNs(20_000)).unwrap();
+    sess.record_unplug(TimestampNs(20_000))?;
     assert_eq!(sess.state(), UvcSessionState::UnpluggedCoverageGap);
     assert!(matches!(
         sess.ingest_raw_frame(
             5,
-            CaptureInterval::new(TimestampNs(21_000), TimestampNs(21_100)).unwrap(),
+            CaptureInterval::new(TimestampNs(21_000), TimestampNs(21_100))?,
             &valid_mjpeg(5),
             ResourcePressure::Nominal,
         ),
@@ -163,37 +160,34 @@ fn fss_040_session_lifecycle_first_frame_unplug_replug_gap_custody_and_drain_e2e
         Err(UvcSessionError::StaleGeneration)
     );
     // Replug with DIFFERENT hardware serial refused!
-    let wrong_hw = committed_negotiation(2, b"different-camera-serial-B");
+    let wrong_hw = committed_negotiation(2, b"different-camera-serial-B")?;
     assert_eq!(
         sess.reconnect_after_replug(&wrong_hw, 5, TimestampNs(30_500), ResourcePressure::Nominal),
         Err(UvcSessionError::HardwareIdentityMismatch)
     );
 
     // Replug with fresh monotonic stream_generation=2 & matching hardware -> FirstFramePending!
-    let neg2 = committed_negotiation(2, b"insta360-serial-A");
-    sess.reconnect_after_replug(&neg2, 5, TimestampNs(31_000), ResourcePressure::Nominal)
-        .expect("reconnect after replug");
+    let neg2 = committed_negotiation(2, b"insta360-serial-A")?;
+    sess.reconnect_after_replug(&neg2, 5, TimestampNs(31_000), ResourcePressure::Nominal)?;
     assert_eq!(sess.state(), UvcSessionState::FirstFramePending);
     assert_eq!(sess.stream_generation(), 2);
 
-    let f_gen2 = sess
-        .ingest_raw_frame(
-            1,
-            CaptureInterval::new(TimestampNs(32_000), TimestampNs(32_100)).unwrap(),
-            &valid_mjpeg(9),
-            ResourcePressure::Nominal,
-        )
-        .expect("ingest post-replug frame");
+    let f_gen2 = sess.ingest_raw_frame(
+        1,
+        CaptureInterval::new(TimestampNs(32_000), TimestampNs(32_100))?,
+        &valid_mjpeg(9),
+        ResourcePressure::Nominal,
+    )?;
     assert_eq!(sess.state(), UvcSessionState::Streaming);
     assert_eq!(f_gen2.stream_generation, 2);
 
     // Cooperative cancel -> Draining refuses new frames, consumer drains buffered frames -> Closed!
-    sess.request_cancel_and_drain(TimestampNs(40_000)).unwrap();
+    sess.request_cancel_and_drain(TimestampNs(40_000))?;
     assert_eq!(sess.state(), UvcSessionState::Draining);
     assert!(matches!(
         sess.ingest_raw_frame(
             2,
-            CaptureInterval::new(TimestampNs(41_000), TimestampNs(41_100)).unwrap(),
+            CaptureInterval::new(TimestampNs(41_000), TimestampNs(41_100))?,
             &valid_mjpeg(10),
             ResourcePressure::Nominal,
         ),
@@ -209,7 +203,7 @@ fn fss_040_session_lifecycle_first_frame_unplug_replug_gap_custody_and_drain_e2e
     assert_eq!(drained, 3);
 
     let receipt = sess.finalize(TimestampNs(42_000));
-    receipt.verify().expect("session receipt verifies");
+    receipt.verify()?;
     assert_eq!(receipt.final_state, UvcSessionState::Closed);
     assert_eq!(receipt.frames_admitted, 3);
     assert_eq!(receipt.reconnect_count, 1);
@@ -236,15 +230,16 @@ fn fss_040_session_lifecycle_first_frame_unplug_replug_gap_custody_and_drain_e2e
         start.elapsed().as_millis(),
         "{\"frames_admitted\":3,\"reconnects\":1,\"coverage_gaps_recorded\":2,\"audio_bytes_retained\":0,\"drain_clean\":true}",
     );
+    Ok(())
 }
 
 #[test]
-fn fss_040_hostile_corrupt_quarantine_ring_overflow_pressure_and_auth_fail_closed() {
+fn fss_040_hostile_corrupt_quarantine_ring_overflow_pressure_and_auth_fail_closed() -> TestResult {
     let start = Instant::now();
-    let neg = committed_negotiation(1, b"insta360-serial-quarantine");
+    let neg = committed_negotiation(1, b"insta360-serial-quarantine")?;
 
     // 1. Missing CAP-UVC-CAPTURE-001 refused
-    let wrong_auth = EffectAuthority::new("svc:other", CAP_UVC_NEGOTIATE, Some(5)).unwrap();
+    let wrong_auth = EffectAuthority::new("svc:other", CAP_UVC_NEGOTIATE, Some(5))?;
     assert!(matches!(
         UvcCaptureSession::start(
             &neg,
@@ -258,8 +253,8 @@ fn fss_040_hostile_corrupt_quarantine_ring_overflow_pressure_and_auth_fail_close
     ));
 
     // 2. Stale policy generation refused
-    let cap_auth = EffectAuthority::new("svc:uvc-cap", CAP_UVC_CAPTURE, Some(5)).unwrap();
-    assert_eq!(
+    let cap_auth = EffectAuthority::new("svc:uvc-cap", CAP_UVC_CAPTURE, Some(5))?;
+    assert!(matches!(
         UvcCaptureSession::start(
             &neg,
             6,
@@ -267,10 +262,9 @@ fn fss_040_hostile_corrupt_quarantine_ring_overflow_pressure_and_auth_fail_close
             &cap_auth,
             TimestampNs(100),
             ResourcePressure::Nominal
-        )
-        .unwrap_err(),
-        UvcSessionError::StaleGeneration
-    );
+        ),
+        Err(UvcSessionError::StaleGeneration)
+    ));
 
     // 3. Critical pressure pauses frame admission with ResourcePressurePause gap witness
     let mut sess = UvcCaptureSession::start(
@@ -280,12 +274,11 @@ fn fss_040_hostile_corrupt_quarantine_ring_overflow_pressure_and_auth_fail_close
         &cap_auth,
         TimestampNs(100),
         ResourcePressure::Nominal,
-    )
-    .unwrap();
+    )?;
     assert_eq!(
         sess.ingest_raw_frame(
             1,
-            CaptureInterval::new(TimestampNs(200), TimestampNs(210)).unwrap(),
+            CaptureInterval::new(TimestampNs(200), TimestampNs(210))?,
             &valid_mjpeg(1),
             ResourcePressure::Critical,
         ),
@@ -299,12 +292,10 @@ fn fss_040_hostile_corrupt_quarantine_ring_overflow_pressure_and_auth_fail_close
             CaptureInterval::new(
                 TimestampNs(300 + seq as i128),
                 TimestampNs(305 + seq as i128),
-            )
-            .unwrap(),
+            )?,
             &valid_mjpeg(seq as u8),
             ResourcePressure::Nominal,
-        )
-        .unwrap();
+        )?;
     }
     assert_eq!(sess.buffered_frames(), 2);
 
@@ -316,8 +307,7 @@ fn fss_040_hostile_corrupt_quarantine_ring_overflow_pressure_and_auth_fail_close
                 CaptureInterval::new(
                     TimestampNs(500 + idx as i128),
                     TimestampNs(505 + idx as i128)
-                )
-                .unwrap(),
+                )?,
                 b"NOT_A_JPEG_PAYLOAD",
                 ResourcePressure::Nominal,
             ),
@@ -326,7 +316,7 @@ fn fss_040_hostile_corrupt_quarantine_ring_overflow_pressure_and_auth_fail_close
     }
     assert_eq!(sess.state(), UvcSessionState::Quarantined);
     let receipt = sess.finalize(TimestampNs(600));
-    receipt.verify().unwrap();
+    receipt.verify()?;
     assert_eq!(receipt.final_state, UvcSessionState::Quarantined);
     assert_eq!(receipt.frames_rejected_corrupt, 3);
     assert_eq!(receipt.audio_bytes_retained, 0);
@@ -341,4 +331,5 @@ fn fss_040_hostile_corrupt_quarantine_ring_overflow_pressure_and_auth_fail_close
         start.elapsed().as_millis(),
         "{\"quarantine_triggered\":true,\"ring_overflow_witnessed\":true,\"pressure_refused\":true,\"tamper_detected\":true}",
     );
+    Ok(())
 }

@@ -662,8 +662,10 @@ fn observer_growth_does_not_consume_legacy_catalog_capacity() -> TestResult {
     request.filter.family = None;
     request.max_entries = 1;
     let reader = reader(&root, &request)?;
-    let mut limits = ReportCatalogLimits::default();
-    limits.max_reports = 1;
+    let limits = ReportCatalogLimits {
+        max_reports: 1,
+        ..ReportCatalogLimits::default()
+    };
     let default_query = query_report_catalog(&root, &request, limits, &reader, &|| false)?;
     assert_eq!(default_query.scanned_reports, 0);
     assert!(default_query.rows.is_empty());
@@ -747,8 +749,10 @@ fn windowed_history_passes_4096_records_with_one_row_and_hidden_lifecycle_invali
         ),
         "the old complete-index contract must retain its original ceiling"
     );
-    let mut limits = ReportCatalogLimits::default();
-    limits.max_reports = 1;
+    let mut limits = ReportCatalogLimits {
+        max_reports: 1,
+        ..ReportCatalogLimits::default()
+    };
     let first = query_observer_catalog_window(&root, &request, limits, &reader, &|| false)?;
     assert_eq!(first.scanned_reports, MAX_REPORT_CATALOG_REPORTS + 4);
     assert_eq!(first.matched_reports, 2);
@@ -1144,8 +1148,10 @@ fn windowed_historical_receipt_preserves_source_deletion_and_privacy_gaps() -> T
     let mut request = request()?;
     request.max_entries = 1;
     let reader = reader(&root, &request)?;
-    let mut limits = ReportCatalogLimits::default();
-    limits.max_reports = 1;
+    let limits = ReportCatalogLimits {
+        max_reports: 1,
+        ..ReportCatalogLimits::default()
+    };
     let query = query_observer_catalog_window(&root, &request, limits, &reader, &|| false)?;
     assert_eq!(query.rows.len(), 1);
     let metadata = query.rows[0]

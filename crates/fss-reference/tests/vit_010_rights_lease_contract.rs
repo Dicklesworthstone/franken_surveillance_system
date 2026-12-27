@@ -176,8 +176,11 @@ fn leases_json(leases: &[FootageRightsVerdictLease]) -> String {
                 .iter()
                 .map(|c| format!("\"{c}\""))
                 .collect();
-            let excluded: Vec<String> =
-                p.excluded_zones.iter().map(|z| format!("\"{z}\"")).collect();
+            let excluded: Vec<String> = p
+                .excluded_zones
+                .iter()
+                .map(|z| format!("\"{z}\""))
+                .collect();
             let retention = match p.max_retention_secs {
                 Some(s) => s.to_string(),
                 None => "null".to_owned(),
@@ -264,7 +267,10 @@ fn vit010_ed25519_signed_leases_admit_all_eight_contexts_and_bind_evidence() -> 
     let mut p_b = p_a.clone();
     p_b.cited_constraints.reverse();
     p_b.excluded_zones.reverse();
-    assert_eq!(p_a.canonical_signing_bytes()?, p_b.canonical_signing_bytes()?);
+    assert_eq!(
+        p_a.canonical_signing_bytes()?,
+        p_b.canonical_signing_bytes()?
+    );
 
     let evidence_digest = ContentDigest::sha256(b"fss:evidence:capsule:rustys-register-01:seq-42");
     let report = evaluate_site_rights_admission(
@@ -318,11 +324,12 @@ fn vit010_default_deny_non_transitivity_and_forbidden_unresolved_cite_constraint
 
     // 1. Default deny: no verdict lease -> refuses every single context.
     for &ctx in &RightsUseContext::ALL {
-        let err = match verify_source_context_rights(&manifest, source, ctx, None, &keyring, BASE_NOW_NS)
-        {
-            Err(e) => e,
-            Ok(_) => return Err("default-deny must refuse absent lease".into()),
-        };
+        let err =
+            match verify_source_context_rights(&manifest, source, ctx, None, &keyring, BASE_NOW_NS)
+            {
+                Err(e) => e,
+                Ok(_) => return Err("default-deny must refuse absent lease".into()),
+            };
         assert_eq!(err, RightsLeaseError::MissingVerdictLease(ctx));
         assert!(err.to_string().contains(ctx.as_str()));
     }
@@ -493,7 +500,10 @@ fn vit010_plan_d4_cross_property_pending_f9_and_cross_tenant_forbidden() -> Test
         Err(e) => e,
         Ok(_) => return Err("cross_property_same_tenant must fail closed pending F9".into()),
     };
-    assert_eq!(err_d4, RightsLeaseError::CrossPropertyContextUnsupportedPendingF9);
+    assert_eq!(
+        err_d4,
+        RightsLeaseError::CrossPropertyContextUnsupportedPendingF9
+    );
     assert_eq!(err_d4.cited_constraints(), vec![CONSTRAINT_D4_PENDING_F9]);
     assert!(err_d4.to_string().contains(CONSTRAINT_D4_PENDING_F9));
 
@@ -523,7 +533,11 @@ fn vit010_plan_d4_cross_property_pending_f9_and_cross_tenant_forbidden() -> Test
         err_ct.cited_constraints(),
         vec![CONSTRAINT_CROSS_TENANT_FORBIDDEN]
     );
-    assert!(err_ct.to_string().contains(CONSTRAINT_CROSS_TENANT_FORBIDDEN));
+    assert!(
+        err_ct
+            .to_string()
+            .contains(CONSTRAINT_CROSS_TENANT_FORBIDDEN)
+    );
 
     emit_caplog(
         "vit010_decision_d4_linkage_gates",
@@ -602,7 +616,9 @@ fn vit010_signature_keyring_expiry_generation_manifest_ref_notice_owner_and_excl
     // 4. Small-order public key rejected at keyring load time.
     let mut small_order_pk = [0u8; 32];
     small_order_pk[0] = 1; // identity point
-    assert!(RightsVerifyingKeyring::new(vec![("fldt:key:bad".to_owned(), small_order_pk)]).is_err());
+    assert!(
+        RightsVerifyingKeyring::new(vec![("fldt:key:bad".to_owned(), small_order_pk)]).is_err()
+    );
 
     // 5. Expired (now == expires) and not-yet-valid (now < issued).
     assert_eq!(
@@ -786,7 +802,7 @@ fn vit010_duplicate_malformed_bounds_and_pan_credential_media_hygiene_fail_close
     assert_eq!(
         evaluate_site_rights_admission(
             &manifest,
-            &[good_lease.clone()],
+            std::slice::from_ref(&good_lease),
             &keyring,
             &[RightsUseContext::Collect, RightsUseContext::Collect],
             BASE_NOW_NS,
@@ -835,10 +851,8 @@ fn vit010_duplicate_malformed_bounds_and_pan_credential_media_hygiene_fail_close
     assert!(!err_media.to_string().contains("/9j/4AAQ"));
 
     // 7. Unknown JSON fields (`raw_media_bytes`, `private_key`) strictly rejected.
-    let bad_json = leases_json(&[good_lease]).replace(
-        "\"verdict\":",
-        "\"raw_media_bytes\":\"AAAA\",\"verdict\":",
-    );
+    let bad_json = leases_json(&[good_lease])
+        .replace("\"verdict\":", "\"raw_media_bytes\":\"AAAA\",\"verdict\":");
     assert_eq!(
         parse_rights_verdict_leases(bad_json.as_bytes()),
         Err(RightsLeaseError::InvalidField("unknown_field"))

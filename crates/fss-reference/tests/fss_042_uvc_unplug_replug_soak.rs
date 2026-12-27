@@ -23,6 +23,7 @@ use fss_reference::adapter_uvc_session::{
     CAP_UVC_CAPTURE, UvcCaptureSession, UvcCaptureSessionReceipt, UvcCoverageGapReason,
     UvcSessionError, UvcSessionState,
 };
+use uvc::TestResult;
 
 fn emit_caplog(step: &str, duration_ms: u128, payload: &str) {
     println!(
@@ -56,7 +57,7 @@ fn negotiate(
     usb_pid: u16,
     serial_tag: &[u8],
     policy_gen: u64,
-) -> UvcModeNegotiationReceipt {
+) -> TestResult<UvcModeNegotiationReceipt> {
     let dev = UvcDeviceRecord::from_vs_descriptors(
         UvcHardwareIdentity {
             usb_vid: 0x2e1a,
@@ -71,9 +72,8 @@ fn negotiate(
             serial_hash: Some(ContentDigest::sha256(serial_tag)),
         },
         UvcAudioInterfaceState::AudioPresentUnclaimed,
-        Some(&uvc::descriptors(&[(1920, 1080, &[333_333])], &[])),
-    )
-    .unwrap();
+        Some(&uvc::descriptors(&[(1920, 1080, &[333_333])], &[])?),
+    )?;
     let pol = UvcModePolicy {
         policy_generation: policy_gen,
         control_revision: UvcControlRevision::Uvc15,
@@ -92,8 +92,7 @@ fn negotiate(
         max_firmware_interval_relaxation_pct: 0,
         require_audio_off: true,
     };
-    let neg_auth =
-        EffectAuthority::new("svc:uvc-neg", CAP_UVC_NEGOTIATE, Some(policy_gen)).unwrap();
+    let neg_auth = EffectAuthority::new("svc:uvc-neg", CAP_UVC_NEGOTIATE, Some(policy_gen))?;
     let UvcProbeStageResult::Staged { probe, .. } = stage_uvc_mode_probe(
         &dev,
         &pol,
@@ -103,11 +102,11 @@ fn negotiate(
         TimestampNs(1_000),
         ResourcePressure::Nominal,
         false,
-    )
-    .unwrap() else {
-        panic!("expected Staged");
+    )?
+    else {
+        return Err(format!("expected staged probe for stream generation {stream_gen}").into());
     };
-    commit_verified_probe_reply(
+    Ok(commit_verified_probe_reply(
         &probe,
         &pol,
         policy_gen,
@@ -116,8 +115,7 @@ fn negotiate(
         TimestampNs(2_000),
         ResourcePressure::Nominal,
         false,
-    )
-    .unwrap()
+    )?)
 }
 
 fn valid_mjpeg(seed: u8) -> Vec<u8> {
@@ -136,15 +134,15 @@ struct SoakMetrics {
     max_ring_observed: usize,
 }
 
-fn run_seeded_unplug_replug_soak(seed: u64, cycles: u64) -> SoakMetrics {
+fn run_seeded_unplug_replug_soak(seed: u64, cycles: u64) -> TestResult<SoakMetrics> {
     let mut rng = SeededRng::new(seed);
     let policy_gen = 12u64;
     let ring_cap = 4usize;
-    let cap_auth = EffectAuthority::new("svc:uvc-soak", CAP_UVC_CAPTURE, Some(policy_gen)).unwrap();
+    let cap_auth = EffectAuthority::new("svc:uvc-soak", CAP_UVC_CAPTURE, Some(policy_gen))?;
 
     let mut cur_gen = 1u64;
     let mut now_ns: i128 = 1_000_000;
-    let initial_neg = negotiate(cur_gen, 0x4c01, b"soak-serial-primary", policy_gen);
+    let initial_neg = negotiate(cur_gen, 0x4c01, b"soak-serial-primary", policy_gen)?;
     let mut sess = UvcCaptureSession::start(
         &initial_neg,
         policy_gen,
@@ -152,8 +150,7 @@ fn run_seeded_unplug_replug_soak(seed: u64, cycles: u64) -> SoakMetrics {
         &cap_auth,
         TimestampNs(now_ns),
         ResourcePressure::Nominal,
-    )
-    .expect("start soak session");
+    )?;
 
     let mut stale_gen_refusals = 0u32;
     let mut hw_swap_refusals = 0u32;
@@ -171,15 +168,14 @@ fn run_seeded_unplug_replug_soak(seed: u64, cycles: u64) -> SoakMetrics {
             }
             now_ns += 33_333_333;
             let frame = valid_mjpeg(((cycle + f) & 0xFF) as u8);
-            let interval =
-                CaptureInterval::new(TimestampNs(now_ns), TimestampNs(now_ns + 500)).unwrap();
+            let interval = CaptureInterval::new(TimestampNs(now_ns), TimestampNs(now_ns + 500))?;
 
             // Periodically inject Critical resource pressure -> refused fail-closed + gap witness!
             if cycle % 9 == 4 && f == 1 {
-                let err = sess
-                    .ingest_raw_frame(seq, interval, &frame, ResourcePressure::Critical)
-                    .unwrap_err();
-                assert_eq!(err, UvcSessionError::ResourcePressureRefused);
+                assert_eq!(
+                    sess.ingest_raw_frame(seq, interval, &frame, ResourcePressure::Critical),
+                    Err(UvcSessionError::ResourcePressureRefused)
+                );
                 pressure_refusals += 1;
                 seq += 1;
                 continue;
@@ -196,7 +192,7 @@ fn run_seeded_unplug_replug_soak(seed: u64, cycles: u64) -> SoakMetrics {
             }
 
             sess.ingest_raw_frame(seq, interval, &frame, ResourcePressure::Nominal)
-                .expect("ingest valid frame");
+                .map_err(|error| format!("cycle {cycle}, frame {f}: {error}"))?;
             let buf_len = sess.buffered_frames();
             assert!(buf_len <= ring_cap && buf_len <= ADP_UVC_MAX_BUFFER_FRAMES as usize);
             max_ring_observed = max_ring_observed.max(buf_len);
@@ -211,38 +207,36 @@ fn run_seeded_unplug_replug_soak(seed: u64, cycles: u64) -> SoakMetrics {
         // Physical USB unplug (ENODEV)
         now_ns += 100_000_000;
         sess.record_unplug(TimestampNs(now_ns))
-            .expect("record unplug");
+            .map_err(|error| format!("unplug at cycle {cycle}: {error}"))?;
         while sess.pop_buffered_frame().is_some() {}
         assert_eq!(sess.buffered_frames(), 0, "consumer drain must empty ring");
 
         // Every 4th cycle: inject stale stream_generation replay -> MUST refuse fail-closed!
         if cycle % 4 == 0 {
-            let stale_neg = negotiate(cur_gen, 0x4c01, b"soak-serial-primary", policy_gen);
+            let stale_neg = negotiate(cur_gen, 0x4c01, b"soak-serial-primary", policy_gen)?;
             assert_eq!(
                 sess.reconnect_after_replug(
                     &stale_neg,
                     policy_gen,
                     TimestampNs(now_ns + 5_000),
                     ResourcePressure::Nominal,
-                )
-                .unwrap_err(),
-                UvcSessionError::StaleGeneration
+                ),
+                Err(UvcSessionError::StaleGeneration)
             );
             stale_gen_refusals += 1;
         }
 
         // Every 8th cycle: inject hardware identity swap (rogue USB PID / different serial) -> MUST refuse!
         if cycle % 8 == 1 {
-            let rogue_neg = negotiate(cur_gen + 1, 0x9999, b"rogue-device", policy_gen);
+            let rogue_neg = negotiate(cur_gen + 1, 0x9999, b"rogue-device", policy_gen)?;
             assert_eq!(
                 sess.reconnect_after_replug(
                     &rogue_neg,
                     policy_gen,
                     TimestampNs(now_ns + 10_000),
                     ResourcePressure::Nominal,
-                )
-                .unwrap_err(),
-                UvcSessionError::HardwareIdentityMismatch
+                ),
+                Err(UvcSessionError::HardwareIdentityMismatch)
             );
             hw_swap_refusals += 1;
         }
@@ -250,30 +244,28 @@ fn run_seeded_unplug_replug_soak(seed: u64, cycles: u64) -> SoakMetrics {
         // Clean replug on strictly higher stream_generation
         cur_gen += 1;
         now_ns += 250_000_000;
-        let next_neg = negotiate(cur_gen, 0x4c01, b"soak-serial-primary", policy_gen);
+        let next_neg = negotiate(cur_gen, 0x4c01, b"soak-serial-primary", policy_gen)?;
         sess.reconnect_after_replug(
             &next_neg,
             policy_gen,
             TimestampNs(now_ns),
             ResourcePressure::Nominal,
         )
-        .expect("replug on monotonic generation");
+        .map_err(|error| format!("replug at generation {cur_gen}: {error}"))?;
     }
 
     // Final valid frame on last generation so session is cleanly Streaming before drain
     now_ns += 33_333_333;
     sess.ingest_raw_frame(
         0,
-        CaptureInterval::new(TimestampNs(now_ns), TimestampNs(now_ns + 500)).unwrap(),
+        CaptureInterval::new(TimestampNs(now_ns), TimestampNs(now_ns + 500))?,
         &valid_mjpeg(0xEE),
         ResourcePressure::Nominal,
-    )
-    .expect("final frame");
+    )?;
 
     // Cooperative request -> drain -> finalize
     now_ns += 10_000;
-    sess.request_cancel_and_drain(TimestampNs(now_ns))
-        .expect("cooperative cancel drain");
+    sess.request_cancel_and_drain(TimestampNs(now_ns))?;
     while sess.pop_buffered_frame().is_some() {}
     assert_eq!(
         sess.buffered_frames(),
@@ -281,26 +273,26 @@ fn run_seeded_unplug_replug_soak(seed: u64, cycles: u64) -> SoakMetrics {
         "drain must release all ring slots"
     );
     let receipt = sess.finalize(TimestampNs(now_ns + 1_000));
-    receipt.verify().expect("verify soak receipt");
+    receipt.verify()?;
 
-    SoakMetrics {
+    Ok(SoakMetrics {
         receipt,
         stale_gen_refusals,
         hw_swap_refusals,
         pressure_refusals,
         corrupt_single_refusals,
         max_ring_observed,
-    }
+    })
 }
 
 #[test]
-fn fss_042_uvc_64_cycle_unplug_replug_soak_deterministic_replay_and_zero_leaks() {
+fn fss_042_uvc_64_cycle_unplug_replug_soak_deterministic_replay_and_zero_leaks() -> TestResult {
     let start = Instant::now();
     const SEED: u64 = 2026_0831;
     const CYCLES: u64 = 64;
 
-    let run1 = run_seeded_unplug_replug_soak(SEED, CYCLES);
-    let run2 = run_seeded_unplug_replug_soak(SEED, CYCLES);
+    let run1 = run_seeded_unplug_replug_soak(SEED, CYCLES)?;
+    let run2 = run_seeded_unplug_replug_soak(SEED, CYCLES)?;
 
     // Bit-exact replay determinism across independent runs with identical seed!
     assert_eq!(run1.receipt, run2.receipt);
@@ -343,14 +335,15 @@ fn fss_042_uvc_64_cycle_unplug_replug_soak_deterministic_replay_and_zero_leaks()
             run1.pressure_refusals,
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn fss_042_uvc_consecutive_corrupt_storm_quarantines_and_blocks_further_admission() {
+fn fss_042_uvc_consecutive_corrupt_storm_quarantines_and_blocks_further_admission() -> TestResult {
     let start = Instant::now();
     let policy_gen = 12u64;
-    let cap_auth = EffectAuthority::new("svc:uvc-soak", CAP_UVC_CAPTURE, Some(policy_gen)).unwrap();
-    let neg = negotiate(1, 0x4c01, b"soak-quarantine-device", policy_gen);
+    let cap_auth = EffectAuthority::new("svc:uvc-soak", CAP_UVC_CAPTURE, Some(policy_gen))?;
+    let neg = negotiate(1, 0x4c01, b"soak-quarantine-device", policy_gen)?;
     let mut sess = UvcCaptureSession::start(
         &neg,
         policy_gen,
@@ -358,17 +351,15 @@ fn fss_042_uvc_consecutive_corrupt_storm_quarantines_and_blocks_further_admissio
         &cap_auth,
         TimestampNs(10_000),
         ResourcePressure::Nominal,
-    )
-    .expect("start session");
+    )?;
 
     // Admit 1 clean frame, then flood 3 consecutive corrupt frames -> automatic quarantine!
     sess.ingest_raw_frame(
         0,
-        CaptureInterval::new(TimestampNs(20_000), TimestampNs(20_500)).unwrap(),
+        CaptureInterval::new(TimestampNs(20_000), TimestampNs(20_500))?,
         &valid_mjpeg(1),
         ResourcePressure::Nominal,
-    )
-    .unwrap();
+    )?;
 
     for i in 1u64..=3 {
         let t = 30_000 + i128::from(i) * 10_000;
@@ -376,7 +367,7 @@ fn fss_042_uvc_consecutive_corrupt_storm_quarantines_and_blocks_further_admissio
         assert!(matches!(
             sess.ingest_raw_frame(
                 i,
-                CaptureInterval::new(TimestampNs(t), TimestampNs(t + 500)).unwrap(),
+                CaptureInterval::new(TimestampNs(t), TimestampNs(t + 500))?,
                 &bad,
                 ResourcePressure::Nominal,
             ),
@@ -388,7 +379,7 @@ fn fss_042_uvc_consecutive_corrupt_storm_quarantines_and_blocks_further_admissio
     assert!(matches!(
         sess.ingest_raw_frame(
             4,
-            CaptureInterval::new(TimestampNs(90_000), TimestampNs(90_500)).unwrap(),
+            CaptureInterval::new(TimestampNs(90_000), TimestampNs(90_500))?,
             &valid_mjpeg(2),
             ResourcePressure::Nominal,
         ),
@@ -399,7 +390,7 @@ fn fss_042_uvc_consecutive_corrupt_storm_quarantines_and_blocks_further_admissio
     ));
 
     let receipt = sess.finalize(TimestampNs(100_000));
-    receipt.verify().expect("verify quarantined receipt");
+    receipt.verify()?;
     assert_eq!(receipt.final_state, UvcSessionState::Quarantined);
     assert_eq!(receipt.frames_admitted, 1);
     assert_eq!(receipt.frames_rejected_corrupt, 3);
@@ -412,4 +403,5 @@ fn fss_042_uvc_consecutive_corrupt_storm_quarantines_and_blocks_further_admissio
         start.elapsed().as_millis(),
         "{\"quarantined_after_3_corrupt\":true,\"post_quarantine_refused\":true,\"gap_witness_emitted\":true}",
     );
+    Ok(())
 }

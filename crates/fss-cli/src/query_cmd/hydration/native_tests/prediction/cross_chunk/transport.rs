@@ -2,17 +2,13 @@
 //! Exercise the actual MCP argument translator and CLI parser against retained video.
 //! These are the unchanged transport implementations, with no substitute grant authority.
 
-#[path = "../../../../../bin/fss_mcp/json.rs"]
-mod json;
-#[path = "../../../../../bin/fss_mcp/event_hydration.rs"]
-mod mcp_hydration;
-
 use std::ffi::OsString;
 
 use crate::error::ExitIdentity;
 use crate::event_hydration_query_cmd::{
     execute_event_hydration_query, parse_event_hydration_query_args,
 };
+use crate::query_cmd::hydration::native_tests::{json, mcp_hydration};
 use crate::query_cmd::hydration::{
     DEFAULT_H3_JPEG_QUALITY, ERR_CAPABILITY_DENIED, ERR_HYDRATION_BOUNDS, ExtendedHydrationRequest,
     execute_extended,

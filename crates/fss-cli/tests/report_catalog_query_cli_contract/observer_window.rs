@@ -34,7 +34,7 @@ fn retain_history(fixture: &Fixture) -> Test {
         let record = RetainedObserverEvent {
             site_id: support::SITE.to_owned(),
             daemon_id: "daemon:catalog-window-transport".to_owned(),
-            evidence_basis: basis.clone(),
+            evidence_basis: basis,
             recorded_at_ns: TimestampNs(1_000_000_000 + index),
             event: RetainedObserverEventKind::Gap {
                 sensor_id: None,

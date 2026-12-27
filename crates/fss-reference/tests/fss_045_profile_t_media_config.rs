@@ -22,46 +22,53 @@ use fss_runtime::authority::AuthorityCx;
 use fss_runtime::effect::{EffectCoordError, EffectCoordinator};
 use fss_runtime::lease::LeaseRegistry;
 
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     println!(
         "CAPLOG {{\"step\":\"{step}\",\"verdict\":\"pass\",\"exit\":0,\"duration_ms\":{duration_ms},\"expected\":{summary_json},\"observed\":{summary_json}}}"
     );
 }
 
-fn make_authority(region: &str, caps: &[&str], now: TimestampNs) -> (AuthorityCx, RegionTree) {
+fn make_authority(
+    region: &str,
+    caps: &[&str],
+    now: TimestampNs,
+) -> TestResult<(AuthorityCx, RegionTree)> {
     let budgets = BudgetVector::builder()
         .bytes(4 * 1024 * 1024)
         .storage_operations(512)
-        .build()
-        .unwrap();
+        .build()?;
     let spec = RootAuthoritySpec {
         trace_id: "trace:fss-045-profile-t".to_owned(),
-        operation_id: OperationId::parse("operation:fss-045-root").unwrap(),
+        operation_id: OperationId::parse("operation:fss-045-root")?,
         principal: "operator:profile-t".to_owned(),
         capabilities: caps.iter().map(|s| (*s).to_owned()).collect(),
         deadline: Some(TimestampNs(now.0 + 60_000_000_000)),
         priority: 10,
-        budgets: budgets.clone(),
+        budgets,
         privacy_scope: "privacy:site-perimeter".to_owned(),
         retention_scope: "retention:standard".to_owned(),
         anchor_universe: ContentDigest::sha256(b"site:fss-045-test"),
         generation: 1,
     };
-    AuthorityCx::root(
+    Ok(AuthorityCx::root(
         spec,
-        RegionId::new(region).unwrap(),
+        RegionId::new(region)?,
         RegionKind::Process,
         budgets,
         now,
-    )
-    .unwrap()
+    )?)
 }
+
+const PROFILE_ID: &str = "prof_main_t";
+const ENCODER_ID: &str = "enc_main_0";
 
 fn default_policy(policy_generation: u64) -> ProfileTMediaPolicy {
     ProfileTMediaPolicy {
         policy_generation,
         sensor_id: "sensor:front-profile-t".to_owned(),
-        profile_token: "prof_main_t".to_owned(),
+        profile_token: PROFILE_ID.to_owned(),
         allowed_encodings: vec![VideoEncoding::H265, VideoEncoding::H264],
         width_range: (1280, 3840),
         height_range: (720, 2160),
@@ -75,7 +82,7 @@ fn default_policy(policy_generation: u64) -> ProfileTMediaPolicy {
 
 fn cfg_h264_1080p() -> ProfileTVideoEncoderConfig {
     ProfileTVideoEncoderConfig {
-        token: "enc_main_0".to_owned(),
+        token: ENCODER_ID.to_owned(),
         name: "MainEncoder".to_owned(),
         encoding: VideoEncoding::H264,
         width: 1920,
@@ -92,7 +99,7 @@ fn cfg_h264_1080p() -> ProfileTVideoEncoderConfig {
 
 fn cfg_h265_4k() -> ProfileTVideoEncoderConfig {
     ProfileTVideoEncoderConfig {
-        token: "enc_main_0".to_owned(),
+        token: ENCODER_ID.to_owned(),
         name: "MainEncoder".to_owned(),
         encoding: VideoEncoding::H265,
         width: 3840,
@@ -127,7 +134,7 @@ fn get_configs_xml(
 }
 
 #[test]
-fn fss_045_profile_t_hevc_prepare_commit_readback_verify_and_reconcile_e2e() {
+fn fss_045_profile_t_hevc_prepare_commit_readback_verify_and_reconcile_e2e() -> TestResult {
     let start = Instant::now();
     let t0 = TimestampNs(5_000_000_000);
     let (auth, mut tree) = make_authority(
@@ -137,7 +144,7 @@ fn fss_045_profile_t_hevc_prepare_commit_readback_verify_and_reconcile_e2e() {
             "CAP-CAMERA-SETTING-COMMIT-001",
         ],
         t0,
-    );
+    )?;
     let mut leases = LeaseRegistry::new();
     let mut coord = EffectCoordinator::new();
     let binding = coord.binding();
@@ -318,10 +325,12 @@ fn fss_045_profile_t_hevc_prepare_commit_readback_verify_and_reconcile_e2e() {
         start.elapsed().as_millis(),
         "{\"verified_configs\":2,\"cancelled_configs\":1,\"hevc_generation_pinned\":true,\"audio_off_verified\":true}",
     );
+    Ok(())
 }
 
 #[test]
-fn fss_045_codec_downgrade_audio_violation_bitrate_clamp_and_stale_fence_fail_closed() {
+fn fss_045_codec_downgrade_audio_violation_bitrate_clamp_and_stale_fence_fail_closed() -> TestResult
+{
     let start = Instant::now();
     let t0 = TimestampNs(6_000_000_000);
     let (auth, mut tree) = make_authority(
@@ -331,7 +340,7 @@ fn fss_045_codec_downgrade_audio_violation_bitrate_clamp_and_stale_fence_fail_cl
             "CAP-CAMERA-SETTING-COMMIT-001",
         ],
         t0,
-    );
+    )?;
     let mut leases = LeaseRegistry::new();
     let mut coord = EffectCoordinator::new();
     let policy = default_policy(2);
@@ -489,4 +498,5 @@ fn fss_045_codec_downgrade_audio_violation_bitrate_clamp_and_stale_fence_fail_cl
         start.elapsed().as_millis(),
         "{\"codec_downgrade_blocked\":true,\"audio_binding_blocked\":true,\"readback_drift_blocked\":true,\"stale_fence_blocked\":true}",
     );
+    Ok(())
 }

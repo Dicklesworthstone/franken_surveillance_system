@@ -21,6 +21,7 @@ use fss_reference::adapter_uvc::{
 use fss_reference::adapter_uvc_mode::{
     CAP_UVC_NEGOTIATE, UvcControlRevision, UvcModePolicy, UvcProbeStageResult, stage_uvc_mode_probe,
 };
+use uvc::TestResult;
 
 fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     println!(
@@ -30,11 +31,10 @@ fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
 
 struct OwnedDir(PathBuf);
 impl OwnedDir {
-    fn new(tag: &str) -> Self {
+    fn new(tag: &str) -> std::io::Result<Self> {
         let p = std::env::temp_dir().join(format!("fss-038-uvc-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p).expect("create temp dir");
-        Self(p)
+        fs::create_dir(&p)?;
+        Ok(Self(p))
     }
     fn path(&self) -> &Path {
         &self.0
@@ -114,7 +114,7 @@ fn build_uvc_15_vs_descriptors() -> Vec<u8> {
     out
 }
 
-fn composite_usb(vs: &[u8]) -> Vec<u8> {
+fn composite_usb(vs: &[u8]) -> TestResult<Vec<u8>> {
     let mut raw = vec![
         18, 1, 0, 2, 0xef, 2, 1, 64, 0x6d, 4, 0x2d, 8, 0x11, 0, 1, 2, 3, 1, 9, 2, 0, 0, 3, 1, 0,
         0x80, 50, 9, 4, 0, 0, 0, 0x0e, 1, 0, 0, // VideoControl
@@ -127,29 +127,29 @@ fn composite_usb(vs: &[u8]) -> Vec<u8> {
         7, 5, 0x81, 1, 0, 4, 1, 9, 4, 2, 0, 0, 1, 1, 0, 0, // AudioControl
         8, 0x24, 6, 1, 1, 1, 0, 0, // UAC feature unit, shares MJPEG subtype
     ]);
-    let len = u16::try_from(raw.len() - 18).unwrap();
+    let len = u16::try_from(raw.len() - 18)?;
     raw[20..22].copy_from_slice(&len.to_le_bytes());
-    raw
+    Ok(raw)
 }
 
-fn video_node(dir: &OwnedDir) -> PathBuf {
+fn video_node(dir: &OwnedDir) -> std::io::Result<PathBuf> {
     let usb = dir.path().join("usb");
     let iface = usb.join("1-2:1.0");
-    fs::create_dir_all(&iface).unwrap();
-    fs::create_dir(dir.path().join("video0")).unwrap();
-    fs::write(dir.path().join("video0/index"), "0").unwrap();
-    std::os::unix::fs::symlink(&iface, dir.path().join("video0/device")).unwrap();
-    fs::write(usb.join("idVendor"), "046d").unwrap();
-    fs::write(usb.join("idProduct"), "082d").unwrap();
-    fs::write(usb.join("bcdDevice"), "0011").unwrap();
-    fs::write(usb.join("bConfigurationValue"), "1").unwrap();
-    fs::write(iface.join("bInterfaceClass"), "0e").unwrap();
-    fs::write(iface.join("bInterfaceNumber"), "00").unwrap();
-    usb
+    fs::create_dir_all(&iface)?;
+    fs::create_dir(dir.path().join("video0"))?;
+    fs::write(dir.path().join("video0/index"), "0")?;
+    std::os::unix::fs::symlink(&iface, dir.path().join("video0/device"))?;
+    fs::write(usb.join("idVendor"), "046d")?;
+    fs::write(usb.join("idProduct"), "082d")?;
+    fs::write(usb.join("bcdDevice"), "0011")?;
+    fs::write(usb.join("bConfigurationValue"), "1")?;
+    fs::write(iface.join("bInterfaceClass"), "0e")?;
+    fs::write(iface.join("bInterfaceNumber"), "00")?;
+    Ok(usb)
 }
 
-fn enumerate(dir: &OwnedDir) -> fss_reference::adapter_uvc::UvcEnumerationReceipt {
-    let auth = EffectAuthority::new("svc:uvc-enum", CAP_UVC_ENUMERATE, Some(1)).unwrap();
+fn enumerate(dir: &OwnedDir) -> TestResult<fss_reference::adapter_uvc::UvcEnumerationReceipt> {
+    let auth = EffectAuthority::new("svc:uvc-enum", CAP_UVC_ENUMERATE, Some(1))?;
     let receipt = enumerate_sysfs_video4linux(
         dir.path(),
         1,
@@ -157,18 +157,17 @@ fn enumerate(dir: &OwnedDir) -> fss_reference::adapter_uvc::UvcEnumerationReceip
         TimestampNs(1),
         ResourcePressure::Nominal,
         false,
-    )
-    .unwrap();
-    receipt.verify().unwrap();
-    receipt
+    )?;
+    receipt.verify()?;
+    Ok(receipt)
 }
 
-fn assert_probe_indices(dir: &OwnedDir) {
-    let receipt = enumerate(dir);
+fn assert_probe_indices(dir: &OwnedDir) -> TestResult {
+    let receipt = enumerate(dir)?;
     assert_eq!(receipt.devices.len(), 1);
     let dev = &receipt.devices[0];
     assert_eq!(dev.supported_modes.len(), 4);
-    let auth = EffectAuthority::new("svc:uvc-neg", CAP_UVC_NEGOTIATE, Some(1)).unwrap();
+    let auth = EffectAuthority::new("svc:uvc-neg", CAP_UVC_NEGOTIATE, Some(1))?;
     for interval in [333_333, 666_666] {
         let policy = UvcModePolicy {
             policy_generation: 1,
@@ -197,14 +196,15 @@ fn assert_probe_indices(dir: &OwnedDir) {
             TimestampNs(2),
             ResourcePressure::Nominal,
             false,
-        )
-        .unwrap() else {
-            panic!("valid mode was refused")
+        )?
+        else {
+            return Err(format!("valid mode refused at interval {interval}").into());
         };
         let wire = probe.probe_wire_bytes();
         assert_eq!(&wire[2..4], &[2, 1]);
         assert_eq!(&wire[4..8], &interval.to_le_bytes());
     }
+    Ok(())
 }
 
 fn reordered_vs() -> Vec<u8> {
@@ -217,60 +217,62 @@ fn reordered_vs() -> Vec<u8> {
 }
 
 #[test]
-fn native_composite_descriptors_isolate_video_and_keep_audio_off() {
-    let dir = OwnedDir::new("native-composite");
-    let usb = video_node(&dir);
-    fs::write(usb.join("descriptors"), composite_usb(&reordered_vs())).unwrap();
-    assert_probe_indices(&dir);
-    let receipt = enumerate(&dir);
+fn native_composite_descriptors_isolate_video_and_keep_audio_off() -> TestResult {
+    let dir = OwnedDir::new("native-composite")?;
+    let usb = video_node(&dir)?;
+    fs::write(usb.join("descriptors"), composite_usb(&reordered_vs())?)?;
+    assert_probe_indices(&dir)?;
+    let receipt = enumerate(&dir)?;
     assert_eq!(
         receipt.devices[0].audio_state,
         UvcAudioInterfaceState::AudioPresentUnclaimed
     );
     assert!(receipt.audio_off_verified);
     assert!(!receipt.grants_effect_authority);
+    Ok(())
 }
 
 #[test]
-fn isolated_vs_probe_uses_the_advertised_pair_for_both_rates() {
-    let dir = OwnedDir::new("probe-wire");
-    let usb = video_node(&dir);
-    fs::write(usb.join("1-2:1.0/uvc_vs_descriptors.bin"), reordered_vs()).unwrap();
-    assert_probe_indices(&dir);
+fn isolated_vs_probe_uses_the_advertised_pair_for_both_rates() -> TestResult {
+    let dir = OwnedDir::new("probe-wire")?;
+    let usb = video_node(&dir)?;
+    fs::write(usb.join("1-2:1.0/uvc_vs_descriptors.bin"), reordered_vs())?;
+    assert_probe_indices(&dir)
 }
 
 #[test]
-fn native_active_config_and_interface_are_selected_without_merging() {
-    let dir = OwnedDir::new("config");
-    let usb = video_node(&dir);
-    let mut raw = composite_usb(&uvc::descriptors(&[(320, 240, &[333_333])], &[]));
+fn native_active_config_and_interface_are_selected_without_merging() -> TestResult {
+    let dir = OwnedDir::new("config")?;
+    let usb = video_node(&dir)?;
+    let mut raw = composite_usb(&uvc::descriptors(&[(320, 240, &[333_333])], &[])?)?;
     raw[17] = 2;
     raw[18 + 5] = 2;
     raw[20..22].copy_from_slice(&1_u16.to_le_bytes()); // unreliable wTotalLength
-    raw.extend_from_slice(&composite_usb(&reordered_vs())[18..]);
-    fs::write(usb.join("descriptors"), &raw).unwrap();
-    assert_probe_indices(&dir);
+    raw.extend_from_slice(&composite_usb(&reordered_vs())?[18..]);
+    fs::write(usb.join("descriptors"), &raw)?;
+    assert_probe_indices(&dir)?;
     // Also support a video node attached directly to the streaming interface.
-    fs::write(usb.join("1-2:1.0/bInterfaceNumber"), "01").unwrap();
-    fs::write(usb.join("bConfigurationValue"), "2").unwrap();
-    let receipt = enumerate(&dir);
+    fs::write(usb.join("1-2:1.0/bInterfaceNumber"), "01")?;
+    fs::write(usb.join("bConfigurationValue"), "2")?;
+    let receipt = enumerate(&dir)?;
     assert_eq!(receipt.devices[0].supported_modes.len(), 1);
     assert_eq!(receipt.devices[0].supported_modes[0].width, 320);
-    fs::write(usb.join("bConfigurationValue"), "3").unwrap();
-    assert_eq!(enumerate(&dir).malformed_entries_skipped, 1);
+    fs::write(usb.join("bConfigurationValue"), "3")?;
+    assert_eq!(enumerate(&dir)?.malformed_entries_skipped, 1);
+    Ok(())
 }
 
 #[test]
-fn malformed_native_evidence_cannot_fall_back_to_a_valid_fixture() {
-    let dir = OwnedDir::new("invalid-native");
-    let usb = video_node(&dir);
-    let missing = enumerate(&dir);
+fn malformed_native_evidence_cannot_fall_back_to_a_valid_fixture() -> TestResult {
+    let dir = OwnedDir::new("invalid-native")?;
+    let usb = video_node(&dir)?;
+    let missing = enumerate(&dir)?;
     assert_eq!(missing.devices.len(), 1);
     assert!(missing.devices[0].supported_modes.is_empty());
     assert!(missing.devices[0].descriptor_digest.is_none());
     let vs = reordered_vs();
-    fs::write(usb.join("1-2:1.0/uvc_vs_descriptors.bin"), &vs).unwrap();
-    let raw = composite_usb(&vs);
+    fs::write(usb.join("1-2:1.0/uvc_vs_descriptors.bin"), &vs)?;
+    let raw = composite_usb(&vs)?;
     assert!(parse_uvc_vs_descriptors(&raw).is_err());
     let mut invalid = vec![
         vec![],
@@ -284,29 +286,30 @@ fn malformed_native_evidence_cannot_fall_back_to_a_valid_fixture() {
         invalid.push(bad);
     }
     for blob in invalid {
-        fs::write(usb.join("descriptors"), blob).unwrap();
-        let receipt = enumerate(&dir);
+        fs::write(usb.join("descriptors"), blob)?;
+        let receipt = enumerate(&dir)?;
         assert!(receipt.devices.is_empty());
         assert_eq!(receipt.malformed_entries_skipped, 1);
         assert!(!receipt.absence_certifiable);
     }
+    Ok(())
 }
 
 #[test]
-fn only_distinct_modes_beyond_the_limit_mark_the_receipt_partial() {
-    let dir = OwnedDir::new("mode-budget");
-    let usb = video_node(&dir);
-    let mut frames: Vec<_> = (0..MAX_MODES_PER_DEVICE)
-        .map(|i| (640 + u16::try_from(i).unwrap(), 480, &[333_333][..]))
+fn only_distinct_modes_beyond_the_limit_mark_the_receipt_partial() -> TestResult {
+    let dir = OwnedDir::new("mode-budget")?;
+    let usb = video_node(&dir)?;
+    let mut frames: Vec<_> = (0..u16::try_from(MAX_MODES_PER_DEVICE)?)
+        .map(|i| (640 + i, 480, &[333_333][..]))
         .collect();
     frames.push(frames[0]);
     for expected in [
         UvcEnumerationOutcome::DevicesEnumerated,
         UvcEnumerationOutcome::BudgetBoundedPartial,
     ] {
-        let vs = uvc::descriptors(&frames, &[]);
-        fs::write(usb.join("descriptors"), composite_usb(&vs)).unwrap();
-        let receipt = enumerate(&dir);
+        let vs = uvc::descriptors(&frames, &[])?;
+        fs::write(usb.join("descriptors"), composite_usb(&vs)?)?;
+        let receipt = enumerate(&dir)?;
         assert_eq!(receipt.outcome, expected);
         assert_eq!(
             receipt.devices[0].supported_modes.len(),
@@ -315,10 +318,11 @@ fn only_distinct_modes_beyond_the_limit_mark_the_receipt_partial() {
         assert!(!receipt.absence_certifiable);
         frames.push((1920, 1080, &[333_333]));
     }
+    Ok(())
 }
 
 #[test]
-fn vs_frames_need_an_unambiguous_format_and_complete_intervals() {
+fn vs_frames_need_an_unambiguous_format_and_complete_intervals() -> TestResult {
     let vs = build_uvc_15_vs_descriptors();
     // Zero format/frame IDs, wrong subtype, duplicate format, truncated continuous range,
     // and a default below the minimum interval.
@@ -336,18 +340,19 @@ fn vs_frames_need_an_unambiguous_format_and_complete_intervals() {
     }
     assert!(parse_uvc_vs_descriptors(&vs[11..]).is_err());
     assert!(parse_uvc_vs_descriptors(&vs[..11]).is_err());
-    let mut duplicated = uvc::descriptors(&[(640, 480, &[333_333]), (1280, 720, &[666_666])], &[]);
+    let mut duplicated = uvc::descriptors(&[(640, 480, &[333_333]), (1280, 720, &[666_666])], &[])?;
     duplicated[11 + 30 + 3] = 1;
     assert!(parse_uvc_vs_descriptors(&duplicated).is_err());
+    Ok(())
 }
 
 #[test]
-fn fss_038_uvc_15_binary_descriptor_parser_and_malformed_refusals() {
+fn fss_038_uvc_15_binary_descriptor_parser_and_malformed_refusals() -> TestResult {
     let start = Instant::now();
     assert!(adapter_identity().is_ok());
 
     let raw = build_uvc_15_vs_descriptors();
-    let modes = parse_uvc_vs_descriptors(&raw).expect("parse authentic UVC 1.5 VS descriptors");
+    let modes = parse_uvc_vs_descriptors(&raw)?;
     assert_eq!(modes.len(), 4);
     assert!(modes.contains(&UvcModeTuple {
         format: UvcPixelFormat::Mjpeg,
@@ -383,7 +388,7 @@ fn fss_038_uvc_15_binary_descriptor_parser_and_malformed_refusals() {
         parse_uvc_vs_descriptors(&[11, 0x24, 0x06, 1]),
         Err(UvcEnumerationError::MalformedDescriptor(_))
     ));
-    let bad_dim = uvc::descriptors(&[(0, 0, &[333_333])], &[]);
+    let bad_dim = uvc::descriptors(&[(0, 0, &[333_333])], &[])?;
     assert!(matches!(
         parse_uvc_vs_descriptors(&bad_dim),
         Err(UvcEnumerationError::MalformedDescriptor(reason)) if reason.contains("dimensions")
@@ -394,12 +399,13 @@ fn fss_038_uvc_15_binary_descriptor_parser_and_malformed_refusals() {
         start.elapsed().as_millis(),
         "{\"parsed_modes\":4,\"malformed_descriptors_refused\":3}",
     );
+    Ok(())
 }
 
 #[test]
-fn fss_038_sysfs_enumeration_audio_off_proof_serial_privacy_and_host_scan() {
+fn fss_038_sysfs_enumeration_audio_off_proof_serial_privacy_and_host_scan() -> TestResult {
     let start = Instant::now();
-    let dir = OwnedDir::new("sysfs-fixture");
+    let dir = OwnedDir::new("sysfs-fixture")?;
     let root = dir.path();
 
     // Build a realistic Linux `/sys/class/video4linux` tree:
@@ -409,46 +415,45 @@ fn fss_038_sysfs_enumeration_audio_off_proof_serial_privacy_and_host_scan() {
     let usb_dev = root.join("usb_1_2");
     let v0_iface = usb_dev.join("1-2:1.0");
     let audio_iface = usb_dev.join("1-2:1.2");
-    fs::create_dir_all(&v0_iface).unwrap();
-    fs::create_dir_all(&audio_iface).unwrap();
-    fs::write(usb_dev.join("idVendor"), "046d\n").unwrap();
-    fs::write(usb_dev.join("idProduct"), "082d\n").unwrap();
-    fs::write(usb_dev.join("bcdDevice"), "0011\n").unwrap();
-    fs::write(usb_dev.join("busnum"), "1\n").unwrap();
-    fs::write(usb_dev.join("devnum"), "4\n").unwrap();
-    fs::write(usb_dev.join("manufacturer"), "Logitech\n").unwrap();
-    fs::write(usb_dev.join("product"), "HD Pro Webcam C920\n").unwrap();
-    fs::write(usb_dev.join("serial"), "RAW-PRIVATE-SERIAL-998877\n").unwrap();
-    fs::write(v0_iface.join("bInterfaceClass"), "0e\n").unwrap();
+    fs::create_dir_all(&v0_iface)?;
+    fs::create_dir_all(&audio_iface)?;
+    fs::write(usb_dev.join("idVendor"), "046d\n")?;
+    fs::write(usb_dev.join("idProduct"), "082d\n")?;
+    fs::write(usb_dev.join("bcdDevice"), "0011\n")?;
+    fs::write(usb_dev.join("busnum"), "1\n")?;
+    fs::write(usb_dev.join("devnum"), "4\n")?;
+    fs::write(usb_dev.join("manufacturer"), "Logitech\n")?;
+    fs::write(usb_dev.join("product"), "HD Pro Webcam C920\n")?;
+    fs::write(usb_dev.join("serial"), "RAW-PRIVATE-SERIAL-998877\n")?;
+    fs::write(v0_iface.join("bInterfaceClass"), "0e\n")?;
     fs::write(
         v0_iface.join("uvc_vs_descriptors.bin"),
         build_uvc_15_vs_descriptors(),
-    )
-    .unwrap();
-    fs::write(audio_iface.join("bInterfaceClass"), "01\n").unwrap(); // USB Audio Class!
+    )?;
+    fs::write(audio_iface.join("bInterfaceClass"), "01\n")?; // USB Audio Class!
 
     let v4l = root.join("video4linux");
-    fs::create_dir_all(v4l.join("video0")).unwrap();
-    fs::write(v4l.join("video0/name"), "HD Pro Webcam C920\n").unwrap();
-    fs::write(v4l.join("video0/index"), "0\n").unwrap();
-    std::os::unix::fs::symlink(&v0_iface, v4l.join("video0/device")).unwrap();
+    fs::create_dir_all(v4l.join("video0"))?;
+    fs::write(v4l.join("video0/name"), "HD Pro Webcam C920\n")?;
+    fs::write(v4l.join("video0/index"), "0\n")?;
+    std::os::unix::fs::symlink(&v0_iface, v4l.join("video0/device"))?;
 
     // video1: metadata node (index = 1)
-    fs::create_dir_all(v4l.join("video1")).unwrap();
-    fs::write(v4l.join("video1/name"), "HD Pro Webcam C920 Metadata\n").unwrap();
-    fs::write(v4l.join("video1/index"), "1\n").unwrap();
-    std::os::unix::fs::symlink(&v0_iface, v4l.join("video1/device")).unwrap();
+    fs::create_dir_all(v4l.join("video1"))?;
+    fs::write(v4l.join("video1/name"), "HD Pro Webcam C920 Metadata\n")?;
+    fs::write(v4l.join("video1/index"), "1\n")?;
+    std::os::unix::fs::symlink(&v0_iface, v4l.join("video1/device"))?;
 
     // video2: non-UVC interface (bInterfaceClass = ff)
     let non_uvc = root.join("usb_non_uvc/1-3:1.0");
-    fs::create_dir_all(&non_uvc).unwrap();
-    fs::write(non_uvc.join("bInterfaceClass"), "ff\n").unwrap();
-    fs::create_dir_all(v4l.join("video2")).unwrap();
-    fs::write(v4l.join("video2/index"), "0\n").unwrap();
-    std::os::unix::fs::symlink(&non_uvc, v4l.join("video2/device")).unwrap();
+    fs::create_dir_all(&non_uvc)?;
+    fs::write(non_uvc.join("bInterfaceClass"), "ff\n")?;
+    fs::create_dir_all(v4l.join("video2"))?;
+    fs::write(v4l.join("video2/index"), "0\n")?;
+    std::os::unix::fs::symlink(&non_uvc, v4l.join("video2/device"))?;
 
-    let good_auth = EffectAuthority::new("svc:uvc-enum", CAP_UVC_ENUMERATE, Some(1)).unwrap();
-    let bad_auth = EffectAuthority::new("svc:uvc-enum", "CAP-AGENT-QUERY-001", Some(1)).unwrap();
+    let good_auth = EffectAuthority::new("svc:uvc-enum", CAP_UVC_ENUMERATE, Some(1))?;
+    let bad_auth = EffectAuthority::new("svc:uvc-enum", "CAP-AGENT-QUERY-001", Some(1))?;
 
     // Unauthorized, cancelled, and critical pressure fail closed!
     assert!(matches!(
@@ -493,7 +498,7 @@ fn fss_038_sysfs_enumeration_audio_off_proof_serial_privacy_and_host_scan() {
         ResourcePressure::Nominal,
         false,
     )
-    .expect("enumerate fixture sysfs");
+    .map_err(|error| format!("enumerate fixture sysfs: {error}"))?;
 
     assert_eq!(receipt.outcome, UvcEnumerationOutcome::DevicesEnumerated);
     assert_eq!(receipt.nodes_inspected, 3);
@@ -537,7 +542,7 @@ fn fss_038_sysfs_enumeration_audio_off_proof_serial_privacy_and_host_scan() {
         ResourcePressure::Nominal,
         false,
     )
-    .expect("read-only host sysfs scan");
+    .map_err(|error| format!("read-only host sysfs scan: {error}"))?;
     assert!(host_receipt.verify().is_ok());
     assert!(host_receipt.audio_off_verified);
     assert!(!host_receipt.absence_certifiable);
@@ -554,4 +559,5 @@ fn fss_038_sysfs_enumeration_audio_off_proof_serial_privacy_and_host_scan() {
             receipt.receipt_digest
         ),
     );
+    Ok(())
 }

@@ -16,7 +16,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fss_qual_sim::composition_interference::{run_a1_a10_chaos_storm, write_repro_pack};
+use fss_qual_sim::composition_interference::{
+    CompositionInterferenceReport, run_a1_a10_chaos_storm, write_repro_pack,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -27,12 +29,11 @@ fn read_rss_kb() -> u64 {
         return 0;
     };
     for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("VmRSS:") {
-            if let Some(tok) = rest.split_whitespace().next() {
-                if let Ok(kb) = tok.parse::<u64>() {
-                    return kb;
-                }
-            }
+        if let Some(rest) = line.strip_prefix("VmRSS:")
+            && let Some(tok) = rest.split_whitespace().next()
+            && let Ok(kb) = tok.parse::<u64>()
+        {
+            return kb;
         }
     }
     0
@@ -41,14 +42,8 @@ fn read_rss_kb() -> u64 {
 fn emit_jsonl(
     scenario: &str,
     h1_obstruction_count: usize,
-    conservation_residual: i128,
-    ghost_retraction_hits: usize,
-    duplicate_effects: u64,
-    tropical_bound_ms: f64,
-    observed_p95_ms: f64,
-    orphan_tasks: u64,
-    elapsed_us: u128,
-) -> Result<(), Box<dyn std::error::Error>> {
+    report: &CompositionInterferenceReport,
+) -> TestResult {
     let Ok(dir) = env::var("FSS_TEST_LOG_DIR") else {
         return Ok(());
     };
@@ -61,6 +56,16 @@ fn emit_jsonl(
         .duration_since(UNIX_EPOCH)
         .map_or(0_u128, |dur| dur.as_nanos());
     let rss_kb = read_rss_kb();
+    let CompositionInterferenceReport {
+        conservation_residual,
+        ghost_retraction_hits,
+        duplicate_effects,
+        tropical_bound_ms,
+        observed_p95_ms,
+        orphan_tasks,
+        elapsed_us,
+        ..
+    } = report;
     let line = format!(
         "{{\"timestamp_ns\":{ts_ns},\"scenario\":\"{scenario}\",\"h1_obstruction_count\":{h1_obstruction_count},\"conservation_residual\":{conservation_residual},\"ghost_retraction_hits\":{ghost_retraction_hits},\"duplicate_effects\":{duplicate_effects},\"tropical_bound_ms\":{tropical_bound_ms:.3},\"observed_p95_ms\":{observed_p95_ms:.3},\"orphan_tasks\":{orphan_tasks},\"elapsed_us\":{elapsed_us},\"rss_kb\":{rss_kb}}}"
     );
@@ -102,7 +107,10 @@ fn case_3_simultaneous_a1_a10_multi_fault_chaos_storm() -> TestResult {
         report.observed_p95_ms <= report.tropical_bound_ms && report.tropical_bound_ms > 0.0,
         "A6 critical alert p95 exceeded tropical bound!"
     );
-    assert!(report.twin_ticks_shed > 0, "A6 burst should shed twin ticks");
+    assert!(
+        report.twin_ticks_shed > 0,
+        "A6 burst should shed twin ticks"
+    );
     assert!(
         report.bocpd_shift_detected,
         "A6 BOCPD must detect sudden weather/night shift"
@@ -130,17 +138,7 @@ fn case_3_simultaneous_a1_a10_multi_fault_chaos_storm() -> TestResult {
         report.lrc_repair_read_ratio
     );
 
-    emit_jsonl(
-        "case_3_a1_a10_chaos_storm",
-        0,
-        report.conservation_residual,
-        report.ghost_retraction_hits,
-        report.duplicate_effects,
-        report.tropical_bound_ms,
-        report.observed_p95_ms,
-        report.orphan_tasks,
-        report.elapsed_us,
-    )?;
+    emit_jsonl("case_3_a1_a10_chaos_storm", 0, &report)?;
     Ok(())
 }
 
@@ -155,7 +153,10 @@ fn case_4_deterministic_repro_pack_and_replay_parity() -> TestResult {
     let d1 = write_repro_pack(&dir1, &report1)?;
     let d2 = write_repro_pack(&dir2, &report2)?;
 
-    assert_eq!(d1, d2, "repro.lock must be bit-identical across deterministic runs");
+    assert_eq!(
+        d1, d2,
+        "repro.lock must be bit-identical across deterministic runs"
+    );
     for name in ["env.json", "manifest.json", "repro.lock"] {
         assert!(dir1.join(name).is_file(), "missing {name} in repro pack");
         assert_eq!(
@@ -168,16 +169,6 @@ fn case_4_deterministic_repro_pack_and_replay_parity() -> TestResult {
     let _ = fs::remove_dir_all(&dir1);
     let _ = fs::remove_dir_all(&dir2);
 
-    emit_jsonl(
-        "case_4_repro_pack_parity",
-        0,
-        report1.conservation_residual,
-        report1.ghost_retraction_hits,
-        report1.duplicate_effects,
-        report1.tropical_bound_ms,
-        report1.observed_p95_ms,
-        report1.orphan_tasks,
-        report1.elapsed_us,
-    )?;
+    emit_jsonl("case_4_repro_pack_parity", 0, &report1)?;
     Ok(())
 }

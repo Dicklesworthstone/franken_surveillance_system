@@ -122,7 +122,14 @@ fn setup(
         [deleted, hold_digest, manifest.root()],
     )?;
     forward(fixture, oracle, &predecessor)?;
-    assert!(fixture.storage.projection().snapshot_latest().get_hold(HOLD).is_some());
+    assert!(
+        fixture
+            .storage
+            .projection()
+            .snapshot_latest()
+            .get_hold(HOLD)
+            .is_some()
+    );
     let import = ContentDigest::sha256(b"forward reference import");
     let plan = DeletionPlan {
         site_lineage: fixture.manifest.site_id.clone(),
@@ -134,7 +141,10 @@ fn setup(
         scanned_objects: 3,
         scanned_bytes: deleted_bytes + root_bytes.len() as u64 + hold_bytes.len() as u64,
         units: Vec::new(),
-        deletable: vec![DeletableObject { digest: deleted, bytes: deleted_bytes }],
+        deletable: vec![DeletableObject {
+            digest: deleted,
+            bytes: deleted_bytes,
+        }],
         retained: Vec::new(),
         tombstones: vec![ObjectTombstone {
             object_id: target.as_str().to_owned(),
@@ -155,10 +165,22 @@ fn setup(
     };
     let bytes = plan.canonical_bytes()?;
     let digest = plan.digest()?;
-    fixture.storage.pack_store.append_batch(&[
-        PackObjectInput::with_digest(PACK_KIND_METADATA, 0, &bytes, digest),
-    ])?;
-    Ok(Controls { plan, digest, target, root_object, root: manifest.root() })
+    fixture
+        .storage
+        .pack_store
+        .append_batch(&[PackObjectInput::with_digest(
+            PACK_KIND_METADATA,
+            0,
+            &bytes,
+            digest,
+        )])?;
+    Ok(Controls {
+        plan,
+        digest,
+        target,
+        root_object,
+        root: manifest.root(),
+    })
 }
 
 fn header(oracle: &MerkleEpochLedger, controls: &Controls) -> Test<EvidenceDeltaBatch> {
@@ -222,7 +244,11 @@ fn finish_from(
     if !(1..=3).contains(&first_pending_part) {
         return Err("invalid pending reference part ordinal".into());
     }
-    for (ordinal, delta) in transitions(controls).into_iter().enumerate().skip(first_pending_part - 1) {
+    for (ordinal, delta) in transitions(controls)
+        .into_iter()
+        .enumerate()
+        .skip(first_pending_part - 1)
+    {
         let batch = oracle.prepare_batch(
             BatchId::parse(format!(
                 "{}:part:{:010}",
@@ -233,11 +259,25 @@ fn finish_from(
             [controls.digest],
         )?;
         forward(fixture, oracle, &batch)?;
-        assert!(fixture.storage.projection().snapshot_latest().get_hold(HOLD).is_none());
-        let original = fixture.storage.combiner
-            .verified_batch_at(batch.new_anchor.commit_sequence, ReceiptProofBudget::default())?
+        assert!(
+            fixture
+                .storage
+                .projection()
+                .snapshot_latest()
+                .get_hold(HOLD)
+                .is_none()
+        );
+        let original = fixture
+            .storage
+            .combiner
+            .verified_batch_at(
+                batch.new_anchor.commit_sequence,
+                ReceiptProofBudget::default(),
+            )?
             .ok_or("transition lost its canonical proof")?;
-        let revision = original.current_revisions.get(&batch.deltas[0].object_id)
+        let revision = original
+            .current_revisions
+            .get(&batch.deltas[0].object_id)
             .ok_or("transition lost its current revision")?;
         assert_eq!(revision.generation, 2);
         assert_eq!(revision.family, batch.deltas[0].family);
@@ -245,9 +285,15 @@ fn finish_from(
     }
     let completion = DeletionCompletion::of(&controls.plan)?.canonical_bytes()?;
     let digest = ContentDigest::sha256(&completion);
-    fixture.storage.pack_store.append_batch(&[
-        PackObjectInput::with_digest(PACK_KIND_METADATA, 0, &completion, digest),
-    ])?;
+    fixture
+        .storage
+        .pack_store
+        .append_batch(&[PackObjectInput::with_digest(
+            PACK_KIND_METADATA,
+            0,
+            &completion,
+            digest,
+        )])?;
     let batch = oracle.prepare_batch(
         BatchId::parse(DeletionPlan::completion_batch_id(controls.digest))?,
         vec![EvidenceDelta {
@@ -266,12 +312,19 @@ fn finish_from(
     )?;
     forward(fixture, oracle, &batch)?;
     let history = oracle.read_batches_range(1, oracle.head_anchor().commit_sequence)?;
-    let index = DeletionIndex::from_batches::<fss_reference::deletion::DeletionError>(
-        &history,
-        |digest| fixture.storage.pack_store.read_verified(&digest)
-            .map_err(|_| fss_reference::deletion::DeletionError::RecordMismatch),
-    )?;
-    assert!(index.plan(controls.digest).ok_or("completed deletion missing")?.is_complete());
+    let index = DeletionIndex::from_batches::<Box<dyn std::error::Error>>(&history, |digest| {
+        fixture
+            .storage
+            .pack_store
+            .read_verified(&digest)
+            .map_err(|_| fss_reference::deletion::DeletionError::RecordMismatch.into())
+    })?;
+    assert!(
+        index
+            .plan(controls.digest)
+            .ok_or("completed deletion missing")?
+            .is_complete()
+    );
     Ok(())
 }
 
@@ -282,9 +335,15 @@ fn live_reference_parts_complete_under_pinned_quota_and_recover_exact_history() 
     let mut oracle = oracle(&preparation, &fixture)?;
     let bytes = b"unrelated retained source";
     let deleted = ContentDigest::sha256(bytes);
-    fixture.storage.pack_store.append_batch(&[
-        PackObjectInput::with_digest(PACK_KIND_RAW_PAYLOAD, 0, bytes, deleted),
-    ])?;
+    fixture
+        .storage
+        .pack_store
+        .append_batch(&[PackObjectInput::with_digest(
+            PACK_KIND_RAW_PAYLOAD,
+            0,
+            bytes,
+            deleted,
+        )])?;
     let controls = setup(&fixture, &mut oracle, deleted)?;
     let offered = header(&oracle, &controls)?;
     let before = fixture.storage.projection().head_anchor();
@@ -308,7 +367,10 @@ fn live_reference_parts_complete_under_pinned_quota_and_recover_exact_history() 
         [controls.root],
     )?;
     assert!(matches!(
-        fixture.storage.forward_writer().forward_delta_batch(&encode_batch(&plain)?),
+        fixture
+            .storage
+            .forward_writer()
+            .forward_delta_batch(&encode_batch(&plain)?),
         Err(DaemonError::StorageQuotaPinned { .. })
     ));
     let mixed = oracle.prepare_batch(
@@ -316,18 +378,46 @@ fn live_reference_parts_complete_under_pinned_quota_and_recover_exact_history() 
         vec![offered.deltas[0].clone(), ordinary],
         [controls.digest, controls.root],
     )?;
-    assert!(fixture.storage.forward_writer().forward_delta_batch(&encode_batch(&mixed)?).is_err());
+    assert!(
+        fixture
+            .storage
+            .forward_writer()
+            .forward_delta_batch(&encode_batch(&mixed)?)
+            .is_err()
+    );
     assert_eq!(fixture.storage.projection().head_anchor(), before);
     assert!(deletion_authority_verified(&fixture.storage)?);
-    assert!(fixture.storage.retention_gate.lock()
-        .map_err(|_| "retention gate poisoned")?.is_available(deleted));
+    assert!(
+        fixture
+            .storage
+            .retention_gate
+            .lock()
+            .map_err(|_| "retention gate poisoned")?
+            .is_available(deleted)
+    );
 
     forward(&fixture, &mut oracle, &offered)?;
-    assert!(fixture.storage.projection().snapshot_latest().get_hold(HOLD).is_some());
-    assert!(!fixture.storage.retention_gate.lock()
-        .map_err(|_| "retention gate poisoned")?.is_available(deleted));
+    assert!(
+        fixture
+            .storage
+            .projection()
+            .snapshot_latest()
+            .get_hold(HOLD)
+            .is_some()
+    );
+    assert!(
+        !fixture
+            .storage
+            .retention_gate
+            .lock()
+            .map_err(|_| "retention gate poisoned")?
+            .is_available(deleted)
+    );
     // Header denial precedes transition application and physical retention reclamation.
-    assert_eq!(fixture.storage.pack_store.read_verified(&deleted)?, bytes.to_vec());
+    assert_eq!(
+        fixture.storage.pack_store.read_verified(&deleted)?,
+        bytes.to_vec()
+    );
     finish(&fixture, &mut oracle, &controls)?;
     assert!(fixture.storage.is_quota_pinned());
     fixture.storage.quota_pinned.store(false, Ordering::Release);
@@ -336,29 +426,56 @@ fn live_reference_parts_complete_under_pinned_quota_and_recover_exact_history() 
         let retained = fixture.stage()?;
         let rows = events(&fixture.outcome)?;
         fixture.storage.commit_event_hypotheses_with_privacy(
-            &rows, &fixture.bindings, &retained,
-            fixture.regions.storage_ledger_cx(), fixture.regions.region_tree(),
+            &rows,
+            &fixture.bindings,
+            &retained,
+            fixture.regions.storage_ledger_cx(),
+            fixture.regions.region_tree(),
         )?;
     }
     let expected_head = fixture.storage.projection().head_anchor();
     let original_batches = oracle.read_batches_range(1, oracle.head_anchor().commit_sequence)?;
-    let Fixture { storage, manifest, regions, bindings, outcome, directory } = fixture;
+    let Fixture {
+        storage,
+        manifest,
+        regions,
+        bindings,
+        outcome,
+        directory,
+    } = fixture;
     storage.shutdown_and_flush()?;
     let reopened = StorageEngine::open(&manifest, Some(&directory.0))?;
     assert_eq!(reopened.projection().head_anchor(), expected_head);
     assert!(deletion_authority_verified(&reopened)?);
-    assert!(!reopened.retention_gate.lock()
-        .map_err(|_| "retention gate poisoned")?.is_available(deleted));
-    assert!(reopened.projection().snapshot_latest().get_hold(HOLD).is_none());
+    assert!(
+        !reopened
+            .retention_gate
+            .lock()
+            .map_err(|_| "retention gate poisoned")?
+            .is_available(deleted)
+    );
+    assert!(
+        reopened
+            .projection()
+            .snapshot_latest()
+            .get_hold(HOLD)
+            .is_none()
+    );
     for original in original_batches {
-        let actual = reopened.combiner
-            .verified_batch_at(original.new_anchor.commit_sequence, ReceiptProofBudget::default())?
+        let actual = reopened
+            .combiner
+            .verified_batch_at(
+                original.new_anchor.commit_sequence,
+                ReceiptProofBudget::default(),
+            )?
             .ok_or("reopen lost a forwarded canonical batch")?;
         assert_eq!(actual.batch, original);
     }
     let retained = reopened.retain_perception_evidence(
-        outcome.prepare_retained_evidence(&|| Ok(()))?, &bindings,
-        regions.storage_pack_cx(), regions.region_tree(),
+        outcome.prepare_retained_evidence(&|| Ok(()))?,
+        &bindings,
+        regions.storage_pack_cx(),
+        regions.region_tree(),
     )?;
     drop(retained);
     reopened.shutdown_and_flush()?;
@@ -366,11 +483,14 @@ fn live_reference_parts_complete_under_pinned_quota_and_recover_exact_history() 
 }
 
 #[test]
-fn nonempty_live_reference_header_wins_staged_proof_race_and_stays_denied_after_completion() -> Test {
+fn nonempty_live_reference_header_wins_staged_proof_race_and_stays_denied_after_completion() -> Test
+{
     let mut fixture = Fixture::new("forward-reference-race")?;
     let retained = fixture.stage()?;
-    let deleted = fixture.outcome.decisions[0].retained_proof()
-        .ok_or("staged proof missing")?.explanation_digest();
+    let deleted = fixture.outcome.decisions[0]
+        .retained_proof()
+        .ok_or("staged proof missing")?
+        .explanation_digest();
     let preparation = Directory::new("forward-reference-race-oracle")?;
     let mut oracle = oracle(&preparation, &fixture)?;
     let controls = setup(&fixture, &mut oracle, deleted)?;
@@ -380,29 +500,56 @@ fn nonempty_live_reference_header_wins_staged_proof_race_and_stays_denied_after_
     let rows = events(&fixture.outcome)?;
     assert!(matches!(
         fixture.storage.commit_event_hypotheses_with_privacy(
-            &rows, &fixture.bindings, &retained,
-            fixture.regions.storage_ledger_cx(), fixture.regions.region_tree(),
+            &rows,
+            &fixture.bindings,
+            &retained,
+            fixture.regions.storage_ledger_cx(),
+            fixture.regions.region_tree(),
         ),
         Err(DaemonError::Combiner(CombinerError::InvalidProposal(
             "live explanation cites committed reference deletion authority"
         )))
     ));
     assert_eq!(fixture.storage.projection().head_anchor(), head);
-    assert!(fixture.storage.projection().snapshot_latest()
-        .get_event(&rows[0].0.event_id).is_none());
+    assert!(
+        fixture
+            .storage
+            .projection()
+            .snapshot_latest()
+            .get_event(&rows[0].0.event_id)
+            .is_none()
+    );
     finish(&fixture, &mut oracle, &controls)?;
     drop(retained);
     assert!(fixture.stage().is_err());
-    let Fixture { storage, manifest, regions, bindings, outcome, directory } = fixture;
+    let Fixture {
+        storage,
+        manifest,
+        regions,
+        bindings,
+        outcome,
+        directory,
+    } = fixture;
     storage.shutdown_and_flush()?;
     let reopened = StorageEngine::open(&manifest, Some(&directory.0))?;
     assert!(deletion_authority_verified(&reopened)?);
-    assert!(!reopened.retention_gate.lock()
-        .map_err(|_| "retention gate poisoned")?.is_available(deleted));
-    assert!(reopened.retain_perception_evidence(
-        outcome.prepare_retained_evidence(&|| Ok(()))?, &bindings,
-        regions.storage_pack_cx(), regions.region_tree(),
-    ).is_err());
+    assert!(
+        !reopened
+            .retention_gate
+            .lock()
+            .map_err(|_| "retention gate poisoned")?
+            .is_available(deleted)
+    );
+    assert!(
+        reopened
+            .retain_perception_evidence(
+                outcome.prepare_retained_evidence(&|| Ok(()))?,
+                &bindings,
+                regions.storage_pack_cx(),
+                regions.region_tree(),
+            )
+            .is_err()
+    );
     reopened.shutdown_and_flush()?;
     Ok(())
 }
@@ -414,9 +561,15 @@ fn graceful_restart_after_reference_tombstone_resumes_exact_pending_controls() -
     let mut oracle = oracle(&preparation, &fixture)?;
     let bytes = b"unrelated source awaiting resumed reference deletion";
     let deleted = ContentDigest::sha256(bytes);
-    fixture.storage.pack_store.append_batch(&[
-        PackObjectInput::with_digest(PACK_KIND_RAW_PAYLOAD, 0, bytes, deleted),
-    ])?;
+    fixture
+        .storage
+        .pack_store
+        .append_batch(&[PackObjectInput::with_digest(
+            PACK_KIND_RAW_PAYLOAD,
+            0,
+            bytes,
+            deleted,
+        )])?;
     let controls = setup(&fixture, &mut oracle, deleted)?;
     let offered = header(&oracle, &controls)?;
     forward(&fixture, &mut oracle, &offered)?;
@@ -440,7 +593,14 @@ fn graceful_restart_after_reference_tombstone_resumes_exact_pending_controls() -
         [controls.digest],
     )?;
     let prefix = oracle.read_batches_range(1, oracle.head_anchor().commit_sequence)?;
-    let Fixture { storage, manifest, regions, bindings, outcome, directory } = fixture;
+    let Fixture {
+        storage,
+        manifest,
+        regions,
+        bindings,
+        outcome,
+        directory,
+    } = fixture;
     // Exercise a graceful owner restart of a valid incomplete authority prefix. No
     // simulated crash, torn append, physical unlink, or interrupted fsync is claimed.
     storage.shutdown_and_flush()?;
@@ -448,27 +608,46 @@ fn graceful_restart_after_reference_tombstone_resumes_exact_pending_controls() -
     assert_eq!(reopened.projection().head_anchor(), before);
     assert!(deletion_authority_verified(&reopened)?);
     {
-        let authority = reopened.retention_gate.lock()
+        let authority = reopened
+            .retention_gate
+            .lock()
             .map_err(|_| "retention gate poisoned")?;
         assert!(!authority.is_available(deleted));
         assert!(authority.is_available(ContentDigest::sha256(b"unrelated evidence")));
         assert_eq!(authority.usage().history_batches, 2);
     }
-    assert!(reopened.projection().snapshot_latest().get_hold(HOLD).is_none());
+    assert!(
+        reopened
+            .projection()
+            .snapshot_latest()
+            .get_hold(HOLD)
+            .is_none()
+    );
     for original in prefix {
-        let actual = reopened.combiner
-            .verified_batch_at(original.new_anchor.commit_sequence, ReceiptProofBudget::default())?
+        let actual = reopened
+            .combiner
+            .verified_batch_at(
+                original.new_anchor.commit_sequence,
+                ReceiptProofBudget::default(),
+            )?
             .ok_or("graceful restart lost an original deletion prefix batch")?;
         assert_eq!(actual.batch, original);
     }
     let fixture = Fixture {
-        storage: reopened, manifest, regions, bindings, outcome, directory,
+        storage: reopened,
+        manifest,
+        regions,
+        bindings,
+        outcome,
+        directory,
     };
     let retained = fixture.stage()?;
     drop(retained);
     // Resume part 2 and completion from the original sealed plan and unchanged live basis.
     finish_from(&fixture, &mut oracle, &controls, 2)?;
-    let resumed = fixture.storage.combiner
+    let resumed = fixture
+        .storage
+        .combiner
         .verified_batch_at(
             expected_pending.new_anchor.commit_sequence,
             ReceiptProofBudget::default(),
@@ -480,9 +659,22 @@ fn graceful_restart_after_reference_tombstone_resumes_exact_pending_controls() -
         before.commit_sequence + 2,
     );
     assert!(deletion_authority_verified(&fixture.storage)?);
-    assert!(fixture.storage.projection().snapshot_latest().get_hold(HOLD).is_none());
-    assert!(!fixture.storage.retention_gate.lock()
-        .map_err(|_| "retention gate poisoned")?.is_available(deleted));
+    assert!(
+        fixture
+            .storage
+            .projection()
+            .snapshot_latest()
+            .get_hold(HOLD)
+            .is_none()
+    );
+    assert!(
+        !fixture
+            .storage
+            .retention_gate
+            .lock()
+            .map_err(|_| "retention gate poisoned")?
+            .is_available(deleted)
+    );
     fixture.storage.shutdown_and_flush()?;
     Ok(())
 }

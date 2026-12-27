@@ -317,9 +317,9 @@ fn slo_live_001_never_drops_nominal_failures_and_excludes_vendor_cloud_relay() -
     assert_eq!(binomial_p95_ucb_95_ms(&ok_n), 60.0);
 
     // Inject 4 nominal failures out of 60 -> MUST stay in denominator and force p95 = +INF -> Gate020 rejects!
-    for idx in 0..4 {
-        manifest.raw_trials[idx].disposition = LiveTrialDisposition::NominalFailedOrTimedOut;
-        manifest.raw_trials[idx].glass_to_glass_ms = None;
+    for trial in &mut manifest.raw_trials[..4] {
+        trial.disposition = LiveTrialDisposition::NominalFailedOrTimedOut;
+        trial.glass_to_glass_ms = None;
     }
     let poisoned = reseal(manifest);
     assert_eq!(poisoned.statistics.nominal_total_trials, 60);

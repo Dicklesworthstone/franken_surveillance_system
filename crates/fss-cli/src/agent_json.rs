@@ -1881,7 +1881,7 @@ mod tests {
             ]),
             unsafe_worlds: BTreeSet::new(),
             required_capabilities: BTreeSet::new(),
-            cost: zero_budget.clone(),
+            cost: zero_budget,
             reversible: true,
             branch_predicate: None,
         };
@@ -1894,7 +1894,7 @@ mod tests {
             supported_worlds: BTreeSet::from(["world:other".to_owned()]),
             unsafe_worlds: BTreeSet::new(),
             required_capabilities: BTreeSet::new(),
-            cost: zero_budget.clone(),
+            cost: zero_budget,
             reversible: true,
             branch_predicate: None,
         };
@@ -1933,7 +1933,9 @@ mod tests {
             },
         );
         let parsed = fss_core::json_input::parse(&rendered)?;
-        let obj = parsed.object().ok_or("expected world_envelope JSON object")?;
+        let obj = parsed
+            .object()
+            .ok_or("expected world_envelope JSON object")?;
         let collapse: Vec<&str> = obj
             .get("collapseAffordanceIds")
             .and_then(fss_core::json_input::Value::array)
@@ -1941,16 +1943,39 @@ mod tests {
             .iter()
             .filter_map(fss_core::json_input::Value::text)
             .collect();
-        assert_eq!(collapse, vec!["aff:probe-audio-energy", "aff:probe-rear-cam"]);
+        assert_eq!(
+            collapse,
+            vec!["aff:probe-audio-energy", "aff:probe-rear-cam"]
+        );
 
         let witness = obj
             .get("selectionWitness")
             .and_then(fss_core::json_input::Value::object)
             .ok_or("missing selectionWitness")?;
-        assert_eq!(witness.get("candidateWorldCount").and_then(fss_core::json_input::Value::integer), Some(5));
-        assert_eq!(witness.get("retainedWorldCount").and_then(fss_core::json_input::Value::integer), Some(2));
-        assert_eq!(witness.get("dominatedWorldCount").and_then(fss_core::json_input::Value::integer), Some(3));
-        assert_eq!(witness.get("protectedResidualCount").and_then(fss_core::json_input::Value::integer), Some(1));
+        assert_eq!(
+            witness
+                .get("candidateWorldCount")
+                .and_then(fss_core::json_input::Value::integer),
+            Some(5)
+        );
+        assert_eq!(
+            witness
+                .get("retainedWorldCount")
+                .and_then(fss_core::json_input::Value::integer),
+            Some(2)
+        );
+        assert_eq!(
+            witness
+                .get("dominatedWorldCount")
+                .and_then(fss_core::json_input::Value::integer),
+            Some(3)
+        );
+        assert_eq!(
+            witness
+                .get("protectedResidualCount")
+                .and_then(fss_core::json_input::Value::integer),
+            Some(1)
+        );
 
         let dims = obj
             .get("unresolvedDimensions")

@@ -153,8 +153,9 @@ pub fn assert_audio_egress_hard_off(
 /// `"dGhlIHNhbXBsZSBub25jZQ=="` -> `"s3pPLMBiTxaQ9kYGzzhZRbK+xOo="`.
 #[must_use]
 pub fn compute_websocket_accept(sec_websocket_key_b64: &str) -> String {
-    let mut input =
-        Zeroizing::new(Vec::with_capacity(sec_websocket_key_b64.len() + WS_ACCEPT_GUID.len()));
+    let mut input = Zeroizing::new(Vec::with_capacity(
+        sec_websocket_key_b64.len() + WS_ACCEPT_GUID.len(),
+    ));
     input.extend_from_slice(sec_websocket_key_b64.as_bytes());
     input.extend_from_slice(WS_ACCEPT_GUID.as_bytes());
     let digest = Sha1::digest(&input);
@@ -254,10 +255,16 @@ impl fmt::Display for WsError {
                 "{ERR_OBSERVER_AUDIO_FORBIDDEN_001}: remote observer audio egress forbidden unless AudioMode::HardOff and remote_transfer == false"
             ),
             Self::InsecurePlaintextRefused(reason) => {
-                write!(f, "{ERR_OBSERVER_WS_PROTOCOL_001}: insecure plaintext WebSocket refused: {reason}")
+                write!(
+                    f,
+                    "{ERR_OBSERVER_WS_PROTOCOL_001}: insecure plaintext WebSocket refused: {reason}"
+                )
             }
             Self::InvalidRequest(reason) => {
-                write!(f, "{ERR_OBSERVER_WS_PROTOCOL_001}: invalid WebSocket request: {reason}")
+                write!(
+                    f,
+                    "{ERR_OBSERVER_WS_PROTOCOL_001}: invalid WebSocket request: {reason}"
+                )
             }
             Self::SecretInEndpoint(reason) => {
                 write!(f, "{ERR_OBSERVER_WS_PROTOCOL_001}: {reason}")
@@ -291,7 +298,10 @@ impl fmt::Display for WsError {
                 err.kind()
             ),
             Self::EntropyFailed(reason) => {
-                write!(f, "{ERR_OBSERVER_WS_PROTOCOL_001}: entropy failure: {reason}")
+                write!(
+                    f,
+                    "{ERR_OBSERVER_WS_PROTOCOL_001}: entropy failure: {reason}"
+                )
             }
             Self::ConnectionFatal => write!(
                 f,
@@ -844,7 +854,9 @@ impl<S: Read + Write> PureRustWsClient<S> {
         write_all_staged(&mut transport, &req_buf)?;
         drop(req_buf);
 
-        let mut resp_raw = Zeroizing::new(Vec::with_capacity(512.min(limits.max_handshake_header_bytes)));
+        let mut resp_raw = Zeroizing::new(Vec::with_capacity(
+            512.min(limits.max_handshake_header_bytes),
+        ));
         let mut scanned_from = 0_usize;
         let mut scratch = Zeroizing::new([0_u8; 4096]);
         let header_end = loop {
@@ -853,7 +865,9 @@ impl<S: Read + Write> PureRustWsClient<S> {
                 break search_start + rel;
             }
             scanned_from = resp_raw.len();
-            let remaining = limits.max_handshake_header_bytes.saturating_sub(resp_raw.len());
+            let remaining = limits
+                .max_handshake_header_bytes
+                .saturating_sub(resp_raw.len());
             if remaining == 0 {
                 return Err(WsError::HandshakeRejected {
                     status: None,
@@ -1167,10 +1181,9 @@ impl<S: Read + Write> PureRustWsClient<S> {
             let avail = &self.recv_wire_buf[self.recv_wire_pos..];
             if self.close_received {
                 if !avail.is_empty() {
-                    return Err(self.fail_protocol(
-                        1002,
-                        "unexpected frame received after peer Close",
-                    ));
+                    return Err(
+                        self.fail_protocol(1002, "unexpected frame received after peer Close")
+                    );
                 }
                 if !self.read_more_wire_bytes()? {
                     return Ok(None);
@@ -1241,15 +1254,16 @@ impl<S: Read + Write> PureRustWsClient<S> {
                                             "invalid RFC 6455 wire close status code",
                                         ));
                                     }
-                                    let reason =
-                                        String::from_utf8(payload[2..].to_vec()).map_err(|err| {
+                                    let reason = String::from_utf8(payload[2..].to_vec()).map_err(
+                                        |err| {
                                             let mut bad = err.into_bytes();
                                             bad.zeroize();
                                             self.fail_protocol(
                                                 1007,
                                                 "invalid UTF-8 in close frame reason",
                                             )
-                                        })?;
+                                        },
+                                    )?;
                                     (Some(raw_code), reason)
                                 }
                             };
@@ -1966,9 +1980,7 @@ fn validate_custom_headers(custom_headers: &[(&str, &str)]) -> Result<(), WsErro
             ));
         }
         if value.len() > MAX_CUSTOM_HEADER_VALUE_BYTES
-            || value
-                .bytes()
-                .any(|b| (b < 0x20 && b != b'\t') || b >= 0x7f)
+            || value.bytes().any(|b| (b < 0x20 && b != b'\t') || b >= 0x7f)
         {
             return Err(WsError::InvalidRequest(
                 "custom header value contains forbidden control or non-ASCII bytes",
@@ -2338,7 +2350,7 @@ mod tests {
 
     use super::*;
 
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
     struct PipeDir {
         buf: VecDeque<u8>,
@@ -2659,20 +2671,19 @@ mod tests {
         }
     }
 
+    type TlsPair = (
+        Tls13Stream<MemPipeEnd>,
+        Tls13Stream<MemPipeEnd>,
+        PipeControl,
+        PipeControl,
+    );
+
     fn connect_tls_pair(
         dns: &str,
         seed: u8,
         client_alpn: &[&[u8]],
         server_alpn: Option<&[u8]>,
-    ) -> Result<
-        (
-            Tls13Stream<MemPipeEnd>,
-            Tls13Stream<MemPipeEnd>,
-            PipeControl,
-            PipeControl,
-        ),
-        Box<dyn std::error::Error>,
-    > {
+    ) -> TestResult<TlsPair> {
         let pki = build_test_pki(dns, seed);
         let (cli_end, srv_end, c2s, s2c) = mem_pipe_pair();
         let now = TimestampNs(i128::from(pki.now_unix_secs) * 1_000_000_000);
@@ -2726,7 +2737,9 @@ mod tests {
         out
     }
 
-    fn decode_client_frames(mut raw: &[u8]) -> Result<Vec<(bool, u8, [u8; 4], Vec<u8>)>, String> {
+    type DecodedClientFrame = (bool, u8, [u8; 4], Vec<u8>);
+
+    fn decode_client_frames(mut raw: &[u8]) -> Result<Vec<DecodedClientFrame>, String> {
         let mut frames = Vec::new();
         while !raw.is_empty() {
             if raw.len() < 2 {
@@ -2861,11 +2874,28 @@ mod tests {
         );
 
         // Wire close code validity sweep.
-        for bad in [0, 1, 999, 1004, 1005, 1006, 1015, 1016, 2000, 2999, 5000, u16::MAX] {
-            assert!(!is_valid_wire_close_code(bad), "expected invalid code {bad}");
+        for bad in [
+            0,
+            1,
+            999,
+            1004,
+            1005,
+            1006,
+            1015,
+            1016,
+            2000,
+            2999,
+            5000,
+            u16::MAX,
+        ] {
+            assert!(
+                !is_valid_wire_close_code(bad),
+                "expected invalid code {bad}"
+            );
         }
-        for good in [1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014, 3000, 4999]
-        {
+        for good in [
+            1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014, 3000, 4999,
+        ] {
             assert!(is_valid_wire_close_code(good), "expected valid code {good}");
         }
 
@@ -2921,7 +2951,10 @@ mod tests {
                 Err(err) => return Err(err.into()),
             }
         };
-        assert!(wb_hits >= 10, "expected repeated mid-record WouldBlock hits, got {wb_hits}");
+        assert!(
+            wb_hits >= 10,
+            "expected repeated mid-record WouldBlock hits, got {wb_hits}"
+        );
         assert_eq!(&first_half[..n1], b"hello-from");
         assert_eq!(cli.buffered_plaintext_len(), 14);
 
@@ -3055,7 +3088,10 @@ mod tests {
         }
         s2c.set_nonblocking_unpaced()?;
         let mut rbuf = [0_u8; 16];
-        assert!(cli.try_read_application_data(&mut rbuf).is_err_and(|e| e.is_timeout()));
+        assert!(
+            cli.try_read_application_data(&mut rbuf)
+                .is_err_and(|e| e.is_timeout())
+        );
         assert!(!cli.is_fatal());
         s2c.set_blocking(true)?;
         srv.send_test_empty_app_data()?;
@@ -3211,12 +3247,18 @@ mod tests {
         }
         let decoded = decode_client_frames(&received)?;
         assert_eq!(decoded.len(), 2);
-        assert_eq!((decoded[0].0, decoded[0].1, decoded[0].3.as_slice()), (true, OPCODE_TEXT, b"frame-1".as_slice()));
+        assert_eq!(
+            (decoded[0].0, decoded[0].1, decoded[0].3.as_slice()),
+            (true, OPCODE_TEXT, b"frame-1".as_slice())
+        );
         assert_eq!(
             (decoded[1].0, decoded[1].1, decoded[1].3.as_slice()),
             (true, OPCODE_BINARY, &[0xDE, 0xAD, 0xBE, 0xEF][..])
         );
-        assert_ne!(decoded[0].2, decoded[1].2, "masking keys must rotate per frame");
+        assert_ne!(
+            decoded[0].2, decoded[1].2,
+            "masking keys must rotate per frame"
+        );
 
         // Server without ALPN (None) is also accepted cleanly.
         let (cli_no_alpn, mut srv_no_alpn, _, _) =
@@ -3325,8 +3367,14 @@ mod tests {
 
         // Explicit send_close after the automatic echo MUST NOT emit a second Close frame!
         ws.send_close(Some(1000), "")?;
-        assert!(c2s.drain_raw()?.is_empty(), "Close must be echoed at most once");
-        assert!(matches!(ws.send_text("too-late"), Err(WsError::CloseAlreadySent)));
+        assert!(
+            c2s.drain_raw()?.is_empty(),
+            "Close must be echoed at most once"
+        );
+        assert!(matches!(
+            ws.send_text("too-late"),
+            Err(WsError::CloseAlreadySent)
+        ));
 
         // Clean EOF after Close returns Ok(None) without latching fatal.
         s2c.close()?;
@@ -3337,7 +3385,11 @@ mod tests {
 
     #[test]
     fn planted_negatives_wire_framing_utf8_close_codes_and_ping_flood() -> TestResult {
-        let assert_proto_fail = |raw: Vec<u8>, expected_code: u16, limits: WsLimits, label: &str| -> TestResult {
+        let assert_proto_fail = |raw: Vec<u8>,
+                                 expected_code: u16,
+                                 limits: WsLimits,
+                                 label: &str|
+         -> TestResult {
             let (mut ws, _c2s, s2c) = open_mock_loopback_ws(limits, &[])?;
             s2c.push_raw(&raw)?;
             let err = ws.poll_message();
@@ -3360,15 +3412,40 @@ mod tests {
         let def = WsLimits::default();
 
         // 1. Masked server->client frame (1002).
-        assert_proto_fail(vec![0x81, 0x82, 1, 2, 3, 4, b'h' ^ 1, b'i' ^ 2], 1002, def, "masked-server")?;
+        assert_proto_fail(
+            vec![0x81, 0x82, 1, 2, 3, 4, b'h' ^ 1, b'i' ^ 2],
+            1002,
+            def,
+            "masked-server",
+        )?;
 
         // 2. Non-zero RSV1, RSV2, RSV3 (1002).
-        assert_proto_fail(encode_server_frame(true, 0x40, OPCODE_TEXT, b"a"), 1002, def, "rsv1")?;
-        assert_proto_fail(encode_server_frame(true, 0x20, OPCODE_TEXT, b"a"), 1002, def, "rsv2")?;
-        assert_proto_fail(encode_server_frame(true, 0x10, OPCODE_TEXT, b"a"), 1002, def, "rsv3")?;
+        assert_proto_fail(
+            encode_server_frame(true, 0x40, OPCODE_TEXT, b"a"),
+            1002,
+            def,
+            "rsv1",
+        )?;
+        assert_proto_fail(
+            encode_server_frame(true, 0x20, OPCODE_TEXT, b"a"),
+            1002,
+            def,
+            "rsv2",
+        )?;
+        assert_proto_fail(
+            encode_server_frame(true, 0x10, OPCODE_TEXT, b"a"),
+            1002,
+            def,
+            "rsv3",
+        )?;
 
         // 3. Fragmented Ping (1002).
-        assert_proto_fail(encode_server_frame(false, 0, OPCODE_PING, b"p"), 1002, def, "frag-ping")?;
+        assert_proto_fail(
+            encode_server_frame(false, 0, OPCODE_PING, b"p"),
+            1002,
+            def,
+            "frag-ping",
+        )?;
 
         // 4. Control payload 126 bytes (1002).
         let mut big_ping = vec![0x89, 126, 0x00, 126];
@@ -3438,7 +3515,12 @@ mod tests {
         )?;
 
         // 11. Close payload length 1 & invalid wire close codes (1002).
-        assert_proto_fail(encode_server_frame(true, 0, OPCODE_CLOSE, &[0x03]), 1002, def, "close-len-1")?;
+        assert_proto_fail(
+            encode_server_frame(true, 0, OPCODE_CLOSE, &[0x03]),
+            1002,
+            def,
+            "close-len-1",
+        )?;
         for bad_code in [0_u16, 999, 1004, 1005, 1006, 1015, 1016, 2999, 5000] {
             assert_proto_fail(
                 encode_server_frame(true, 0, OPCODE_CLOSE, &bad_code.to_be_bytes()),
@@ -3469,7 +3551,12 @@ mod tests {
             "oversized-frame",
         )?;
         let mut over_msg = encode_server_frame(false, 0, OPCODE_BINARY, &[0_u8; 16]);
-        over_msg.extend_from_slice(&encode_server_frame(true, 0, OPCODE_CONTINUATION, &[0_u8; 9]));
+        over_msg.extend_from_slice(&encode_server_frame(
+            true,
+            0,
+            OPCODE_CONTINUATION,
+            &[0_u8; 9],
+        ));
         assert_proto_fail(over_msg, 1009, small, "oversized-message")?;
 
         // 14. Ping flood: 4 pings per poll accepted; 5th ping in same poll fails closed (1002 + fatal).
@@ -3480,7 +3567,10 @@ mod tests {
         }
         four_pings.extend_from_slice(&encode_server_frame(true, 0, OPCODE_TEXT, b"survived"));
         s2c.push_raw(&four_pings)?;
-        assert_eq!(ws_ok.poll_message()?, Some(WsMessage::Text("survived".to_owned())));
+        assert_eq!(
+            ws_ok.poll_message()?,
+            Some(WsMessage::Text("survived".to_owned()))
+        );
         assert_eq!(ws_ok.auto_pongs_sent(), 4);
 
         let mut five_pings = Vec::new();
@@ -3585,7 +3675,8 @@ mod tests {
             assert!(!format!("{err:?}").contains(canary));
         }
 
-        let bad_requests: &[(&str, &[(&str, &str)], &[&str])] = &[
+        type HandshakeCase<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
+        let bad_requests: &[HandshakeCase<'_>] = &[
             ("/ws\r\nX-Evil: 1", &[], &[]),
             ("/ws\0null", &[], &[]),
             ("ws-no-slash", &[], &[]),
@@ -3613,7 +3704,11 @@ mod tests {
             ("/ws", &[("X-Test", "ok\nInjected: yes")], &[]),
             ("/ws", &[("X-Test", "ok\0null")], &[]),
             ("/ws", &[("Bad Header", "val")], &[]),
-            ("/ws", &[("Sec-WebSocket-Extensions", "permessage-deflate")], &[]),
+            (
+                "/ws",
+                &[("Sec-WebSocket-Extensions", "permessage-deflate")],
+                &[],
+            ),
             ("/ws", &[("Host", "evil.test")], &[]),
             ("/ws", &[], &["proto\r\nbad"]),
             ("/ws", &[], &["dup", "dup"]),
@@ -3640,7 +3735,9 @@ mod tests {
         // URI fragments rejected fail-closed; valid percent-encoded non-traversal paths accepted.
         assert!(matches!(
             validate_path_and_query("/v1/live#frag"),
-            Err(WsError::SecretInEndpoint(EndpointSecretReason::FragmentForbidden))
+            Err(WsError::SecretInEndpoint(
+                EndpointSecretReason::FragmentForbidden
+            ))
         ));
         assert!(validate_path_and_query("/v1/models/gemini%3Alive?alt=ws").is_ok());
 
@@ -3707,7 +3804,10 @@ mod tests {
                 &[],
                 WsLimits::default(),
             ),
-            Err(WsError::HandshakeRejected { status: Some(101), .. })
+            Err(WsError::HandshakeRejected {
+                status: Some(101),
+                ..
+            })
         ));
 
         // Duplicate Sec-WebSocket-Accept (even when both match!).
@@ -3719,17 +3819,25 @@ mod tests {
                 &[],
                 WsLimits::default(),
             ),
-            Err(WsError::HandshakeRejected { status: Some(101), .. })
+            Err(WsError::HandshakeRejected {
+                status: Some(101),
+                ..
+            })
         ));
 
         // Wrong Sec-WebSocket-Accept.
         assert!(matches!(
             run_resp(
-                |_| "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n\r\n".to_owned(),
+                |_| {
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n\r\n".to_owned()
+                },
                 &[],
                 WsLimits::default(),
             ),
-            Err(WsError::HandshakeRejected { status: Some(101), .. })
+            Err(WsError::HandshakeRejected {
+                status: Some(101),
+                ..
+            })
         ));
 
         // Unoffered & duplicate Sec-WebSocket-Protocol.
@@ -3741,7 +3849,10 @@ mod tests {
                 &["good.v1"],
                 WsLimits::default(),
             ),
-            Err(WsError::HandshakeRejected { status: Some(101), .. })
+            Err(WsError::HandshakeRejected {
+                status: Some(101),
+                ..
+            })
         ));
         assert!(matches!(
             run_resp(
@@ -3751,7 +3862,10 @@ mod tests {
                 &["good.v1"],
                 WsLimits::default(),
             ),
-            Err(WsError::HandshakeRejected { status: Some(101), .. })
+            Err(WsError::HandshakeRejected {
+                status: Some(101),
+                ..
+            })
         ));
 
         // Connection token must match exact RFC 9110 token `upgrade`, not substring `my-upgrade`.
@@ -3763,7 +3877,10 @@ mod tests {
                 &[],
                 WsLimits::default(),
             ),
-            Err(WsError::HandshakeRejected { status: Some(101), .. })
+            Err(WsError::HandshakeRejected {
+                status: Some(101),
+                ..
+            })
         ));
 
         // HTTP 401 preserves status code without leaking secrets.
@@ -3773,7 +3890,10 @@ mod tests {
                 &[],
                 WsLimits::default(),
             ),
-            Err(WsError::HandshakeRejected { status: Some(401), .. })
+            Err(WsError::HandshakeRejected {
+                status: Some(401),
+                ..
+            })
         ));
 
         // Missing SP after `101` rejected.
@@ -3785,7 +3905,10 @@ mod tests {
                 &[],
                 WsLimits::default(),
             ),
-            Err(WsError::HandshakeRejected { status: Some(101), .. })
+            Err(WsError::HandshakeRejected {
+                status: Some(101),
+                ..
+            })
         ));
 
         // Oversized response header block rejected.
@@ -3861,7 +3984,10 @@ mod tests {
         let (mut ws, c2s, _s2c) = open_mock_loopback_ws(WsLimits::default(), &coalesced)?;
 
         assert_eq!(ws.buffered_read_bytes(), coalesced.len());
-        assert_eq!(ws.poll_message()?, Some(WsMessage::Text("first".to_owned())));
+        assert_eq!(
+            ws.poll_message()?,
+            Some(WsMessage::Text("first".to_owned()))
+        );
         assert_eq!(ws.poll_message()?, Some(WsMessage::Binary(vec![9, 8, 7])));
         assert_eq!(ws.buffered_read_bytes(), 0);
         assert_eq!(ws.poll_message()?, None);
@@ -3931,18 +4057,14 @@ mod tests {
         }
     }
 
-    fn connect_buffered_tls_pair(
-        dns: &str,
-        seed: u8,
-    ) -> Result<
-        (
-            Tls13Stream<BufferedFlushPipe>,
-            Tls13Stream<MemPipeEnd>,
-            Arc<Mutex<FlushState>>,
-            PipeControl,
-        ),
-        Box<dyn std::error::Error>,
-    > {
+    type BufferedTlsPair = (
+        Tls13Stream<BufferedFlushPipe>,
+        Tls13Stream<MemPipeEnd>,
+        Arc<Mutex<FlushState>>,
+        PipeControl,
+    );
+
+    fn connect_buffered_tls_pair(dns: &str, seed: u8) -> TestResult<BufferedTlsPair> {
         let pki = build_test_pki(dns, seed);
         let (cli_end, srv_end, c2s, _s2c) = mem_pipe_pair();
         let state = Arc::new(Mutex::new(FlushState {
@@ -4008,7 +4130,11 @@ mod tests {
         assert!(cli.has_pending_flush());
         assert!(!cli.is_fatal());
         assert!(
-            !state.lock().map_err(|_| "lock poisoned")?.pending.is_empty(),
+            !state
+                .lock()
+                .map_err(|_| "lock poisoned")?
+                .pending
+                .is_empty(),
             "ciphertext must remain in buffered writer until flush succeeds"
         );
         assert!(c2s.drain_raw()?.is_empty());
@@ -4041,7 +4167,13 @@ mod tests {
         assert_eq!(cli.flush_pending_writes()?, 0);
         assert!(!cli.has_pending_flush());
         assert!(!cli.is_fatal());
-        assert!(state.lock().map_err(|_| "lock poisoned")?.pending.is_empty());
+        assert!(
+            state
+                .lock()
+                .map_err(|_| "lock poisoned")?
+                .pending
+                .is_empty()
+        );
 
         let mut sbuf = [0_u8; 64];
         let n1 = srv.read_application_data(&mut sbuf)?;
@@ -4149,7 +4281,10 @@ mod tests {
             })
         ));
         assert!(ws_wb.is_fatal());
-        assert!(matches!(ws_wb.poll_message(), Err(WsError::ConnectionFatal)));
+        assert!(matches!(
+            ws_wb.poll_message(),
+            Err(WsError::ConnectionFatal)
+        ));
 
         // (b) [Ping x4, Pong, Ping] fails closed (1002 + fatal); Pong does NOT reset counter.
         let (mut ws_pong, _c2s_pong, s2c_pong) = open_mock_loopback_ws(def, &[])?;
@@ -4231,8 +4366,14 @@ mod tests {
             })
         ));
         assert!(ws_txt.is_fatal());
-        assert!(c2s_txt.drain_raw()?.is_empty(), "must not emit second Close");
-        assert!(matches!(ws_txt.poll_message(), Err(WsError::ConnectionFatal)));
+        assert!(
+            c2s_txt.drain_raw()?.is_empty(),
+            "must not emit second Close"
+        );
+        assert!(matches!(
+            ws_txt.poll_message(),
+            Err(WsError::ConnectionFatal)
+        ));
 
         // (b) Close(1000) followed by duplicate Close(1001) -> fails closed 1002 + fatal.
         let (mut ws_dup, c2s_dup, s2c_dup) = open_mock_loopback_ws(def, &[])?;
@@ -4259,7 +4400,10 @@ mod tests {
             })
         ));
         assert!(ws_dup.is_fatal());
-        assert!(c2s_dup.drain_raw()?.is_empty(), "must not emit second Close");
+        assert!(
+            c2s_dup.drain_raw()?.is_empty(),
+            "must not emit second Close"
+        );
 
         // (c) Close(1000) followed by Ping or Pong -> fails closed 1002 + fatal.
         for (op, label) in [(OPCODE_PING, "ping"), (OPCODE_PONG, "pong")] {

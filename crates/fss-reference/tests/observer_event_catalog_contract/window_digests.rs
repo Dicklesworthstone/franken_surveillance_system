@@ -61,9 +61,11 @@ fn hidden_lifecycle_and_all_eight_preimages_bind_the_returned_page() -> TestResu
     request.filter.from_ns = Some(-12);
     request.filter.through_ns = Some(30);
     let reader = reader(&root, &request)?;
-    let mut limits = ReportCatalogLimits::default();
-    limits.max_reports = 7;
-    limits.max_objects = 103;
+    let limits = ReportCatalogLimits {
+        max_reports: 7,
+        max_objects: 103,
+        ..ReportCatalogLimits::default()
+    };
     let page = query_observer_catalog_window(&root, &request, limits, &reader, &|| false)?;
     assert_eq!((page.scanned_reports, page.matched_reports), (3, 1));
     assert_eq!(page.rows[0].report_digest, events[0].0);

@@ -649,13 +649,13 @@ fn compiled_scalar_plan_detector_subgraph_parity_and_receipt_binding() -> TestRe
     let inputs = [
         (
             "image",
-            Tensor::from_values(Shape::new(&[1, 2, 4, 4])?, &image_vals, GEN)?,
+            Tensor::from_values(Shape::new([1, 2, 4, 4])?, &image_vals, GEN)?,
         ),
         (
             "w1",
-            Tensor::from_values(Shape::new(&[4, 2, 3, 3])?, &w1_vals, GEN)?,
+            Tensor::from_values(Shape::new([4, 2, 3, 3])?, &w1_vals, GEN)?,
         ),
-        ("b1", Tensor::from_values(Shape::new(&[4])?, &b1_vals, GEN)?),
+        ("b1", Tensor::from_values(Shape::new([4])?, &b1_vals, GEN)?),
     ];
 
     let req = compiled.minimum_requirements();

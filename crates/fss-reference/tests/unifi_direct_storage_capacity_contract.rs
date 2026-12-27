@@ -839,9 +839,8 @@ fn retained_generation_survives_reserving_process_exit() -> Test {
     let root = std::env::temp_dir().join(format!("fss-generation-process-{}", std::process::id()));
     std::fs::DirBuilder::new().mode(0o700).create(&root)?;
     let temp = Temp(std::fs::canonicalize(root)?);
-    let exe = std::env::current_exe()?;
     let run = |mode: &str, head: Option<&str>| -> std::io::Result<std::process::Output> {
-        let mut command = Command::new(&exe);
+        let mut command = Command::new(std::env::current_exe()?);
         command
             .args([
                 "generation_reservation_process_child",
@@ -1799,8 +1798,10 @@ fn rollover_replays_source_before_next_publication(batch: bool) -> Test {
             false
         }
     }
-    let root =
-        std::env::temp_dir().join(format!("fss-rollover-source-{}-{batch}", std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "fss-rollover-source-{}-{batch}",
+        std::process::id()
+    ));
     std::fs::create_dir(&root)?;
     let temp = Temp(std::fs::canonicalize(root)?);
     let replay_authority = fss_core::region::ContextAuthority::new_root(RootAuthoritySpec {
@@ -4496,168 +4497,171 @@ fn source_root_capacity_with_cross_store(scenario: u8) -> Test {
                     assert_eq!(ContentDigest::sha256(single_read.bytes()), digest);
                     assert!(matches!(&old.pending, Some(source_worker::Input::Original { .. })));
                     old.pending = saved_batch;
-                    // Retention can be withdrawn after preflight. The new
-                    // journal then retains its pending intent and a retry
-                    // must not treat that destination as fresh.
-                    struct RetainOnce(std::sync::atomic::AtomicUsize);
-                    impl archive::RetainAuthority for RetainOnce {
-                        fn permits(&self, _: ContentDigest, _: ContentDigest) -> bool {
-                            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
-                        }
-                    }
-                    let denied_replay = ReplayCx::from_context_authority(&replay_authority, temp.0.clone())?;
-                    let denied_deployment = ReferenceDeployment::open_with_limits(
-                        &temp.0.join("publish-fail-archive"), "site:source-root-capacity",
-                        DeploymentLimits { max_roots: 2, ..DeploymentLimits::standard() }, &denied_replay,
-                    )?;
-                    let denied_journal = archive::journal::UnknownTimeJournal::create(
-                        Box::new(FileEffectJournal::create(temp.0.join("publish-fail-journal"), limits, Arc::new(HostSpoolIo))?),
-                        old.parts.journal.scope(), &denied_replay,
-                    )?;
-                    let denied_keeper = archive::journal::UnknownTimeAnchorKeeper::create(
-                        Box::new(FileEffectJournal::create(temp.0.join("publish-fail-keeper"), limits, Arc::new(HostSpoolIo))?),
-                        &denied_journal, &denied_replay,
-                    )?;
-                    let mut denied_next = source_worker::Parts { deployment: denied_deployment, journal: denied_journal,
-                        keeper: denied_keeper, replay: denied_replay,
-                        authority: Arc::new(RetainOnce(std::sync::atomic::AtomicUsize::new(0))),
-                        retention, limits: archive::Limits::default(), max_source_bytes: 1024, work_limit: 4_000_000_000 };
-                    let denied = source_worker::copy_confirmed_to_fresh_store(&mut old, &mut denied_next,
-                        camera, &Access(retention), &mut WorkBudget::new(4_000_000_000));
-                    assert!(matches!(&denied, Err(source_worker::FreshStoreCopyError::Publication(
-                        archive::UnknownTimePublishError::Archive(archive::Error::Denied)))));
-                    assert_eq!(denied_next.journal.pending().map(|pin| pin.root), Some(first.root));
-                    assert_eq!(denied_next.keeper.target(), denied_next.journal.anchor());
-                    assert!(matches!(source_worker::copy_confirmed_to_fresh_store(&mut old, &mut denied_next,
-                        camera, &Access(retention), &mut WorkBudget::new(4_000_000_000)),
-                        Err(source_worker::FreshStoreCopyError::Preconditions)));
-                    // Withdraw read authority only after destination
-                    // publication begins; the real receipt and both owners
-                    // must survive a post-publication readback refusal.
-                    struct ReadGate(Arc<std::sync::atomic::AtomicBool>);
-                    impl archive::ReadAuthority for ReadGate {
-                        fn permits(&self, _: ContentDigest, _: ContentDigest) -> bool {
-                            self.0.load(std::sync::atomic::Ordering::SeqCst)
-                        }
-                    }
-                    struct RetainThenDenyRead {
-                        reads_allowed: Arc<std::sync::atomic::AtomicBool>,
-                        calls: std::sync::atomic::AtomicUsize,
-                    }
-                    impl archive::RetainAuthority for RetainThenDenyRead {
-                        fn permits(&self, _: ContentDigest, _: ContentDigest) -> bool {
-                            if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
-                                self.reads_allowed.store(false, std::sync::atomic::Ordering::SeqCst);
+                    // Keep failure-path custody in a separate poll frame.
+                    Box::pin(async {
+                        // Retention can be withdrawn after preflight. The new
+                        // journal then retains its pending intent and a retry
+                        // must not treat that destination as fresh.
+                        struct RetainOnce(std::sync::atomic::AtomicUsize);
+                        impl archive::RetainAuthority for RetainOnce {
+                            fn permits(&self, _: ContentDigest, _: ContentDigest) -> bool {
+                                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
                             }
-                            true
                         }
-                    }
-                    let fail_replay = ReplayCx::from_context_authority(&replay_authority, temp.0.clone())?;
-                    let fail_deployment = ReferenceDeployment::open_with_limits(
-                        &temp.0.join("readback-fail-archive"), "site:source-root-capacity",
-                        DeploymentLimits { max_roots: 2, ..DeploymentLimits::standard() }, &fail_replay,
-                    )?;
-                    let fail_journal = archive::journal::UnknownTimeJournal::create(
-                        Box::new(FileEffectJournal::create(temp.0.join("readback-fail-journal"), limits, Arc::new(HostSpoolIo))?),
-                        old.parts.journal.scope(), &fail_replay,
-                    )?;
-                    let fail_keeper = archive::journal::UnknownTimeAnchorKeeper::create(
-                        Box::new(FileEffectJournal::create(temp.0.join("readback-fail-keeper"), limits, Arc::new(HostSpoolIo))?),
-                        &fail_journal, &fail_replay,
-                    )?;
-                    let read_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
-                    let mut fail_next = source_worker::Parts { deployment: fail_deployment, journal: fail_journal,
-                        keeper: fail_keeper, replay: fail_replay,
-                        authority: Arc::new(RetainThenDenyRead { reads_allowed: Arc::clone(&read_flag), calls: std::sync::atomic::AtomicUsize::new(0) }),
-                        retention, limits: archive::Limits::default(), max_source_bytes: 1024, work_limit: 4_000_000_000 };
-                    let failure = source_worker::copy_confirmed_to_fresh_store(&mut old, &mut fail_next,
-                        camera, &ReadGate(read_flag), &mut WorkBudget::new(4_000_000_000));
-                    assert!(matches!(&failure, Err(source_worker::FreshStoreCopyError::AfterPublication {
-                        receipt, reason: source_worker::FreshStoreVerification::Read(archive::Error::Denied)
-                    }) if receipt.root == first.root));
-                    assert_eq!(fail_next.journal.confirmed().map(|pin| pin.root), Some(first.root));
-                    assert!(matches!(&old.pending, Some(source_worker::Input::Batch { .. })));
-                    // Withhold readback only after the pending source has
-                    // passed preflight and destination publication begins.
-                    struct ArmedReadRevocation {
-                        reads_allowed: Arc<std::sync::atomic::AtomicBool>,
-                        armed: Arc<std::sync::atomic::AtomicBool>,
-                        armed_calls: std::sync::atomic::AtomicUsize,
-                    }
-                    impl archive::RetainAuthority for ArmedReadRevocation {
-                        fn permits(&self, _: ContentDigest, _: ContentDigest) -> bool {
-                            if self.armed.load(std::sync::atomic::Ordering::SeqCst)
-                                && self.armed_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2 {
-                                self.reads_allowed.store(false, std::sync::atomic::Ordering::SeqCst);
+                        let denied_replay = ReplayCx::from_context_authority(&replay_authority, temp.0.clone())?;
+                        let denied_deployment = ReferenceDeployment::open_with_limits(
+                            &temp.0.join("publish-fail-archive"), "site:source-root-capacity",
+                            DeploymentLimits { max_roots: 2, ..DeploymentLimits::standard() }, &denied_replay,
+                        )?;
+                        let denied_journal = archive::journal::UnknownTimeJournal::create(
+                            Box::new(FileEffectJournal::create(temp.0.join("publish-fail-journal"), limits, Arc::new(HostSpoolIo))?),
+                            old.parts.journal.scope(), &denied_replay,
+                        )?;
+                        let denied_keeper = archive::journal::UnknownTimeAnchorKeeper::create(
+                            Box::new(FileEffectJournal::create(temp.0.join("publish-fail-keeper"), limits, Arc::new(HostSpoolIo))?),
+                            &denied_journal, &denied_replay,
+                        )?;
+                        let mut denied_next = source_worker::Parts { deployment: denied_deployment, journal: denied_journal,
+                            keeper: denied_keeper, replay: denied_replay,
+                            authority: Arc::new(RetainOnce(std::sync::atomic::AtomicUsize::new(0))),
+                            retention, limits: archive::Limits::default(), max_source_bytes: 1024, work_limit: 4_000_000_000 };
+                        let denied = source_worker::copy_confirmed_to_fresh_store(&mut old, &mut denied_next,
+                            camera, &Access(retention), &mut WorkBudget::new(4_000_000_000));
+                        assert!(matches!(&denied, Err(source_worker::FreshStoreCopyError::Publication(
+                            archive::UnknownTimePublishError::Archive(archive::Error::Denied)))));
+                        assert_eq!(denied_next.journal.pending().map(|pin| pin.root), Some(first.root));
+                        assert_eq!(denied_next.keeper.target(), denied_next.journal.anchor());
+                        assert!(matches!(source_worker::copy_confirmed_to_fresh_store(&mut old, &mut denied_next,
+                            camera, &Access(retention), &mut WorkBudget::new(4_000_000_000)),
+                            Err(source_worker::FreshStoreCopyError::Preconditions)));
+                        // Withdraw read authority only after destination
+                        // publication begins; the real receipt and both owners
+                        // must survive a post-publication readback refusal.
+                        struct ReadGate(Arc<std::sync::atomic::AtomicBool>);
+                        impl archive::ReadAuthority for ReadGate {
+                            fn permits(&self, _: ContentDigest, _: ContentDigest) -> bool {
+                                self.0.load(std::sync::atomic::Ordering::SeqCst)
                             }
-                            true
                         }
-                    }
-                    let pending_fail_replay = ReplayCx::from_context_authority(&replay_authority, temp.0.clone())?;
-                    let pending_fail_deployment = ReferenceDeployment::open_with_limits(
-                        &temp.0.join("pending-readback-fail-archive"), "site:source-root-capacity",
-                        DeploymentLimits { max_roots: 2, ..DeploymentLimits::standard() }, &pending_fail_replay)?;
-                    let pending_fail_journal = archive::journal::UnknownTimeJournal::create(
-                        Box::new(FileEffectJournal::create(temp.0.join("pending-readback-fail-journal"), limits, Arc::new(HostSpoolIo))?),
-                        old.parts.journal.scope(), &pending_fail_replay)?;
-                    let pending_fail_keeper = archive::journal::UnknownTimeAnchorKeeper::create(
-                        Box::new(FileEffectJournal::create(temp.0.join("pending-readback-fail-keeper"), limits, Arc::new(HostSpoolIo))?),
-                        &pending_fail_journal, &pending_fail_replay)?;
-                    let pending_read_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
-                    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                    let mut pending_fail = source_worker::Parts { deployment: pending_fail_deployment,
-                        journal: pending_fail_journal, keeper: pending_fail_keeper, replay: pending_fail_replay,
-                        authority: Arc::new(ArmedReadRevocation { reads_allowed: Arc::clone(&pending_read_flag),
-                            armed: Arc::clone(&armed), armed_calls: std::sync::atomic::AtomicUsize::new(0) }),
-                        retention, limits: archive::Limits::default(), max_source_bytes: 1024, work_limit: 4_000_000_000 };
-                    let pending_fail_seed = source_worker::copy_confirmed_to_fresh_store(&mut old, &mut pending_fail,
-                        camera, &ReadGate(Arc::clone(&pending_read_flag)), &mut WorkBudget::new(4_000_000_000))?;
-                    armed.store(true, std::sync::atomic::Ordering::SeqCst);
-                    let pending_failure = source_worker::copy_pending_to_seeded_store(&mut old, &mut pending_fail,
-                        &pending_fail_seed, camera, &ReadGate(Arc::clone(&pending_read_flag)),
-                        &mut WorkBudget::new(4_000_000_000));
-                    assert!(matches!(&pending_failure, Err(source_worker::FreshStorePendingError::AfterPublication {
-                        receipt, reason: source_worker::FreshStoreVerification::Read(archive::Error::Denied)
-                    }) if pending_fail.journal.confirmed().is_some_and(|pin| pin.root == receipt.root)));
-                    assert!(matches!(&old.pending, Some(source_worker::Input::Batch { .. })));
-                    assert!(matches!(source_worker::copy_pending_to_seeded_store(&mut old, &mut pending_fail,
-                        &pending_fail_seed, camera, &Access(retention), &mut WorkBudget::new(4_000_000_000)),
-                        Err(source_worker::FreshStorePendingError::Preconditions)));
-                    // A pre-existing indeterminate intent must retain its
-                    // candidate semantics even when the root store is full.
-                    struct Deny;
-                    impl archive::RetainAuthority for Deny {
-                        fn permits(&self, _: ContentDigest, _: ContentDigest) -> bool { false }
-                    }
-                    let mut parts = old.parts;
-                    let plan = source_evidence::Prepared::new(&record, key, SourceDisposition::PreRoll, camera, retention, 1024)?;
-                    assert!(matches!(archive::publish_unknown_time_source_anchored(
-                        &plan, &mut parts.deployment, &Deny, archive::Limits::default(),
-                        &mut WorkBudget::new(4_000_000_000), &parts.replay, &mut parts.journal, &mut parts.keeper,
-                    ), Err(archive::UnknownTimePublishError::Archive(archive::Error::Denied))));
-                    let pending = parts.journal.pending().ok_or("expected journal intent")?;
-                    let pending_head = parts.journal.anchor();
-                    let pending_keeper = parts.keeper.anchor();
-                    let mut duplicate = Framer::new(FlvLimits::default(), 1024)?;
-                    duplicate.append(0, &wire)?;
-                    let Next::Record(header) = duplicate.take()? else { return Err("replay header missing".into()) };
-                    let mut worker = source_worker::Worker::new(parts).map_err(|_| "pending worker refused")?;
-                    worker.offer(source_worker::Input::Original { record: header, key,
-                        disposition: SourceDisposition::Header, camera_claim: camera }).map_err(|_| "conflicting offer refused")?;
-                    worker.start(task, cx, clock, "fixture:source-root-capacity", &BudgetVector::ZERO)
-                        .map_err(|error| format!("conflict start: {error:?}"))?;
-                    let conflict = worker.join().await.ok_or("conflict did not join")?;
-                    assert!(conflict.runtime.is_ok());
-                    assert!(matches!(conflict.outcome, source_worker::Outcome::Publication(
-                        source_worker::Publication::Refused { reason: source_worker::Refusal::Candidate, .. })));
-                    let conflicted = worker.retire().map_err(|_| "conflicting worker still running")?;
-                    assert_eq!(conflicted.parts.journal.pending(), Some(pending));
-                    assert_eq!(conflicted.parts.journal.anchor(), pending_head);
-                    assert_eq!(conflicted.parts.keeper.anchor(), pending_keeper);
-                    assert!(conflicted.pending.is_some());
-                    let _custody = (record, conflicted, old.pending, reopened_next, copied, denied_next, denied, fail_next, failure,
-                        pending_fail, pending_failure, single, reopened_switch, completion);
-                    Ok(())
+                        struct RetainThenDenyRead {
+                            reads_allowed: Arc<std::sync::atomic::AtomicBool>,
+                            calls: std::sync::atomic::AtomicUsize,
+                        }
+                        impl archive::RetainAuthority for RetainThenDenyRead {
+                            fn permits(&self, _: ContentDigest, _: ContentDigest) -> bool {
+                                if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+                                    self.reads_allowed.store(false, std::sync::atomic::Ordering::SeqCst);
+                                }
+                                true
+                            }
+                        }
+                        let fail_replay = ReplayCx::from_context_authority(&replay_authority, temp.0.clone())?;
+                        let fail_deployment = ReferenceDeployment::open_with_limits(
+                            &temp.0.join("readback-fail-archive"), "site:source-root-capacity",
+                            DeploymentLimits { max_roots: 2, ..DeploymentLimits::standard() }, &fail_replay,
+                        )?;
+                        let fail_journal = archive::journal::UnknownTimeJournal::create(
+                            Box::new(FileEffectJournal::create(temp.0.join("readback-fail-journal"), limits, Arc::new(HostSpoolIo))?),
+                            old.parts.journal.scope(), &fail_replay,
+                        )?;
+                        let fail_keeper = archive::journal::UnknownTimeAnchorKeeper::create(
+                            Box::new(FileEffectJournal::create(temp.0.join("readback-fail-keeper"), limits, Arc::new(HostSpoolIo))?),
+                            &fail_journal, &fail_replay,
+                        )?;
+                        let read_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+                        let mut fail_next = source_worker::Parts { deployment: fail_deployment, journal: fail_journal,
+                            keeper: fail_keeper, replay: fail_replay,
+                            authority: Arc::new(RetainThenDenyRead { reads_allowed: Arc::clone(&read_flag), calls: std::sync::atomic::AtomicUsize::new(0) }),
+                            retention, limits: archive::Limits::default(), max_source_bytes: 1024, work_limit: 4_000_000_000 };
+                        let failure = source_worker::copy_confirmed_to_fresh_store(&mut old, &mut fail_next,
+                            camera, &ReadGate(read_flag), &mut WorkBudget::new(4_000_000_000));
+                        assert!(matches!(&failure, Err(source_worker::FreshStoreCopyError::AfterPublication {
+                            receipt, reason: source_worker::FreshStoreVerification::Read(archive::Error::Denied)
+                        }) if receipt.root == first.root));
+                        assert_eq!(fail_next.journal.confirmed().map(|pin| pin.root), Some(first.root));
+                        assert!(matches!(&old.pending, Some(source_worker::Input::Batch { .. })));
+                        // Withhold readback only after the pending source has
+                        // passed preflight and destination publication begins.
+                        struct ArmedReadRevocation {
+                            reads_allowed: Arc<std::sync::atomic::AtomicBool>,
+                            armed: Arc<std::sync::atomic::AtomicBool>,
+                            armed_calls: std::sync::atomic::AtomicUsize,
+                        }
+                        impl archive::RetainAuthority for ArmedReadRevocation {
+                            fn permits(&self, _: ContentDigest, _: ContentDigest) -> bool {
+                                if self.armed.load(std::sync::atomic::Ordering::SeqCst)
+                                    && self.armed_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2 {
+                                    self.reads_allowed.store(false, std::sync::atomic::Ordering::SeqCst);
+                                }
+                                true
+                            }
+                        }
+                        let pending_fail_replay = ReplayCx::from_context_authority(&replay_authority, temp.0.clone())?;
+                        let pending_fail_deployment = ReferenceDeployment::open_with_limits(
+                            &temp.0.join("pending-readback-fail-archive"), "site:source-root-capacity",
+                            DeploymentLimits { max_roots: 2, ..DeploymentLimits::standard() }, &pending_fail_replay)?;
+                        let pending_fail_journal = archive::journal::UnknownTimeJournal::create(
+                            Box::new(FileEffectJournal::create(temp.0.join("pending-readback-fail-journal"), limits, Arc::new(HostSpoolIo))?),
+                            old.parts.journal.scope(), &pending_fail_replay)?;
+                        let pending_fail_keeper = archive::journal::UnknownTimeAnchorKeeper::create(
+                            Box::new(FileEffectJournal::create(temp.0.join("pending-readback-fail-keeper"), limits, Arc::new(HostSpoolIo))?),
+                            &pending_fail_journal, &pending_fail_replay)?;
+                        let pending_read_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+                        let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        let mut pending_fail = source_worker::Parts { deployment: pending_fail_deployment,
+                            journal: pending_fail_journal, keeper: pending_fail_keeper, replay: pending_fail_replay,
+                            authority: Arc::new(ArmedReadRevocation { reads_allowed: Arc::clone(&pending_read_flag),
+                                armed: Arc::clone(&armed), armed_calls: std::sync::atomic::AtomicUsize::new(0) }),
+                            retention, limits: archive::Limits::default(), max_source_bytes: 1024, work_limit: 4_000_000_000 };
+                        let pending_fail_seed = source_worker::copy_confirmed_to_fresh_store(&mut old, &mut pending_fail,
+                            camera, &ReadGate(Arc::clone(&pending_read_flag)), &mut WorkBudget::new(4_000_000_000))?;
+                        armed.store(true, std::sync::atomic::Ordering::SeqCst);
+                        let pending_failure = source_worker::copy_pending_to_seeded_store(&mut old, &mut pending_fail,
+                            &pending_fail_seed, camera, &ReadGate(Arc::clone(&pending_read_flag)),
+                            &mut WorkBudget::new(4_000_000_000));
+                        assert!(matches!(&pending_failure, Err(source_worker::FreshStorePendingError::AfterPublication {
+                            receipt, reason: source_worker::FreshStoreVerification::Read(archive::Error::Denied)
+                        }) if pending_fail.journal.confirmed().is_some_and(|pin| pin.root == receipt.root)));
+                        assert!(matches!(&old.pending, Some(source_worker::Input::Batch { .. })));
+                        assert!(matches!(source_worker::copy_pending_to_seeded_store(&mut old, &mut pending_fail,
+                            &pending_fail_seed, camera, &Access(retention), &mut WorkBudget::new(4_000_000_000)),
+                            Err(source_worker::FreshStorePendingError::Preconditions)));
+                        // A pre-existing indeterminate intent must retain its
+                        // candidate semantics even when the root store is full.
+                        struct Deny;
+                        impl archive::RetainAuthority for Deny {
+                            fn permits(&self, _: ContentDigest, _: ContentDigest) -> bool { false }
+                        }
+                        let mut parts = old.parts;
+                        let plan = source_evidence::Prepared::new(&record, key, SourceDisposition::PreRoll, camera, retention, 1024)?;
+                        assert!(matches!(archive::publish_unknown_time_source_anchored(
+                            &plan, &mut parts.deployment, &Deny, archive::Limits::default(),
+                            &mut WorkBudget::new(4_000_000_000), &parts.replay, &mut parts.journal, &mut parts.keeper,
+                        ), Err(archive::UnknownTimePublishError::Archive(archive::Error::Denied))));
+                        let pending = parts.journal.pending().ok_or("expected journal intent")?;
+                        let pending_head = parts.journal.anchor();
+                        let pending_keeper = parts.keeper.anchor();
+                        let mut duplicate = Framer::new(FlvLimits::default(), 1024)?;
+                        duplicate.append(0, &wire)?;
+                        let Next::Record(header) = duplicate.take()? else { return Err("replay header missing".into()) };
+                        let mut worker = source_worker::Worker::new(parts).map_err(|_| "pending worker refused")?;
+                        worker.offer(source_worker::Input::Original { record: header, key,
+                            disposition: SourceDisposition::Header, camera_claim: camera }).map_err(|_| "conflicting offer refused")?;
+                        worker.start(task, cx, clock, "fixture:source-root-capacity", &BudgetVector::ZERO)
+                            .map_err(|error| format!("conflict start: {error:?}"))?;
+                        let conflict = worker.join().await.ok_or("conflict did not join")?;
+                        assert!(conflict.runtime.is_ok());
+                        assert!(matches!(conflict.outcome, source_worker::Outcome::Publication(
+                            source_worker::Publication::Refused { reason: source_worker::Refusal::Candidate, .. })));
+                        let conflicted = worker.retire().map_err(|_| "conflicting worker still running")?;
+                        assert_eq!(conflicted.parts.journal.pending(), Some(pending));
+                        assert_eq!(conflicted.parts.journal.anchor(), pending_head);
+                        assert_eq!(conflicted.parts.keeper.anchor(), pending_keeper);
+                        assert!(conflicted.pending.is_some());
+                        let _custody = (record, conflicted, old.pending, reopened_next, copied, denied_next, denied, fail_next, failure,
+                            pending_fail, pending_failure, single, reopened_switch, completion);
+                        Ok(())
+                    }).await
                 }.await;
                 let outcome = if output.is_ok() { TaskOutcome::Success } else { TaskOutcome::Failed("source root capacity fixture failed".into()) };
                 TaskCompletion { output, outcome, completed_at: TimestampNs(59_000_000_000) }

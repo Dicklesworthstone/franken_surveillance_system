@@ -19,6 +19,7 @@
 //!   (`active_tasks == 0`, `leaked_obligations == 0`, full Merkle chain verification).
 //! - Emits structured JSONL telemetry to `target/test-logs/daemon-soak/deterministic_soak.jsonl`
 //!   and final receipt to `target/test-logs/daemon-soak/deterministic_soak_receipt.json`.
+//!
 //! The lab supplies camera-local hints, a common activity model and one simulation clock.
 //! Independence here concerns source bytes and declared camera failure domains only.
 //! A second run keeps the original four-frame groups and 2 KiB padding to test quota refusal.
@@ -203,12 +204,11 @@ fn sample_process_rss_kb() -> u64 {
     {
         if let Ok(status) = fs::read_to_string("/proc/self/status") {
             for line in status.lines() {
-                if let Some(rest) = line.strip_prefix("VmRSS:") {
-                    if let Some(val) = rest.split_ascii_whitespace().next() {
-                        if let Ok(kb) = val.parse::<u64>() {
-                            return kb;
-                        }
-                    }
+                if let Some(rest) = line.strip_prefix("VmRSS:")
+                    && let Some(val) = rest.split_ascii_whitespace().next()
+                    && let Ok(kb) = val.parse::<u64>()
+                {
+                    return kb;
                 }
             }
         }

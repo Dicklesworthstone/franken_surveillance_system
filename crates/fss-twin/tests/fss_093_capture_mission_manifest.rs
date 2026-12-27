@@ -18,7 +18,7 @@ fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     );
 }
 
-fn sample_draft(with_scale_anchor: bool) -> CaptureMissionManifest {
+fn sample_draft(with_scale_anchor: bool) -> Result<CaptureMissionManifest, CaptureManifestError> {
     CaptureMissionManifest::draft(DraftCaptureManifestParams {
         manifest_id: "manifest:site-juniper-drone-001".to_owned(),
         manifest_generation: 1,
@@ -63,13 +63,13 @@ fn sample_draft(with_scale_anchor: bool) -> CaptureMissionManifest {
         ],
         created_at: TimestampNs(1_000),
     })
-    .expect("valid draft manifest")
 }
 
 #[test]
-fn fss_093_canonical_binary_roundtrip_unknown_version_and_tamper_refusal() {
+fn fss_093_canonical_binary_roundtrip_unknown_version_and_tamper_refusal()
+-> Result<(), CaptureManifestError> {
     let start = Instant::now();
-    let draft = sample_draft(true);
+    let draft = sample_draft(true)?;
     // Segments MUST be canonically sorted regardless of insertion order!
     assert_eq!(draft.segments[0].segment_id, "seg:01-driveway-approach");
     assert_eq!(draft.segments[1].segment_id, "seg:02-north-entry");
@@ -77,38 +77,31 @@ fn fss_093_canonical_binary_roundtrip_unknown_version_and_tamper_refusal() {
     assert!(!draft.certifies_coverage);
     assert!(draft.verify().is_ok());
 
-    let sealed = draft
-        .seal_for_acquisition(TimestampNs(2_000))
-        .expect("seal with measured scale anchor");
-    let completed = sealed
-        .record_completion(
-            vec![
-                CapturedMediaBinding {
-                    segment_id: "seg:01-driveway-approach".to_owned(),
-                    media_root_digest: ContentDigest::sha256(b"import-root-driveway"),
-                    frame_count: 24,
-                    captured_start_ns: TimestampNs(2_100),
-                    captured_end_ns: TimestampNs(2_500),
-                    privacy_masks_applied: true,
-                },
-                CapturedMediaBinding {
-                    segment_id: "seg:02-north-entry".to_owned(),
-                    media_root_digest: ContentDigest::sha256(b"import-root-north"),
-                    frame_count: 18,
-                    captured_start_ns: TimestampNs(2_600),
-                    captured_end_ns: TimestampNs(2_900),
-                    privacy_masks_applied: true,
-                },
-            ],
-            TimestampNs(3_000),
-        )
-        .expect("complete with masked media bindings");
+    let sealed = draft.seal_for_acquisition(TimestampNs(2_000))?;
+    let completed = sealed.record_completion(
+        vec![
+            CapturedMediaBinding {
+                segment_id: "seg:01-driveway-approach".to_owned(),
+                media_root_digest: ContentDigest::sha256(b"import-root-driveway"),
+                frame_count: 24,
+                captured_start_ns: TimestampNs(2_100),
+                captured_end_ns: TimestampNs(2_500),
+                privacy_masks_applied: true,
+            },
+            CapturedMediaBinding {
+                segment_id: "seg:02-north-entry".to_owned(),
+                media_root_digest: ContentDigest::sha256(b"import-root-north"),
+                frame_count: 18,
+                captured_start_ns: TimestampNs(2_600),
+                captured_end_ns: TimestampNs(2_900),
+                privacy_masks_applied: true,
+            },
+        ],
+        TimestampNs(3_000),
+    )?;
 
-    let wire = completed
-        .to_canonical_bytes()
-        .expect("encode canonical bytes");
-    let decoded =
-        CaptureMissionManifest::from_canonical_bytes(&wire).expect("decode canonical bytes");
+    let wire = completed.to_canonical_bytes()?;
+    let decoded = CaptureMissionManifest::from_canonical_bytes(&wire)?;
     assert_eq!(decoded, completed);
 
     // Unknown future format version (v2) MUST fail closed!
@@ -142,27 +135,27 @@ fn fss_093_canonical_binary_roundtrip_unknown_version_and_tamper_refusal() {
         &format!(
             "{{\"domain\":\"{}\",\"wire_bytes\":{},\"unknown_version_refused\":true,\"trailing_byte_refused\":true,\"manifest_digest\":\"{}\"}}",
             CAPTURE_MISSION_MANIFEST_DOMAIN,
-            completed.to_canonical_bytes().unwrap().len(),
+            completed.to_canonical_bytes()?.len(),
             completed.manifest_digest
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn fss_093_scale_anchor_privacy_mask_and_tombstone_lifecycle_enforcement() {
+fn fss_093_scale_anchor_privacy_mask_and_tombstone_lifecycle_enforcement()
+-> Result<(), CaptureManifestError> {
     let start = Instant::now();
 
     // 1. Missing measured scale anchor blocks sealing (INV-019)!
-    let no_scale = sample_draft(false);
+    let no_scale = sample_draft(false)?;
     assert_eq!(
         no_scale.seal_for_acquisition(TimestampNs(2_000)),
         Err(CaptureManifestError::MissingScaleAnchor)
     );
 
     // 2. Completion WITHOUT privacy_masks_applied=true fails closed when exclusions exist (INV-054)!
-    let sealed = sample_draft(true)
-        .seal_for_acquisition(TimestampNs(2_000))
-        .unwrap();
+    let sealed = sample_draft(true)?.seal_for_acquisition(TimestampNs(2_000))?;
     assert!(matches!(
         sealed.record_completion(
             vec![CapturedMediaBinding {
@@ -210,18 +203,16 @@ fn fss_093_scale_anchor_privacy_mask_and_tombstone_lifecycle_enforcement() {
 
     // 4. Superseded and tombstoned manifests retain stable IDs and roundtrip cleanly!
     let replacement_digest = ContentDigest::sha256(b"gen-2-manifest");
-    let superseded = sealed
-        .supersede(replacement_digest, TimestampNs(4_000))
-        .expect("supersede manifest");
+    let superseded = sealed.supersede(replacement_digest, TimestampNs(4_000))?;
     assert_eq!(
         superseded.lifecycle,
         ManifestLifecycleState::Superseded {
             replaced_by: replacement_digest
         }
     );
-    let sup_wire = superseded.to_canonical_bytes().unwrap();
+    let sup_wire = superseded.to_canonical_bytes()?;
     assert_eq!(
-        CaptureMissionManifest::from_canonical_bytes(&sup_wire).unwrap(),
+        CaptureMissionManifest::from_canonical_bytes(&sup_wire)?,
         superseded
     );
     assert!(
@@ -230,12 +221,10 @@ fn fss_093_scale_anchor_privacy_mask_and_tombstone_lifecycle_enforcement() {
             .is_err()
     );
 
-    let tomb = sealed
-        .tombstone("weather cancelled flight", TimestampNs(4_000))
-        .expect("tombstone manifest");
-    let tomb_wire = tomb.to_canonical_bytes().unwrap();
+    let tomb = sealed.tombstone("weather cancelled flight", TimestampNs(4_000))?;
+    let tomb_wire = tomb.to_canonical_bytes()?;
     assert_eq!(
-        CaptureMissionManifest::from_canonical_bytes(&tomb_wire).unwrap(),
+        CaptureMissionManifest::from_canonical_bytes(&tomb_wire)?,
         tomb
     );
 
@@ -244,4 +233,5 @@ fn fss_093_scale_anchor_privacy_mask_and_tombstone_lifecycle_enforcement() {
         start.elapsed().as_millis(),
         "{\"scale_anchor_enforced\":true,\"privacy_mask_enforced\":true,\"superseded_and_tombstoned_roundtripped\":true}",
     );
+    Ok(())
 }

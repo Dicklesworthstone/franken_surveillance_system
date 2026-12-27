@@ -27,8 +27,8 @@ use fss_core::effect::EffectAuthority;
 use fss_core::network_zones::Ipv4AddrPure;
 use fss_core::{ContentDigest, KnowledgeState, ProvenanceClass, ResourcePressure, TimestampNs};
 use fss_twin::capture_manifest::{
-    CaptureMissionManifest, CapturePlatformKind, CaptureSegmentPlan, DraftCaptureManifestParams,
-    ScaleAnchorSpec,
+    CaptureManifestError, CaptureMissionManifest, CapturePlatformKind, CaptureSegmentPlan,
+    DraftCaptureManifestParams, ScaleAnchorSpec,
 };
 use fss_twin::dji_importer::{
     CAP_DJI_RECORDED_IMPORT, DjiDeviceTuple, DjiImportOutcome, GpsDisclosurePolicy,
@@ -45,7 +45,7 @@ fn emit_caplog(step: &str, duration_ms: u128, payload: &str) {
     );
 }
 
-fn sealed_dji_manifest() -> CaptureMissionManifest {
+fn sealed_dji_manifest() -> Result<CaptureMissionManifest, CaptureManifestError> {
     CaptureMissionManifest::draft(DraftCaptureManifestParams {
         manifest_id: "manifest:risk002-dji-flip".to_owned(),
         manifest_generation: 1,
@@ -70,10 +70,8 @@ fn sealed_dji_manifest() -> CaptureMissionManifest {
             camera_profile: "dji-flip-wide-24mm".to_owned(),
         }],
         created_at: TimestampNs(1_000),
-    })
-    .unwrap()
+    })?
     .seal_for_acquisition(TimestampNs(2_000))
-    .unwrap()
 }
 
 fn pinned_dji_tuple() -> DjiFlipHardwareTuple {
@@ -101,12 +99,13 @@ const SAMPLE_SRT: &str = "\
 ";
 
 #[test]
-fn risk_002_recorded_baseline_and_bounded_live_route_mitigation_gauntlet() {
+fn risk_002_recorded_baseline_and_bounded_live_route_mitigation_gauntlet()
+-> Result<(), CaptureManifestError> {
     let start = Instant::now();
 
     // 1. Verify recorded-file baseline (FSS-094) operates with ZERO live SDK dependence,
     //    default GPS privacy redaction, and explicit FrameCnt gap preservation.
-    let manifest = sealed_dji_manifest();
+    let manifest = sealed_dji_manifest()?;
     let import_auth =
         EffectAuthority::new("owner:operator", CAP_DJI_RECORDED_IMPORT, Some(1)).unwrap();
     let import_receipt = import_dji_recording(
@@ -296,6 +295,7 @@ fn risk_002_recorded_baseline_and_bounded_live_route_mitigation_gauntlet() {
         start.elapsed().as_millis(),
         r#"{"live_sdk_supported":false,"recorded_baseline_ok":true,"evaluated_routes":8,"negative_evidence_preserved":true,"flight_control_authority":false}"#,
     );
+    Ok(())
 }
 
 #[test]

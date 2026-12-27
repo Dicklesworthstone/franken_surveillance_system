@@ -263,7 +263,9 @@ pub struct RealtimeErrorClassification {
 ///   non-WebSocket schemes, malformed syntax, fragments, or over-length scopes (never echoing the
 ///   raw URL or secret).
 /// - [`ObserverTransportError::EgressDenied`] on non-loopback plaintext `ws://` endpoints.
-pub fn canonical_realtime_secret_scope(endpoint_url: &str) -> Result<String, ObserverTransportError> {
+pub fn canonical_realtime_secret_scope(
+    endpoint_url: &str,
+) -> Result<String, ObserverTransportError> {
     if let Err(reason) = reject_secret_in_endpoint(endpoint_url) {
         return Err(ObserverTransportError::InvalidInput {
             detail: format!("realtime WebSocket endpoint rejected: {reason}"),
@@ -275,8 +277,9 @@ pub fn canonical_realtime_secret_scope(endpoint_url: &str) -> Result<String, Obs
         endpoint_url
             .split_once("://")
             .ok_or_else(|| ObserverTransportError::InvalidInput {
-                detail: "realtime WebSocket endpoint must include an explicit wss:// or ws:// scheme"
-                    .to_owned(),
+                detail:
+                    "realtime WebSocket endpoint must include an explicit wss:// or ws:// scheme"
+                        .to_owned(),
             })?;
     let lower_scheme = raw_scheme.to_ascii_lowercase();
     if !matches!(lower_scheme.as_str(), "wss" | "ws") {
@@ -290,8 +293,9 @@ pub fn canonical_realtime_secret_scope(endpoint_url: &str) -> Result<String, Obs
         if lower_scheme == "ws" && err.to_string().contains("plaintext") {
             ObserverTransportError::EgressDenied {
                 zone_error_id: None,
-                detail: "plaintext ws:// realtime endpoint is restricted to loopback 127.0.0.1 or [::1]"
-                    .to_owned(),
+                detail:
+                    "plaintext ws:// realtime endpoint is restricted to loopback 127.0.0.1 or [::1]"
+                        .to_owned(),
             }
         } else {
             ObserverTransportError::InvalidInput {
@@ -305,8 +309,9 @@ pub fn canonical_realtime_secret_scope(endpoint_url: &str) -> Result<String, Obs
         || canonical.len() > MAX_ENDPOINT_SCOPE_LEN
     {
         return Err(ObserverTransportError::InvalidInput {
-            detail: "canonical realtime WebSocket scope violated scheme, query-strip, or 256-byte bound"
-                .to_owned(),
+            detail:
+                "canonical realtime WebSocket scope violated scheme, query-strip, or 256-byte bound"
+                    .to_owned(),
         });
     }
     Ok(canonical)
@@ -342,19 +347,29 @@ pub fn verify_zero_audio_payload(
         return Err(audio_forbidden_error("RIFF WAVE audio signature rejected"));
     }
     if bytes.starts_with(b"OggS") {
-        return Err(audio_forbidden_error("OggS audio container signature rejected"));
+        return Err(audio_forbidden_error(
+            "OggS audio container signature rejected",
+        ));
     }
     if bytes.starts_with(b"fLaC") {
-        return Err(audio_forbidden_error("fLaC audio container signature rejected"));
+        return Err(audio_forbidden_error(
+            "fLaC audio container signature rejected",
+        ));
     }
     if bytes.starts_with(b"ID3") {
-        return Err(audio_forbidden_error("ID3 MPEG audio tag signature rejected"));
+        return Err(audio_forbidden_error(
+            "ID3 MPEG audio tag signature rejected",
+        ));
     }
     if bytes.starts_with(b"#!AMR") {
-        return Err(audio_forbidden_error("AMR audio container signature rejected"));
+        return Err(audio_forbidden_error(
+            "AMR audio container signature rejected",
+        ));
     }
     if bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0 {
-        return Err(audio_forbidden_error("MPEG/ADTS audio sync header rejected"));
+        return Err(audio_forbidden_error(
+            "MPEG/ADTS audio sync header rejected",
+        ));
     }
     if bytes.windows(8).any(|w| w == b"OpusHead") {
         return Err(audio_forbidden_error("OpusHead header signature rejected"));
@@ -366,10 +381,14 @@ pub fn verify_zero_audio_payload(
                 .windows(4)
                 .any(|w| matches!(w, b"soun" | b"mp4a" | b"Opus" | b"ac-3" | b"ec-3")))
     {
-        return Err(audio_forbidden_error("ISO-BMFF audio container signature rejected"));
+        return Err(audio_forbidden_error(
+            "ISO-BMFF audio container signature rejected",
+        ));
     }
     if detect_audio_signature(bytes).is_some() {
-        return Err(audio_forbidden_error("audio container/codec signature rejected"));
+        return Err(audio_forbidden_error(
+            "audio container/codec signature rejected",
+        ));
     }
     Ok(())
 }
@@ -597,8 +616,9 @@ impl RealtimeWsConfig {
         {
             return Err(ObserverTransportError::EgressDenied {
                 zone_error_id: None,
-                detail: "realtime WebSocket endpoint, lineage_template, and dns_policy tiers must match"
-                    .to_owned(),
+                detail:
+                    "realtime WebSocket endpoint, lineage_template, and dns_policy tiers must match"
+                        .to_owned(),
             });
         }
         if !self.endpoint.is_tls() {
@@ -640,13 +660,15 @@ impl RealtimeWsConfig {
         {
             return Err(ObserverTransportError::EgressDenied {
                 zone_error_id: None,
-                detail: "Respan gateway realtime endpoints require ExternalCloudApi tier".to_owned(),
+                detail: "Respan gateway realtime endpoints require ExternalCloudApi tier"
+                    .to_owned(),
             });
         }
         if !self.is_respan_gateway && self.capabilities.supports_disable_log_header {
             return Err(ObserverTransportError::InvalidInput {
-                detail: "non-Respan realtime endpoints must set supports_disable_log_header = false"
-                    .to_owned(),
+                detail:
+                    "non-Respan realtime endpoints must set supports_disable_log_header = false"
+                        .to_owned(),
             });
         }
         if !self.is_respan_gateway && self.privacy_opt_out.ephemeral_epoch_customer_id.is_some() {
@@ -704,8 +726,10 @@ impl RealtimeWsConfig {
             });
         }
         self.rate_card.validate()?;
-        validate_id(&self.retention_policy_id).map_err(|_| ObserverTransportError::InvalidInput {
-            detail: "realtime WebSocket retention_policy_id is invalid".to_owned(),
+        validate_id(&self.retention_policy_id).map_err(|_| {
+            ObserverTransportError::InvalidInput {
+                detail: "realtime WebSocket retention_policy_id is invalid".to_owned(),
+            }
         })?;
         Ok(())
     }
@@ -835,11 +859,8 @@ impl RealtimeWsObserver {
             .clock_anchor
             .checked_add(Duration::from_nanos(clamped))
             .unwrap_or(now_instant);
-        let advanced = advance_explicit_unix_ns_at(
-            self.config.clock_unix_ns,
-            self.clock_anchor,
-            mono_instant,
-        );
+        let advanced =
+            advance_explicit_unix_ns_at(self.config.clock_unix_ns, self.clock_anchor, mono_instant);
         TimestampNs(advanced.0.max(self.max_observed_unix_ns.0))
     }
 
@@ -1073,7 +1094,10 @@ impl RealtimeWsObserver {
                     .to_owned(),
             });
         }
-        let endpoint = self.config.dns_policy.validate_endpoint(&cfg.endpoint_url)?;
+        let endpoint = self
+            .config
+            .dns_policy
+            .validate_endpoint(&cfg.endpoint_url)?;
         if !endpoint.is_websocket() {
             return Err(ObserverTransportError::InvalidInput {
                 detail: "session endpoint scheme must be wss:// or loopback-only ws://".to_owned(),
@@ -1133,8 +1157,11 @@ impl RealtimeWsObserver {
         ))
         .max(Duration::from_millis(1));
         let started = Instant::now();
-        let (tcp, peer_addr) =
-            ObserverDnsPolicy::connect_validated_tcp_cancellable(&dial_addrs, total_budget, cancel)?;
+        let (tcp, peer_addr) = ObserverDnsPolicy::connect_validated_tcp_cancellable(
+            &dial_addrs,
+            total_budget,
+            cancel,
+        )?;
         let _ = tcp.set_nodelay(true);
         let rem = total_budget
             .checked_sub(started.elapsed())
@@ -1164,18 +1191,17 @@ impl RealtimeWsObserver {
             custom_headers.push(("X-Data-Respan-Params", b64.as_str()));
         }
 
-        let limits = self
-            .config
-            .ws_limits
-            .validated()
-            .map_err(|err| ObserverTransportError::InvalidInput {
+        let limits = self.config.ws_limits.validated().map_err(|err| {
+            ObserverTransportError::InvalidInput {
                 detail: err.to_string(),
+            }
+        })?;
+        let now_unix_secs =
+            i64::try_from(now_unix_ns.0.div_euclid(1_000_000_000)).map_err(|_| {
+                ObserverTransportError::InvalidInput {
+                    detail: "clock_unix_ns outside representable Unix seconds range".to_owned(),
+                }
             })?;
-        let now_unix_secs = i64::try_from(now_unix_ns.0.div_euclid(1_000_000_000)).map_err(
-            |_| ObserverTransportError::InvalidInput {
-                detail: "clock_unix_ns outside representable Unix seconds range".to_owned(),
-            },
-        )?;
         let ws_res = if endpoint.is_tls() {
             let Some(trust) = &self.config.tls_trust_policy else {
                 return Err(ObserverTransportError::InvalidInput {
@@ -1203,8 +1229,9 @@ impl RealtimeWsObserver {
             {
                 return Err(ObserverTransportError::EgressDenied {
                     zone_error_id: None,
-                    detail: "plaintext ws:// connection refused outside authorized loopback sidecar"
-                        .to_owned(),
+                    detail:
+                        "plaintext ws:// connection refused outside authorized loopback sidecar"
+                            .to_owned(),
                 });
             }
             let transport = WsTransport::plaintext_loopback(
@@ -1383,10 +1410,7 @@ impl RealtimeWsObserver {
                 let header = if use_bearer {
                     SecretHeader::bearer(active.as_str())?
                 } else {
-                    SecretHeader::new(
-                        "x-goog-api-key",
-                        Zeroizing::new(active.as_str().to_owned()),
-                    )?
+                    SecretHeader::new("x-goog-api-key", Zeroizing::new(active.as_str().to_owned()))?
                 };
                 let lease_deadline =
                     compute_lease_deadline(now_instant, now_unix_ns, active.expires_at_ns());
@@ -1428,7 +1452,10 @@ impl RealtimeWsObserver {
         }
         #[cfg(test)]
         if let Some(extra) = &self.config.extra_resolved_addrs {
-            return self.config.dns_policy.filter_resolved_addrs(endpoint, extra);
+            return self
+                .config
+                .dns_policy
+                .filter_resolved_addrs(endpoint, extra);
         }
         if let Some(literal_ip) = endpoint.literal_ip() {
             return self
@@ -1693,8 +1720,9 @@ impl RealtimeWsSession {
         {
             let _ = self.teardown(ObserverResetReason::SecretRotatedOrRevoked);
             return Err(ObserverTransportError::LeaseExpired {
-                detail: "realtime WebSocket secret lease expired; open a new session with a fresh lease"
-                    .to_owned(),
+                detail:
+                    "realtime WebSocket secret lease expired; open a new session with a fresh lease"
+                        .to_owned(),
             });
         }
         Ok(())
@@ -1747,8 +1775,9 @@ impl RealtimeWsSession {
                             self.abort_closed(true);
                         }
                         return Err(ObserverTransportError::Timeout {
-                            detail: "realtime WebSocket outbound buffer remained full past deadline"
-                                .to_owned(),
+                            detail:
+                                "realtime WebSocket outbound buffer remained full past deadline"
+                                    .to_owned(),
                         });
                     }
                     let _ = self.flush_until(deadline);
@@ -1792,7 +1821,11 @@ impl RealtimeWsSession {
     }
 
     fn fail_audio_forbidden(&mut self, detail: &'static str) -> ObserverTransportError {
-        self.fail_with_close(1008, AUDIO_FORBIDDEN_CLOSE_REASON, audio_forbidden_error(detail))
+        self.fail_with_close(
+            1008,
+            AUDIO_FORBIDDEN_CLOSE_REASON,
+            audio_forbidden_error(detail),
+        )
     }
 
     fn fail_protocol(&mut self, close_code: u16, detail: &'static str) -> ObserverTransportError {
@@ -1845,9 +1878,10 @@ impl RealtimeWsSession {
         let Some(event_type) = val.get("type").and_then(JsonVal::as_str) else {
             return Err(self.fail_protocol(1002, "OpenAI Realtime event missing string 'type'"));
         };
-        if let Some(eid) =
-            extract_safe_request_id(val.get("event_id").and_then(JsonVal::as_str), self.active_secret_ref())
-        {
+        if let Some(eid) = extract_safe_request_id(
+            val.get("event_id").and_then(JsonVal::as_str),
+            self.active_secret_ref(),
+        ) {
             self.last_provider_event_id = Some(eid);
         }
         match event_type {
@@ -1973,7 +2007,9 @@ impl RealtimeWsSession {
             }
             "error" => {
                 let err_obj = val.get("error");
-                let code = err_obj.and_then(|e| e.get("code")).and_then(JsonVal::as_str);
+                let code = err_obj
+                    .and_then(|e| e.get("code"))
+                    .and_then(JsonVal::as_str);
                 let msg = err_obj
                     .and_then(|e| e.get("message"))
                     .and_then(JsonVal::as_str)
@@ -2043,12 +2079,8 @@ impl RealtimeWsSession {
                 .get("message")
                 .and_then(JsonVal::as_str)
                 .unwrap_or("Gemini Live server error");
-            let err = classify_event_error(
-                code,
-                msg,
-                self.is_respan_gateway,
-                self.active_secret_ref(),
-            );
+            let err =
+                classify_event_error(code, msg, self.is_respan_gateway, self.active_secret_ref());
             return Err(self.fail_with_close(1011, "provider_error", err));
         }
         if let Some(handle) = val
@@ -2304,7 +2336,10 @@ impl ObserverStreamSession for RealtimeWsSession {
         let jpeg_b64 = Zeroizing::new(encode_base64_std(jpeg));
         match self.protocol {
             RealtimeWsProtocol::OpenAiRealtime => {
-                let frame_ref = format!("frame:{}:{}:{frame_anchor}", self.session_id, self.memory_epoch);
+                let frame_ref = format!(
+                    "frame:{}:{}:{frame_anchor}",
+                    self.session_id, self.memory_epoch
+                );
                 let item_json = build_openai_item_create(
                     &frame_ref,
                     capture,
@@ -2521,8 +2556,18 @@ fn is_forbidden_audio_mime(raw: &str) -> bool {
         .any(|tok| {
             matches!(
                 tok,
-                "audio" | "l16" | "wav" | "wave" | "flac" | "ogg" | "aac" | "mp3" | "amr"
-                    | "vorbis" | "g711" | "g722"
+                "audio"
+                    | "l16"
+                    | "wav"
+                    | "wave"
+                    | "flac"
+                    | "ogg"
+                    | "aac"
+                    | "mp3"
+                    | "amr"
+                    | "vorbis"
+                    | "g711"
+                    | "g722"
             )
         })
 }
@@ -2605,7 +2650,8 @@ pub(super) fn contains_forbidden_audio_json(val: &JsonVal) -> bool {
                     JsonVal::Array(items) => {
                         !items.is_empty()
                             && items.iter().all(|item| {
-                                item.as_str().is_some_and(|s| s.eq_ignore_ascii_case("text"))
+                                item.as_str()
+                                    .is_some_and(|s| s.eq_ignore_ascii_case("text"))
                             })
                     }
                     _ => false,
@@ -3236,7 +3282,10 @@ mod tests {
             buf[hdr_len + 3],
         ];
         let mut out = Vec::new();
-        for (idx, &byte) in buf[hdr_len + 4..hdr_len + 4 + payload_len].iter().enumerate() {
+        for (idx, &byte) in buf[hdr_len + 4..hdr_len + 4 + payload_len]
+            .iter()
+            .enumerate()
+        {
             out.push(byte ^ mask[idx & 3]);
         }
         buf.drain(..hdr_len + 4 + payload_len);
@@ -3268,8 +3317,8 @@ mod tests {
     }
 
     fn decode_base64_std_test(input: &str) -> Result<Vec<u8>, String> {
-        let b = input.as_bytes();
-        if !b.len().is_multiple_of(4) {
+        let (chunks, remainder) = input.as_bytes().as_chunks::<4>();
+        if !remainder.is_empty() {
             return Err("invalid base64 length".to_owned());
         }
         let val = |ch: u8| -> Result<u8, String> {
@@ -3283,7 +3332,7 @@ mod tests {
             }
         };
         let mut out = Vec::new();
-        for chunk in b.chunks_exact(4) {
+        for chunk in chunks {
             let a = val(chunk[0])?;
             let c1 = val(chunk[1])?;
             out.push((a << 2) | (c1 >> 4));
@@ -3514,8 +3563,8 @@ mod tests {
         let capture = CaptureInterval::new(TimestampNs(10_000), TimestampNs(20_000))?;
         let (_arm_tx, arm_rx) = sync_channel::<SplitGate>(1);
 
-        let (upgrade, client_frames, receipt, obs_dbg, sess_dbg) =
-            std::thread::scope(|scope| -> Result<_, String> {
+        let (upgrade, client_frames, receipt, obs_dbg, sess_dbg) = std::thread::scope(
+            |scope| -> Result<_, String> {
                 let server = scope.spawn(move || {
                     let (mut tls, upg, mut buf) = accept_ws_tls(&listener, &fixture, 0x11, arm_rx)?;
                     write_switching_protocols(&mut tls, &upg)?;
@@ -3573,7 +3622,9 @@ mod tests {
                     .teardown(ObserverResetReason::PrivacyMaskChanged)
                     .map_err(|e| format!("teardown: {e}"))?;
                 if session.has_resumption_token() || !session.is_closed() || session.is_fatal() {
-                    return Err("teardown failed to close cleanly and wipe resumption token".to_owned());
+                    return Err(
+                        "teardown failed to close cleanly and wipe resumption token".to_owned()
+                    );
                 }
                 if session
                     .push_frame(&frame, capture, TimestampNs(25_000), 1)
@@ -3583,10 +3634,17 @@ mod tests {
                 }
                 let (upg, frames) = server.join().map_err(|_| "server panicked".to_owned())??;
                 Ok((upg, frames, receipt, obs_dbg, sess_dbg))
-            })?;
+            },
+        )?;
 
-        assert_eq!(upgrade.path_and_query, "/v1/realtime?model=gpt-realtime-2026-12");
-        assert_eq!(upgrade.header("authorization"), Some(format!("Bearer {OPENAI_CANARY}").as_str()));
+        assert_eq!(
+            upgrade.path_and_query,
+            "/v1/realtime?model=gpt-realtime-2026-12"
+        );
+        assert_eq!(
+            upgrade.header("authorization"),
+            Some(format!("Bearer {OPENAI_CANARY}").as_str())
+        );
         assert_eq!(upgrade.header("openai-beta"), Some("realtime=v1"));
         let respan_b64 = upgrade
             .header("x-data-respan-params")
@@ -3623,14 +3681,26 @@ mod tests {
 
         assert!(core::str::from_utf8(&client_frames[4].1)?.contains(r#""type":"response.cancel""#));
         assert_eq!(client_frames[5].0, 0x8);
-        assert_eq!(u16::from_be_bytes([client_frames[5].1[0], client_frames[5].1[1]]), 1000);
+        assert_eq!(
+            u16::from_be_bytes([client_frames[5].1[0], client_frames[5].1[1]]),
+            1000
+        );
 
         assert_eq!(receipt.provenance, ProvenanceClass::VendorClaimed);
         assert_eq!(receipt.plane_locks, ObserverPlaneLocks::all_locked());
         assert_eq!(receipt.lineage.resolved_model, "gpt-realtime-2026-12");
-        assert_eq!(receipt.source_frame_digest, frame.receipt().source_frame_digest);
-        assert_eq!(receipt.redaction_receipt_digest, frame.receipt().receipt_digest());
-        assert_eq!(receipt.mask_binding_digest, frame.receipt().mask_binding_digest);
+        assert_eq!(
+            receipt.source_frame_digest,
+            frame.receipt().source_frame_digest
+        );
+        assert_eq!(
+            receipt.redaction_receipt_digest,
+            frame.receipt().receipt_digest()
+        );
+        assert_eq!(
+            receipt.mask_binding_digest,
+            frame.receipt().mask_binding_digest
+        );
         assert!(receipt.stateful_memory_active);
         assert_eq!(receipt.input_tokens, 120);
         assert_eq!(receipt.output_tokens, 24);
@@ -3643,7 +3713,11 @@ mod tests {
             }
         );
 
-        let forbidden = [OPENAI_CANARY, RESUME_CANARY_OPENAI, jpeg_b64_prefix.as_str()];
+        let forbidden = [
+            OPENAI_CANARY,
+            RESUME_CANARY_OPENAI,
+            jpeg_b64_prefix.as_str(),
+        ];
         for tok in forbidden {
             assert!(!obs_dbg.contains(tok));
             assert!(!sess_dbg.contains(tok));
@@ -3748,7 +3822,10 @@ mod tests {
         assert!(upd_txt.contains(r#""clientContent""#));
         assert!(upd_txt.contains("qc:rt-gate:v2"));
         assert_eq!(client_frames[3].0, 0x8);
-        assert_eq!(u16::from_be_bytes([client_frames[3].1[0], client_frames[3].1[1]]), 1000);
+        assert_eq!(
+            u16::from_be_bytes([client_frames[3].1[0], client_frames[3].1[1]]),
+            1000
+        );
 
         assert_eq!(receipt.provenance, ProvenanceClass::VendorClaimed);
         assert_eq!(receipt.plane_locks, ObserverPlaneLocks::all_locked());
@@ -3801,7 +3878,13 @@ mod tests {
             .ok_or("expected remote_transfer refusal")?;
         assert!(err.to_string().contains(ERR_OBSERVER_AUDIO_FORBIDDEN_001));
 
-        for mime in ["audio/pcm", "audio/opus", "audio/L16;rate=24000", "pcm_s16le", "g711_alaw"] {
+        for mime in [
+            "audio/pcm",
+            "audio/opus",
+            "audio/L16;rate=24000",
+            "pcm_s16le",
+            "g711_alaw",
+        ] {
             let e = verify_zero_audio_payload(b"ok", Some(mime))
                 .err()
                 .ok_or("expected audio MIME refusal")?;
@@ -3955,7 +4038,8 @@ mod tests {
         }
 
         // Loopback ws:// allowed strictly on OwnerHostedLanSidecar with opt-in enabled.
-        let lan_policy = ObserverDnsPolicy::lan_sidecar_default().with_insecure_loopback_sidecar(true);
+        let lan_policy =
+            ObserverDnsPolicy::lan_sidecar_default().with_insecure_loopback_sidecar(true);
         let lan_ep = lan_policy.validate_endpoint("ws://127.0.0.1:8090/v1/realtime")?;
         let mut lan_lineage = sample_lineage("lan-sidecar", "local-rt-2026-12", "local");
         lan_lineage.tier = ObserverExecutionTier::OwnerHostedLanSidecar;
@@ -4007,7 +4091,8 @@ mod tests {
             let fixture_ref = &fixture;
             let err = std::thread::scope(|scope| -> Result<ObserverTransportError, String> {
                 let server = scope.spawn(move || {
-                    let (mut tls, _upg, _buf) = accept_ws_tls(&listener, fixture_ref, 0x71, arm_rx)?;
+                    let (mut tls, _upg, _buf) =
+                        accept_ws_tls(&listener, fixture_ref, 0x71, arm_rx)?;
                     let resp = format!(
                         "HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     );
@@ -4025,7 +4110,10 @@ mod tests {
                 res.err().ok_or("expected HTTP upgrade failure".to_owned())
             })?;
             if status_line.starts_with("401") && is_respan {
-                assert!(matches!(err, ObserverTransportError::UpstreamAuthRejected { .. }));
+                assert!(matches!(
+                    err,
+                    ObserverTransportError::UpstreamAuthRejected { .. }
+                ));
             } else {
                 assert!(matches!(err, ObserverTransportError::AuthRejected { .. }));
             }
@@ -4064,7 +4152,9 @@ mod tests {
             SocketAddr::from((Ipv4Addr::LOCALHOST, 443)),
         )?;
         let mut obs_clock = RealtimeWsObserver::new(cloud_cfg.clone())?;
-        obs_clock.set_clock_unix_ns(TimestampNs(fixture.now_unix_ns.0 + 700_i128 * 1_000_000_000));
+        obs_clock.set_clock_unix_ns(TimestampNs(
+            fixture.now_unix_ns.0 + 700_i128 * 1_000_000_000,
+        ));
         obs_clock.set_clock_unix_ns(TimestampNs(fixture.now_unix_ns.0 + 10_i128 * 1_000_000_000));
         assert!(obs_clock.current_unix_ns().0 >= fixture.now_unix_ns.0 + 700_i128 * 1_000_000_000);
         assert!(matches!(
@@ -4098,34 +4188,42 @@ mod tests {
             let observer = RealtimeWsObserver::new(cfg)?;
             let (_arm_tx, arm_rx) = sync_channel::<SplitGate>(1);
             let fixture_ref = &fixture;
-            let close_err = std::thread::scope(|scope| -> Result<ObserverTransportError, String> {
-                let server = scope.spawn(move || {
-                    let (mut tls, upg, mut buf) = accept_ws_tls(&listener, fixture_ref, 0x81, arm_rx)?;
-                    write_switching_protocols(&mut tls, &upg)?;
-                    let _setup = read_client_ws_frame(&mut tls, &mut buf)?;
-                    let frame_bytes = encode_server_close_frame(close_code, &reason);
-                    tls.write_application_data(&frame_bytes)
-                        .map_err(|e| format!("write close: {e}"))?;
-                    let _ = tls.close_notify();
-                    Ok::<_, String>(())
-                });
-                let mut session = observer
-                    .open_session_with_entropy(
-                        &sess_cfg,
-                        &|| false,
-                        Box::new(LabEntropy::from_seed([0x82; 32])),
-                    )
-                    .map_err(|e| format!("open: {e}"))?;
-                let err = poll_beat_until(&mut session)
-                    .err()
-                    .ok_or("expected close error")?;
-                server.join().map_err(|_| "server panicked".to_owned())??;
-                Ok(err)
-            })?;
+            let close_err =
+                std::thread::scope(|scope| -> Result<ObserverTransportError, String> {
+                    let server = scope.spawn(move || {
+                        let (mut tls, upg, mut buf) =
+                            accept_ws_tls(&listener, fixture_ref, 0x81, arm_rx)?;
+                        write_switching_protocols(&mut tls, &upg)?;
+                        let _setup = read_client_ws_frame(&mut tls, &mut buf)?;
+                        let frame_bytes = encode_server_close_frame(close_code, &reason);
+                        tls.write_application_data(&frame_bytes)
+                            .map_err(|e| format!("write close: {e}"))?;
+                        let _ = tls.close_notify();
+                        Ok::<_, String>(())
+                    });
+                    let mut session = observer
+                        .open_session_with_entropy(
+                            &sess_cfg,
+                            &|| false,
+                            Box::new(LabEntropy::from_seed([0x82; 32])),
+                        )
+                        .map_err(|e| format!("open: {e}"))?;
+                    let err = poll_beat_until(&mut session)
+                        .err()
+                        .ok_or("expected close error")?;
+                    server.join().map_err(|_| "server panicked".to_owned())??;
+                    Ok(err)
+                })?;
             if close_code == 1008 {
-                assert!(matches!(close_err, ObserverTransportError::AuthRejected { .. }));
+                assert!(matches!(
+                    close_err,
+                    ObserverTransportError::AuthRejected { .. }
+                ));
             } else {
-                assert!(matches!(close_err, ObserverTransportError::ServerError { status: 1011, .. }));
+                assert!(matches!(
+                    close_err,
+                    ObserverTransportError::ServerError { status: 1011, .. }
+                ));
             }
             assert!(!close_err.to_string().contains(OPENAI_CANARY));
             assert!(!format!("{close_err:?}").contains(OPENAI_CANARY));
@@ -4200,7 +4298,9 @@ mod tests {
                     .poll_beat()
                     .map_err(|e| format!("mid-record WouldBlock failed session: {e}"))?;
                 if polled.is_some() || session.is_fatal() || session.is_closed() {
-                    return Err("mid-record WouldBlock poisoned or prematurely finished beat".to_owned());
+                    return Err(
+                        "mid-record WouldBlock poisoned or prematurely finished beat".to_owned(),
+                    );
                 }
             }
             let _ = release_tx.send(());
@@ -4437,8 +4537,8 @@ mod tests {
         let observer = RealtimeWsObserver::new(cfg)?;
         let (release_tx, release_rx) = sync_channel::<()>(1);
 
-        let (send_err, closed, fatal, client_fatal) =
-            std::thread::scope(|scope| -> Result<_, String> {
+        let (send_err, closed, fatal, client_fatal) = std::thread::scope(
+            |scope| -> Result<_, String> {
                 let server = scope.spawn(move || {
                     let (mut tcp, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
                     let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
@@ -4489,7 +4589,8 @@ mod tests {
                 drop(session);
                 server.join().map_err(|_| "server panicked".to_owned())??;
                 Ok((timed_out, closed, fatal, client_fatal))
-            })?;
+            },
+        )?;
 
         assert!(matches!(
             send_err,
@@ -4525,7 +4626,8 @@ mod tests {
         let err = std::thread::scope(|scope| -> Result<ObserverTransportError, String> {
             let server = scope.spawn(move || {
                 let (mut tls, _upg, _buf) = accept_ws_tls(&listener, fixture_ref, 0xA5, arm_rx)?;
-                let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let resp =
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                 tls.write_application_data(resp.as_bytes())
                     .map_err(|e| format!("write 403: {e}"))?;
                 let _ = tls.close_notify();
@@ -4714,7 +4816,13 @@ mod tests {
                     .close_graceful(ObserverResetReason::SessionClosed)
                     .map_err(|e| format!("close_graceful: {e}"))?;
                 server.join().map_err(|_| "server panicked".to_owned())??;
-                Ok((r2, pending_after_r2, r3, pending_after_r3, pending_after_f4_int))
+                Ok((
+                    r2,
+                    pending_after_r2,
+                    r3,
+                    pending_after_r3,
+                    pending_after_f4_int,
+                ))
             })?;
 
         assert_eq!(r2.frame_anchor_start, 2);

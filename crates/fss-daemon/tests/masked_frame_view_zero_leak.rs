@@ -131,7 +131,11 @@ fn make_canary_rgb_frame(width: u32, height: u32, mask_rect: [u32; 4]) -> Vec<u8
                 rgb[idx..idx + 3].copy_from_slice(&CANARY_RGB);
             } else {
                 // Crisp textured non-glare non-magenta scene outside neighbor mask.
-                let v = if ((x / 4) + (y / 4)) % 2 == 0 { 140 } else { 70 };
+                let v = if ((x / 4) + (y / 4)) % 2 == 0 {
+                    140
+                } else {
+                    70
+                };
                 rgb[idx] = v;
                 rgb[idx + 1] = v.saturating_add(15);
                 rgb[idx + 2] = v.saturating_sub(15);
@@ -187,10 +191,14 @@ fn rc21_zero_leak_canary_across_all_consumers_and_0_lsb_unmasked_equivalence() -
 
     // 0. Exact 0-LSB equivalence against oracle on ALL pixels (masked + unmasked)!
     if view.masked_rgb() != oracle_rgb.as_slice() {
-        return Err("MaskedFrameView RGB diverged from MaskBinding::apply_rgb oracle (>0 LSB)".into());
+        return Err(
+            "MaskedFrameView RGB diverged from MaskBinding::apply_rgb oracle (>0 LSB)".into(),
+        );
     }
     if view.masked_luma() != oracle_luma.as_slice() {
-        return Err("MaskedFrameView luma diverged from MaskBinding::apply_luma oracle (>0 LSB)".into());
+        return Err(
+            "MaskedFrameView luma diverged from MaskBinding::apply_luma oracle (>0 LSB)".into(),
+        );
     }
 
     let mut total_canary_leaks = 0_usize;
@@ -205,7 +213,7 @@ fn rc21_zero_leak_canary_across_all_consumers_and_0_lsb_unmasked_equivalence() -
     let mut yuv_cr = vec![128_u8; cw * ch];
     for y in 0..dims[1] as usize {
         for x in 0..dims[0] as usize {
-            let inside = x >= 16 && x < 128 && y >= 16 && y < 112;
+            let inside = (16..128).contains(&x) && (16..112).contains(&y);
             if inside {
                 yuv_luma[y * (dims[0] as usize) + x] = 255; // Blowout glare canary inside mask!
                 yuv_cb[(y / 2) * cw + (x / 2)] = 240;
@@ -231,7 +239,9 @@ fn rc21_zero_leak_canary_across_all_consumers_and_0_lsb_unmasked_equivalence() -
 
     // Lazy RGB must NOT be allocated until an RGB consumer asks for it!
     if yuv_view.rgb_materialized() {
-        return Err("YUV420 MaskedFrameView eagerly materialized RGB before any RGB consumer".into());
+        return Err(
+            "YUV420 MaskedFrameView eagerly materialized RGB before any RGB consumer".into(),
+        );
     }
     let optical = screen_optical_quality_from_masked_view(
         &yuv_view,
@@ -246,13 +256,14 @@ fn rc21_zero_leak_canary_across_all_consumers_and_0_lsb_unmasked_equivalence() -
             .findings
             .contains(&OpticalFinding::LocalizedHighlightGlare)
     {
-        return Err(format!(
-            "Stage-1 optical health leaked masked glare canary: {optical:?}"
-        )
-        .into());
+        return Err(
+            format!("Stage-1 optical health leaked masked glare canary: {optical:?}").into(),
+        );
     }
     if yuv_view.rgb_materialized() {
-        return Err("Stage-1 optical health should stay strictly on masked luma without RGB alloc".into());
+        return Err(
+            "Stage-1 optical health should stay strictly on masked luma without RGB alloc".into(),
+        );
     }
     total_canary_leaks += count_canary_rgb_pixels(yuv_view.masked_rgb());
 
@@ -312,9 +323,11 @@ fn rc21_zero_leak_canary_across_all_consumers_and_0_lsb_unmasked_equivalence() -
     total_canary_leaks += count_canary_rgb_pixels(&thumb_rgb);
 
     // 5. Observer EgressMediaGate::prepare_from_masked_view -> decode JPEG -> assert 0 canary pixels!
-    let mut fw_policy = EgressFirewallPolicy::default();
-    fw_policy.max_egress_edge_px = 320;
-    fw_policy.min_image_edge_px = 64;
+    let fw_policy = EgressFirewallPolicy {
+        max_egress_edge_px: 320,
+        min_image_edge_px: 64,
+        ..EgressFirewallPolicy::default()
+    };
     let redacted_egress = EgressMediaGate::prepare_from_masked_view(
         &view,
         &guard,
@@ -398,11 +411,16 @@ fn rc21_corrupt_policy_fail_closed_atomic_epoch_fence_and_ring_saturation() -> T
         .err()
         .ok_or("expected fail-closed refusal on corrupt policy")?;
     if unavailable.stable_id() != "ERR-PRIVACY-MASK-UNAVAILABLE" {
-        return Err(format!("expected ERR-PRIVACY-MASK-UNAVAILABLE, got {}", unavailable.stable_id()).into());
+        return Err(format!(
+            "expected ERR-PRIVACY-MASK-UNAVAILABLE, got {}",
+            unavailable.stable_id()
+        )
+        .into());
     }
 
     // 2. Resolution mismatch -> ERR-PRIVACY-MASK-RESOLUTION-001, 0 frames emitted.
-    let wrong_res_policy = PrivacyMaskPolicy::new(sensor_id.clone(), [320, 240], &[[0, 0, 32, 32]])?;
+    let wrong_res_policy =
+        PrivacyMaskPolicy::new(sensor_id.clone(), [320, 240], &[[0, 0, 32, 32]])?;
     let wrong_res_binding = MaskBinding::Policy(Box::new(RetainedMaskPolicy {
         digest: wrong_res_policy.digest(),
         policy: wrong_res_policy,
@@ -468,9 +486,11 @@ fn rc21_corrupt_policy_fail_closed_atomic_epoch_fence_and_ring_saturation() -> T
     ) {
         return Err(format!("expected StaleMaskEpoch(2, 1), got {stale_check:?}").into());
     }
-    let mut fw_policy = EgressFirewallPolicy::default();
-    fw_policy.max_egress_edge_px = 160;
-    fw_policy.min_image_edge_px = 64;
+    let fw_policy = EgressFirewallPolicy {
+        max_egress_edge_px: 160,
+        min_image_edge_px: 64,
+        ..EgressFirewallPolicy::default()
+    };
     let egress_stale = EgressMediaGate::prepare_from_masked_view(
         &stale_view,
         &guard,
@@ -485,7 +505,10 @@ fn rc21_corrupt_policy_fail_closed_atomic_epoch_fence_and_ring_saturation() -> T
             observed: 1
         })
     ) {
-        return Err(format!("expected ObserverTransportError::MaskEpochStale, got {egress_stale:?}").into());
+        return Err(format!(
+            "expected ObserverTransportError::MaskEpochStale, got {egress_stale:?}"
+        )
+        .into());
     }
 
     // 4. Bounded MaskedFrameRing saturation -> explicit drop/lag accounting (zero OOM).
@@ -593,14 +616,20 @@ fn rc21_four_consumer_zero_copy_benchmark_achieves_ge_60_pct_reduction() -> Test
 
         // Verify ALL 4 consumers share the exact same underlying Arc & RGB backing pointer (0 copies!).
         if Arc::strong_count(&c1) < 5 {
-            return Err(format!("expected >= 5 shared Arc handles, got {}", Arc::strong_count(&c1)).into());
+            return Err(format!(
+                "expected >= 5 shared Arc handles, got {}",
+                Arc::strong_count(&c1)
+            )
+            .into());
         }
         let p1 = c1.masked_rgb().as_ptr();
         let p2 = c2.masked_rgb().as_ptr();
         let p3 = c3.masked_rgb().as_ptr();
         let p4 = c4.masked_rgb().as_ptr();
         if p1 != p2 || p2 != p3 || p3 != p4 {
-            return Err("zero-copy invariant violated: consumers received distinct RGB allocations".into());
+            return Err(
+                "zero-copy invariant violated: consumers received distinct RGB allocations".into(),
+            );
         }
         spine_total_bytes_rgb_materialized += c1.resident_pixel_bytes() as u64;
     }
@@ -609,9 +638,9 @@ fn rc21_four_consumer_zero_copy_benchmark_achieves_ge_60_pct_reduction() -> Test
     let spine_rgb_per_frame = spine_total_bytes_rgb_materialized / (num_frames as u64);
     let spine_luma_per_frame = spine_total_bytes_luma_only / (num_frames as u64);
 
-    let reduction_rgb_bps = ((legacy_total_bytes.saturating_sub(spine_total_bytes_rgb_materialized))
-        * 10_000)
-        / legacy_total_bytes;
+    let reduction_rgb_bps =
+        ((legacy_total_bytes.saturating_sub(spine_total_bytes_rgb_materialized)) * 10_000)
+            / legacy_total_bytes;
     let reduction_luma_bps = ((legacy_total_bytes.saturating_sub(spine_total_bytes_luma_only))
         * 10_000)
         / legacy_total_bytes;

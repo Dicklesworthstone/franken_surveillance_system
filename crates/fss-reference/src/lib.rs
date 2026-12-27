@@ -16,12 +16,6 @@ mod adapter_aosu;
 /// alternatives (`DOC-028` / `fss-x4a.5.28`), and live exact-tuple compatibility registry
 /// (`SCHEMA-ADAPTER-CERT-001`, `INV-024`).
 pub mod adapter_compatibility;
-/// North Star Scenario `NS-4` (`fss-x4a.5.58.4`): exact-tuple firmware drift proof matrix, root-last bundle publisher, and standalone verifier.
-pub mod ns_4_exact_tuple_drift;
-/// North Star Scenario `NS-5` (`fss-x4a.5.58.5`): manual drone-assisted calibration optimizer, 20-step proof matrix, root-last bundle publisher, and standalone verifier.
-pub mod ns_5_manual_drone_calibration;
-/// Integrated one-version `media -> model -> graph -> event -> ATP` replay scenario (`FSS-199`).
-pub mod one_version_replay;
 mod adapter_dji_flip;
 mod adapter_insta_link;
 mod adapter_onvif_m;
@@ -74,6 +68,12 @@ pub mod alert_reconcile;
 pub mod audio_anomaly_gate;
 /// Indivisible durable 9-dimension double-entry budget journal & affine `BudgetReservation` (`RC-90`).
 pub mod budget_journal;
+/// North Star Scenario `NS-4` (`fss-x4a.5.58.4`): exact-tuple firmware drift proof matrix, root-last bundle publisher, and standalone verifier.
+pub mod ns_4_exact_tuple_drift;
+/// North Star Scenario `NS-5` (`fss-x4a.5.58.5`): manual drone-assisted calibration optimizer, 20-step proof matrix, root-last bundle publisher, and standalone verifier.
+pub mod ns_5_manual_drone_calibration;
+/// Integrated one-version `media -> model -> graph -> event -> ATP` replay scenario (`FSS-199`).
+pub mod one_version_replay;
 /// Shared bounded immutable custody reads for retained source consumers.
 pub mod retained_source;
 /// Native HTTP alert relay with durable-before-send commitment and explicit outcomes.
@@ -90,12 +90,6 @@ pub mod calibration_lifecycle;
 mod capture;
 /// Certified-absence objects carrying all 8 FSS-244 witnesses and `FSSABS01` durable codec.
 pub mod certified_absence;
-/// Wasserstein-W1 DRO + CVaR tail-risk WorldEnvelope guards and Pearl SCM do-calculus (`RC-102`).
-pub mod dro_scm_guard;
-/// Live `fss-search` DBSP operational-memory and trauma-guard bridge (`RC-92`).
-pub mod live_search_memory;
-/// Monotone submodular VOI probe selection over partition matroids with Lagrangian shadow pricing (`RC-101`).
-pub mod voi_submodular;
 mod clock;
 mod clock_sync;
 mod context_binding;
@@ -105,8 +99,6 @@ pub mod coverage_graph;
 pub mod coverage_timeline;
 /// Second independent local `.fmpk` crop verifier (`MOD-FSS-CROP-VERIFIER-001`, `RC-20`, `INV-055`).
 pub mod crop_verifier_package;
-/// Second genuinely trained orthogonal-architecture `.fmpk` verifier (`MOD-SQUEEZENET11-001`, `RC-95`, `INV-055`).
-pub mod squeezenet_verifier_package;
 pub mod decode;
 /// Graph-complete deletion closure of retained imports (FSS-037; effect plane).
 pub mod deletion;
@@ -120,6 +112,8 @@ pub mod deployment_session;
 pub mod deployment_status;
 pub mod discovery;
 pub mod doctor;
+/// Wasserstein-W1 DRO + CVaR tail-risk WorldEnvelope guards and Pearl SCM do-calculus (`RC-102`).
+pub mod dro_scm_guard;
 mod durable_effect;
 /// Bounded pure-Rust encode and rendition kernels (FSS-055).
 pub mod encode_rendition;
@@ -149,6 +143,8 @@ pub mod ingest;
 pub mod kernel_dispatch;
 /// Bounded, generation-pinned, pressure-aware live preview fan-out (FSS-057).
 pub mod live_preview_fanout;
+/// Live `fss-search` DBSP operational-memory and trauma-guard bridge (`RC-92`).
+pub mod live_search_memory;
 mod meaningful_delta;
 pub mod media_fixture;
 /// Non-destructive v1-to-v2 deployment upgrader, format detection, and equivalence receipts.
@@ -203,6 +199,8 @@ mod situation;
 mod situation_guard;
 mod situation_sections;
 mod source;
+/// Second genuinely trained orthogonal-architecture `.fmpk` verifier (`MOD-SQUEEZENET11-001`, `RC-95`, `INV-055`).
+pub mod squeezenet_verifier_package;
 pub mod time_tolerance;
 /// Model-independent parsing of private owner-supplied UniFi Protect camera and stream exports.
 pub mod unifi;
@@ -210,6 +208,8 @@ pub mod unifi;
 pub mod unifi_direct;
 /// Expected decision-loss and value-of-information (EVOI) reference scheduler (`FSS-216`).
 pub mod voi_scheduler;
+/// Monotone submodular VOI probe selection over partition matroids with Lagrangian shadow pricing (`RC-101`).
+pub mod voi_submodular;
 /// Deterministic reference `WorldEnvelope` builder, action classifier, and transition verifier (`FSS-243`).
 pub mod world_envelope_builder;
 /// Material-alternative and adversarial-residual world frontier generator with protected high-loss retention and shared-failure-domain accounting (`FSS-245`).
@@ -502,3 +502,14 @@ pub use time_tolerance::{
 
 pub(crate) use delivery::DeliveryTrace;
 pub(crate) use source::SourceTrace;
+
+/// Compare a presented approval or opaque credential handle with its bound
+/// identity. The public algorithm and laboratory tags are part of equality.
+fn matches_authority_digest(
+    expected: fss_core::ContentDigest,
+    presented: fss_core::ContentDigest,
+) -> bool {
+    expected.algorithm() == presented.algorithm()
+        && expected.is_laboratory() == presented.is_laboratory()
+        && fss_vault::constant_time_eq(&expected.bytes(), &presented.bytes())
+}

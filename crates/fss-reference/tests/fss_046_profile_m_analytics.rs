@@ -4,9 +4,9 @@
 //! separation, `ProvenanceClass::VendorClaimed` anti-laundering, and adversarial rejection
 //! contract & CAPLOG E2E suite.
 
-use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
+use std::{fs, io};
 
 use fss_core::{
     BudgetVector, CaptureInterval, ContentDigest, ContextAuthority, OperationId, ProvenanceClass,
@@ -21,6 +21,8 @@ use fss_reference::onvif::wire::{
 };
 use fss_reference::{ReferenceDeployment, ReplayCx};
 
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     println!(
         "CAPLOG {{\"step\":\"{step}\",\"verdict\":\"pass\",\"exit\":0,\"duration_ms\":{duration_ms},\"expected\":{summary_json},\"observed\":{summary_json}}}"
@@ -29,23 +31,28 @@ fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
 
 struct TempDir(PathBuf);
 impl TempDir {
-    fn new(label: &str) -> Self {
+    fn new(label: &str) -> io::Result<Self> {
         for attempt in 0..64 {
             let path = std::env::temp_dir().join(format!(
                 "fss-046-profile-m-{label}-{}-{attempt}",
                 std::process::id()
             ));
-            if fs::create_dir(&path).is_ok() {
-                return Self(path);
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
             }
         }
-        panic!("could not create temp dir");
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "all 64 fixture directory names occupied",
+        ))
     }
 
-    fn cx(&self, site: &str) -> ReplayCx {
+    fn cx(&self, site: &str) -> TestResult<ReplayCx> {
         let authority = ContextAuthority::new_root(RootAuthoritySpec {
             trace_id: "trace:fss-046-profile-m".to_owned(),
-            operation_id: OperationId::parse("operation:fss-046-profile-m").unwrap(),
+            operation_id: OperationId::parse("operation:fss-046-profile-m")?,
             principal: "operator:profile-m".to_owned(),
             capabilities: vec![fss_reference::ADP_REPLAY_ROW_ID.to_owned()],
             deadline: None,
@@ -53,15 +60,16 @@ impl TempDir {
             budgets: BudgetVector::builder()
                 .bytes(8 * 1024 * 1024)
                 .storage_operations(1024)
-                .build()
-                .unwrap(),
+                .build()?,
             privacy_scope: "privacy:site-perimeter".to_owned(),
             retention_scope: "retention:standard".to_owned(),
             anchor_universe: ContentDigest::sha256(site.as_bytes()),
             generation: 1,
-        })
-        .unwrap();
-        ReplayCx::from_context_authority_read_only(&authority, self.0.clone()).unwrap()
+        })?;
+        Ok(ReplayCx::from_context_authority_read_only(
+            &authority,
+            self.0.clone(),
+        )?)
     }
 }
 
@@ -111,20 +119,22 @@ fn profile_m_analytics_xml() -> Vec<u8> {
         .to_vec()
 }
 
-fn binding() -> SourceBinding {
-    SourceBinding {
-        sensor_id: SensorId::parse("sensor:front-profile-m").unwrap(),
+fn binding() -> TestResult<SourceBinding> {
+    const PROFILE_ID: &str = "prof_meta_m";
+    Ok(SourceBinding {
+        sensor_id: SensorId::parse("sensor:front-profile-m")?,
         device_generation: ContentDigest::sha256(b"device-gen-profile-m-v1"),
         profile_generation: ContentDigest::sha256(b"profile-m-gen-v1"),
-        profile_token: "prof_meta_m".to_owned(),
-        receive_interval: CaptureInterval::new(TimestampNs(10_000), TimestampNs(10_500)).unwrap(),
-    }
+        profile_token: PROFILE_ID.to_owned(),
+        receive_interval: CaptureInterval::new(TimestampNs(10_000), TimestampNs(10_500))?,
+    })
 }
 
 #[test]
-fn fss_046_profile_m_analytics_ingestion_custody_replay_and_generation_isolation_e2e() {
+fn fss_046_profile_m_analytics_ingestion_custody_replay_and_generation_isolation_e2e() -> TestResult
+{
     let start = Instant::now();
-    let dir = TempDir::new("e2e");
+    let dir = TempDir::new("e2e")?;
     let site = "site:fss-046-profile-m";
     let xml = profile_m_analytics_xml();
 
@@ -147,10 +157,10 @@ fn fss_046_profile_m_analytics_ingestion_custody_replay_and_generation_isolation
     assert_eq!(cands[1].format, AnalyticsClassFormat::Type);
 
     // 2. Retain under immutable AnalyticsV2 custody in real ReferenceDeployment
-    let cx = dir.cx(site);
+    let cx = dir.cx(site)?;
     let mut dep = ReferenceDeployment::open(&dir.0, site, &cx).unwrap();
     let retained_v2 =
-        retain_with_interpretation(&mut dep, binding(), &xml, Interpretation::AnalyticsV2, &cx)
+        retain_with_interpretation(&mut dep, binding()?, &xml, Interpretation::AnalyticsV2, &cx)
             .expect("retain AnalyticsV2");
 
     // Provenance MUST remain VendorClaimed (uncalibrated derived proposal, never physical truth!)
@@ -180,7 +190,7 @@ fn fss_046_profile_m_analytics_ingestion_custody_replay_and_generation_isolation
     assert_eq!(v1_doc.unsupported_sections, 1);
     let retained_v1 = retain_with_interpretation(
         &mut reopened,
-        binding(),
+        binding()?,
         &xml,
         Interpretation::EventsV1,
         &cx,
@@ -194,10 +204,11 @@ fn fss_046_profile_m_analytics_ingestion_custody_replay_and_generation_isolation
         start.elapsed().as_millis(),
         "{\"analytics_frames_retained\":1,\"objects_parsed\":2,\"cold_replay_verified\":true,\"provenance_vendor_claimed\":true,\"v1_v2_generations_isolated\":true}",
     );
+    Ok(())
 }
 
 #[test]
-fn fss_046_profile_m_hostile_xml_invalid_likelihood_and_tamper_fail_closed() {
+fn fss_046_profile_m_hostile_xml_invalid_likelihood_and_tamper_fail_closed() -> TestResult {
     let start = Instant::now();
 
     // 1. Out-of-range vendor likelihood (> 1.0) refused fail-closed!
@@ -222,12 +233,12 @@ fn fss_046_profile_m_hostile_xml_invalid_likelihood_and_tamper_fail_closed() {
     );
 
     // 4. Invalid SourceBinding (inverted receive interval / empty profile token) refused!
-    let dir = TempDir::new("faults");
+    let dir = TempDir::new("faults")?;
     let site = "site:fss-046-faults";
-    let cx = dir.cx(site);
+    let cx = dir.cx(site)?;
     let mut dep = ReferenceDeployment::open(&dir.0, site, &cx).unwrap();
-    let mut bad_binding = binding();
-    bad_binding.profile_token = String::new();
+    let mut bad_binding = binding()?;
+    bad_binding.profile_token.clear();
     assert!(matches!(
         retain_with_interpretation(
             &mut dep,
@@ -244,4 +255,5 @@ fn fss_046_profile_m_hostile_xml_invalid_likelihood_and_tamper_fail_closed() {
         start.elapsed().as_millis(),
         "{\"invalid_likelihood_refused\":true,\"nan_coord_refused\":true,\"dtd_xxe_refused\":true,\"invalid_binding_refused\":true}",
     );
+    Ok(())
 }

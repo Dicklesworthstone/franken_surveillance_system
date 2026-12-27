@@ -37,7 +37,7 @@ fn assert_stale(tracker: &LiveCoverageTopologyTracker, generation: u64) {
 fn assert_matches_batch(
     snapshot: &LiveCoverageTopologySnapshot,
     observations: &[Observation],
-) -> Result<(), DaemonError> {
+) -> Result<(), Box<DaemonError>> {
     let oracle = LiveCoverageTopologyTracker::recompute_batch_oracle(
         &snapshot.site_id,
         snapshot.generation,

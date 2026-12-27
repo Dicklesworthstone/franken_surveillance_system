@@ -102,7 +102,9 @@ fn case_1_and_2_clippy_ban_and_concurrency_guard_negative_controls() {
     assert!(stdout.contains("\"violations\": 0"), "{stdout}");
 }
 
-fn run_lab_virtual_timeout_scenario(seed: u64) -> (ContentDigest, u64, usize) {
+type LabResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+fn run_lab_virtual_timeout_scenario(seed: u64) -> LabResult<(ContentDigest, u64, usize)> {
     let mut config = LabConfig::new(seed);
     config.worker_count = 1;
     config.auto_advance_time = false;
@@ -112,59 +114,34 @@ fn run_lab_virtual_timeout_scenario(seed: u64) -> (ContentDigest, u64, usize) {
     let trace: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
     let active_tasks: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
 
-    // Task 1: Discovery probe waiting up to 10_000ms virtual time under CxTimerBoundary::sleep.
-    let t1_trace = Arc::clone(&trace);
-    let t1_active = Arc::clone(&active_tasks);
-    let (task_discovery, _) = runtime
-        .state
-        .create_task(root_region, AsupersyncBudget::INFINITE, async move {
-            let cx = Cx::current().expect("LabRuntime provides Cx");
-            *t1_active.lock().expect("lock") += 1;
-            t1_trace.lock().expect("lock").push("discovery:start");
-            let _ = CxTimerBoundary::sleep(&cx, Duration::from_secs(10)).await;
-            t1_trace
-                .lock()
-                .expect("lock")
-                .push("discovery:virtual_timeout_10s");
-            *t1_active.lock().expect("lock") -= 1;
-        })
-        .expect("create discovery task");
-
-    // Task 2: Follow/wait poller waiting 4_000ms virtual time.
-    let t2_trace = Arc::clone(&trace);
-    let t2_active = Arc::clone(&active_tasks);
-    let (task_follow, _) = runtime
-        .state
-        .create_task(root_region, AsupersyncBudget::INFINITE, async move {
-            let cx = Cx::current().expect("LabRuntime provides Cx");
-            *t2_active.lock().expect("lock") += 1;
-            t2_trace.lock().expect("lock").push("follow_wait:start");
-            let _ = CxTimerBoundary::sleep(&cx, Duration::from_secs(4)).await;
-            t2_trace
-                .lock()
-                .expect("lock")
-                .push("follow_wait:virtual_timeout_4s");
-            *t2_active.lock().expect("lock") -= 1;
-        })
-        .expect("create follow task");
-
-    // Task 3: Metrics listener shutdown drain waiting 2_000ms virtual time.
-    let t3_trace = Arc::clone(&trace);
-    let t3_active = Arc::clone(&active_tasks);
-    let (task_metrics, _) = runtime
-        .state
-        .create_task(root_region, AsupersyncBudget::INFINITE, async move {
-            let cx = Cx::current().expect("LabRuntime provides Cx");
-            *t3_active.lock().expect("lock") += 1;
-            t3_trace.lock().expect("lock").push("metrics:accept_loop");
-            let _ = CxTimerBoundary::sleep(&cx, Duration::from_secs(2)).await;
-            t3_trace
-                .lock()
-                .expect("lock")
-                .push("metrics:shutdown_drained");
-            *t3_active.lock().expect("lock") -= 1;
-        })
-        .expect("create metrics task");
+    let mut start_timer = |started: &'static str, seconds: u64, completed: &'static str| {
+        let trace = Arc::clone(&trace);
+        let active = Arc::clone(&active_tasks);
+        runtime
+            .state
+            .create_task(root_region, AsupersyncBudget::INFINITE, async move {
+                let cx = Cx::current().ok_or("missing LabRuntime Cx")?;
+                *active.lock().map_err(|_| "poisoned task count")? += 1;
+                trace
+                    .lock()
+                    .map_err(|_| "poisoned event trace")?
+                    .push(started);
+                let elapsed = CxTimerBoundary::sleep(&cx, Duration::from_secs(seconds)).await;
+                *active.lock().map_err(|_| "poisoned task count")? -= 1;
+                elapsed?;
+                trace
+                    .lock()
+                    .map_err(|_| "poisoned event trace")?
+                    .push(completed);
+                LabResult::Ok(())
+            })
+    };
+    let (task_discovery, discovery) =
+        start_timer("discovery:start", 10, "discovery:virtual_timeout_10s")?;
+    let (task_follow, follow) =
+        start_timer("follow_wait:start", 4, "follow_wait:virtual_timeout_4s")?;
+    let (task_metrics, metrics) =
+        start_timer("metrics:accept_loop", 2, "metrics:shutdown_drained")?;
 
     {
         let mut sched = runtime.scheduler.lock();
@@ -189,9 +166,15 @@ fn run_lab_virtual_timeout_scenario(seed: u64) -> (ContentDigest, u64, usize) {
         "LabRuntime invariants must hold: {violations:?}"
     );
 
-    let events = trace.lock().expect("lock").clone();
+    // Every task must have retired and observed a successful timer before counting its timeout.
+    for mut handle in [discovery, follow, metrics] {
+        handle
+            .try_join()?
+            .ok_or("timer still running after drain")??;
+    }
+    let events = trace.lock().map_err(|_| "poisoned event trace")?.clone();
     assert_eq!(events.len(), 6, "all 3 tasks must start and complete");
-    let remaining = *active_tasks.lock().expect("lock");
+    let remaining = *active_tasks.lock().map_err(|_| "poisoned task count")?;
     assert_eq!(remaining, 0, "zero orphan tasks permitted after drain");
 
     let mut enc = CanonicalEncoder::new();
@@ -201,19 +184,25 @@ fn run_lab_virtual_timeout_scenario(seed: u64) -> (ContentDigest, u64, usize) {
     }
     let digest = ContentDigest::sha256(&enc.finish());
     let virtual_ms = runtime.now().as_nanos() / 1_000_000;
-    (digest, virtual_ms, remaining)
+    Ok((digest, virtual_ms, remaining))
 }
 
 #[test]
-fn case_3_lab_runtime_virtual_time_10s_timeout_deterministic_and_sub_100ms() {
+fn case_3_lab_runtime_virtual_time_10s_timeout_deterministic_and_sub_100ms() -> LabResult<()> {
     let wall_start = Instant::now();
-    let (d1, vms1, active1) = run_lab_virtual_timeout_scenario(0x5EED_8703);
+    let (d1, vms1, active1) = run_lab_virtual_timeout_scenario(0x5EED_8703)?;
     let wall_us = wall_start.elapsed().as_micros();
-    let (d2, vms2, active2) = run_lab_virtual_timeout_scenario(0x5EED_8703);
+    let (d2, vms2, active2) = run_lab_virtual_timeout_scenario(0x5EED_8703)?;
 
-    assert_eq!(d1, d2, "LabRuntime trace digest must be byte-identical across runs");
+    assert_eq!(
+        d1, d2,
+        "LabRuntime trace digest must be byte-identical across runs"
+    );
     assert_eq!(vms1, vms2);
-    assert!(vms1 >= 10_000, "virtual clock must advance >= 10_000ms, got {vms1}");
+    assert!(
+        vms1 >= 10_000,
+        "virtual clock must advance >= 10_000ms, got {vms1}"
+    );
     assert_eq!(active1, 0);
     assert_eq!(active2, 0);
     assert!(
@@ -238,6 +227,7 @@ fn case_3_lab_runtime_virtual_time_10s_timeout_deterministic_and_sub_100ms() {
         "passed",
     );
     assert!(line.contains("\"outcome\":\"passed\""));
+    Ok(())
 }
 
 #[test]
@@ -393,8 +383,10 @@ fn case_5_planted_race_delta_debugging_shrinker_reduces_40_steps_to_le_4() {
         }
     };
 
-    let artifact_a = shrink_failing_schedule(0x5EED_8705, &trace, "ERR-DPOR-PLANTED-FENCE-BUG", oracle);
-    let artifact_b = shrink_failing_schedule(0x5EED_8705, &trace, "ERR-DPOR-PLANTED-FENCE-BUG", oracle);
+    let artifact_a =
+        shrink_failing_schedule(0x5EED_8705, &trace, "ERR-DPOR-PLANTED-FENCE-BUG", oracle);
+    let artifact_b =
+        shrink_failing_schedule(0x5EED_8705, &trace, "ERR-DPOR-PLANTED-FENCE-BUG", oracle);
 
     assert_eq!(artifact_a.original_len, 40);
     assert!(
@@ -402,14 +394,21 @@ fn case_5_planted_race_delta_debugging_shrinker_reduces_40_steps_to_le_4() {
         "shrinker must reduce 40 events to <= 4, got {}",
         artifact_a.minimal_events.len()
     );
-    assert_eq!(artifact_a.minimal_trace_digest, artifact_b.minimal_trace_digest);
+    assert_eq!(
+        artifact_a.minimal_trace_digest,
+        artifact_b.minimal_trace_digest
+    );
     // Replay minimal trace directly to verify exact reproduction.
     let replay = oracle(&artifact_a.minimal_events);
     assert_eq!(
         replay.violation.as_deref(),
         Some("ERR-DPOR-PLANTED-FENCE-BUG")
     );
-    assert!(artifact_a.repro_lock_json.contains("fss.dpor_repro_lock.v1"));
+    assert!(
+        artifact_a
+            .repro_lock_json
+            .contains("fss.dpor_repro_lock.v1")
+    );
     assert!(artifact_a.env_json.contains("fss.dpor_env.v1"));
 }
 

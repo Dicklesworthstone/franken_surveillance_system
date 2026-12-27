@@ -494,8 +494,9 @@ impl PreEgressRedactionReceipt {
             tf.validate()?;
             if tf.dst_w != self.egress_width || tf.dst_h != self.egress_height {
                 return Err(ObserverTransportError::InvalidInput {
-                    detail: "contact sheet tile_transform dst dimensions mismatch egress dimensions"
-                        .to_owned(),
+                    detail:
+                        "contact sheet tile_transform dst dimensions mismatch egress dimensions"
+                            .to_owned(),
                 });
             }
         }
@@ -701,15 +702,16 @@ impl EgressMediaGate {
         mask_binding: &MaskBinding,
         policy: &EgressFirewallPolicy,
     ) -> Result<RedactedEgressFrame, ObserverTransportError> {
-        view.validate_against_guard(guard).map_err(|err| match err {
-            PrivacyMaskError::StaleMaskEpoch { expected, observed } => {
-                ObserverTransportError::MaskEpochStale { expected, observed }
-            }
-            other => ObserverTransportError::EgressDenied {
-                zone_error_id: None,
-                detail: format!("{}: {other}", other.stable_id()),
-            },
-        })?;
+        view.validate_against_guard(guard)
+            .map_err(|err| match err {
+                PrivacyMaskError::StaleMaskEpoch { expected, observed } => {
+                    ObserverTransportError::MaskEpochStale { expected, observed }
+                }
+                other => ObserverTransportError::EgressDenied {
+                    zone_error_id: None,
+                    detail: format!("{}: {other}", other.stable_id()),
+                },
+            })?;
         if view.mask_binding_digest() != mask_binding.digest() {
             return Err(ObserverTransportError::EgressDenied {
                 zone_error_id: None,
@@ -868,11 +870,10 @@ impl EgressMediaGate {
         let masked_pixels = exact_rect_union_area(&all_rects, src_width, src_height);
         let total_pixels = u128::from(src_width) * u128::from(src_height);
         // Round UP (conservative toward privacy) when computing masked ratio.
-        let masked_area_ppm = u32::try_from(
-            (masked_pixels * u128::from(OBSERVER_PPM_SCALE)).div_ceil(total_pixels),
-        )
-        .unwrap_or(OBSERVER_PPM_SCALE)
-        .min(OBSERVER_PPM_SCALE);
+        let masked_area_ppm =
+            u32::try_from((masked_pixels * u128::from(OBSERVER_PPM_SCALE)).div_ceil(total_pixels))
+                .unwrap_or(OBSERVER_PPM_SCALE)
+                .min(OBSERVER_PPM_SCALE);
         let unmasked_area_ppm = OBSERVER_PPM_SCALE - masked_area_ppm;
         if unmasked_area_ppm < policy.min_observable_area_ppm {
             return Err(ObserverTransportError::PrivacyRedacted {
@@ -891,7 +892,8 @@ impl EgressMediaGate {
         let scaled_rgb = if scaled_w == src_width && scaled_h == src_height {
             masked_rgb
         } else {
-            let resized = resize_bilinear_rgb(&masked_rgb, src_width, src_height, scaled_w, scaled_h);
+            let resized =
+                resize_bilinear_rgb(&masked_rgb, src_width, src_height, scaled_w, scaled_h);
             drop(masked_rgb);
             resized
         };
@@ -904,8 +906,19 @@ impl EgressMediaGate {
         let mut egress_rgb = if dst_w == scaled_w && dst_h == scaled_h {
             scaled_rgb
         } else {
-            let mut canvas = Zeroizing::new(vec![MASK_FILL_RGB[0]; (dst_w as usize) * (dst_h as usize) * 3]);
-            blit_rgb(&scaled_rgb, scaled_w, scaled_h, &mut canvas, dst_w, pad_x, pad_y);
+            let mut canvas = Zeroizing::new(vec![
+                MASK_FILL_RGB[0];
+                (dst_w as usize) * (dst_h as usize) * 3
+            ]);
+            blit_rgb(
+                &scaled_rgb,
+                scaled_w,
+                scaled_h,
+                &mut canvas,
+                dst_w,
+                pad_x,
+                pad_y,
+            );
             drop(scaled_rgb);
             canvas
         };
@@ -923,7 +936,15 @@ impl EgressMediaGate {
                 fill_rgb_rect(&mut egress_rgb, dst_w, aligned, MASK_FILL_RGB);
             }
         }
-        refill_letterbox_bars(&mut egress_rgb, dst_w, dst_h, pad_x, pad_y, scaled_w, scaled_h);
+        refill_letterbox_bars(
+            &mut egress_rgb,
+            dst_w,
+            dst_h,
+            pad_x,
+            pad_y,
+            scaled_w,
+            scaled_h,
+        );
 
         // Step 6 & 7: Optional grayscale conversion, baseline JPEG encode, marker & byte checks.
         let encoded = encode_clean_jpeg(&egress_rgb, dst_w, dst_h, policy)?;
@@ -1151,8 +1172,7 @@ pub fn build_contact_sheet_2x2(
     let sheet_w = raw_sheet_w.max(policy.min_image_edge_px).min(sheet_cap);
     let sheet_h = raw_sheet_h.max(policy.min_image_edge_px).min(sheet_cap);
     let outer_pad_x = (sheet_w.saturating_sub(raw_sheet_w)) / 2;
-    let outer_pad_y =
-        ((sheet_h.saturating_sub(raw_sheet_h)) / 2 / block_align_y) * block_align_y;
+    let outer_pad_y = ((sheet_h.saturating_sub(raw_sheet_h)) / 2 / block_align_y) * block_align_y;
 
     let mut sheet_rgb = Zeroizing::new(vec![
         MASK_FILL_RGB[0];
@@ -1190,7 +1210,15 @@ pub fn build_contact_sheet_2x2(
         let tile_y = origin_y + header_h + content_pad_y;
 
         if placed_w == dw && placed_h == dh {
-            blit_rgb(&tile_pixels, dw, dh, &mut sheet_rgb, sheet_w, tile_x, tile_y);
+            blit_rgb(
+                &tile_pixels,
+                dw,
+                dh,
+                &mut sheet_rgb,
+                sheet_w,
+                tile_x,
+                tile_y,
+            );
         } else {
             let scaled = resize_bilinear_rgb(&tile_pixels, dw, dh, placed_w, placed_h);
             blit_rgb(
@@ -1461,13 +1489,11 @@ pub fn clamp_observer_spatial_outputs(
 
             for cy in 0..gh {
                 let ey0 = ((cy as u128 * u128::from(OBSERVER_PPM_SCALE)) / (gh as u128)) as u32;
-                let ey1 = (((cy + 1) as u128 * u128::from(OBSERVER_PPM_SCALE))
-                    .div_ceil(gh as u128))
-                .min(u128::from(OBSERVER_PPM_SCALE)) as u32;
+                let ey1 = (((cy + 1) as u128 * u128::from(OBSERVER_PPM_SCALE)).div_ceil(gh as u128))
+                    .min(u128::from(OBSERVER_PPM_SCALE)) as u32;
                 for cx in 0..gw {
                     let idx = cy * gw + cx;
-                    let ex0 =
-                        ((cx as u128 * u128::from(OBSERVER_PPM_SCALE)) / (gw as u128)) as u32;
+                    let ex0 = ((cx as u128 * u128::from(OBSERVER_PPM_SCALE)) / (gw as u128)) as u32;
                     let ex1 = (((cx + 1) as u128 * u128::from(OBSERVER_PPM_SCALE))
                         .div_ceil(gw as u128))
                     .min(u128::from(OBSERVER_PPM_SCALE)) as u32;
@@ -1760,7 +1786,10 @@ fn map_privacy_mask_error(err: PrivacyMaskError) -> ObserverTransportError {
         },
         other => ObserverTransportError::EgressDenied {
             zone_error_id: None,
-            detail: format!("{}: privacy mask enforcement refused frame", other.stable_id()),
+            detail: format!(
+                "{}: privacy mask enforcement refused frame",
+                other.stable_id()
+            ),
         },
     }
 }
@@ -1880,7 +1909,12 @@ fn refill_letterbox_bars(
     content_h: u32,
 ) {
     if pad_y > 0 {
-        fill_rgb_rect(rgb, dst_w, PixelRect::new(0, 0, dst_w, pad_y), MASK_FILL_RGB);
+        fill_rgb_rect(
+            rgb,
+            dst_w,
+            PixelRect::new(0, 0, dst_w, pad_y),
+            MASK_FILL_RGB,
+        );
     }
     let bottom_y = pad_y + content_h;
     if bottom_y < dst_h {
@@ -2054,11 +2088,11 @@ fn project_and_align_mask_to_mcu(
     dst_h: u32,
 ) -> Option<PixelRect> {
     let sx0 = ((u64::from(rect.x) * u64::from(scaled_w)) / u64::from(src_w)) as u32;
-    let sx1 = ((u64::from(rect.x + rect.width) * u64::from(scaled_w)).div_ceil(u64::from(src_w)))
-        as u32;
+    let sx1 =
+        ((u64::from(rect.x + rect.width) * u64::from(scaled_w)).div_ceil(u64::from(src_w))) as u32;
     let sy0 = ((u64::from(rect.y) * u64::from(scaled_h)) / u64::from(src_h)) as u32;
-    let sy1 = ((u64::from(rect.y + rect.height) * u64::from(scaled_h)).div_ceil(u64::from(src_h)))
-        as u32;
+    let sy1 =
+        ((u64::from(rect.y + rect.height) * u64::from(scaled_h)).div_ceil(u64::from(src_h))) as u32;
 
     let ex0 = pad_x.saturating_add(sx0);
     let ex1 = pad_x.saturating_add(sx1).min(dst_w);
@@ -2514,7 +2548,10 @@ mod tests {
         let rec_bytes = frame.receipt().canonical_bytes();
         let rec_decoded = PreEgressRedactionReceipt::from_canonical_bytes(&rec_bytes)?;
         assert_eq!(&rec_decoded, frame.receipt());
-        assert_eq!(rec_decoded.receipt_digest(), frame.receipt().receipt_digest());
+        assert_eq!(
+            rec_decoded.receipt_digest(),
+            frame.receipt().receipt_digest()
+        );
 
         let (decoded, meta_segs, meta_bytes) = decode_frame_rgb(&frame)?;
         assert_eq!(meta_segs, 0);
@@ -2551,7 +2588,7 @@ mod tests {
             }
         }
         // Zero magenta leakage anywhere in the entire decoded image!
-        for px in decoded.chunks_exact(3) {
+        for px in decoded.as_chunks::<3>().0 {
             assert!(
                 !(px[0] > 180 && px[1] < 60 && px[2] > 180),
                 "unexpected magenta pixel leaked: {px:?}"
@@ -2567,7 +2604,7 @@ mod tests {
         let mask_rect = [50_u32, 50, 40, 40];
         // Bright magenta immediately outside the mask boundary!
         let mut rgb = vec![0_u8; (sw as usize) * (sh as usize) * 3];
-        for px in rgb.chunks_exact_mut(3) {
+        for px in rgb.as_chunks_mut::<3>().0 {
             px.copy_from_slice(&[255, 0, 255]);
         }
         let binding = make_binding(&sensor, sw, sh, &[mask_rect])?;
@@ -2683,7 +2720,10 @@ mod tests {
         )
         .err()
         .ok_or("expected MaskRequired error")?;
-        assert!(matches!(no_pol_err, ObserverTransportError::MaskRequired { .. }));
+        assert!(matches!(
+            no_pol_err,
+            ObserverTransportError::MaskRequired { .. }
+        ));
         assert_eq!(no_pol_err.error_code(), ERR_OBSERVER_MASK_REQUIRED_001);
 
         // 100% masked frame -> PrivacyRedacted (KSTATE-007)!
@@ -2851,9 +2891,8 @@ mod tests {
         };
         // OSD bar covering top 0..100 across full width -> clean top clip when enabled.
         let osd = [PixelRect::new(0, 0, 1000, 100)];
-        let (clipped, audit_clip) = clamp_observer_spatial_outputs(
-            &answer, &tf, 1000, 1000, &[], &osd, 0, true, digest,
-        )?;
+        let (clipped, audit_clip) =
+            clamp_observer_spatial_outputs(&answer, &tf, 1000, 1000, &[], &osd, 0, true, digest)?;
         assert_eq!(audit_clip.dropped_by_privacy_mask_count, 0);
         let ObserverAnswerValue::Boxes2d { boxes } = clipped else {
             return Err("expected Boxes2d".into());
@@ -2863,9 +2902,8 @@ mod tests {
         assert_eq!(boxes[0].bottom_ppm, 300_000);
 
         // Same rect as an INTERIOR mask MUST strictly drop even when allow_partial_clip_extra=true!
-        let (dropped, audit_drop) = clamp_observer_spatial_outputs(
-            &answer, &tf, 1000, 1000, &osd, &[], 0, true, digest,
-        )?;
+        let (dropped, audit_drop) =
+            clamp_observer_spatial_outputs(&answer, &tf, 1000, 1000, &osd, &[], 0, true, digest)?;
         assert_eq!(audit_drop.dropped_by_privacy_mask_count, 1);
         let ObserverAnswerValue::Boxes2d { boxes: remaining } = dropped else {
             return Err("expected Boxes2d".into());
@@ -2944,8 +2982,17 @@ mod tests {
         let u16_sum: u32 = hm.cells_u16.iter().map(|&c| u32::from(c)).sum();
         assert_eq!(u16_sum, 65_535);
         // Exact PPM checks matching tightened QuantizedHeatmap2d::validate()!
-        let exact_peak = hm.cells_u16.iter().map(|&c| cell_u16_to_ppm(c)).max().unwrap_or(0);
-        let exact_total: u64 = hm.cells_u16.iter().map(|&c| u64::from(cell_u16_to_ppm(c))).sum();
+        let exact_peak = hm
+            .cells_u16
+            .iter()
+            .map(|&c| cell_u16_to_ppm(c))
+            .max()
+            .unwrap_or(0);
+        let exact_total: u64 = hm
+            .cells_u16
+            .iter()
+            .map(|&c| u64::from(cell_u16_to_ppm(c)))
+            .sum();
         assert_eq!(hm.peak_mass_ppm, exact_peak);
         assert_eq!(hm.total_mass_ppm, exact_total);
         assert_eq!(hm.peak_x_ppm, 875_000);
@@ -3066,11 +3113,14 @@ mod tests {
                     let (r, g, b) = (decoded[off], decoded[off + 1], decoded[off + 2]);
                     assert_eq!(r, g, "tile mask chroma bleed at ({x},{y})");
                     assert_eq!(g, b, "tile mask chroma bleed at ({x},{y})");
-                    assert!(r.abs_diff(16) <= 3, "tile mask luma drift at ({x},{y}): {r}");
+                    assert!(
+                        r.abs_diff(16) <= 3,
+                        "tile mask luma drift at ({x},{y}): {r}"
+                    );
                 }
             }
         }
-        for px in decoded.chunks_exact(3) {
+        for px in decoded.as_chunks::<3>().0 {
             assert!(!(px[0] > 180 && px[1] < 60 && px[2] > 180));
         }
 
@@ -3173,7 +3223,16 @@ mod tests {
         // Planted negatives ([LOW-5], [L7]): reserved JPG (0xC8), opaque JPGn (0xF0..=0xFD), and reserved RES (0x02..=0xBF).
         for forbidden_marker in [0xC8_u8, 0xF0, 0xFD, 0x02, 0xBF] {
             let mut spliced = Vec::with_capacity(orig.len() + 6);
-            spliced.extend_from_slice(&[0xFF, 0xD8, 0xFF, forbidden_marker, 0x00, 0x04, b'x', b'y']);
+            spliced.extend_from_slice(&[
+                0xFF,
+                0xD8,
+                0xFF,
+                forbidden_marker,
+                0x00,
+                0x04,
+                b'x',
+                b'y',
+            ]);
             spliced.extend_from_slice(&orig[2..]);
             assert!(
                 matches!(
@@ -3447,8 +3506,11 @@ mod tests {
         )?;
         let refs = [&frame, &frame, &frame, &frame];
         // Dense wide ASCII labels directly above x=0..64 maximize potential DCT energy.
-        let sheet =
-            build_contact_sheet_2x2(&refs, ["WWWWWWWW", "WWWWWWWW", "WWWWWWWW", "WWWWWWWW"], &policy)?;
+        let sheet = build_contact_sheet_2x2(
+            &refs,
+            ["WWWWWWWW", "WWWWWWWW", "WWWWWWWW", "WWWWWWWW"],
+            &policy,
+        )?;
         assert_eq!(sheet.width(), 512);
         assert_eq!(sheet.height(), 352);
         let (decoded, meta_segs, _) = decode_frame_rgb(&sheet)?;

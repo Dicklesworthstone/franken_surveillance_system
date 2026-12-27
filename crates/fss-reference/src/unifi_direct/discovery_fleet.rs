@@ -86,6 +86,11 @@ pub struct Enrollment {
 }
 
 impl Enrollment {
+    /// Public enrollment identifiers. Secret material is held by the transport.
+    fn matches_handles(&self, certificate: ContentDigest, handle: ContentDigest) -> bool {
+        self.certificate == certificate && crate::matches_authority_digest(self.credential, handle)
+    }
+
     /// Bind an owner inventory claim to a certificate digest and opaque secret
     /// handle. A caller must still bind these to an authenticated transport.
     pub fn new(
@@ -1195,10 +1200,11 @@ impl<'a> Fleet<'a> {
         certificate: ContentDigest,
         credential: ContentDigest,
     ) -> Result<usize, Error> {
-        let mut matches = self.records.iter().enumerate().filter(|(_, record)| {
-            record.enrollment.certificate == certificate
-                && record.enrollment.credential == credential
-        });
+        let mut matches = self
+            .records
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| record.enrollment.matches_handles(certificate, credential));
         let (index, record) = matches.next().ok_or(Error::Binding)?;
         if matches.next().is_some() {
             return Err(Error::Binding);
@@ -1448,7 +1454,7 @@ impl<'a> Fleet<'a> {
             return Err(Error::NotReady);
         };
         let entry = record.enrollment;
-        if certificate != entry.certificate || credential_handle != entry.credential {
+        if !entry.matches_handles(certificate, credential_handle) {
             return Err(Error::Binding);
         }
         let report = Rc::clone(&record.report.borrow());
@@ -1935,7 +1941,7 @@ mod tests {
         let mut work = Box::pin(fleet.drive(0, &first_op, std::future::pending::<()>()));
         assert!(matches!(work.as_mut().poll(&mut context), Poll::Pending));
         let record = &fleet.records[0];
-        let mut waiter = Box::pin(record.changed.wait_until(|| !record.setup_live.get()));
+        let mut waiter = std::pin::pin!(record.changed.wait_until(|| !record.setup_live.get()));
         assert!(matches!(waiter.as_mut().poll(&mut context), Poll::Pending));
         assert_eq!(fleet.state(0), Some(State::InFlight { candidate: 0 }));
         assert_eq!(fleet.operation(0), Some(&first_op));
@@ -2138,7 +2144,7 @@ mod tests {
         let operation = OperationId::parse("operation:dynamic-first").unwrap();
         let mut context = Context::from_waker(Waker::noop());
         {
-            let mut work = Box::pin(fleet.drive(0, &operation, std::future::pending::<()>()));
+            let mut work = std::pin::pin!(fleet.drive(0, &operation, std::future::pending::<()>()));
             assert!(matches!(work.as_mut().poll(&mut context), Poll::Pending));
         }
         assert_eq!(fleet.unknown_claims().as_ref(), &[1, 2]);
