@@ -43,6 +43,7 @@ import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -869,17 +870,40 @@ def _has_shell_shebang(path: Path) -> bool:
     return bool(SHELL_SHEBANG_RE.match(first.decode("utf-8", "replace")))
 
 
-def repository_files(root: Path, predicate: Any) -> list[Path]:
-    found: list[Path] = []
+@dataclass
+class _FeatureInputs:
+    rust: list[Path] = field(default_factory=list)
+    configs: list[Path] = field(default_factory=list)
+    manifests: list[Path] = field(default_factory=list)
+    environment: list[Path] = field(default_factory=list)
+    toolchains: list[Path] = field(default_factory=list)
+
+
+def _shell_like(path: Path) -> bool:
+    return (path.suffix in SHELL_LIKE_SUFFIXES or path.name in TASK_RUNNER_NAMES
+            or (path.suffix == "" and _has_shell_shebang(path)))
+
+
+def _feature_inputs(root: Path) -> _FeatureInputs:
+    """Inventory once per audit. A path can belong to several scans (e.g. .env.rs)."""
+    found = _FeatureInputs()
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         current = Path(dirpath)
         if current == root:
             dirnames[:] = [d for d in dirnames if d not in UNSCANNED_TOP_LEVEL_DIRS]
         for filename in filenames:
             path = current / filename
-            if predicate(path):
-                found.append(path)
-    return sorted(found)
+            if path.suffix == ".rs":
+                found.rust.append(path)
+            if current.name == ".cargo" and filename in ("config", "config.toml"):
+                found.configs.append(path)
+            if filename == "Cargo.toml":
+                found.manifests.append(path)
+            if _shell_like(path) or filename.startswith(".env") or filename.endswith(".env"):
+                found.environment.append(path)
+            if filename in TOOLCHAIN_FILE_NAMES and current != root:
+                found.toolchains.append(path)
+    return found
 
 
 def _split_top_level(text: str) -> list[str]:
@@ -1230,8 +1254,8 @@ def scan_unstable_features(root: Path, result: ValidationResult) -> int:
             result.extend(problems or decode_problems)
         return text
 
-    rust_files = repository_files(root, lambda p: p.suffix == ".rs")
-    for path in rust_files:
+    inputs = _feature_inputs(root)
+    for path in sorted(inputs.rust):
         text = read_text(path)
         if text is None:
             continue
@@ -1265,7 +1289,7 @@ def scan_unstable_features(root: Path, result: ValidationResult) -> int:
             for literal in literals:
                 if re.search(r"(?<![\w-])-Z", literal.content):
                     emit(rel, f"line/{literal.line}", f"{rel}:{literal.line}: build script passes an unstable -Z flag")
-    for path in repository_files(root, lambda p: p.parent.name == ".cargo" and p.name in ("config", "config.toml")):
+    for path in sorted(inputs.configs):
         rel = path.relative_to(root).as_posix()
         data, _raw, problems = authority.load_toml_document(path, rel, root)
         if data is None:
@@ -1291,7 +1315,7 @@ def scan_unstable_features(root: Path, result: ValidationResult) -> int:
                 result.add_error(ERR_DEP_CONST_INVARIANT, rel, "#/env.RUSTUP_TOOLCHAIN", f"{rel} [env] sets RUSTUP_TOOLCHAIN, which changes the toolchain cargo runs away from the accepted channel")
             elif key.startswith("CARGO_UNSTABLE_"):
                 emit(rel, f"#/env.{key}", f"{rel} [env] sets {key}; cargo honours CARGO_UNSTABLE_* from the process environment (the refused [unstable] table), so it is refused here for consistency")
-    for path in repository_files(root, lambda p: p.name == "Cargo.toml"):
+    for path in sorted(inputs.manifests):
         text = read_text(path)
         if text is None:
             continue
@@ -1300,15 +1324,12 @@ def scan_unstable_features(root: Path, result: ValidationResult) -> int:
             emit(rel, "#/cargo-features", f"{rel} declares unstable cargo-features")
         if MANIFEST_RUSTFLAGS_Z_RE.search(text):
             emit(rel, "#/profile/rustflags", f"{rel} passes an unstable -Z flag in profile rustflags")
-    def shell_like(p: Path) -> bool:
-        return p.suffix in SHELL_LIKE_SUFFIXES or p.name in TASK_RUNNER_NAMES or (p.suffix == "" and _has_shell_shebang(p))
-
-    for path in repository_files(root, lambda p: shell_like(p) or p.name.startswith(".env") or p.name.endswith(".env")):
+    for path in sorted(inputs.environment):
         text = read_text(path)
         if text is None:
             continue
         rel = path.relative_to(root).as_posix()
-        shelly = shell_like(path)
+        shelly = _shell_like(path)
         for number, line in enumerate(text.split("\n"), 1):
             if line.lstrip().startswith("#"):
                 continue
@@ -1326,10 +1347,10 @@ def scan_unstable_features(root: Path, result: ValidationResult) -> int:
                 problem = _override_toolchain_problem(line, channel)
                 if problem is not None:
                     result.add_error(ERR_DEP_CONST_INVARIANT, rel, f"line/{number}", f"{rel}:{number}: {problem}")
-    for path in repository_files(root, lambda p: p.name in TOOLCHAIN_FILE_NAMES and p.parent != root):
+    for path in sorted(inputs.toolchains):
         rel = path.relative_to(root).as_posix()
         result.add_error(ERR_DEP_CONST_INVARIANT, rel, "#", f"{rel} overrides the toolchain for its subtree; only the root {RUST_TOOLCHAIN_PATH} pins the accepted channel")
-    return len(rust_files)
+    return len(inputs.rust)
 
 
 # ---------------------------------------------------------------------------------------------

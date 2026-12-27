@@ -655,6 +655,23 @@ class CheckPolicyDigestDomainRegistrationTests(CheckPolicyFixtureCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body, encoding="utf-8")
 
+    def test_domain_prefilters_keep_positions_and_see_edits(self) -> None:
+        path = "crates/fss-x/src/lib.rs"
+        self._rust(path, 'const DOMAIN: &str = "x";\nenc.text("value");\n')
+        self.assertEqual(check_policy.digest_domain_constants(self.root), [])
+        self.assertEqual(check_policy.inline_encoder_digest_domains(self.root), [])
+        self._rust(
+            path,
+            '#[cfg(test)] mod tests {\nconst DOMAIN: &str = "fss.hidden.v1";\n'
+            'fn f() { enc.text("fss.hidden.v2"); }\n}\n'
+            'pub(crate) const TEST_DOMAIN_1: &[u8] =\nb"fss.live.v1";\n'
+            'fn f() { enc.text(\n"fss.live.v2"); }\n',
+        )
+        self.assertEqual(check_policy.digest_domain_constants(self.root),
+                         [("fss.live.v1", path, 5, "TEST_DOMAIN_1")])
+        self.assertEqual(check_policy.inline_encoder_digest_domains(self.root),
+                         [("fss.live.v2", path, 7)])
+
     def test_planted_unregistered_domain_constant_fails(self) -> None:
         self._registries("| `SCHEMA-DOMAIN-KNOWN-001` | `fss.known.v1` | Core | authority | rule |\n")
         self._rust(

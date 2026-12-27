@@ -5,8 +5,10 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -977,9 +979,38 @@ class SerdeDurableBytesTests(unittest.TestCase):
         report, _ = dependency_audit.audit_workspace(ROOT, ROOT / "architecture/dependency_allowlist.toml")
         self.assertEqual(self.serde_findings(report), [])
 
+    def test_serde_inventory_deduplicates_members_and_refreshes_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            member = root / "crates/z"
+            extra = root / "extra"
+            for directory in (member, member / "target", extra):
+                directory.mkdir(parents=True)
+                (directory / "test.rs").write_text("struct Marker;", encoding="utf-8")
+            manifests = [directory / "Cargo.toml" for directory in (root, member, extra)]
+            if os.name == "posix":
+                (extra / "link.rs").symlink_to(member / "test.rs")
+            rows = [(member / "test.rs", "crates/z/test.rs"), (extra / "test.rs", "extra/test.rs")]
+            self.assertEqual(dependency_audit._serde_source_paths(root, manifests), rows)
+            fresh = member / "first.rs"
+            fresh.write_text("#[derive(Serialize)] struct S;", encoding="utf-8")
+            self.assertEqual(dependency_audit.fss_rust_source_files(root, manifests),
+                             [fresh, member / "test.rs", extra / "test.rs"])
+
 
 class RustLexerTests(unittest.TestCase):
     """Pins the comment/literal masking the durable-bytes and build-script scanners rely on."""
+
+    def test_binding_scanner_matches_unicode_word_boundaries(self) -> None:
+        oracle = re.compile(r"\b(?:pyo3|opencv|ffmpeg_next|gstreamer|onnxruntime|ort|tch)\b")
+        edges = ("", "α", "2", "_", "\n", "::", "🦀", "µ", "match ", "sort,", "®")
+        for name in ("pyo3", "opencv", "ffmpeg_next", "gstreamer", "onnxruntime", "ort", "tch"):
+            for left in edges:
+                for right in edges:
+                    text = left + name + right
+                    self.assertEqual(dependency_audit._has_foreign_binding(text),
+                                     bool(oracle.search(text)), text)
+            self.assertTrue(dependency_audit._has_foreign_binding("sort; match; " + name))
 
     def test_production_views_match_both_independent_lexer_results(self) -> None:
         # Comments disappear from both inputs. ABI and command rules must
@@ -1170,6 +1201,18 @@ class BuildScriptNetworkTests(unittest.TestCase):
         report, rc = dependency_audit.audit_workspace(self.root, self.policy_path)
         self.assertEqual(rc, 1)
         self.assertTrue(any("nested-rogue/build.rs:2" in f["message"] for f in self.net(report)), self.net(report))
+
+    def test_unavailable_metadata_returns_a_failed_audit_instead_of_a_census(self) -> None:
+        (self.root / "Cargo.lock").write_text("", encoding="utf-8")
+        (self.root / "rust-toolchain.toml").write_text('[toolchain]\nchannel="nightly-2026-12-07"', encoding="utf-8")
+        for err, reason in ((subprocess.TimeoutExpired(["cargo"], 30), "timed out"),
+                            (FileNotFoundError("rustup"), "cannot run")):
+            with patch("shutil.which", return_value="/bin/rustup"), patch("subprocess.run", side_effect=err) as run:
+                ok, error, census = dependency_audit.metadata_audit([], {}, root=self.root)
+                self.assertFalse(ok)
+                self.assertIn(reason, error)
+                self.assertEqual(census, [])
+                self.assertEqual(run.call_args.kwargs["timeout"], 30)
 
     def test_resolved_package_build_script_from_metadata_is_scanned(self) -> None:
         external = self.root / "vendor-src" / "netty-1.0.0"

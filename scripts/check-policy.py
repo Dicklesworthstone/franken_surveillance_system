@@ -643,7 +643,12 @@ def digest_domain_constants(root: Path = ROOT) -> list[tuple[str, str, int, str]
         relative = path.relative_to(root)
         if "target" in relative.parts or is_test_rust_path(relative):
             continue
-        text = _without_cfg_test_modules(path.read_text(encoding="utf-8"))
+        source = path.read_text(encoding="utf-8")
+        # Blanking test modules only adds spaces. Neither required literal
+        # can appear as a result of that pass.
+        if "DOMAIN" not in source or "fss." not in source:
+            continue
+        text = _without_cfg_test_modules(source)
         for match in DIGEST_DOMAIN_CONST_RE.finditer(text):
             line = text.count("\n", 0, match.start(1)) + 1
             found.append((match.group(2), relative.as_posix(), line, match.group(1)))
@@ -665,7 +670,10 @@ def inline_encoder_digest_domains(root: Path = ROOT) -> list[tuple[str, str, int
         relative = path.relative_to(root)
         if "target" in relative.parts or is_test_rust_path(relative):
             continue
-        text = _without_cfg_test_modules(path.read_text(encoding="utf-8"))
+        source = path.read_text(encoding="utf-8")
+        if ".text(" not in source or "fss." not in source:
+            continue
+        text = _without_cfg_test_modules(source)
         seen_domains: set[str] = set()
         lines = text.splitlines()
         for match in DIGEST_DOMAIN_ENCODER_RE.finditer(text):

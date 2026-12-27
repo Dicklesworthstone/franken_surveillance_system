@@ -33,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1274,18 +1275,35 @@ def scan_serde_source(text: str) -> list[tuple[int, str]]:
     return sorted(hits)
 
 
-def fss_rust_source_files(root: Path, manifests: list[Path]) -> list[Path]:
+def _serde_source_paths(root: Path, manifests: list[Path]) -> list[tuple[Path, str]]:
     """Every ``*.rs`` under ``crates/`` and under each workspace member directory (``target`` skipped)."""
     directories = [root / "crates"] + [manifest.parent for manifest in manifests if manifest != root / "Cargo.toml"]
-    seen: dict[Path, Path] = {}
+    # Members usually overlap crates/. Keep the first path for a resolved
+    # file, and use the same resolution for sorting and finding locations.
+    resolved_root = root.resolve()
+    seen: dict[Path, tuple[Path, str]] = {}
+    visited: set[Path] = set()
     for directory in directories:
         if not directory.is_dir():
             continue
         for candidate in directory.rglob("*.rs"):
-            if "target" in candidate.relative_to(directory).parts or not candidate.is_file():
+            if candidate in visited or "target" in candidate.relative_to(directory).parts:
                 continue
-            seen.setdefault(candidate.resolve(), candidate)
-    return sorted(seen.values(), key=lambda p: display_path(p, root))
+            visited.add(candidate)
+            if not candidate.is_file():
+                continue
+            resolved = candidate.resolve()
+            if resolved not in seen:
+                try:
+                    relative = resolved.relative_to(resolved_root).as_posix()
+                except ValueError:
+                    relative = sanitize_path(candidate, root)
+                seen[resolved] = (candidate, relative)
+    return sorted(seen.values(), key=lambda row: row[1])
+
+
+def fss_rust_source_files(root: Path, manifests: list[Path]) -> list[Path]:
+    return [path for path, _ in _serde_source_paths(root, manifests)]
 
 
 def _toml_key_line(text: str, key: str) -> int | None:
@@ -1401,9 +1419,8 @@ def serde_durable_bytes_audit(
         if is_serde_codec_crate(name) and not _allowlist_admits(name, policy, transitive=True):
             add(findings, "error", "DEP-AUD-023", lock_path, f"Cargo.lock: serde-family codec package '{name}' is resolved by cargo metadata{_pending_note(name, policy)}", root=root, params={"package": name, "path": "Cargo.lock", "line": None})
 
-    files = fss_rust_source_files(root, manifests or [])
-    for source in files:
-        rel = display_path(source, root)
+    files = _serde_source_paths(root, manifests or [])
+    for source, rel in files:
         try:
             source_text = source.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
@@ -1966,6 +1983,17 @@ def qualify_doctest_audit(findings: list[Finding], script: Path, root: Path = RO
     return False
 
 
+# Start the search at a candidate initial instead of testing a boundary
+# at every character. These names consist only of word characters, so
+# a rejected suffix can never hide a later whole word within the match.
+_BINDING_NAME = re.compile(r"(?:pyo3|opencv|ffmpeg_next|gstreamer|onnxruntime|ort|tch)\b")
+_WORD_START = re.compile(r"\b")
+
+
+def _has_foreign_binding(code: str) -> bool:
+    return any(_WORD_START.match(code, match.start()) for match in _BINDING_NAME.finditer(code))
+
+
 def rust_source_audit(findings: list[Finding], root: Path = ROOT, manifests: list[Path] | None = None) -> dict[str, Any]:
     if manifests is None:
         root_manifest = load_toml(root / "Cargo.toml", root)
@@ -2011,21 +2039,20 @@ def rust_source_audit(findings: list[Finding], root: Path = ROOT, manifests: lis
                     rust_files.append(candidate)
     rust_files.sort()
 
-    def word_rule(*words: str) -> tuple[re.Pattern[str], tuple[str, ...]]:
+    def word_rule(*words: str) -> tuple[Callable[[str], re.Match[str] | None], tuple[str, ...]]:
         # A boundary search tries each character. For rare words, first
         # check for a literal from the very same set of alternatives.
         alternatives = "|".join(map(re.escape, words))
-        return re.compile(rf"\b(?:{alternatives})\b"), words
+        return re.compile(rf"\b(?:{alternatives})\b").search, words
 
     patterns = {
         "unsafe token": word_rule("unsafe"),
-        "C ABI": (re.compile(r"extern\s+\"C\""), ()),
-        "native link attribute": (re.compile(r"#\s*\[\s*link\s*\("), ()),
+        "C ABI": (re.compile(r"extern\s+\"C\"").search, ()),
+        "native link attribute": (re.compile(r"#\s*\[\s*link\s*\(").search, ()),
         "dynamic loading": word_rule("libloading", "dlopen", "LoadLibrary"),
         "second async runtime": word_rule("tokio", "async_std", "async-std", "smol", "glommio", "monoio"),
-        # Common substrings like "ort" and "tch" cost more to prefilter.
-        "foreign media/model binding": (re.compile(r"\b(?:pyo3|opencv|ffmpeg_next|gstreamer|onnxruntime|ort|tch)\b"), ()),
-        "foreign production command": (re.compile(r"Command::new\s*\(\s*\"(?:ffmpeg|ffprobe|python|python3|node)\""), ()),
+        "foreign media/model binding": (_has_foreign_binding, ()),
+        "foreign production command": (re.compile(r"Command::new\s*\(\s*\"(?:ffmpeg|ffprobe|python|python3|node)\"").search, ()),
     }
     for path in rust_files:
         text = path.read_text(encoding="utf-8")
@@ -2035,13 +2062,13 @@ def rust_source_audit(findings: list[Finding], root: Path = ROOT, manifests: lis
         # Preserve literals for rules about ABI names, loader symbols and
         # executable names, which may be supplied as string data.
         scan_code = code_only.replace("#![forbid(unsafe_code)]", "")
-        for label, (pattern, words) in patterns.items():
+        for label, (search, words) in patterns.items():
             if label == "foreign production command" and ("tests" in path.parts or "examples" in path.parts):
                 continue
             haystack = scan_code if label in {"unsafe token", "foreign media/model binding"} else scan
             if words and not any(word in haystack for word in words):
                 continue
-            if pattern.search(haystack):
+            if search(haystack):
                 add(findings, "error", "DEP-AUD-022", path, f"forbidden production construct: {label}", root=root, params={"label": label, "path": path})
 
     return {
@@ -2088,7 +2115,12 @@ def metadata_audit(
             "--format-version",
             "1",
         ]
-        proc = subprocess.run(command, cwd=root, text=True, capture_output=True)
+        try:
+            proc = subprocess.run(command, cwd=root, text=True, capture_output=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            return False, "cargo metadata timed out after 30s", []
+        except OSError as exc:
+            return False, f"cannot run cargo metadata: {exc}", []
         if proc.returncode != 0:
             detail = proc.stderr.strip() or proc.stdout.strip() or "cargo metadata failed"
             return False, detail, []

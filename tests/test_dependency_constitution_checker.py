@@ -1138,6 +1138,34 @@ class TestDependencyConstitutionChecker(ConstitutionCase):
 
     # --- Unstable features ----------------------------------------------------------------
 
+    def test_all_feature_input_classes_apply_and_refresh_in_one_scan(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("target", "src", "src/.cargo", "src/target"):
+                (root / name).mkdir()
+            inputs = {
+                "target/skip.rs": "#![feature(x)]",
+                "src/.env.rs": "#![feature(x)]\nRUSTFLAGS=-Ztest\n",
+                "src/.cargo/config": "[unstable]\n",
+                "src/Cargo.toml": 'cargo-features = ["example"]\n',
+                "src/target/include.rs": "#![feature(x)]",
+                "src/run": "#!/bin/sh\ncargo -Zunstable-options build\n",
+                "src/rust-toolchain": "nightly\n",
+            }
+            for name, text in inputs.items():
+                (root / name).write_text(text, encoding="utf-8")
+            res = dependency_constitution_checker.ValidationResult()
+            self.assertEqual(scan_unstable_features(root, res), 2)
+            expected = ["src/.env.rs", "src/target/include.rs", "src/.cargo/config",
+                        "src/Cargo.toml", "src/.env.rs", "src/run", "src/rust-toolchain"]
+            self.assertEqual([error.file_path for error in res.errors], expected)
+            (root / "src/.env.rs").write_text("struct Clean;", encoding="utf-8")
+            (root / "src/test.rs").write_text("#![feature(y)]", encoding="utf-8")
+            res = dependency_constitution_checker.ValidationResult()
+            self.assertEqual(scan_unstable_features(root, res), 3)
+            self.assertEqual([error.file_path for error in res.errors],
+                             ["src/target/include.rs", "src/test.rs", *expected[2:4], *expected[5:]])
+
     def test_unstable_features_without_registry_are_findings(self) -> None:
         """#![feature(...)] is refused (no unstable-feature registry exists); comments and strings are masked."""
         src = self.tmp_root / "crates" / "fss-x" / "src"

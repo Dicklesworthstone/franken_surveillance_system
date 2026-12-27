@@ -49,6 +49,7 @@ from unsafe_prohibition_checker import (
     audit_unsafe_prohibition,
     check_manifest_lints,
     check_rust_source_file,
+    run_cargo_metadata,
     strip_rust_comments_and_strings,
 )
 
@@ -78,6 +79,29 @@ unsafe_code = "forbid"
 
 class TestUnsafeProhibitionPositiveControls(unittest.TestCase):
     """Positive controls asserting valid crates and the real repository pass."""
+
+    def test_leading_forbid_checks_every_later_occurrence_and_preserves_coordinates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            create_minimal_valid_crate(root)
+            source = root / "src/lib.rs"
+            for prefix in ("#![forbid(unsafe_code)]", "# ! [ forbid(\nunsafe_code ) ]"):
+                line = 2 + prefix.count("\n")
+                source.write_text(prefix + "\nfn ok() {}", encoding="utf-8")
+                self.assertEqual(check_rust_source_file(source, root), [])
+                source.write_text(prefix + '\n// unsafe\nconst TEXT: &str = "unsafe";', encoding="utf-8")
+                self.assertEqual(check_rust_source_file(source, root), [])
+                source.write_text(
+                    prefix + "\n#[cfg_attr(test, allow(unsafe_code))]\n  unsafe {}\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(
+                    [(row.code, row.location) for row in check_rust_source_file(source, root)],
+                    [(ERR_UNSAFE_ATTRIBUTE_PERMITTED, f"line:{line}"),
+                     (ERR_UNSAFE_CONSTRUCT_DETECTED, f"line:{line + 1}:col:3")],
+                )
+            source.write_bytes(b"#![forbid(unsafe_code)]\n\xff")
+            self.assertEqual([row.location for row in check_rust_source_file(source, root)], ["file"])
 
     def test_real_repo_passes(self) -> None:
         """The real repository passes the unsafe prohibition audit with zero errors."""
@@ -897,6 +921,43 @@ unsafe_code = "forbid"
 
 class TestPlantedNegativeMetadataUnreadable(unittest.TestCase):
     """Planted-negative tests for ERR-UNSAFE-METADATA-UNREADABLE-001."""
+
+    def test_metadata_retry_accepts_only_a_dated_nightly_and_keeps_offline_arguments(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            create_minimal_valid_crate(root)
+            toolchain = root / "rust-toolchain.toml"
+            failed = subprocess.CompletedProcess(["cargo"], 1, "", "metadata failed")
+            with unittest.mock.patch("shutil.which", return_value="/bin/rustup"), \
+                 unittest.mock.patch("subprocess.run", return_value=failed) as run:
+                for content in ('toolchain=1', '[toolchain]\nchannel=[]',
+                                '[toolchain]\nchannel="nightly"',
+                                '[toolchain]\nchannel="nightly-2026-02-30"'):
+                    toolchain.write_text(content, encoding="utf-8")
+                    run.reset_mock()
+                    metadata, error = run_cargo_metadata(root)
+                    self.assertIsNone(metadata)
+                    self.assertIn("metadata failed", error)
+                    self.assertEqual(run.call_count, 1)
+                toolchain.write_text('[toolchain]\nchannel="nightly-2026-12-07"', encoding="utf-8")
+                run.reset_mock()
+                run.side_effect = [failed, subprocess.CompletedProcess(["rustup"], 0, "{}", "")]
+                self.assertEqual(run_cargo_metadata(root), ({}, None))
+                first, retry = run.call_args_list
+                self.assertIn("--offline", first.args[0])
+                self.assertEqual(retry.args[0], ["rustup", "run", "nightly-2026-12-07", *first.args[0]])
+                self.assertEqual([step.kwargs["timeout"] for step in (first, retry)], [30, 30])
+                for effects in (
+                    [subprocess.TimeoutExpired(["cargo"], 30)],
+                    [failed, subprocess.TimeoutExpired(["rustup"], 30)],
+                    [FileNotFoundError("cargo unavailable")],
+                ):
+                    run.reset_mock()
+                    run.side_effect = effects
+                    metadata, error = run_cargo_metadata(root)
+                    self.assertIsNone(metadata)
+                    self.assertIn("unavailable" if isinstance(effects[-1], OSError) else "timed out", error)
+                    self.assertEqual(run.call_count, len(effects))
 
     def test_planted_corrupt_cargo_toml_fails(self) -> None:
         """Corrupt syntax in Cargo.toml fails with ERR_METADATA_UNREADABLE."""

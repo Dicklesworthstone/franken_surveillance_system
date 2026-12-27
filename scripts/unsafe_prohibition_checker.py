@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tomllib
 from dataclasses import asdict, dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -345,7 +346,12 @@ def run_cargo_metadata(
         str(target_manifest),
     ]
 
-    proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return None, "cargo metadata timed out after 30s"
+    except OSError as exc:
+        return None, f"cannot run cargo metadata: {exc}"
     if proc.returncode != 0:
         # If cargo is wrapped via rustup or rust-toolchain.toml, try with rustup
         toolchain_file = root / "rust-toolchain.toml"
@@ -353,11 +359,16 @@ def run_cargo_metadata(
         if toolchain_file.is_file() and shutil.which("rustup"):
             try:
                 tc_data = tomllib.loads(toolchain_file.read_text(encoding="utf-8"))
-                channel = tc_data.get("toolchain", {}).get("channel")
-                if channel:
-                    rustup_cmd = ["rustup", "run", channel] + cmd
-                    proc = subprocess.run(rustup_cmd, cwd=root, capture_output=True, text=True)
-            except (OSError, tomllib.TOMLDecodeError, subprocess.SubprocessError) as exc:
+                table = tc_data.get("toolchain")
+                channel = table.get("channel") if isinstance(table, dict) else None
+                # The workspace accepts only a dated nightly. Recreate that
+                # argument from the calendar date before retrying metadata.
+                if not isinstance(channel, str) or not re.fullmatch(r"nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}", channel):
+                    raise ValueError("expected a pinned nightly toolchain")
+                day = date.fromisoformat(channel.removeprefix("nightly-"))
+                rustup_cmd = ["rustup", "run", f"nightly-{day.isoformat()}", *cmd]
+                proc = subprocess.run(rustup_cmd, cwd=root, capture_output=True, text=True, timeout=30)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 rustup_exc = exc
 
     if proc.returncode != 0:
@@ -1429,9 +1440,11 @@ def check_target_roots(
             )
             continue
 
-        # Check stripped content for inner #![forbid(unsafe_code)]
-        stripped = strip_rust_comments_and_strings(raw_text)
-        if not FORBID_UNSAFE_RE.search(stripped):
+        # At offset zero the exact inner attribute cannot be in a comment
+        # or literal. All later positions still require the lexer.
+        if not FORBID_UNSAFE_RE.match(raw_text) and not FORBID_UNSAFE_RE.search(
+            strip_rust_comments_and_strings(raw_text)
+        ):
             findings.append(
                 UnsafeFinding(
                     code=ERR_TARGET_ROOT_MISSING_FORBID,
@@ -1461,11 +1474,11 @@ def check_target_roots(
 def check_rust_source_file(rs_path: Path, root: Path) -> list[UnsafeFinding]:
     """Scans a single Rust source file for unsafe-permitting attributes and unsafe constructs."""
     findings: list[UnsafeFinding] = []
-    rel_path = sanitize_path(rs_path, root)
 
     try:
         raw_text = rs_path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
+        rel_path = sanitize_path(rs_path, root)
         findings.append(
             UnsafeFinding(
                 code=ERR_UNSAFE_CONSTRUCT_DETECTED,
@@ -1477,6 +1490,15 @@ def check_rust_source_file(rs_path: Path, root: Path) -> list[UnsafeFinding]:
         )
         return findings
 
+    # Both diagnostics require the literal "unsafe". Masking can only
+    # replace characters with whitespace. A leading unconditional forbid
+    # is itself neither a permission nor a construct. A second occurrence
+    # anywhere, including in trivia, requires the original full scan.
+    leading = FORBID_UNSAFE_RE.match(raw_text)
+    if raw_text.find("unsafe", leading.end() if leading else 0) == -1:
+        return findings
+
+    rel_path = sanitize_path(rs_path, root)
     stripped = strip_rust_comments_and_strings(raw_text)
     attributes = find_rust_attributes(stripped)
 
