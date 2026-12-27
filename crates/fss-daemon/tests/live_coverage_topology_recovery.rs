@@ -3,7 +3,8 @@
 
 use fss_daemon::error::{DaemonError, ERR_DAEMON_MANIFEST_INVALID_001};
 use fss_daemon::perception::{
-    LiveCoverageTopologySnapshot, LiveCoverageTopologyStatus, LiveCoverageTopologyTracker,
+    CoverageTopologyFault, LiveCoverageTopologySnapshot, LiveCoverageTopologyStatus,
+    LiveCoverageTopologyTracker,
 };
 
 type Observation = (String, String, bool);
@@ -51,6 +52,150 @@ fn assert_matches_batch(
     assert_eq!(snapshot.redundant_zones, oracle.redundant_zones);
     assert_eq!(snapshot.single_point_sensors, oracle.single_point_sensors);
     assert_eq!(snapshot.bridge_uplink_sensors, oracle.bridge_uplink_sensors);
+    Ok(())
+}
+
+#[test]
+fn rc192_all_eight_link_states_match_the_observer_sets() -> TestResult {
+    // Independent of the graph builder and batch solver. With unit uplinks
+    // each active observer contributes one edge-disjoint path to a zone.
+    // Removing every final edge supplies the matching upper bound.
+    let zones = [
+        "zone:entry",
+        "zone:driveway",
+        "zone:backyard",
+        "zone:garage",
+    ];
+    let links = [
+        (1, 0),
+        (2, 0),
+        (2, 1),
+        (3, 1),
+        (3, 2),
+        (4, 3),
+        (5, 3),
+        (5, 2),
+    ];
+    let mut tracker = LiveCoverageTopologyTracker::new("site-rc17-dbsp");
+    for mask in 0_u16..256 {
+        let mut observers: [Vec<String>; 4] = std::array::from_fn(|_| Vec::new());
+        let mut rows = Vec::with_capacity(links.len());
+        for (bit, &(cam, zone)) in links.iter().enumerate() {
+            let sensor = format!("sensor:cam-{cam}");
+            let active = mask & (1 << bit) != 0;
+            rows.push(observation(&sensor, zones[zone], active));
+            if active {
+                observers[zone].push(sensor);
+            }
+        }
+        rows.sort_unstable();
+        let snap = current(&mut tracker, &rows)?;
+        assert_eq!(snap.generation, u64::from(mask) + 1);
+        assert_eq!(current(&mut tracker, &rows)?, snap);
+        assert_eq!(snap.zone_min_cuts.len(), zones.len());
+        for (zone, cameras) in zones.iter().zip(observers) {
+            let cut = snap
+                .zone_min_cuts
+                .iter()
+                .find(|(z, _)| z == zone)
+                .ok_or("missing zone cut")?
+                .1;
+            assert_eq!(cut, cameras.len() as u64, "mask={mask} zone={zone}");
+            let idom = snap
+                .zone_immediate_dominators
+                .iter()
+                .find(|(z, _)| z == zone)
+                .map(|(_, parent)| parent.as_str());
+            match cameras.as_slice() {
+                [] => {
+                    assert!(snap.not_observable_zones.iter().any(|z| z == zone));
+                    assert_eq!(idom, None);
+                }
+                [only] => {
+                    assert!(
+                        snap.single_observer_zones
+                            .iter()
+                            .any(|(z, s)| z == zone && s == only)
+                    );
+                    assert_eq!(idom, Some(format!("sensor/{only}").as_str()));
+                }
+                _ => {
+                    assert!(snap.redundant_zones.iter().any(|z| z == zone));
+                    assert_eq!(idom, Some("plane/site-rc17-dbsp"));
+                }
+            }
+            assert_eq!(tracker.allows_negative_read(zone), !cameras.is_empty());
+        }
+        assert!(!tracker.allows_negative_read("zone:undeclared"));
+    }
+    Ok(())
+}
+
+#[test]
+fn rc192_unit_weight_drift_cannot_hide_a_lost_or_restored_observer() -> TestResult {
+    for active in [true, false] {
+        let mut tracker = LiveCoverageTopologyTracker::new("site:unit-drift");
+        let before = [observation("sensor:a", "zone:entry", active)];
+        let after = [observation("sensor:a", "zone:entry", !active)];
+        let first = current(&mut tracker, &before)?;
+        tracker.inject_zset_drift("sensor:a", "zone:entry", 0)?;
+        assert_eq!(current(&mut tracker, &before)?, first);
+
+        // A retraction to zero removes the row. An insertion of one adds a
+        // normal-looking row. Neither leaves a non-unit weight to discover.
+        tracker.inject_zset_drift("sensor:a", "zone:entry", if active { -1 } else { 1 })?;
+        assert!(!tracker.allows_negative_read("zone:entry"));
+        assert_stale(&tracker, 1);
+        assert!(tracker.reconcile_live_sensors(&after).is_err());
+        tracker.inject_next_fault(CoverageTopologyFault::FailAfterCandidateConstruction);
+        assert!(tracker.reconcile_with_drift_guard(&after).is_err());
+        assert_stale(&tracker, 1);
+        assert_eq!(tracker.drift_fallbacks(), 0);
+
+        let (drifted, snapshot) = tracker.reconcile_with_drift_guard(&after)?;
+        let snapshot = snapshot.ok_or("missing rebuilt topology")?;
+        assert!(drifted);
+        assert_eq!(snapshot.generation, 2);
+        assert_matches_batch(snapshot, &after)?;
+        assert_eq!(tracker.drift_fallbacks(), 1);
+        assert_eq!(tracker.allows_negative_read("zone:entry"), !active);
+        assert_eq!(current(&mut tracker, &after)?.generation, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn rc192_sorted_refresh_checks_every_declaration_and_obeys_cancellation() -> TestResult {
+    let mut tracker = LiveCoverageTopologyTracker::new("site:sorted");
+    let mut obs = [
+        observation("sensor:a", "zone:entry", true),
+        observation("sensor:b", "zone:yard", false),
+    ];
+    let first = current(&mut tracker, &obs)?;
+    assert_eq!(current(&mut tracker, &obs)?, first);
+    obs[1].1 = "zone:garage".to_owned();
+    let changed = current(&mut tracker, &obs)?;
+    assert_eq!(changed.generation, 2);
+    assert_eq!(changed.last_delta_tuples, 0);
+    assert_eq!(changed.not_observable_zones, ["zone:garage"]);
+    obs[0].2 = false;
+    obs[1].2 = true;
+    let exchanged = current(&mut tracker, &obs)?;
+    assert_eq!(exchanged.generation, 3);
+    assert_eq!(exchanged.last_delta_tuples, 2);
+    assert!(!tracker.allows_negative_read("zone:entry"));
+    assert!(tracker.allows_negative_read("zone:garage"));
+    assert!(
+        tracker
+            .reconcile_with_drift_guard_and_cancel(&obs, Some(3), &|| true)
+            .is_err()
+    );
+    assert_stale(&tracker, 3);
+    assert!(!tracker.allows_negative_read("zone:garage"));
+    let restored = current(&mut tracker, &obs)?;
+    assert_eq!(restored.generation, 4);
+    assert_eq!(restored.last_delta_tuples, 0);
+    assert_matches_batch(&restored, &obs)?;
     Ok(())
 }
 

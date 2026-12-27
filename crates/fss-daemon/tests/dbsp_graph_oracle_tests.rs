@@ -9,8 +9,8 @@
 //! `RC-T11` (`fss-rc-bridge-epic-tzu2o.21`) / `RC-17` (`fss-rc-bridge-epic-tzu2o.5`):
 //! DBSP (`ALG-ZSET-001`) + `ALG-BRIDGE-001` + `ALG-DOM-001` (dominators) + `ALG-GH-001`
 //! (Gomory-Hu minimum blind-spot cuts) live equivalence oracle across 1,000 randomized camera
-//! connect/disconnect/tamper/privacy-mask-edit traces (`< 2 ms` per update) plus synthetic delta
-//! drift injection proving automatic full-recompute fallback!
+//! connect/disconnect/tamper/privacy-mask-edit updates (p95 strictly below 2 ms) plus
+//! synthetic delta drift injection to check full-recompute fallback.
 
 use std::error::Error;
 use std::fs::{self, OpenOptions};
@@ -112,7 +112,7 @@ fn rc_t11_dbsp_1000_trace_oracle_bridge_dominators_mincut_and_drift_fallback() -
         (1, 0), // entry covered by cam-1 & cam-2 (min cut = 2 when both active!)
         (1, 1),
         (2, 1), // driveway covered by cam-2 & cam-3
-        (2, 2), // backyard covered ONLY by cam-3 (single-observer dominator & min cut = 1)
+        (2, 2), // backyard is shared with cam-5
         (3, 3),
         (4, 3), // garage covered by cam-4 & cam-5
         (4, 2), // cam-5 also backs up backyard
@@ -120,8 +120,11 @@ fn rc_t11_dbsp_1000_trace_oracle_bridge_dominators_mincut_and_drift_fallback() -
 
     let mut tracker = LiveCoverageTopologyTracker::new("site-rc17-dbsp");
     let mut active_flags = vec![true; declared_links.len()];
-    let mut rng: u64 = 0x5EED_1717_CAFE_BABEu64;
+    let seed = 0x5EED_1717_CAFE_BABEu64;
+    let mut rng = seed;
     let mut latencies_us = Vec::with_capacity(1000);
+    let mut edits = Vec::with_capacity(1000);
+    let mut roots = Vec::with_capacity(1000 * 7 * 32);
 
     for step in 0_u64..1_000 {
         // Deterministic LCG toggling camera/zone observability (simulating disconnects, tamper, mask edits).
@@ -130,6 +133,7 @@ fn rc_t11_dbsp_1000_trace_oracle_bridge_dominators_mincut_and_drift_fallback() -
             .wrapping_add(1442695040888963407);
         let flip_idx = ((rng >> 32) as usize) % active_flags.len();
         active_flags[flip_idx] = !active_flags[flip_idx];
+        edits.push(u8::try_from(flip_idx)?);
 
         let obs: Vec<(String, String, bool)> = declared_links
             .iter()
@@ -151,26 +155,35 @@ fn rc_t11_dbsp_1000_trace_oracle_bridge_dominators_mincut_and_drift_fallback() -
         let elapsed_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
         latencies_us.push(elapsed_us);
 
-        let oracle = LiveCoverageTopologyTracker::recompute_batch_oracle(
+        let mut oracle = LiveCoverageTopologyTracker::recompute_batch_oracle(
             "site-rc17-dbsp",
             inc.generation,
             &obs,
         )?;
 
-        // Bit-identical CGSE output digests across ALL THREE registered graph families:
-        // ALG-BRIDGE-001, ALG-DOM-001, and ALG-GH-001!
-        if inc.projection_digest != oracle.projection_digest
-            || inc.output_digest != oracle.output_digest
-            || inc.decision_path_digest != oracle.decision_path_digest
-            || inc.dominators_output_digest != oracle.dominators_output_digest
-            || inc.min_cut_output_digest != oracle.min_cut_output_digest
-            || inc.zone_immediate_dominators != oracle.zone_immediate_dominators
-            || inc.zone_min_cuts != oracle.zone_min_cuts
-            || inc.not_observable_zones != oracle.not_observable_zones
-            || inc.single_observer_zones != oracle.single_observer_zones
-            || inc.redundant_zones != oracle.redundant_zones
-        {
+        // A full build inserts every active link. The incremental path changes
+        // exactly one link after its first publication. Only elapsed time varies.
+        assert_eq!(inc.generation, step + 1);
+        assert_eq!(
+            oracle.last_delta_tuples,
+            active_flags.iter().filter(|&&on| on).count()
+        );
+        assert_eq!(inc.last_delta_tuples, if step == 0 { 7 } else { 1 });
+        oracle.last_delta_tuples = inc.last_delta_tuples;
+        oracle.compute_duration_us = inc.compute_duration_us;
+        if inc != oracle {
             return Err(format!("DBSP diverged from full batch oracle at step {step}").into());
+        }
+        for digest in [
+            inc.projection_digest,
+            inc.output_digest,
+            inc.decision_path_digest,
+            inc.dominators_output_digest,
+            inc.min_cut_output_digest,
+            inc.dominators_decision_path_digest,
+            inc.min_cut_decision_path_digest,
+        ] {
+            roots.extend_from_slice(&digest.bytes());
         }
 
         // Cross-check mathematical invariants between ALG-BRIDGE-001, ALG-DOM-001, and ALG-GH-001:
@@ -217,10 +230,13 @@ fn rc_t11_dbsp_1000_trace_oracle_bridge_dominators_mincut_and_drift_fallback() -
     latencies_us.sort_unstable();
     let p95_us = latencies_us[(latencies_us.len() * 95) / 100];
     let max_us = *latencies_us.last().unwrap_or(&0);
-    // p95 update latency must stay strictly < 2,000 us (< 2 ms) even in unoptimized debug builds!
-    if p95_us >= 2_000 {
-        return Err(format!("DBSP incremental update p95 {p95_us} us exceeded 2 ms SLO").into());
-    }
+    // Both paths share the solvers. Pin the pre-change sequence from 18135a42c,
+    // in edit order, so identical regressions in both cannot pass this comparison.
+    assert_eq!(
+        ContentDigest::sha256(&roots).to_string(),
+        "sha256:602e463e41ecaf663a717a62acb8cc7f530775c5cb8aed8d14eb5eb9b6c467bf"
+    );
+    let missed = p95_us >= 2_000;
 
     // Inject synthetic Z-set multiplicity drift -> assert automatic full-recompute fallback!
     let final_obs: Vec<(String, String, bool)> = declared_links
@@ -246,15 +262,13 @@ fn rc_t11_dbsp_1000_trace_oracle_bridge_dominators_mincut_and_drift_fallback() -
         )
         .into());
     }
-    let oracle_after = LiveCoverageTopologyTracker::recompute_batch_oracle(
+    let mut oracle_after = LiveCoverageTopologyTracker::recompute_batch_oracle(
         "site-rc17-dbsp",
         recovered.generation,
         &final_obs,
     )?;
-    if recovered.output_digest != oracle_after.output_digest
-        || recovered.dominators_output_digest != oracle_after.dominators_output_digest
-        || recovered.min_cut_output_digest != oracle_after.min_cut_output_digest
-    {
+    oracle_after.compute_duration_us = recovered.compute_duration_us;
+    if recovered != oracle_after {
         return Err("drift fallback snapshot did not match batch oracle bit-for-bit".into());
     }
 
@@ -263,16 +277,22 @@ fn rc_t11_dbsp_1000_trace_oracle_bridge_dominators_mincut_and_drift_fallback() -
         "1000_traces_and_synthetic_drift_fallback",
         "corr:rc-t11:dbsp:1",
         "cognition",
-        1701,
+        seed,
         started.elapsed().as_millis() as u64,
         0,
-        b"1000-random-camera-mask-traces",
-        recovered.min_cut_output_digest.bytes().as_slice(),
-        "pass",
-        None,
+        &edits,
+        &roots,
+        if missed { "fail" } else { "pass" },
+        missed.then_some("ERR-CLAIM-SLO-MEASUREMENT-NOT-PASSED-001"),
         &format!(
-            "1000 traces matched ALG-BRIDGE-001 + ALG-DOM-001 + ALG-GH-001 oracle bit-for-bit (p95={p95_us}us max={max_us}us <2ms); synthetic ZSet drift triggered automatic fallback count=1"
+            "1000 updates matched ALG-BRIDGE-001, ALG-DOM-001 and ALG-GH-001. p95={p95_us}us max={max_us}us. Target p95 < 2000us. Drift fallback count=1"
         ),
     )?;
+    if missed {
+        return Err(format!(
+            "DBSP incremental update p95 {p95_us} us exceeded 2 ms SLO (max={max_us}us)"
+        )
+        .into());
+    }
     Ok(())
 }

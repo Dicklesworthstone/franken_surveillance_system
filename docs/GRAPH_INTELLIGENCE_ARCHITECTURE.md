@@ -16,6 +16,32 @@ FSS contains several different graphs whose algorithms directly affect observabi
 Nodes: cameras, microphones, drones, network links, power sources, gateways, archive endpoints.
 Edges: connectivity, shared failure domain, power dependency, bandwidth route, credential/account dependency.
 
+The daemon's live coverage tracker receives one primary-zone declaration per
+sensor from `DaemonSupervisor::refresh_live_coverage_topology`. It checks cancellation,
+capacity and the expected generation first. On a current or explicitly empty
+publication, an exact ordered match of all declarations and active unit
+weights can reuse that publication. This check walks the inputs in linear
+time with constant extra space. Reordering or duplicates take the normal
+set-union path. A change to an inactive declaration still changes the graph.
+
+Stale results cannot serve a read. Even a single injected retraction to zero
+invalidates the publication until the drift guard reconstructs it. Failed
+repairs preserve the committed inputs and the need for repair. For changed
+inputs the tracker verifies the coverage witnesses before deriving both
+weighted graphs from the same sensor and zone identities. The bridge graph
+keeps all declared uplinks. The weighted graphs omit uplinks to sensors
+without active coverage. All zones remain present, including zones with no
+path from the plane. A missing solver answer invalidates the candidate.
+
+`COST-GRAPH-001` accounts for each run of `ALG-BRIDGE-001`, `ALG-DOM-001`
+and `ALG-GH-001`. Changed inputs still pay for the full solvers. RC-T11
+compares seven result and decision digests over 1,000 deterministic edits
+with the pre-change trace. It records p95 and the maximum separately and
+fails at p95 of 2,000 microseconds or more. This fixture alone cannot
+establish deployment latency or authorize an action. The tracker is
+derived in memory. Restarting rebuilds it from the current declarations
+and verified storage projection without a persistent format migration.
+
 ### Spatial visibility graph
 
 Nodes: cameras, poses, zones, surfaces, portals, occluders, coverage cells.

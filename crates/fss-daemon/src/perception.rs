@@ -26,7 +26,7 @@ use fss_fusion::ScoreCalibration;
 use fss_graph_algorithms::bridges::GraphBudget;
 use fss_graph_algorithms::certified::Budget as CertifiedBudget;
 use fss_graph_algorithms::coverage::{
-    CoverageObservation, CoverageSinglePoints, SensorCoverageProjection, ZoneState,
+    CoverageObservation, CoverageSinglePoints, SensorCoverageProjection, ZONE_PREFIX, ZoneState,
 };
 use fss_graph_algorithms::dominators::{self, DominanceDirection};
 use fss_graph_algorithms::gomory_hu;
@@ -1295,6 +1295,7 @@ pub struct LiveCoverageTopologyTracker {
     declared_pairs: BTreeSet<(String, String)>,
     generation: u64,
     drift_fallbacks: u64,
+    pending_zset_drift: bool,
     max_observations: usize,
     latest: Option<LiveCoverageTopologySnapshot>,
     status: LiveCoverageTopologyStatus,
@@ -1313,6 +1314,7 @@ impl LiveCoverageTopologyTracker {
             declared_pairs: BTreeSet::new(),
             generation: 0,
             drift_fallbacks: 0,
+            pending_zset_drift: false,
             max_observations: DEFAULT_MAX_TOPOLOGY_OBSERVATIONS,
             latest: None,
             status: LiveCoverageTopologyStatus::Uninitialized,
@@ -1431,12 +1433,16 @@ impl LiveCoverageTopologyTracker {
     }
 
     /// Injects synthetic Z-set multiplicity drift for deterministic fallback verification (`RC-17`).
+    /// Nonzero changes invalidate reads until a guarded rebuild commits.
     pub fn inject_zset_drift(
         &mut self,
         sensor_id: impl Into<String>,
         zone_scope: impl Into<String>,
         delta_weight: i64,
     ) -> Result<(), DaemonError> {
+        if delta_weight == 0 {
+            return Ok(());
+        }
         let mut drift = ZSet::new();
         drift
             .add_weight((sensor_id.into(), zone_scope.into()), delta_weight)
@@ -1449,6 +1455,11 @@ impl LiveCoverageTopologyTracker {
                 .map_err(|err| DaemonError::InvalidConfig {
                     detail: format!("inject_zset_drift apply failed: {err}"),
                 })?;
+        // A retraction to zero disappears and an insertion of one looks ordinary.
+        // Remember the invalidation even if all remaining weights are one or a
+        // failed repair supersedes the visible error.
+        self.pending_zset_drift = true;
+        self.record_invalidation("zset_drift", None);
         Ok(())
     }
 
@@ -1559,7 +1570,36 @@ impl LiveCoverageTopologyTracker {
             });
         }
 
-        let zset_corrupted = self.active_zset.iter().any(|(_, &w)| w != 1);
+        // The supervisor supplies one row per sensor in identity order. Compare both
+        // complete ordered inputs without allocating, including inactive declarations,
+        // unit multiplicities and the end of each iterator. Unsorted or repeated rows
+        // fall through to the usual set union. A stale publication is never reusable.
+        if armed_fault.is_none()
+            && matches!(
+                self.status,
+                LiveCoverageTopologyStatus::Current { .. }
+                    | LiveCoverageTopologyStatus::Empty { .. }
+            )
+            && observations.len() == self.declared_pairs.len()
+            && self
+                .declared_pairs
+                .iter()
+                .map(|(s, z)| (s, z))
+                .eq(observations.iter().map(|(s, z, _)| (s, z)))
+            && self
+                .active_zset
+                .iter()
+                .map(|((s, z), &weight)| (s, z, weight))
+                .eq(observations
+                    .iter()
+                    .filter(|row| row.2)
+                    .map(|(s, z, _)| (s, z, 1)))
+        {
+            return Ok((false, self.latest.as_ref()));
+        }
+
+        let zset_corrupted =
+            self.pending_zset_drift || self.active_zset.iter().any(|(_, &w)| w != 1);
         if zset_corrupted && !allow_drift_fallback {
             self.record_invalidation("zset_drift", Some(observations));
             return Err(DaemonError::InvalidConfig {
@@ -1625,18 +1665,16 @@ impl LiveCoverageTopologyTracker {
                         });
                     }
                 }
-                let existing_keys: Vec<(String, String)> =
-                    self.active_zset.iter().map(|(k, _)| k.clone()).collect();
-                for key in existing_keys {
-                    if !target_active.contains(&key) {
-                        let w = self.active_zset.weight(&key);
-                        if let Err(err) = delta.add_weight(key, -w) {
-                            self.record_invalidation("zset_delta_failed", Some(observations));
-                            return Err(DaemonError::InvalidConfig {
-                                detail: format!("coverage ZSet delta retract failed: {err}"),
-                            });
-                        }
-                    }
+                let retracted = self
+                    .active_zset
+                    .iter()
+                    .filter(|(key, _)| !target_active.contains(*key))
+                    .try_for_each(|(key, &weight)| delta.add_weight(key.clone(), -weight));
+                if let Err(err) = retracted {
+                    self.record_invalidation("zset_delta_failed", Some(observations));
+                    return Err(DaemonError::InvalidConfig {
+                        detail: format!("coverage ZSet delta retract failed: {err}"),
+                    });
                 }
 
                 let declared_changed = next_declared != self.declared_pairs;
@@ -1710,6 +1748,7 @@ impl LiveCoverageTopologyTracker {
         self.declared_pairs = candidate_declared;
         self.generation = next_gen;
         self.drift_fallbacks = next_drift_fallbacks;
+        self.pending_zset_drift = false;
         self.status = if candidate_snapshot.is_some() {
             LiveCoverageTopologyStatus::Current {
                 generation: next_gen,
@@ -1757,8 +1796,8 @@ impl LiveCoverageTopologyTracker {
         started_at: Instant,
     ) -> Result<LiveCoverageTopologySnapshot, DaemonError> {
         let mut cov_obs = Vec::with_capacity(declared_pairs.len());
-        for (sensor_id, zone_scope) in declared_pairs {
-            let weight = active_zset.weight(&(sensor_id.clone(), zone_scope.clone()));
+        for key @ (sensor_id, zone_scope) in declared_pairs {
+            let weight = active_zset.weight(key);
             let witnesses = u64::try_from(weight.max(0)).unwrap_or(0);
             cov_obs.push(CoverageObservation {
                 sensor_id: sensor_id.clone(),
@@ -1771,6 +1810,7 @@ impl LiveCoverageTopologyTracker {
                 detail: format!("SensorCoverageProjection build failed: {err}"),
             }
         })?;
+        drop(cov_obs);
         let budget = GraphBudget::registered(&projection.graph);
         let single_points =
             projection
@@ -1808,43 +1848,25 @@ impl LiveCoverageTopologyTracker {
 
         // Certify ALG-DOM-001 (dominators from plane root) and ALG-GH-001 (Gomory-Hu minimum
         // blind-spot edge cuts) over canonical weighted coverage projections (`RC-17`).
-        let root_node = format!("plane/{site_id}");
-        let mut all_sensors: BTreeSet<String> = BTreeSet::new();
-        let mut all_zones: BTreeSet<String> = BTreeSet::new();
-        let mut active_sensors: BTreeSet<String> = BTreeSet::new();
-        let mut active_links: Vec<(String, String)> = Vec::new();
-        for (sensor_id, zone_scope) in declared_pairs {
-            all_sensors.insert(sensor_id.clone());
-            all_zones.insert(zone_scope.clone());
-            if active_zset.weight(&(sensor_id.clone(), zone_scope.clone())) > 0 {
-                active_sensors.insert(sensor_id.clone());
-                active_links.push((sensor_id.clone(), zone_scope.clone()));
-            }
-        }
+        // single_points validated the projection against every witness. Its canonical
+        // edges run from lower to higher identity (plane/ < sensor/ < zone/). Keep all
+        // nodes. Only the bridge graph gives a sensor with no active zone an uplink.
+        let graph = &projection.graph;
+        let root_node = projection.plane.as_str();
         let mut dir_builder = WeightedGraphBuilder::directed("capacity:sensor-paths");
         let mut undir_builder = WeightedGraphBuilder::undirected("capacity:sensor-paths");
-        dir_builder.add_node(&root_node);
-        undir_builder.add_node(&root_node);
-        for s in &all_sensors {
-            let s_node = format!("sensor/{s}");
-            dir_builder.add_node(&s_node);
-            undir_builder.add_node(&s_node);
+        for node in graph.ids() {
+            dir_builder.add_node(node);
+            undir_builder.add_node(node);
         }
-        for z in &all_zones {
-            let z_node = format!("zone/{z}");
-            dir_builder.add_node(&z_node);
-            undir_builder.add_node(&z_node);
-        }
-        for s in &active_sensors {
-            let s_node = format!("sensor/{s}");
-            dir_builder.add_arc(&root_node, &s_node, 1);
-            undir_builder.add_arc(&root_node, &s_node, 1);
-        }
-        for (s, z) in &active_links {
-            let s_node = format!("sensor/{s}");
-            let z_node = format!("zone/{z}");
-            dir_builder.add_arc(&s_node, &z_node, 1);
-            undir_builder.add_arc(&s_node, &z_node, 1);
+        for &(from, to) in graph.edges() {
+            let a = graph.id(from);
+            if a == root_node && graph.neighbours(to).len() == 1 {
+                continue;
+            }
+            let b = graph.id(to);
+            dir_builder.add_arc(a, b, 1);
+            undir_builder.add_arc(a, b, 1);
         }
         let dir_graph = dir_builder
             .build()
@@ -1863,26 +1885,22 @@ impl LiveCoverageTopologyTracker {
         ));
         let dom_run = dominators::dominators(
             &dir_graph,
-            &root_node,
+            root_node,
             DominanceDirection::Dominators,
             dom_budget,
         )
         .map_err(|err| DaemonError::InvalidConfig {
             detail: format!("ALG-DOM-001 dominators failed: {err}"),
         })?;
-        let dom_map: BTreeMap<&str, &str> = dom_run
+        // Immediate dominators are already in canonical identity order. Unreachable
+        // zones have no entry, just as in the batch solver.
+        let zone_immediate_dominators = dom_run
             .output
             .immediate_dominators
             .iter()
-            .map(|(n, idom)| (n.as_str(), idom.as_str()))
-            .collect();
-        let zone_immediate_dominators: Vec<(String, String)> = all_zones
-            .iter()
-            .filter_map(|z| {
-                let z_node = format!("zone/{z}");
-                dom_map
-                    .get(z_node.as_str())
-                    .map(|idom| (z.clone(), (*idom).to_owned()))
+            .filter_map(|(node, parent)| {
+                node.strip_prefix(ZONE_PREFIX)
+                    .map(|zone| (zone.to_owned(), parent.clone()))
             })
             .collect();
         let dominators_output_digest = dom_run.output_digest;
@@ -1896,14 +1914,17 @@ impl LiveCoverageTopologyTracker {
                 detail: format!("ALG-GH-001 gomory_hu_tree failed: {err}"),
             }
         })?;
-        let zone_min_cuts: Vec<(String, u64)> = all_zones
-            .iter()
-            .map(|z| {
-                let z_node = format!("zone/{z}");
-                let cut = gh_run.output.min_cut(&root_node, &z_node).unwrap_or(0);
-                (z.clone(), cut)
-            })
-            .collect();
+        let mut zone_min_cuts = Vec::with_capacity(single_points.zones.len());
+        for node in graph.ids() {
+            if let Some(zone) = node.strip_prefix(ZONE_PREFIX) {
+                let cut = gh_run.output.min_cut(root_node, node).ok_or_else(|| {
+                    DaemonError::InvalidConfig {
+                        detail: "ALG-GH-001 missing root-to-zone cut".to_owned(),
+                    }
+                })?;
+                zone_min_cuts.push((zone.to_owned(), cut));
+            }
+        }
         let min_cut_output_digest = gh_run.output_digest;
 
         let compute_duration_us =
