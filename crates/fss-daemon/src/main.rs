@@ -854,10 +854,21 @@ fn fail_daemon(json: bool, error: &DaemonError, message: &'static str) -> ExitCo
     emit_failure(
         json,
         error.error_id(),
-        message,
+        failure_guidance(error, message),
         error.control_evidence_json().as_deref(),
     );
     ExitCode::FAILURE
+}
+
+fn failure_guidance(error: &DaemonError, fallback: &'static str) -> &'static str {
+    use fss_object::effect_journal::EFFECT_JOURNAL_NAMESPACE_CHANGED;
+    match error {
+        DaemonError::ControlHistory(EFFECT_JOURNAL_NAMESPACE_CHANGED)
+        | DaemonError::NotificationHistory(EFFECT_JOURNAL_NAMESPACE_CHANGED) => {
+            "The effect journal physical namespace changed. Inspect the original stopped site and reconcile outstanding operations. Do not replay or resend from a copy."
+        }
+        _ => fallback,
+    }
 }
 
 // Keep untrusted paths, routes, and manifest details out of both renderers.
@@ -891,6 +902,32 @@ const fn help_text() -> &'static str {
 #[cfg(test)]
 mod sampling_cli_tests {
     use super::*;
+
+    #[test]
+    fn copied_histories_keep_the_public_reason_without_echoing_private_storage_details() {
+        use fss_object::effect_journal::EFFECT_JOURNAL_NAMESPACE_CHANGED;
+        use fss_runtime::effect_journal::EffectPersistenceError;
+        let fallback = "Inspect the stopped site.";
+        for wrap in [
+            DaemonError::ControlHistory,
+            DaemonError::NotificationHistory,
+        ] {
+            let copied = wrap(EFFECT_JOURNAL_NAMESPACE_CHANGED);
+            assert_eq!(copied.error_id(), "ERR-OP-RECONCILIATION-REQUIRED-001");
+            let reason = failure_guidance(&copied, fallback);
+            assert!(reason.contains("effect journal physical namespace changed"));
+            assert!(reason.contains("Do not replay or resend"));
+            for other in [
+                EffectPersistenceError::Storage("/private/site".into()),
+                EffectPersistenceError::InvalidHistory(
+                    "effect journal physical namespace changed /private/site",
+                ),
+                EffectPersistenceError::PinMismatch,
+            ] {
+                assert_eq!(failure_guidance(&wrap(other), fallback), fallback);
+            }
+        }
+    }
 
     #[test]
     fn indeterminate_operation_survives_private_io_refusal()

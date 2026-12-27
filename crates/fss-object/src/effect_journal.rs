@@ -37,6 +37,10 @@ pub use archive::ArchivedEffectJournal;
 pub const EFFECT_JOURNAL_RECORD_DOMAIN: &str = "fss.runtime_effect_journal_record.v1";
 /// Original absolute path, directory, and lock identity of a local effect journal.
 pub const EFFECT_JOURNAL_NAMESPACE_DOMAIN: &str = "fss.runtime_effect_journal_namespace.v1";
+/// The retained record was committed under another physical namespace. Callers
+/// can identify this failure without formatting private storage diagnostics.
+pub const EFFECT_JOURNAL_NAMESPACE_CHANGED: EffectPersistenceError =
+    EffectPersistenceError::InvalidHistory("effect journal physical namespace changed");
 const RECORD_OVERHEAD: usize = 8 + EFFECT_JOURNAL_RECORD_DOMAIN.len() + 33 + 8 + 1 + 33 + 8;
 const MAX_PATH_COMPONENTS: usize = 256;
 
@@ -188,9 +192,7 @@ impl FileEffectJournal {
                 .map_err(storage)?;
             let record = decode_record(&bytes, limits.max_record_bytes)?;
             if record.namespace != namespace {
-                return Err(EffectPersistenceError::InvalidHistory(
-                    "effect journal physical namespace changed",
-                ));
+                return Err(EFFECT_JOURNAL_NAMESPACE_CHANGED);
             }
             if ordered.insert(record.sequence, (digest, record)).is_some() {
                 return Err(EffectPersistenceError::InvalidHistory(
