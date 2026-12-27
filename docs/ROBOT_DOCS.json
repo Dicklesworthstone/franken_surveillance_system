@@ -417,6 +417,16 @@
       "id": "ERR-ALERT-ROUTE-INVALID-001"
     },
     {
+      "description": "the supplied approval does not match this operational intent at its current basis",
+      "guidance": "refresh the preview and obtain approval for that exact request",
+      "id": "ERR-APPROVAL-MISMATCH-001"
+    },
+    {
+      "description": "the requested operational intent requires an explicit approval digest",
+      "guidance": "review the exact preview and obtain operator approval before committing",
+      "id": "ERR-APPROVAL-REQUIRED-001"
+    },
+    {
       "description": "remote archive unavailable",
       "guidance": "local spool obligation; bounded retry",
       "id": "ERR-ARCHIVE-UNREACHABLE-001"
@@ -560,6 +570,11 @@
       "description": "capability registry or markdown documentation file is missing or corrupt",
       "guidance": "repair or restore capability registry file",
       "id": "ERR-CAPABILITY-CORRUPT-FILE-001"
+    },
+    {
+      "description": "the selected operational target or evidence view requires a capability outside the effective grant",
+      "guidance": "obtain explicit authority for that target or narrow the request",
+      "id": "ERR-CAPABILITY-DENIED-001"
     },
     {
       "description": "capability registry digest does not match canonical encoding of sorted rows",
@@ -1130,6 +1145,11 @@
       "description": "effective observability cannot be established",
       "guidance": "abstain/escalate health alert",
       "id": "ERR-COVERAGE-UNKNOWN-001"
+    },
+    {
+      "description": "the requested live daemon service is unavailable",
+      "guidance": "check the service and follow the response backoff guidance. Preserve any uncertain submission for reconciliation",
+      "id": "ERR-DAEMON-OFFLINE-001"
     },
     {
       "description": "media decode failed",
@@ -1735,6 +1755,11 @@
       "description": "Exact native original prefix, acknowledged first-N range, package/backend/threshold, native schedule or current source/privacy identity is inconsistent",
       "guidance": "Review the explicit bounded selection and current custody. Read-ahead remains retained but outside the selected range; never infer EOF or replace originals.",
       "id": "ERR-HTTP-PREFIX-SENTINEL-REQUEST-001"
+    },
+    {
+      "description": "an evidence expansion exceeds its admitted count, range, size or work allowance",
+      "guidance": "narrow the expansion and check remaining disclosure charges before retrying",
+      "id": "ERR-HYDRATION-BOUNDS-001"
     },
     {
       "description": "H2 decision artifact privacy class is not `private:property`, the only privacy class fss-core uses; raw or unredacted media included (code `invalid_privacy_class`)",
@@ -2357,6 +2382,11 @@
       "id": "ERR-OP-PRECONDITION-FAILED-001"
     },
     {
+      "description": "no matching operation receipt is visible in the selected committed journal. The effect outcome is unknown",
+      "guidance": "check the deployment, operation and original preparation. Reconcile uncertain delivery with the owner. Never infer permission to send again",
+      "id": "ERR-OP-RECEIPT-UNAVAILABLE-001"
+    },
+    {
       "description": "pending unresolved operation must be reconciled before further mutation",
       "guidance": "reconcile pending sequence before retry",
       "id": "ERR-OP-RECONCILIATION-REQUIRED-001"
@@ -2365,6 +2395,11 @@
       "description": "operation registry row drift between machine registry and markdown mirror",
       "guidance": "synchronize architecture/agent_operations.json and registries/AGENT_OPERATIONS.md",
       "id": "ERR-OP-REGISTRY-DRIFT-001"
+    },
+    {
+      "description": "the requested input, visible subject or lifecycle transition does not meet the operation's domain rules",
+      "guidance": "correct the stated condition or wait for the named dependency according to the response. This gives no evidence that a plan changed",
+      "id": "ERR-OP-REQUEST-REFUSED-001"
     },
     {
       "description": "typed Rust operation table drifted from or is missing versus the machine registry",
@@ -2395,6 +2430,11 @@
       "description": "surveillance operation not registered in time uncertainty budget catalog",
       "guidance": "register operation tolerance before evaluation",
       "id": "ERR-OPERATION-UNREGISTERED-001"
+    },
+    {
+      "description": "a bounded operational query, probe or intent exceeds its admitted limits",
+      "guidance": "narrow the target or reduce the requested work",
+      "id": "ERR-OPS-BOUNDS-001"
     },
     {
       "description": "package detection refused at a named segment by retained custody, decode, preprocessing, model execution or head projection; no partial report",
@@ -3689,7 +3729,11 @@
         "ERR-AGENT-SESSION-STALE-001",
         "ERR-BUDGET-EXHAUSTED-001",
         "ERR-AGENT-CONTEXT-INCOMPLETE-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-CLOCK-UNCERTAIN-001"
       ],
       "exitIdentities": [
         "EXIT-OK-000",
@@ -3736,7 +3780,11 @@
         "ERR-BUDGET-EXHAUSTED-001",
         "ERR-AGENT-CONTEXT-INCOMPLETE-001",
         "ERR-AGENT-HANDOFF-NOT-FOUND-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-CLOCK-UNCERTAIN-001"
       ],
       "exitIdentities": [
         "EXIT-OK-000",
@@ -3782,7 +3830,11 @@
         "ERR-AUTH-DENIED-001",
         "ERR-BUDGET-EXHAUSTED-001",
         "ERR-AGENT-SESSION-NOT-FOUND-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-CLOCK-UNCERTAIN-001"
       ],
       "exitIdentities": [
         "EXIT-OK-000",
@@ -3828,11 +3880,22 @@
         "ERR-AGENT-SESSION-STALE-001",
         "ERR-AUTH-DENIED-001",
         "ERR-STREAM-CONTINUITY-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-AGENT-FOLLOW-ANCHOR-FOREIGN-001",
+        "ERR-AGENT-FOLLOW-ANCHOR-AHEAD-001",
+        "ERR-AGENT-FOLLOW-ANCHOR-UNKNOWN-001",
+        "ERR-AGENT-FOLLOW-CONTINUATION-001",
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-CLOCK-UNCERTAIN-001",
+        "ERR-BUDGET-EXHAUSTED-001"
       ],
       "exitIdentities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005"
       ],
       "gate": "QL-AGENT-001",
       "id": "AOP-004",
@@ -3858,7 +3921,9 @@
         "refresh_and_retry",
         "rebase_required",
         "backoff",
-        "resume_from_continuation"
+        "resume_from_continuation",
+        "operator_action_required",
+        "never_unchanged"
       ],
       "status": "specified"
     },
@@ -3872,11 +3937,31 @@
         "ERR-AGENT-CONTEXT-INCOMPLETE-001",
         "ERR-AUTH-DENIED-001",
         "ERR-BUDGET-EXHAUSTED-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-AGENT-EVENT-NOT-FOUND-001",
+        "ERR-AGENT-RESNAPSHOT-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
+        "ERR-AGENT-SESSION-STALE-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-CLOCK-UNCERTAIN-001",
+        "ERR-CAPABILITY-DENIED-001",
+        "ERR-DAEMON-OFFLINE-001",
+        "ERR-OPS-BOUNDS-001",
+        "ERR-CLI-MALFORMED-VALUE-001",
+        "ERR-HYDRATION-BOUNDS-001",
+        "ERR-EVIDENCE-DELETED-001",
+        "ERR-DECODE-001",
+        "ERR-PRIVACY-MASK-001",
+        "ERR-PRIVACY-MASK-POLICY-001",
+        "ERR-PRIVACY-MASK-RESOLUTION-001",
+        "ERR-PRIVACY-UNMASKED-ACCESS-REFUSED-001"
       ],
       "exitIdentities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005",
+        "EXIT-CLI-MALFORMED-VALUE-002"
       ],
       "gate": "QL-AGENT-001",
       "id": "AOP-005",
@@ -3901,7 +3986,9 @@
         "refresh_and_retry",
         "rebase_required",
         "backoff",
-        "resume_from_continuation"
+        "resume_from_continuation",
+        "operator_action_required",
+        "never_unchanged"
       ],
       "status": "specified"
     },
@@ -3915,11 +4002,29 @@
         "ERR-AGENT-AMBIGUOUS-001",
         "ERR-AUTH-DENIED-001",
         "ERR-BUDGET-EXHAUSTED-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+        "ERR-AGENT-WORK-CLAIM-CONFLICT-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
+        "ERR-AGENT-SESSION-STALE-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-CLOCK-UNCERTAIN-001",
+        "ERR-PRECONDITION-STALE-001",
+        "ERR-IDEMPOTENCY-CONFLICT-001",
+        "ERR-OP-TIMEOUT-001",
+        "ERR-EVIDENCE-MISSING-001",
+        "ERR-SUPERVISOR-RETAINED-CANCELLED-001",
+        "ERR-CAPABILITY-DENIED-001",
+        "ERR-OPS-BOUNDS-001",
+        "ERR-CLI-MALFORMED-VALUE-001"
       ],
       "exitIdentities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005",
+        "EXIT-CLI-MALFORMED-VALUE-002"
       ],
       "gate": "QL-AGENT-001",
       "id": "AOP-006",
@@ -3947,7 +4052,9 @@
         "backoff",
         "reconciliation_required",
         "operator_action_required",
-        "resume_from_continuation"
+        "resume_from_continuation",
+        "safe_read_retry",
+        "never_unchanged"
       ],
       "status": "specified"
     },
@@ -3961,11 +4068,34 @@
         "ERR-AGENT-NO-AFFORDANCE-001",
         "ERR-AGENT-AFFORDANCE-INVALIDATED-001",
         "ERR-AUTH-DENIED-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
+        "ERR-OP-RECONCILIATION-REQUIRED-001",
+        "ERR-EVIDENCE-MISSING-001",
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
+        "ERR-AGENT-SESSION-STALE-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-BUDGET-EXHAUSTED-001",
+        "ERR-CLOCK-UNCERTAIN-001",
+        "ERR-RESTORE-EFFECT-FENCED-001",
+        "ERR-SCHEMA-UNSUPPORTED-001",
+        "ERR-ALERT-ROUTE-INVALID-001",
+        "ERR-ALERT-AUTHORITY-001",
+        "ERR-ALERT-NOT-ELIGIBLE-001",
+        "ERR-ALERT-APPROVAL-STALE-001",
+        "ERR-ALERT-CLOCK-001",
+        "ERR-CAPABILITY-DENIED-001",
+        "ERR-DAEMON-OFFLINE-001",
+        "ERR-OPS-BOUNDS-001",
+        "ERR-CLI-MALFORMED-VALUE-001"
       ],
       "exitIdentities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005",
+        "EXIT-CLI-MALFORMED-VALUE-002"
       ],
       "gate": "QL-AGENT-001",
       "id": "AOP-007",
@@ -3990,7 +4120,9 @@
         "rebase_required",
         "backoff",
         "operator_action_required",
-        "resume_from_continuation"
+        "resume_from_continuation",
+        "reconciliation_required",
+        "never_unchanged"
       ],
       "status": "specified"
     },
@@ -4004,12 +4136,38 @@
         "ERR-IDEMPOTENCY-CONFLICT-001",
         "ERR-LEASE-STALE-001",
         "ERR-PRECONDITION-STALE-001",
+        "ERR-AGENT-AFFORDANCE-INVALIDATED-001",
         "ERR-AUTH-DENIED-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
+        "ERR-OP-RECEIPT-UNAVAILABLE-001",
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
+        "ERR-AGENT-SESSION-STALE-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-BUDGET-EXHAUSTED-001",
+        "ERR-CLOCK-UNCERTAIN-001",
+        "ERR-RESTORE-EFFECT-FENCED-001",
+        "ERR-SCHEMA-UNSUPPORTED-001",
+        "ERR-ALERT-ROUTE-INVALID-001",
+        "ERR-ALERT-AUTHORITY-001",
+        "ERR-ALERT-NOT-ELIGIBLE-001",
+        "ERR-ALERT-APPROVAL-STALE-001",
+        "ERR-ALERT-CLOCK-001",
+        "ERR-ALERT-DISPATCH-001",
+        "ERR-CAPABILITY-DENIED-001",
+        "ERR-DAEMON-OFFLINE-001",
+        "ERR-APPROVAL-REQUIRED-001",
+        "ERR-APPROVAL-MISMATCH-001",
+        "ERR-OPS-BOUNDS-001",
+        "ERR-CLI-MALFORMED-VALUE-001"
       ],
       "exitIdentities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005",
+        "EXIT-CLI-MALFORMED-VALUE-002"
       ],
       "gate": "QL-AGENT-001",
       "id": "AOP-008",
@@ -4035,7 +4193,9 @@
         "backoff",
         "reconciliation_required",
         "operator_action_required",
-        "resume_from_continuation"
+        "resume_from_continuation",
+        "refresh_and_retry",
+        "rebase_required"
       ],
       "status": "specified"
     },
@@ -4048,11 +4208,14 @@
         "ERR-OP-TIMEOUT-001",
         "ERR-LEASE-STALE-001",
         "ERR-AUTH-DENIED-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-OP-RECEIPT-UNAVAILABLE-001",
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001"
       ],
       "exitIdentities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005"
       ],
       "gate": "QL-AGENT-001",
       "id": "AOP-009",
@@ -4078,7 +4241,8 @@
         "refresh_and_retry",
         "backoff",
         "reconciliation_required",
-        "resume_from_continuation"
+        "resume_from_continuation",
+        "operator_action_required"
       ],
       "status": "specified"
     },
@@ -4092,11 +4256,23 @@
         "ERR-LEASE-STALE-001",
         "ERR-EFFECT-INDETERMINATE-001",
         "ERR-AUTH-DENIED-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
+        "ERR-AGENT-SESSION-STALE-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-CLOCK-UNCERTAIN-001",
+        "ERR-RESTORE-EFFECT-FENCED-001",
+        "ERR-SCHEMA-UNSUPPORTED-001",
+        "ERR-ALERT-AUTHORITY-001",
+        "ERR-ALERT-APPROVAL-STALE-001",
+        "ERR-ALERT-DISPATCH-001"
       ],
       "exitIdentities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005"
       ],
       "gate": "QL-AGENT-001",
       "id": "AOP-010",
@@ -4122,7 +4298,8 @@
         "backoff",
         "reconciliation_required",
         "operator_action_required",
-        "resume_from_continuation"
+        "resume_from_continuation",
+        "rebase_required"
       ],
       "status": "specified"
     },
@@ -4140,7 +4317,11 @@
         "ERR-AGENT-CONTEXT-INCOMPLETE-001",
         "ERR-AGENT-SESSION-NOT-FOUND-001",
         "ERR-AGENT-LEARNING-UNSUPPORTED-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-AGENT-EVENT-NOT-FOUND-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-CLOCK-UNCERTAIN-001"
       ],
       "exitIdentities": [
         "EXIT-OK-000",
@@ -4187,7 +4368,10 @@
         "ERR-BUDGET-EXHAUSTED-001",
         "ERR-AGENT-CONTEXT-INCOMPLETE-001",
         "ERR-AGENT-SESSION-NOT-FOUND-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-CLOCK-UNCERTAIN-001"
       ],
       "exitIdentities": [
         "EXIT-OK-000",
@@ -4232,11 +4416,22 @@
       "errorIdentities": [
         "ERR-AGENT-LEARNING-UNSUPPORTED-001",
         "ERR-AUTH-DENIED-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
+        "ERR-AGENT-SESSION-STALE-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-PRECONDITION-STALE-001",
+        "ERR-BUDGET-EXHAUSTED-001",
+        "ERR-CLOCK-UNCERTAIN-001",
+        "ERR-CLI-RUNTIME-FAILURE-001"
       ],
       "exitIdentities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005"
       ],
       "gate": "QL-AGENT-001",
       "id": "AOP-013",
@@ -4262,7 +4457,8 @@
         "rebase_required",
         "backoff",
         "reconciliation_required",
-        "operator_action_required"
+        "operator_action_required",
+        "never_unchanged"
       ],
       "status": "specified"
     },
@@ -4278,13 +4474,15 @@
         "ERR-CLOCK-UNCERTAIN-001",
         "ERR-STREAM-CONTINUITY-001",
         "ERR-AUTH-DENIED-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001"
       ],
       "exitIdentities": [
         "EXIT-OK-000",
         "EXIT-CLI-RUNTIME-FAILURE-001",
         "EXIT-DOCTOR-ATTENTION-REQUIRED-003",
-        "EXIT-DOCTOR-NOT-A-DEPLOYMENT-004"
+        "EXIT-DOCTOR-NOT-A-DEPLOYMENT-004",
+        "EXIT-AGENT-REFUSED-005"
       ],
       "gate": "QL-AGENT-001",
       "id": "AOP-014",
@@ -4604,11 +4802,25 @@
       "schema": "fss.agent_handoff_capsule.v1"
     },
     {
+      "authority": "analytic hydration",
+      "compatibilityRule": "AOP-005 query_cmd::hydration returns bounded, privacy-projected analytical details for the original H2 request. Native event decision replay uses the separately registered v2 payload.",
+      "file": "CLI output",
+      "id": "SCHEMA-AGENT-HYDRATION-H2-001",
+      "schema": "fss.agent_hydration_h2.v1"
+    },
+    {
       "authority": "verified native analytic explanation, no effect authority",
       "compatibilityRule": "Native event H2 binds the current event revision separately from its producing live decision, exact observation pair, topology/geometry, contextual estimator receipts, historical calibration count tables, replayed fusion clusters/exclusions/reasons/margins/counterfactuals and current privacy. Metadata-only source hashes do not certify current raw custody. Explicit native-event mode requires H2 launcher/operator grants and exact current event/revision/anchor, forbidding import/session/descriptor substitution; the existing session-descriptor path and legacy file v1 payload remain unchanged. A complete bounded response or explicit refusal is required.",
       "file": "CLI output",
       "id": "SCHEMA-AGENT-HYDRATION-H2-002",
       "schema": "fss.agent_hydration_h2.v2"
+    },
+    {
+      "authority": "visual hydration",
+      "compatibilityRule": "AOP-005 query_cmd::hydration binds a capability-scoped keyframe or crop to its source, redaction and read budget. The response grants no further disclosure.",
+      "file": "CLI output",
+      "id": "SCHEMA-AGENT-HYDRATION-H3-001",
+      "schema": "fss.agent_hydration_h3.v1"
     },
     {
       "authority": "investigation cognition",
@@ -4672,6 +4884,69 @@
       "file": "schemas/agent_operations.v1.json",
       "id": "SCHEMA-AGENT-OPERATIONS-001",
       "schema": "fss.agent_operations.v1"
+    },
+    {
+      "authority": "camera observation",
+      "compatibilityRule": "AOP-005 query_cmd::ops_targets::cameras identifies live IPC telemetry or the retained MVCC fallback. A stored observation cannot certify current availability.",
+      "file": "CLI output",
+      "id": "SCHEMA-AGENT-OPS-CAMERAS-001",
+      "schema": "fss.agent_ops_cameras.v1"
+    },
+    {
+      "authority": "derived fusion",
+      "compatibilityRule": "AOP-005 query_cmd::ops_targets::fusion reports interval evidence and selected sensor or domain ablations. Counterfactual results cannot authorize effects.",
+      "file": "CLI output",
+      "id": "SCHEMA-AGENT-OPS-FUSION-001",
+      "schema": "fss.agent_ops_fusion.v1"
+    },
+    {
+      "authority": "derived graph",
+      "compatibilityRule": "AOP-005 query_cmd::ops_targets::graph returns a registered projection and graph algorithm witness without effect authority.",
+      "file": "CLI output",
+      "id": "SCHEMA-AGENT-OPS-GRAPH-001",
+      "schema": "fss.agent_ops_graph.v1"
+    },
+    {
+      "authority": "retention inspection",
+      "compatibilityRule": "AOP-005 query_cmd::ops_targets::holds_masks projects holds and retention policy without releasing or mutating them.",
+      "file": "CLI output",
+      "id": "SCHEMA-AGENT-OPS-HOLDS-001",
+      "schema": "fss.agent_ops_holds.v1"
+    },
+    {
+      "authority": "operational result",
+      "compatibilityRule": "AOP-008 query_cmd::ops_targets::intents projects the result of a revalidated operational intent. Use its specific outcome and receipt to distinguish publication, control dispatch and external observation.",
+      "file": "CLI output",
+      "id": "SCHEMA-AGENT-OPS-INTENT-COMMIT-001",
+      "schema": "fss.agent_ops_intent_commit.v1"
+    },
+    {
+      "authority": "intent preview",
+      "compatibilityRule": "AOP-007 query_cmd::ops_targets::intents identifies the proposed privacy mask, evidence hold, retention or camera supervision change and approval binding. A preview grants no permission.",
+      "file": "CLI output",
+      "id": "SCHEMA-AGENT-OPS-INTENT-PLAN-001",
+      "schema": "fss.agent_ops_intent_plan.v1"
+    },
+    {
+      "authority": "privacy inspection",
+      "compatibilityRule": "AOP-005 query_cmd::ops_targets::holds_masks identifies current sensor policy bindings and coverage impact without granting unmasked access.",
+      "file": "CLI output",
+      "id": "SCHEMA-AGENT-OPS-PRIVACY-MASKS-001",
+      "schema": "fss.agent_ops_privacy_masks.v1"
+    },
+    {
+      "authority": "derived corroboration",
+      "compatibilityRule": "AOP-006 query_cmd::ops_targets::probes reports the bounded multi-camera geometric and temporal evaluation without effect authority.",
+      "file": "CLI output",
+      "id": "SCHEMA-AGENT-OPS-PROBE-CORROBORATE-001",
+      "schema": "fss.agent_ops_probe_corroborate.v1"
+    },
+    {
+      "authority": "derived proposals",
+      "compatibilityRule": "AOP-006 query_cmd::ops_targets::probes returns bounded uncalibrated proposals from retained segments. This diagnostic cannot activate a policy or dispatch an effect.",
+      "file": "CLI output",
+      "id": "SCHEMA-AGENT-OPS-PROBE-DETECT-001",
+      "schema": "fss.agent_ops_probe_detect.v1"
     },
     {
       "authority": "existing AOP-005 read intent; separate owner-granted source verification",
