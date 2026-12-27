@@ -956,6 +956,10 @@ fn migration_sigkill_recovery_and_v1_to_v2_orient_speedup_benchmark() -> TestRes
         }
     }
     assert_eq!(source_before, directory_sha256_inventory(&v1_root)?);
+    // Each cold sample must acquire the actual writer lease. A retained
+    // validation writer would turn the first open into a contention test.
+    drop(right);
+    drop(v2_store);
     let mut v2_cold_ns = Vec::with_capacity(BENCH_ITERS);
     for _ in 0..BENCH_ITERS {
         let t0 = Instant::now();
@@ -965,8 +969,25 @@ fn migration_sigkill_recovery_and_v1_to_v2_orient_speedup_benchmark() -> TestRes
         assert_eq!(sum.active_holds, 4);
         assert_eq!(sum.privacy_masks, 8);
         v2_cold_ns.push(u64::try_from(t0.elapsed().as_nanos())?);
+        assert_eq!(
+            store.recovery_report().mode,
+            ProjectionRecoveryMode::LoadedCurrent
+        );
+        assert_eq!(
+            store.snapshot_latest().state_digest(),
+            receipt.projection_state_digest
+        );
     }
 
+    let v2_store = open_v2_mvcc()?;
+    assert_eq!(
+        v2_store.recovery_report().mode,
+        ProjectionRecoveryMode::LoadedCurrent
+    );
+    assert_eq!(
+        v2_store.snapshot_latest().state_digest(),
+        receipt.projection_state_digest
+    );
     let mut v2_mvcc_ns = Vec::with_capacity(200);
     for _ in 0..200 {
         let t0 = Instant::now();
