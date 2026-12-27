@@ -11,7 +11,9 @@ use fss_ledger::{JournalFileMetadata, JournalReadIo};
 use fss_object::SpoolIo;
 use fss_publication::LockTableSource;
 
-use super::{DoctorIo, DoctorLimits, DoctorReport, inspect_deployment_with};
+#[cfg(test)]
+use super::inspect_deployment_with;
+use super::{DoctorIo, DoctorLimits, DoctorReport, EpochInspector, inspect_with_epochs};
 
 /// Inspects a deployment through the host's read-only capabilities until cancellation.
 ///
@@ -38,6 +40,16 @@ pub fn inspect_deployment_with_cancellation(
     limits: DoctorLimits,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Option<DoctorReport> {
+    inspect_cancellable_with_epochs(root, io, limits, cancelled, None)
+}
+
+pub(crate) fn inspect_cancellable_with_epochs(
+    root: &Path,
+    io: DoctorIo<'_>,
+    limits: DoctorLimits,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    epochs: Option<&mut dyn EpochInspector>,
+) -> Option<DoctorReport> {
     let admission = ReadAdmission {
         cancelled,
         observed: AtomicBool::new(false),
@@ -55,7 +67,7 @@ pub fn inspect_deployment_with_cancellation(
         inner: io.lock_table,
         admission: &admission,
     };
-    let report = inspect_deployment_with(
+    let report = inspect_with_epochs(
         root,
         DoctorIo {
             fs: &fs,
@@ -63,6 +75,7 @@ pub fn inspect_deployment_with_cancellation(
             lock_table: &lock_table,
         },
         limits,
+        epochs,
     );
     admission.check().ok()?;
     Some(report)

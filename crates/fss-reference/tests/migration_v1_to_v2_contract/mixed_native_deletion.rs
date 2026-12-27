@@ -93,6 +93,26 @@ fn mixed_native_deletion_after_migration_preserves_queries_and_reference_closure
     // Basis reconstruction uses the retained v2 prefix, not a surviving source directory.
     fs::rename(&fixture.v1_root, ws.0.join("source-offline"))?;
 
+    // A real native suffix changes both history and state roots. Reuse the position
+    // of the sealed prefix only. Compare every field to the untrusted-batch oracle.
+    let inspected = fss_ledger::inspect_epochs_readonly(&destination.join("ledger"), SITE)?;
+    assert_ne!(inspected.history_root, receipt.dest_v2_history_root);
+    let oracle = fss_reference::migration::VerifiedMigrationBasis::verify_batches(
+        &inspected.genesis_anchor,
+        &inspected.batches,
+        &receipt,
+        &|| false,
+    )?;
+    let limits = OrientLimits::default();
+    use fss_reference::agent_orient::DeploymentHistory;
+    for reader in [
+        DeploymentHistory::read,
+        DeploymentHistory::read_metadata_bounded,
+    ] {
+        let history = reader(&destination, &limits)?;
+        assert_eq!(history.verified_migration_basis(), Some(&oracle));
+    }
+
     let bridge = ProjectionBridge::open_or_catch_up(&destination, &OrientLimits::default())?;
     let (events, _) = bridge.query_events(&EventQueryFilter::default(), 32);
     assert_eq!(events.entries.len(), 1);

@@ -37,6 +37,7 @@ pub(super) fn inspect_v2_deployment(
     layout: &DeploymentLayoutV2,
     layout_digest: ContentDigest,
     limits: DoctorLimits,
+    inspector: Option<&mut dyn super::EpochInspector>,
 ) -> DoctorReport {
     let objects_dir = root.join(&layout.objects_relpath);
     let ledger_dir = root.join(&layout.ledger_relpath);
@@ -135,7 +136,13 @@ pub(super) fn inspect_v2_deployment(
 
     // 3. Segmented Merkle epoch ledger verification (strictly read-only, zero locks)
     let mut epochs_check = DoctorCheck::new("ledger.epochs");
-    let epochs = inspect_epochs_readonly(&ledger_dir, &layout.site_lineage);
+    let standalone;
+    let epochs = if let Some(replay) = inspector {
+        replay.inspect(&ledger_dir, &layout.site_lineage, layout_digest)
+    } else {
+        standalone = inspect_epochs_readonly(&ledger_dir, &layout.site_lineage);
+        standalone.as_ref().map_err(ToString::to_string)
+    };
     match &epochs {
         Ok(inspected) => {
             epochs_check.field("epochs_verified", num64(inspected.epochs_verified));
@@ -179,7 +186,7 @@ pub(super) fn inspect_v2_deployment(
     // can also depend on records that are still in the active pack.
     let mut packs_check = inspect_packs_readonly(&packs_dir);
     if let Ok(history) = epochs {
-        inspect_restore_fence(&mut packs_check, root, layout, &history, limits);
+        inspect_restore_fence(&mut packs_check, root, layout, history, limits);
     }
 
     // 5. Derived MVCC projection presence and scrub status

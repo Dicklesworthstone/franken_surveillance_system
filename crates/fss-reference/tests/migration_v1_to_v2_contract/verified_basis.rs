@@ -158,10 +158,53 @@ fn migration_witness_rejects_truncated_changed_and_self_consistent_forged_prefix
     forged.receipt_digest = forged.compute_digest()?;
     forged.verify_self_digest()?;
     assert!(verify(&inspected.batches, &forged).is_err());
+    let receipt_path = destination.join(MIGRATION_RECEIPT_FILENAME);
+    fs::write(&receipt_path, forged.to_json())?;
+    assert!(history(&destination).is_err());
+    assert!(DeploymentHistory::read(&destination, &OrientLimits::default()).is_err());
     forged = receipt.clone();
     forged.source_v1_anchor.state_root = ContentDigest::sha256(b"another source universe");
     forged.receipt_digest = forged.compute_digest()?;
     assert!(verify(&inspected.batches, &forged).is_err());
+    fs::write(&receipt_path, forged.to_json())?;
+    assert!(history(&destination).is_err());
+    assert!(
+        DeploymentHistory::read_cancellable(&destination, &OrientLimits::default(), &|| false)
+            .is_err()
+    );
+    fs::write(&receipt_path, receipt.to_json())?;
+    let oracle = verify(&inspected.batches, &receipt)?;
+    assert_eq!(
+        history(&destination)?.verified_migration_basis(),
+        Some(&oracle)
+    );
+
+    // Reopening the same path after a cut must verify the actual records again.
+    let segment = fss_ledger::epoch_file_path(
+        &destination.join("ledger/epochs"),
+        inspected
+            .epochs_verified
+            .checked_sub(1)
+            .ok_or("missing epoch")?,
+    );
+    let bytes = fs::read(&segment)?;
+    let last = bytes.len().checked_sub(1).ok_or("empty epoch")?;
+    fs::write(&segment, &bytes[..last])?;
+    assert!(history(&destination).is_err());
+    assert!(DeploymentHistory::read(&destination, &OrientLimits::default()).is_err());
+    let mut damaged = bytes.clone();
+    damaged[last] ^= 1;
+    fs::write(&segment, damaged)?;
+    assert!(history(&destination).is_err());
+    assert!(
+        DeploymentHistory::read_cancellable(&destination, &OrientLimits::default(), &|| false)
+            .is_err()
+    );
+    fs::write(&segment, bytes)?;
+    assert_eq!(
+        history(&destination)?.verified_migration_basis(),
+        Some(&oracle)
+    );
     let v1_genesis = LedgerAnchor::genesis(SITE);
     assert!(
         VerifiedMigrationBasis::verify_batches(&v1_genesis, &inspected.batches, &receipt, &|| {
@@ -169,6 +212,92 @@ fn migration_witness_rejects_truncated_changed_and_self_consistent_forged_prefix
         },)
         .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn full_doctor_and_history_share_a_bounded_read_without_losing_the_receipt() -> TestResult {
+    use fss_reference::agent_orient::{DeploymentReadError, OrientRequest, orient_deployment};
+    let ws = TempWorkspace::new("shared-epoch")?;
+    let fixture = build_rich_v1_deployment(&ws.0)?;
+    let root = ws.0.join("v2-verified");
+    let receipt = migrate_v1_to_v2(&MigrationRequest::new(&fixture.v1_root, &root), &|| false)?;
+    let before = directory_sha256_inventory(&root)?;
+    let limits = OrientLimits::default();
+    let report = fss_reference::doctor::inspect_deployment(&root);
+    // The independent path does a full doctor and a separate bounded replay.
+    let separate = DeploymentHistory::read_decoupled_cancellable(
+        &root,
+        &limits,
+        report.verdict,
+        true,
+        &|| false,
+    )?;
+    let expected = separate.snapshot_at(separate.head())?;
+    let request = OrientRequest {
+        view: fss_core::AgentView::Brief,
+        principal: fss_core::PrincipalId::parse("principal:history-proof")?,
+        budget_tokens: None,
+    };
+    let decide =
+        |snap: &fss_reference::agent_orient::DeploymentSnapshot| -> TestResult<ContentDigest> {
+            Ok(orient_deployment(snap, &request, &limits)?
+                .capsule()
+                .decision_fingerprint()?)
+        };
+    let fingerprint = decide(&expected)?;
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let tick = || {
+        calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        false
+    };
+    for read in [
+        DeploymentHistory::read(&root, &limits)?,
+        DeploymentHistory::read_cancellable(&root, &limits, &tick)?,
+    ] {
+        assert_eq!(
+            read.verified_migration_basis(),
+            separate.verified_migration_basis()
+        );
+        let snap = read.snapshot_at(read.head())?;
+        assert!(snap.doctor_inspected);
+        assert_eq!(snap.doctor_verdict, report.verdict);
+        assert_eq!(snap.anchor, receipt.dest_v2_anchor);
+        assert_eq!(snap.ledger_root, expected.ledger_root);
+        assert_eq!(snap.effect_journal_root, expected.effect_journal_root);
+        assert_eq!(snap.standing_coverage, expected.standing_coverage);
+        assert_eq!(
+            (snap.files_read, snap.bytes_read),
+            (expected.files_read, expected.bytes_read)
+        );
+        assert_eq!(decide(&snap)?, fingerprint);
+    }
+    let count = calls.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(count > 2);
+    for at in [0, count / 2, count - 1] {
+        calls.store(0, std::sync::atomic::Ordering::Relaxed);
+        let stop = || calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == at;
+        assert!(DeploymentHistory::read_cancellable(&root, &limits, &stop).is_err());
+    }
+    let epochs = root.join("ledger/epochs");
+    let total = fs::read_dir(&epochs)?.try_fold(0_u64, |n, entry| {
+        Ok::<_, std::io::Error>(n + entry?.metadata()?.len())
+    })?;
+    let exact = OrientLimits {
+        max_journal_bytes: usize::try_from(total)?,
+        ..limits
+    };
+    assert_eq!(
+        DeploymentHistory::read(&root, &exact)?.head(),
+        separate.head()
+    );
+    let short = OrientLimits {
+        max_journal_bytes: exact.max_journal_bytes - 1,
+        ..exact
+    };
+    assert!(matches!(DeploymentHistory::read(&root, &short),
+        Err(DeploymentReadError::Unreadable { reason }) if reason == "v2 epoch ledger exceeds the journal limit"));
+    assert_eq!(directory_sha256_inventory(&root)?, before);
     Ok(())
 }
 

@@ -18,7 +18,8 @@ use super::standing::Standing;
 use super::types::{
     DeploymentReadError, DeploymentSnapshot, HistoryPosition, OrientLimits, corrupt,
 };
-use crate::doctor::{DoctorVerdict, inspect_deployment, inspect_deployment_cancellable};
+use crate::doctor::{self, DoctorIo, DoctorLimits, DoctorVerdict};
+use crate::migration::basis::ReplayedEpochs;
 use crate::migration::{
     DeploymentLayoutV2, MIGRATION_RECEIPT_FILENAME, MigrationEquivalenceReceipt,
     VerifiedMigrationBasis,
@@ -29,6 +30,104 @@ use crate::reference_deployment::{DEPLOYMENT_LAYOUT_FILENAME, DeploymentLayout};
 enum JournalScope {
     Agent,
     SeparateStatus,
+}
+
+/// A single request owns this proof. No subsequent operation can borrow
+/// the doctor's earlier observation of the authority journal.
+struct CheckedEpochs {
+    layout: ContentDigest,
+    bytes: u64,
+    replay: ReplayedEpochs,
+}
+
+struct EpochRead<'a> {
+    maximum: usize,
+    cancelled: Option<&'a dyn Fn() -> bool>,
+    checked: Option<Result<CheckedEpochs, DeploymentReadError>>,
+}
+
+impl doctor::EpochInspector for EpochRead<'_> {
+    fn inspect(
+        &mut self,
+        directory: &Path,
+        site: &str,
+        layout: ContentDigest,
+    ) -> Result<&fss_ledger::EpochLedgerInspection, String> {
+        let mut reader = Reader {
+            files_read: 0,
+            bytes_read: 0,
+            budget: None,
+            cancelled: self.cancelled,
+            pack_catalog: None,
+        };
+        let result = reader
+            .read_epochs(directory, site, self.maximum)
+            .map(|replay| CheckedEpochs {
+                layout,
+                bytes: reader.bytes_read,
+                replay,
+            });
+        self.checked
+            .insert(result)
+            .as_ref()
+            .map(|proof| proof.replay.inspection())
+            .map_err(ToString::to_string)
+    }
+}
+
+struct HistoryHealth {
+    verdict: DoctorVerdict,
+    inspected: bool,
+    checked: Option<CheckedEpochs>,
+}
+
+impl HistoryHealth {
+    fn inspect(
+        root: &Path,
+        limits: &OrientLimits,
+        cancelled: Option<&(dyn Fn() -> bool + Sync)>,
+    ) -> Result<Self, DeploymentReadError> {
+        let mut epochs = EpochRead {
+            maximum: limits.max_journal_bytes,
+            cancelled: cancelled.map(|probe| probe as &dyn Fn() -> bool),
+            checked: None,
+        };
+        let io = DoctorIo::host();
+        let bounds = DoctorLimits::default();
+        let report = match cancelled {
+            Some(probe) => {
+                doctor::inspect_cancellable_with_epochs(root, io, bounds, probe, Some(&mut epochs))
+                    .ok_or_else(|| corrupt("retained read authority cancelled"))?
+            }
+            None => doctor::inspect_with_epochs(root, io, bounds, Some(&mut epochs)),
+        };
+        match report.verdict {
+            DoctorVerdict::NotADeployment => {
+                return Err(DeploymentReadError::NotADeployment {
+                    reason: "the root is missing, is not a directory, or has no valid LAYOUT \
+                             (see `fss doctor --json --root <dir>`)"
+                        .to_owned(),
+                });
+            }
+            DoctorVerdict::Unreadable => {
+                return Err(DeploymentReadError::Unreadable {
+                    reason: "the deployment root or its LAYOUT cannot be read".to_owned(),
+                });
+            }
+            DoctorVerdict::Healthy | DoctorVerdict::AttentionRequired => {}
+        }
+        // Never reuse a possibly stale prefix. A failed bounded read is
+        // terminal even if a later opening of the deployment might succeed.
+        let checked = epochs
+            .checked
+            .transpose()?
+            .filter(|_| !report.possibly_stale);
+        Ok(Self {
+            verdict: report.verdict,
+            inspected: true,
+            checked,
+        })
+    }
 }
 
 /// Every committed prefix of one deployment root, read once without writing anything under it.
@@ -151,26 +250,10 @@ impl DeploymentHistory {
         limits: &OrientLimits,
         scope: JournalScope,
     ) -> Result<Self, DeploymentReadError> {
-        let doctor_verdict = inspect_deployment(root).verdict;
-        match doctor_verdict {
-            DoctorVerdict::NotADeployment => {
-                return Err(DeploymentReadError::NotADeployment {
-                    reason: "the root is missing, is not a directory, or has no valid LAYOUT \
-                             (see `fss doctor --json --root <dir>`)"
-                        .to_owned(),
-                });
-            }
-            DoctorVerdict::Unreadable => {
-                return Err(DeploymentReadError::Unreadable {
-                    reason: "the deployment root or its LAYOUT cannot be read".to_owned(),
-                });
-            }
-            DoctorVerdict::Healthy | DoctorVerdict::AttentionRequired => {}
-        }
         Self::read_inner(
             root,
             limits,
-            (doctor_verdict, true),
+            HistoryHealth::inspect(root, limits, None)?,
             scope,
             None,
             None,
@@ -201,31 +284,13 @@ impl DeploymentHistory {
                 false
             }
         };
-        let doctor_verdict = inspect_deployment_cancellable(root, &stopped)
-            .ok_or_else(|| corrupt("retained read authority cancelled"))?
-            .verdict;
-        match doctor_verdict {
-            DoctorVerdict::NotADeployment => {
-                return Err(DeploymentReadError::NotADeployment {
-                    reason: "the root is missing, is not a directory, or has no valid LAYOUT \
-                             (see `fss doctor --json --root <dir>`)"
-                        .to_owned(),
-                });
-            }
-            DoctorVerdict::Unreadable => {
-                return Err(DeploymentReadError::Unreadable {
-                    reason: "the deployment root or its LAYOUT cannot be read".to_owned(),
-                });
-            }
-            DoctorVerdict::Healthy | DoctorVerdict::AttentionRequired => {}
-        }
         let journal = CancellableHistoryJournal {
             cancelled: &stopped,
         };
         Self::read_inner(
             root,
             limits,
-            (doctor_verdict, true),
+            HistoryHealth::inspect(root, limits, Some(&stopped))?,
             JournalScope::Agent,
             None,
             Some(&stopped),
@@ -281,7 +346,11 @@ impl DeploymentHistory {
         Self::read_inner(
             root,
             limits,
-            (doctor_verdict, doctor_inspected),
+            HistoryHealth {
+                verdict: doctor_verdict,
+                inspected: doctor_inspected,
+                checked: None,
+            },
             JournalScope::Agent,
             None,
             Some(&stopped),
@@ -374,7 +443,11 @@ impl DeploymentHistory {
         Self::read_inner(
             root,
             limits,
-            (DoctorVerdict::AttentionRequired, false),
+            HistoryHealth {
+                verdict: DoctorVerdict::AttentionRequired,
+                inspected: false,
+                checked: None,
+            },
             scope,
             Some(budget.clone()),
             Some(cancelled),
@@ -385,7 +458,7 @@ impl DeploymentHistory {
     fn read_inner(
         root: &Path,
         limits: &OrientLimits,
-        (doctor_verdict, doctor_inspected): (DoctorVerdict, bool),
+        health: HistoryHealth,
         scope: JournalScope,
         budget: Option<MetadataReadBudget>,
         cancelled: Option<&dyn Fn() -> bool>,
@@ -414,6 +487,13 @@ impl DeploymentHistory {
             })?;
         let layout_len = layout_bytes.len() as u64;
         let layout_digest = ContentDigest::sha256(&layout_bytes);
+        if health
+            .checked
+            .as_ref()
+            .is_some_and(|proof| proof.layout != layout_digest)
+        {
+            return Err(corrupt("LAYOUT changed during the verified epoch read"));
+        }
         let layout_text =
             String::from_utf8(layout_bytes).map_err(|_| DeploymentReadError::NotADeployment {
                 reason: "LAYOUT is not UTF-8".to_owned(),
@@ -426,13 +506,14 @@ impl DeploymentHistory {
                 layout_len,
                 layout_digest,
                 limits,
-                doctor_verdict,
-                doctor_inspected,
+                health,
                 budget,
                 cancelled,
                 &mut reader,
             );
         }
+        let doctor_verdict = health.verdict;
+        let doctor_inspected = health.inspected;
         let layout = DeploymentLayout::parse_canonical_text(&layout_text).map_err(|error| {
             DeploymentReadError::NotADeployment {
                 reason: format!("LAYOUT does not parse: {error}"),
@@ -608,8 +689,7 @@ impl DeploymentHistory {
         layout_len: u64,
         layout_digest: ContentDigest,
         limits: &OrientLimits,
-        doctor_verdict: DoctorVerdict,
-        doctor_inspected: bool,
+        health: HistoryHealth,
         budget: Option<MetadataReadBudget>,
         cancelled: Option<&dyn Fn() -> bool>,
         reader: &mut Reader<'_>,
@@ -620,7 +700,16 @@ impl DeploymentHistory {
         reader
             .admit()
             .map_err(|_| corrupt("retained read authority cancelled"))?;
-        let inspected = reader.read_epochs(&ledger_dir, &site, limits.max_journal_bytes)?;
+        let doctor_verdict = health.verdict;
+        let doctor_inspected = health.inspected;
+        let inspected = match health.checked {
+            Some(proof) if reader.budget.is_none() => {
+                reader.files_read += proof.replay.epochs_verified();
+                reader.bytes_read += proof.bytes;
+                proof.replay
+            }
+            _ => reader.read_epochs(&ledger_dir, &site, limits.max_journal_bytes)?,
+        };
         reader
             .admit()
             .map_err(|_| corrupt("retained read authority cancelled"))?;
@@ -647,15 +736,14 @@ impl DeploymentHistory {
                         .map_err(|error| {
                             corrupt(format!("migration receipt failed verification: {error}"))
                         })?;
-                VerifiedMigrationBasis::verify_batches(
-                    &inspected.genesis_anchor,
-                    &inspected.batches,
-                    &receipt,
-                    &|| cancelled.is_some_and(|probe| probe()),
-                )
-                .map_err(|error| corrupt(format!("migration prefix failed verification: {error}")))
+                inspected
+                    .verify_prefix(&receipt, &|| cancelled.is_some_and(|probe| probe()))
+                    .map_err(|error| {
+                        corrupt(format!("migration prefix failed verification: {error}"))
+                    })
             })
             .transpose()?;
+        let inspected = inspected.into_history();
 
         let effects_path = root.join(&layout.effects_relpath);
         let effect_file = reader

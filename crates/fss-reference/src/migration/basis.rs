@@ -17,7 +17,9 @@ use fss_core::{
     CanonicalEncode, ContentDigest, EvidenceDelta, EvidenceDeltaBatch, LedgerAnchor, ObjectId,
     ObjectRevision,
 };
-use fss_ledger::RadixMerkleTrie;
+use fss_ledger::{
+    EpochLedgerError, EpochLedgerInspection, RadixMerkleTrie, ReceiptProofBudget, ReceiptProofUsage,
+};
 use fss_projection_store::{
     CanonicalBatchSource, HistoryChainMode, ProjectionError, is_projected_family,
 };
@@ -35,6 +37,71 @@ pub const MAX_MIGRATION_BASIS_BATCHES: u64 = 65_536;
 pub const MAX_MIGRATION_BASIS_OBJECTS: usize = 1_000_000;
 /// Maximum total delta rows inspected by a migration-prefix verification.
 pub const MAX_MIGRATION_BASIS_DELTAS: usize = 1_000_000;
+
+/// Own the exact output of a single bounded epoch replay until its migration
+/// receipt is checked. An arbitrary EpochLedgerInspection is mutable and cannot
+/// be promoted to this type. Moving the history out consumes the proof.
+pub(crate) struct ReplayedEpochs(EpochLedgerInspection);
+
+impl ReplayedEpochs {
+    pub(crate) fn read_bounded(
+        ledger_dir: &std::path::Path,
+        site: &str,
+        limits: ReceiptProofBudget,
+        admit: &dyn Fn(ReceiptProofUsage) -> std::io::Result<()>,
+    ) -> Result<Self, EpochLedgerError> {
+        EpochLedgerInspection::read_bounded(ledger_dir, site, limits, admit).map(Self)
+    }
+
+    pub(crate) fn epochs_verified(&self) -> u64 {
+        self.0.epochs_verified
+    }
+
+    pub(crate) fn inspection(&self) -> &EpochLedgerInspection {
+        &self.0
+    }
+
+    pub(crate) fn into_history(self) -> EpochLedgerInspection {
+        self.0
+    }
+
+    pub(crate) fn verify_prefix(
+        &self,
+        receipt: &MigrationEquivalenceReceipt,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<VerifiedMigrationBasis, MigrationError> {
+        let history = &self.0;
+        let mut verifier = PrefixVerifier::new(history.genesis_anchor.clone(), receipt, cancelled)?;
+        let count = usize::try_from(receipt.batches_migrated)
+            .map_err(|_| invalid("migration prefix count is not addressable"))?;
+        let prefix = history
+            .batches
+            .get(..count)
+            .ok_or_else(|| invalid("migration prefix is incomplete"))?;
+        let positions = history
+            .positions
+            .get(..count)
+            .ok_or_else(|| invalid("migration prefix positions are incomplete"))?;
+        for (batch, position) in prefix.iter().zip(positions) {
+            // The destination may have newer native commits. Bind each step to
+            // the root verified for this record, never the current tip.
+            if position.commit_sequence != batch.new_anchor.commit_sequence {
+                return Err(invalid("migration prefix position differs from its batch"));
+            }
+            verifier.observe(
+                batch,
+                Destination::Replayed(position.record_root),
+                cancelled,
+            )?;
+        }
+        verifier.finish(receipt, cancelled)
+    }
+}
+
+enum Destination {
+    Rebuild,
+    Replayed(ContentDigest),
+}
 
 /// Verified compatibility for exact historical v1 deletion bases and projected metadata.
 ///
@@ -76,7 +143,7 @@ impl VerifiedMigrationBasis {
         let mut failure = None;
         source
             .visit_batches_range(1, receipt.batches_migrated, &mut |batch| {
-                if let Err(error) = verifier.observe(batch, cancelled) {
+                if let Err(error) = verifier.observe(batch, Destination::Rebuild, cancelled) {
                     failure = Some(error);
                     return Err(ProjectionError::InvalidRequest(
                         "migration prefix verification refused",
@@ -106,7 +173,7 @@ impl VerifiedMigrationBasis {
             .ok_or_else(|| invalid("migration prefix is incomplete"))?;
         let mut verifier = PrefixVerifier::new(genesis.clone(), receipt, cancelled)?;
         for batch in prefix {
-            verifier.observe(batch, cancelled)?;
+            verifier.observe(batch, Destination::Rebuild, cancelled)?;
         }
         verifier.finish(receipt, cancelled)
     }
@@ -225,6 +292,7 @@ impl PrefixVerifier {
     fn observe(
         &mut self,
         batch: &EvidenceDeltaBatch,
+        destination: Destination,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), MigrationError> {
         checkpoint(cancelled)?;
@@ -238,8 +306,9 @@ impl PrefixVerifier {
             || self.previous.commit_sequence.checked_add(1)
                 != Some(batch.new_anchor.commit_sequence)
             || batch.new_anchor.site_lineage != self.previous.site_lineage
-            || !batch.is_canonically_ordered()
-            || batch.computed_digest() != batch.batch_digest
+            || (matches!(destination, Destination::Rebuild)
+                && (!batch.is_canonically_ordered()
+                    || batch.computed_digest() != batch.batch_digest))
         {
             return Err(invalid(
                 "migration prefix contains a reordered or changed canonical batch",
@@ -297,12 +366,14 @@ impl PrefixVerifier {
                 ));
             }
             let revision = ObjectRevision::from(delta);
-            let _ = self
-                .merkle
-                .insert(delta.object_id.clone(), revision.clone())
-                .map_err(|error| {
-                    invalid(format!("migration state reconstruction failed: {error}"))
-                })?;
+            if matches!(destination, Destination::Rebuild) {
+                let _ = self
+                    .merkle
+                    .insert(delta.object_id.clone(), revision.clone())
+                    .map_err(|error| {
+                        invalid(format!("migration state reconstruction failed: {error}"))
+                    })?;
+            }
             self.objects.insert(delta.object_id.clone(), revision);
             if is_projected_family(&delta.family) {
                 self.deltas
@@ -315,20 +386,27 @@ impl PrefixVerifier {
                 self.metadata.insert(delta.payload_digest);
             }
         }
-        if self.merkle.root() != batch.new_anchor.state_root {
-            return Err(invalid(
-                "migration prefix state root does not match its deltas",
-            ));
-        }
+        self.history = match destination {
+            Destination::Replayed(root) => root,
+            Destination::Rebuild => {
+                if self.merkle.root() != batch.new_anchor.state_root {
+                    return Err(invalid(
+                        "migration prefix state root does not match its deltas",
+                    ));
+                }
+                HistoryChainMode::V2MerkleEpoch
+                    .successor_root(
+                        self.history,
+                        batch.new_anchor.commit_sequence,
+                        batch.batch_digest,
+                        &batch.new_anchor,
+                    )
+                    .map_err(|error| {
+                        invalid(format!("migration history commitment failed: {error}"))
+                    })?
+            }
+        };
         self.previous = batch.new_anchor.clone();
-        self.history = HistoryChainMode::V2MerkleEpoch
-            .successor_root(
-                self.history,
-                self.previous.commit_sequence,
-                batch.batch_digest,
-                &self.previous,
-            )
-            .map_err(|error| invalid(format!("migration history commitment failed: {error}")))?;
         checkpoint(cancelled)
     }
 

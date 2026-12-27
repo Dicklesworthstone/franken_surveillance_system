@@ -53,6 +53,7 @@ use crate::situation_guard::EFFECT_RECONCILE_AFFORDANCE;
 
 mod cancellation;
 mod v2;
+pub(crate) use cancellation::inspect_cancellable_with_epochs;
 pub use cancellation::{inspect_deployment_cancellable, inspect_deployment_with_cancellation};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -707,6 +708,26 @@ pub fn inspect_deployment_with(
     io: DoctorIo<'_>,
     limits: DoctorLimits,
 ) -> DoctorReport {
+    inspect_with_epochs(root, io, limits, None)
+}
+
+/// During a combined doctor and history read the caller owns the bounded
+/// replay. The doctor can inspect the proof but cannot modify or retain it.
+pub(crate) trait EpochInspector {
+    fn inspect(
+        &mut self,
+        directory: &Path,
+        site: &str,
+        layout: ContentDigest,
+    ) -> Result<&fss_ledger::EpochLedgerInspection, String>;
+}
+
+pub(crate) fn inspect_with_epochs(
+    root: &Path,
+    io: DoctorIo<'_>,
+    limits: DoctorLimits,
+    epochs: Option<&mut dyn EpochInspector>,
+) -> DoctorReport {
     let root_meta: io::Result<fs::Metadata> = io.fs.symlink_metadata(root);
     match root_meta {
         Ok(meta) if meta.is_dir() => {}
@@ -725,7 +746,7 @@ pub fn inspect_deployment_with(
     let (layout, layout_digest) = match read_layout(io, root, limits) {
         LayoutOutcome::Parsed(layout, digest) => (layout, digest),
         LayoutOutcome::ParsedV2(layout_v2, digest) => {
-            return v2::inspect_v2_deployment(io, root, &layout_v2, digest, limits);
+            return v2::inspect_v2_deployment(io, root, &layout_v2, digest, limits, epochs);
         }
         LayoutOutcome::Early(verdict, check) => {
             return DoctorReport::early(root, limits, verdict, check);

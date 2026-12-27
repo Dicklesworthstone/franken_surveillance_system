@@ -408,12 +408,12 @@ impl Reader<'_> {
         ledger_dir: &Path,
         site: &str,
         max_bytes: usize,
-    ) -> Result<fss_ledger::EpochLedgerInspection, DeploymentReadError> {
+    ) -> Result<crate::migration::basis::ReplayedEpochs, DeploymentReadError> {
         use std::cell::Cell;
 
+        use crate::migration::basis::ReplayedEpochs;
         use fss_ledger::{
-            EPOCH_HEADER_LEN, EPOCH_RECORD_HEADER_LEN, EpochLedgerError, EpochLedgerInspection,
-            ReceiptProofBudget,
+            EPOCH_HEADER_LEN, EPOCH_RECORD_HEADER_LEN, EpochLedgerError, ReceiptProofBudget,
         };
 
         // One partial final record may be shorter than its framing. Retain it
@@ -424,7 +424,7 @@ impl Reader<'_> {
             max_records: (max_bytes / EPOCH_RECORD_HEADER_LEN) as u64 + 1,
         };
         let bytes = Cell::new(0);
-        let inspected = EpochLedgerInspection::read_bounded(ledger_dir, site, limits, &|cost| {
+        let inspected = ReplayedEpochs::read_bounded(ledger_dir, site, limits, &|cost| {
             self.admit()?;
             if let Some(budget) = &self.budget {
                 budget.ensure_valid()?;
@@ -447,7 +447,7 @@ impl Reader<'_> {
             },
             _ => corrupt(format!("v2 epoch ledger replay failed: {error}")),
         })?;
-        self.files_read += inspected.epochs_verified;
+        self.files_read += inspected.epochs_verified();
         self.bytes_read += bytes.get();
         Ok(inspected)
     }
