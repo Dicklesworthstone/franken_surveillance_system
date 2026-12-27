@@ -9,6 +9,8 @@ import os
 import re
 import sys
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -840,11 +842,59 @@ def check_slo_policy(root: Path = ROOT) -> None:
             fail(f"SLO-VAL-FAILED: slo_validate reported validation failure with {len(slo_findings)} non-error finding(s)")
 
 
+def _domain_and_receipt_checks() -> None:
+    check_digest_domain_registration(ROOT)
+    theater_report = no_zero_cargo_theater_checker.audit_directory(ROOT / "scripts")
+    for violation in theater_report["violations"]:
+        fail(f"zero-Cargo proof theater: {violation}")
+
+
+def _source_scan(scripts: str, root: str, policy: dict[str, Any] | None) -> tuple[list[str], list[str]]:
+    # Interpreter.call supplies an independent namespace. Load the same
+    # file from this checkout, with its own diagnostic accumulators.
+    import importlib
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, scripts)
+    checker = importlib.import_module("check-policy")
+    checker.ROOT = Path(root)
+    if policy is None:
+        checker._domain_and_receipt_checks()
+    else:
+        checker.cargo_policy(policy)
+    return checker.errors, checker.notes
+
+
+def _isolated_scan(policy: dict[str, Any] | None) -> tuple[list[str], list[str]]:
+    from concurrent import interpreters
+
+    with closing(interpreters.create()) as worker:
+        return worker.call(_source_scan, str(Path(__file__).resolve().parent), str(ROOT), policy)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Validate FSS constitutional repository policy")
     parser.add_argument("--skip-manifest", action="store_true", help="used only while regenerating the manifest")
     args = parser.parse_args()
 
+    # Only independent, read-only Python scans run concurrently. Keep
+    # tool invocations and the optional JSON Schema extension on the
+    # main interpreter. All work belongs to this process, even when an
+    # outer drill enforces its deadline. Join on every return or error.
+    if sys.version_info >= (3, 14) and (os.process_cpu_count() or 1) > 1:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            return _check(args, pool)
+    return _check(args, None)
+
+
+def _check(args: argparse.Namespace, pool: ThreadPoolExecutor | None) -> int:
+    dependency_policy, policy_problems = dependency_authority.load_policy_document(
+        ROOT / "architecture/dependency_allowlist.toml", ROOT
+    )
+    dependency_policy = dependency_policy or {}
+    cargo = pool.submit(_isolated_scan, dependency_policy) if pool else None
+    domains = pool.submit(_isolated_scan, None) if pool else None
     json_files = source_files(".json")
     toml_files = source_files(".toml")
     for path in json_files:
@@ -1415,12 +1465,15 @@ def main() -> int:
         fail("rust-toolchain.toml must pin one exact dated nightly")
     if toolchain.get("profile") != "minimal":
         fail("rust-toolchain.toml must use the minimal profile")
-    dependency_policy, policy_problems = dependency_authority.load_policy_document(ROOT / "architecture/dependency_allowlist.toml", ROOT)
     for problem in policy_problems:
         fail(f"{problem.code}: {problem.message}")
-    dependency_policy = dependency_policy or {}
     dependency_policy_consistency(dependency_constitution, local_qualification, toolchain, dependency_policy, dependency_authority.load_authority(ROOT))
-    cargo_policy(dependency_policy)
+    if cargo is None:
+        cargo_policy(dependency_policy)
+    else:
+        cargo_errors, cargo_notes = cargo.result()
+        errors.extend(cargo_errors)
+        notes.extend(cargo_notes)
 
     model_runtime = load_json("architecture/model_runtime_registry.json")
     model_contracts = unique_rows(model_runtime.get("contracts"), "id", "architecture/model_runtime_registry.json")
@@ -1701,11 +1754,12 @@ def main() -> int:
     qualify_offline_policy()
     qualify_doctest_policy()
     diagnostic_policy()
-    check_digest_domain_registration()
-
-    theater_report = no_zero_cargo_theater_checker.audit_directory(ROOT / "scripts")
-    for violation in theater_report["violations"]:
-        fail(f"zero-Cargo proof theater: {violation}")
+    if domains is None:
+        _domain_and_receipt_checks()
+    else:
+        domain_errors, domain_notes = domains.result()
+        errors.extend(domain_errors)
+        notes.extend(domain_notes)
 
     manifest_entries = 0 if args.skip_manifest else validate_manifest()
 

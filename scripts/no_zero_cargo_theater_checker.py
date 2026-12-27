@@ -141,9 +141,8 @@ def _script_invokes_compiled_verifier(tree: ast.AST) -> bool:
                     if isinstance(tgt, ast.Name):
                         assigned_cmds.add(tgt.id)
 
-    has_compiled_literal_anywhere = any(
-        tok in " ".join(_extract_string_literals(tree)) for tok in COMPILED_EXECUTABLES
-    )
+    literals = " ".join(_extract_string_literals(tree))
+    has_compiled_literal_anywhere = any(tok in literals for tok in COMPILED_EXECUTABLES)
 
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -184,8 +183,9 @@ def audit_script(path: Path) -> list[str]:
         return [f"{path.name}: unparseable script ({exc})"]
 
     is_qual_named = any(tok in path.name for tok in RECEIPT_SCRIPT_TOKENS)
-    emits_pass = _script_emits_pass_receipt(tree, source_text)
-    if not (emits_pass and (is_qual_named or "qualification-artifacts" in source_text or "receipt" in source_text.lower())):
+    if not (is_qual_named or "qualification-artifacts" in source_text or "receipt" in source_text.lower()):
+        return []
+    if not _script_emits_pass_receipt(tree, source_text):
         return []
 
     if _script_invokes_compiled_verifier(tree):

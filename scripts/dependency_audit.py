@@ -1222,7 +1222,8 @@ def display_path(path: Path, root: Path) -> str:
 SERDE_CODEC_CRATE_PATTERNS = ("serde*", "bincode", "postcard", "ciborium", "rmp-serde")
 _SERDE_EXACT_IDENTS = ("bincode", "postcard", "ciborium", "rmp_serde")
 _SERDE_DERIVE_NAMES = ("Serialize", "Deserialize")
-_SERDE_SOURCE_MARKERS = ("serde", *_SERDE_EXACT_IDENTS, *_SERDE_DERIVE_NAMES)
+_SERDE_CODEC_MARKERS = ("serde", *_SERDE_EXACT_IDENTS)
+_SERDE_SOURCE_MARKERS = (*_SERDE_CODEC_MARKERS, *_SERDE_DERIVE_NAMES)
 _SERDE_IDENT_BASE = rf"(?:serde\w*|{'|'.join(_SERDE_EXACT_IDENTS)})"
 _SERDE_CODEC_IDENT = rf"(?:r#)?{_SERDE_IDENT_BASE}"
 _SERDE_CODEC_IDENT_RE = re.compile(rf"\b{_SERDE_CODEC_IDENT}\b")
@@ -1252,9 +1253,10 @@ def scan_serde_source(text: str) -> list[tuple[int, str]]:
     # A marker anywhere (even in trivia) still requires the full scan.
     if not any(marker in text for marker in _SERDE_SOURCE_MARKERS):
         return []
-    masked, _ = mask_rust_source(text)
+    masked = _mask_rust(text, True, None, None)
     hits: set[tuple[int, str]] = set()
-    for match in _DERIVE_OPEN.finditer(masked):
+    derives = _DERIVE_OPEN.finditer(masked) if _SERDE_DERIVE_TRAIT.search(masked) else ()
+    for match in derives:
         depth, j = 1, match.end()
         while j < len(masked) and depth:
             if masked[j] == "(":
@@ -1264,6 +1266,10 @@ def scan_serde_source(text: str) -> list[tuple[int, str]]:
             j += 1
         if _SERDE_DERIVE_TRAIT.search(masked, match.end(), j):
             hits.add((source_line(masked, match.start()), "derive(Serialize/Deserialize)"))
+    # Every other rule, including a grouped use, requires one of the
+    # codec names. Strings/comments have already been blanked.
+    if not any(marker in masked for marker in _SERDE_CODEC_MARKERS):
+        return sorted(hits)
     for label, pattern in SERDE_SOURCE_PATTERNS:
         for match in pattern.finditer(masked):
             hits.add((source_line(masked, match.start()), label))

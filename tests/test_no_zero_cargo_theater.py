@@ -17,6 +17,17 @@ import no_zero_cargo_theater_checker as checker  # noqa: E402
 
 
 class TestNoZeroCargoTheater(unittest.TestCase):
+    def test_malformed_and_dynamic_invocations_keep_their_previous_disposition(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "other.py"
+            script.write_text("if :\n", encoding="utf-8")
+            self.assertIn("unparseable script", checker.audit_script(script)[0])
+            launch = 'subprocess.run(argv)\nreceipt = {"status": "passed"}\n'
+            script.write_text(launch, encoding="utf-8")
+            self.assertTrue(checker.audit_script(script))
+            script.write_text('binary = "cargo"\n' + launch, encoding="utf-8")
+            self.assertEqual(checker.audit_script(script), [])
+
     def test_showcase_must_launch_the_catalog_probe(self) -> None:
         consumer = SCRIPTS / "verify_website_showcase.py"
         self.assertEqual(checker.audit_script(consumer), [])
@@ -48,6 +59,7 @@ class TestNoZeroCargoTheater(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=30,
             )
             self.assertNotEqual(proc.returncode, 0, "checker must exit non-zero on theater script")
 

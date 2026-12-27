@@ -443,6 +443,37 @@ class CheckPolicySerdeDurableBytesTests(CheckPolicyFixtureCase):
         check_policy.cargo_policy(make_clean_policy_dict())
         self.assertTrue(any(err.startswith("DEP-AUD-023") and "src/lib.rs:2" in err for err in check_policy.errors), check_policy.errors)
 
+    @unittest.skipUnless(sys.version_info >= (3, 14), "isolated interpreter fast path")
+    def test_concurrent_source_scans_return_all_diagnostics_in_serial_order(self) -> None:
+        self._workspace('#[derive(serde::Serialize)]\nconst TEST_DOMAIN: &str = "fss.unknown.v1";\n')
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        receipt = scripts / "example_qualification.py"
+        receipt.write_text('receipt = {"status": "passed"}\n', encoding="utf-8")
+        registry = self.root / "registries"
+        registry.mkdir()
+        for name in ("SCHEMAS.md", "DIGEST_DOMAINS.md"):
+            (registry / name).write_text("", encoding="utf-8")
+        policy = make_clean_policy_dict()
+        check_policy.cargo_policy(policy)
+        check_policy._domain_and_receipt_checks()
+        expected = list(check_policy.errors)
+        self.assertTrue(any("DEP-AUD-023" in e for e in expected), expected)
+        self.assertTrue(any("fss.unknown.v1" in e for e in expected), expected)
+        self.assertTrue(any("example_qualification.py" in e for e in expected), expected)
+        check_policy.errors.clear()
+        with check_policy.ThreadPoolExecutor(max_workers=2) as pool:
+            cargo = pool.submit(check_policy._isolated_scan, policy)
+            domains = pool.submit(check_policy._isolated_scan, None)
+            right, right_notes = domains.result()
+            left, left_notes = cargo.result()
+        self.assertEqual(check_policy.errors, [])
+        self.assertEqual(left + right, expected)
+        self.assertEqual(left_notes + right_notes, [])
+        receipt.write_text('x = 1\n', encoding="utf-8")
+        fresh, _ = check_policy._isolated_scan(None)
+        self.assertFalse(any("example_qualification.py" in e for e in fresh))
+
     def test_cargo_policy_commented_serde_derive_passes(self) -> None:
         self._workspace("// #[derive(serde::Serialize)]\npub struct Durable;\n")
         check_policy.cargo_policy(make_clean_policy_dict())
