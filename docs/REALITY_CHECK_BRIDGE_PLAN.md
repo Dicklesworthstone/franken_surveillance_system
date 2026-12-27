@@ -1,5 +1,284 @@
 # Reality check and bridge plan for Franken Surveillance System
 
+## December 27 · What can an operator safely hand to someone else?
+
+**Keep earlier recursive evidence bundles private.** On the previous
+installed command, an event ID absent from the site still produced a report
+that verified offline. Its mask statement accompanied all 2,510 bytes of the
+original recording. No recipient should rely on that statement. Preserve old
+copies for review and follow the [replacement procedure](EVIDENCE_EXPORT.md).
+
+At `365b2b2cf`, RC-194 requires a specific approved disclosure, a matching
+recipient, a declared time and fresh destination approval. A report can
+contain original media only through the separate whole-source path. A person
+who controls the report can reproduce its consistency signature. Keep the
+expected root independently. Verification establishes neither the author's
+identity nor the latest state of an offline site.
+
+| Check | Result and remaining limit |
+|---|---|
+| [RC-T189](../tests/test_rc_t189_evidence_reports.py) and RC-T183 against the installed CLI | Both runs passed nine tests. The site was offline. Four verifications of the 30,428-byte disclosure used 36 read calls each and took 256–409.4 ms under tracing. The independent reader checked the original package, every report file, recipient, missing coverage and the absence of a mask assertion. |
+| [Two recorded streams](../crates/fss-cli/tests/search_and_memory_tests.rs) and the original-media contracts | All 81 tests in seven targets passed. One masked event and an unrelated source shared storage. Altering any of 12 required report files caused refusal. The whole-source test verified a separately approved 4,215-byte report in 351 ms. These are synthetic or repository recordings. |
+| Appliance capstone | RC-22 reached and passed offline verification and a one-byte tamper test. It then failed the source check. The legacy policy reader reported 977 replacements and 86 additions against the frozen base. A separate release guide mirror really had drifted. RC-195 restored that mirror and paired full policy with the ADR-0013 layered audit in both drivers at `5e94a2585`. |
+| Formal and release evidence | Ten Lean proofs and two bounded TLC runs passed. The JAR digest was `660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8`, distinct from the older run in [the model notes](../proofs/tla/README.md). RC-T13 refused a partial native matrix. Device, consent and native release gates remain open. |
+
+Reproduce the process checks with the directory created by
+`scripts/package_cli.py --build debug --require-clean` in `bin`.
+
+```bash
+FSS_BIN="$bin/fss" FSS_TRACE_REPORT=1 python3 -B -m unittest -v \
+  tests.test_rc_t189_evidence_reports tests.test_rc_t183_cli_diagnostics
+```
+
+The Linux traces under `qualification-artifacts/rc-dec26/` are local evidence.
+`v194b.jsonl` and `v194review.jsonl` have SHA-256 values
+`16ec69365bfe31ea894587881d7ced1088d10cde0b30aaad23b7ebfec488c5e6`
+and `4e3938292393edeae2f91d28b947b62f9c7c944e2f51a9302a3cbc007d9e2967`.
+Approvals bind the destination. Compare each report against its own approval.
+
+## December 27 · What changed for an operator returning after a restart?
+
+* **Storage and decisions.** At `52c1d325b`, an approved held image and
+  a deleted peer survived migration and rebackup. The [32-step installed
+  test](../tests/test_rc_t186_migrated_retention.py) at `1a7394379` replayed
+  twice with equal decision results. A missing tombstone directory cannot
+  support a negative read. The recorded writer now refuses native layout
+  before offering a preview. RC-187 still owns that missing writer.
+* **Agent replies.** [RC-T152](../tests/test_rc_t152_plan.py) exercised 344
+  responses, RC-T167 another 206 and RC-T153 another 32 against the
+  operation and frozen registry on the installed `a5dacd873` build. A valid transport refusal
+  still has to name the right operation, exit, evidence and retry class.
+  RC-178 and RC-185 separately track polling, cancellation and the
+  distinction between a lost acknowledgement and a rejected request.
+* **Brief updates.** [RC-80 and RC-112](../scripts/e2e/rc_pulse_widths.py)
+  at `a5d81cd8d` checked 118 widths each for pending, verified and
+  disconnected replies. The three 1,536-byte heartbeats referred to
+  39,074, 37,773 and 35,732 bytes of full output respectively. A byte
+  ceiling does not establish correctness or latency at fleet scale.
+* **Operator notes.** Thirteen physical entries could represent one
+  request. A changed claim under the same ID reported success and vanished.
+  At `21575384a`, the [history tests](../tests/test_rc_t188_operational_memory.py)
+  cover exact retries, a torn append, contention, lifetime edges and legacy
+  compatibility. A local note never proves an observation. A trusted prior
+  head is still needed to distinguish replacement from an older history.
+* **Model review.** The [opt-in second model](../models/squeezenet11-verifier/README.md)
+  now consumes an actual retained proposal. The independent optimized test
+  compared the crop and every scalar logit in 4.57 seconds. Four recorded
+  process checks passed. This establishes a reproducible review path.
+  RC-95 still needs calibration, held-out outcomes and an operational cost
+  comparison before it can inform a production threshold.
+
+## December 27 · Why is Rust qualification still open?
+
+The pinned Linux workspace at `6688e6930` passed formatting, all-target
+checking and strict Clippy. Running every target with `--no-fail-fast`
+gave **20,839 passed, 7 failed, 72 ignored**. The first two rows below
+come from one MCP target. These debug-build measurements on a shared
+machine locate failures. Production qualification requires the actual
+profile, environment and workload.
+
+| Failing workload | Observed | Required |
+|---|---:|---:|
+| Warm session orientation p99 | 61.612 ms | <10 ms |
+| Four agents and eight cameras p99 | 243.620 ms | <15 ms |
+| Incremental topology update p95 | 2.450 ms | <2 ms |
+| Publish one 60-frame GOP | 157.12 ms | <150 ms |
+| Open the 10,000-session store | 12.045 ms | <10 ms |
+| Open MVCC after one million logical changes p95 | 267.131 ms | <15 ms |
+| Full V2 Brief after migration | 1.286× and 598.710 ms p99 | ≥5× and <10 ms |
+
+The full exit-101 log is `qualification-artifacts/rc-dec26/workspaceFMT.log`,
+SHA-256 `1750f47a083ac40c849600b5d2335aff74ea6ea51bc5e95d72fe1bbed82c20c4`.
+For RC-192, repeat the 1,000-update differential trace and compare
+the actual graph witnesses before changing the incremental path. Eight
+of 25 fixed-CPU debug runs exceeded the threshold. All 25 initial optimized
+runs met it. Keep both observations and the original gate.
+
+## December 27 · Can every promised camera handoff be accounted for?
+
+RC-179 and RC-T174 cover the installed offline forecast. At `a5dacd873`
+the scene command counts up to 16,384 routes but stops adding motion paths
+at 64 slots, including a limited allowance for stopping. A later off-path
+branch could disappear before the camera forecast. At `e6d828939`, both
+installed names refused an incomplete frontier before publication.
+[RC-T174](../tests/test_rc_t174_world_forecast.py) checked 40 invocations
+including eight overflows and ten occupied destinations. At `23687f6e4`
+the scene compiler and consumer also agreed on the shared edge of a
+five-by-three mesh, where a rounding error had rejected a valid point.
+The compiler emits the same bounded twin format that the reader accepts.
+
+RC-97 and RC-T90 cover a separate question. The supervisor helper accepts
+a destination and sets a fixed 1,200–3,400 ms interval. The installed daemon
+has no observed source feeding that helper. A useful forecast needs a
+current rig, observation prefix and timing evidence, followed by a frozen
+prediction and independent later outcome. Until then the twin compiler and
+offline projection stand on their own. Neither supplies a live observation.
+
+## December 27 · How much faster is the same Brief request after migration?
+
+**1.54× for the full run. The gate requires 5×.** At `d81bf9179` the two
+formats each answered 30 requests for the same Brief and decision fingerprint.
+Divide the sum of V1 durations by the sum of V2 durations. With 30 samples,
+the p99 is the slowest request. The warm counter check passed separately.
+It cannot stand in for the Brief.
+
+| Run | Brief speedup | V2 Brief p99 | Final MVCC p95 | Final Merkle p95 | Acknowledged / recovered |
+|---|---:|---:|---:|---:|---:|
+| Full, 1,000,000 changes | 1.538128× | 96.736 ms | 374.816 ms | 103.567 ms | 2,720 / 2,811 |
+| Fast, 100,000 changes | 1.808096× | 115.105 ms | 12.120 ms | 25.540 ms | 5,985 / 6,244 |
+
+The shared host missed the 10 ms Brief target in both runs. For each of five
+restart milestones the reader now counts all five opens, checks the exact
+checkpoint and takes the fifth order statistic for p95. Only the fast MVCC
+open met the 15 ms target at the final milestone. Repeat on controlled hosts
+before drawing a regression or capacity conclusion.
+
+Run `scripts/lanes/scale_benchmark.sh` and repeat with `--fast`. RC-T171 and
+RC-T172 recomputed both results from the eight hashed inputs per run. Each
+producer exited 101. Both original reports recorded FAIL. Across both runs,
+82 altered copies failed before publication, including swapped clocks,
+missing samples and changed request parameters with recomputed hashes.
+All 56 cuts per run passed, with 224 progress events, 40 pack scrubs, ten
+projection replays and no loss of acknowledged work. Recovery counts can
+include commits whose acknowledgements did not reach the caller.
+
+The local `scale_benchmark_report.json` files under
+`qualification-artifacts/rc-dec26/` are in
+`scale177-bundle/run.Jl2UUVEl` (SHA-256
+`8eeda835acbe3c1a4589faacb82dc22fc297d8d4c8bf73304190c47b75e600bb`)
+and `scale177fast-bundle/run.6qp7VkAS`
+(`d0d299a77cb58d66ffabc90aea67512fa89a4ad5473819852e754a4004852446`).
+The earlier six-input runs below remain useful for recovery history only.
+
+## December 27 · What did the million-change run survive?
+
+**The storage cuts recovered. Both timing runs failed.** On Linux x86_64,
+the release build of `1cb76cd06` ran the real
+[scale lane](../scripts/lanes/scale_benchmark.sh) once with no arguments and
+once with `--fast`. Each process exited 101. Independently running the lane's
+reader over the six untouched inputs from each invocation returned 1 both
+times. The 15 ms p95 limits still apply to each cold open.
+
+| Workload | Waves | Published roots | Events | Full scrubs | Ingest seconds | Peak MiB | MVCC p95 | Merkle p95 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,000,000 logical changes | 201 | 104,520 | 5,000 | 4 | 111.316 | 143.91 | 72.621 ms | 54.467 ms |
+| 100,000 logical changes | 21 | 10,500 | 1,000 | 1 | 6.380 | 36.555 | 11.994 ms | 19.899 ms |
+
+RC-134 and RC-T127 independently checked the five ordered groups of ten
+storage cuts and six migration cuts. Each run recorded 224 transitions,
+including the observed signal, acknowledgements, recovered prefix and digest
+of each verified row. Full and fast runs respectively acknowledged 5,474 and
+6,170 items. The sums of the recovered counts were 5,659 and 6,427. There was
+no reported loss of acknowledged work or partial publication. Each run
+completed ten compactions, ten projection replays and 40 applicable pack
+scrubs with zero residual orphans. The ten ledger-only cuts had no pack.
+All six migration cuts retained the incomplete marker and refused activation.
+The reader rejected 32 independently changed copies before emitting a report.
+
+The local reports under `qualification-artifacts/rc-dec26/` are
+`rd134/run.nK5AoVRr/scale_benchmark_report.json` (SHA-256
+`2e4a02d41d14fbd606828cd6cb0e5a5c61772d8e7770680e2cb8a6736e651fe4`)
+and `rd134fast/run.IJ7go2LW/scale_benchmark_report.json`
+(`876db8b2bd07189431cda3be7bb546cd947045b37b8eb3015750a89c13e0c9dc`).
+Use `PYTHONPATH=.:tests python3 -B -m unittest test_qualify_lane_wiring.TestScaleEvidence`
+to exercise the reader independently of timing. These are diagnostic runs on
+a shared machine. Neither run established a 100-camera service level.
+
+**Discard the reported 360,991.71× migration speedup as an agent claim.**
+The denominator measured a warm lookup of three counters and rounded the p99
+down to zero microseconds. The numerator read the entire deployment, built a
+Brief capsule and computed a decision fingerprint. RC-176 requires the same
+request and decision work across both formats. Preserve the two original
+reports for comparison.
+
+## December 27 · Which privacy policy applies after a storage change?
+
+**Read the current binding for disclosure. Keep the original analysis basis for
+historical coverage.** Three separate failures broke this distinction. On a
+13-batch migration, the immutable V2 reader returned an empty object map where
+the last-write oracle found 23 revisions. After restoring the map, the mask
+reader looked for V1 payloads in a native site. After correcting custody, a
+migrated recording still rejected its valid historical analysis anchor.
+
+On Linux at `2efd41b6e`, 43 tests passed across the four targets below. I ran
+the 12 operational tests again with the installed CLI and MCP server. Their
+SHA-256 digests were
+`c4dda722dc8cdfbd4c7489adec556ed4cad3d4e6bdfded3a330e1ea625fdac16` and
+`8d8b042d3d250e5506208b3faf750451ef4dc6fc4de78e7864cc4176ae805359`.
+
+| What a reader can rely on | Observed work and refusal boundary |
+|---|---|
+| [RC-T168](../crates/fss-reference/tests/migration_v1_to_v2_contract/verified_basis.rs) matched both maps to an independent last-write fold, including a second-generation mask and a key that never existed. | Open plus revalidation used 47,348 bytes and 14 reads on V1, 54,128 bytes and 89 on migrated V2. The [empty and populated native cases](../crates/fss-reference/tests/rc_t66_v2_backup_contract.rs) used 696 bytes over 11 reads and 3,340 over 15. Cancellation, short budgets, a changed head, a torn tail and corrupt bytes withheld results. |
+| [RC-T169](../crates/fss-cli/tests/operational_mcp_targets_contract/masks.rs) matched CLI query, privacy list and MCP. The current generation covered 768 pixels. | Immutable policy and predecessor checks used 6,921 bytes in 40 reads on native generation one and 35,846 in 94 on mixed generation two. The [negative cases](../crates/fss-reference/tests/rc_t66_v2_backup_contract/masks.rs) refused wrong types, identities and deletion. No authority to declare absence or dispatch followed. |
+| RC-T170 preserved the actual earlier coverage through a native policy change. | Only the verified migration prefix can use its V1 basis. A changed state root, epoch, site, sequence, missing receipt or later native republication failed. A current policy cannot fill an old gap. |
+
+Reproduce from that commit with `cargo test --locked --offline -p fss-reference
+--test migration_v1_to_v2_contract --test package_detect_immutable_contract
+--test rc_t66_v2_backup_contract -p fss-cli --test operational_mcp_targets_contract
+-- --nocapture`. The local logs `pin175-tests.log` and `p175-inventory.log`
+under `qualification-artifacts/rc-dec26/` have SHA-256
+`55297d3e8f28e5ed15f8dc7e62f96dc2401a607d95adff0f32676852ed20dc14` and
+`2e0100b629f9ae8a6acde7f782396e29b43f1448b5a17844e0a7c34793449f7b`.
+These are bounded reference checks. Other object consumers need their own
+custody checks. No device or release qualification follows.
+
+## December 27 · Can the next operator read history without inheriting authority?
+
+**Yes for approved V1 session history. Native alert delivery remains unavailable on
+this path.** On `648ca72fb`, 21 of 25 alert controls produced the wrong diagnosis.
+Sixteen exposed a private path and four advanced a private clock before admission.
+On `73aca7df1`, a clean Linux debug install gave the following results on two runs.
+The archive passed the manifest audit with 9,982 entries and effective SHA-256
+`d41aef391b86f8a687df93863f93be3ed3b4d1d4993fd18e8ce93974e15766a6`.
+
+| Operator question | Observation | Boundary |
+|---|---|---|
+| Can I carry session history across the storage change? | [RC-T166](../tests/test_rc_t166_migration.py) exercised 17 transfers per run. Two succeeded and 15 refused, including eight live owner locks. Sixteen cold CLI and MCP observations checked historical access. | The operator must authorize originals and pin the source plan. [Historical inspection](deployment_backup.md) has its own route. A copied session cannot authorize a live operation. |
+| What does an unsuccessful alert request change? | [RC-T167](../tests/test_rc_t167_alerts.py) exercised 103 CLI and 103 MCP cases per run. The 196 writer refusals comprised 56 unsupported, 28 restored and fenced, 70 invalid and 42 busy cases. No site change, path disclosure or receiver contact was observed. | Ten read-only waits still returned the retired precondition ID. RC-158 owns the repair. RC-T167 stays open. These results establish refusal behavior only. |
+| Did the existing paths survive? | All 37 V1 effect tests and 48 migration and backup tests passed, including six interruptions during publication. The installed programs also passed the 344 plan observations again. | Synthetic inputs and local processes. No live grant, hardware, cross-host delivery, release or durability qualification follows. |
+
+Use the same installed `FSS_BIN` and `FSS_MCP_BIN` for both scripts. Set
+`FSS_TRACE_MIGRATION=1` for the byte accounting. One approved transfer in the second
+run moved 27,566 logical bytes. The traced process read 418,536 bytes including loader
+traffic, wrote 31,653 and took 710 ms. Neither install attempted a network connection
+during the traced transfers. The first alert run had CLI and MCP p95 elapsed times
+of 113 and 154 ms. These are whole-process costs on this host.
+
+The second run is retained locally under `qualification-artifacts/rc-dec26/`.
+
+| File | SHA-256 |
+|---|---|
+| `t166-v172.jsonl` | `d1885d4a0251dd28514cb7718ea410d054460dd2291038c48aabdc7f3c03eff1` |
+| `t167-v172.jsonl` | `c503760f8d68e9782745781e5d130845582e3a67f4d91eb9788c46bbe788b242` |
+| Installed `fss` | `91a3657fb05bec3d748e71494e4e23d243893d3e6246577246beb80a4c89ed86` |
+| Installed `fss-mcp` | `683c8737dc696fc4ae1b69ab78a53688c43b2716d58fdae844a692291611f6f3` |
+
+## December 27 · Can the next operator finish the plan?
+
+**Reference behavior only.** On `648ca72fb` a native mission request went looking for a
+V1 journal. Retrying could never recover that journal. On `3a1d471c2`, the installed
+CLI and stdio MCP choose the existing owners before AOP-007 closure, mission binding
+and assessment. The operator can now distinguish a missing plan, revoked session,
+busy writer, read-only mount, historical store and incomplete recovery. A session
+alone still cannot approve an external alert.
+
+| Observation on the clean archive | Limit of the result |
+|---|---|
+| [RC-T152](../tests/test_rc_t152_plan.py) compared 172 pairs across both storage generations. All 344 responses matched the expected disposition, anchor, proof and registered envelope. No private deployment path appeared. | Synthetic commissioned sites and a recorded MJPEG frame. 232 writable calls and 112 read-only calls. The only inventory changes were 48 session clock updates for valid requests against live, writable sessions. |
+| One attempt per process. CLI p95 was 186 ms and MCP p95 was 185 ms. Largest outputs were 4,375 and 6,239 bytes respectively. | Whole subprocess elapsed time on a shared Linux host. No fleet latency or cost qualification. CLI refused with exit 5. MCP returned a tool refusal within a successful transport. |
+| [Six owner tests](../crates/fss-reference/src/deployment_session/tests/plan_lock.rs) covered native withdrawal, late authority changes, physical replacement, cancellation, expiry and exclusion. [37 effect tests](../crates/fss-cli/tests/agent_effect_cli_contract.rs) passed with the installed programs, including approved metadata, a racing preparation and cold terminal retry. | The owner tests used the worktree build. The effect suite used its compiled harness with the two clean executables bound at Cargo's expected paths. An approved cancellation publishes one reachability record. Closure and retries must leave it unchanged. |
+
+To repeat the comparison on Linux, package a fresh export of `3a1d471c2701a3037b050b7f97e1c4783e398d86`
+using `python3 -B scripts/package_cli.py --build debug --require-clean "$bin"`, then run
+`FSS_BIN="$bin/fss" TMPDIR=/tmp python3 -B tests/test_rc_t152_plan.py -v` with `bwrap` available.
+Keep stdout as JSONL. Each row contains the two executable digests, site inventory commitments,
+anchor, expected and actual identities, elapsed time, attempts, response length and digest.
+On this host the retained run is `qualification-artifacts/rc-dec26/t152-clean157.jsonl`
+(SHA-256 `eb42381526e8cae018a0c26cbe6a914851bd4be7bc66e2976912d6cb10dd1b30`).
+Re-execution changes clocks and file identities. Compare semantics and within-run continuity.
+The archive records a content admission digest. It carries no Git qualification identity.
+RC-158 tracks the older precondition identifier separately.
+
 ## December 22 · Can a second operator rely on an installed site?
 
 **Keep `reference_implementation_unqualified`.** An operator can work with bounded local evidence.

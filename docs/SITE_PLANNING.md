@@ -634,6 +634,26 @@ cargo test --locked -p fss-cli --test site_cli_contract
 FSS_BIN=/absolute/path/to/fss python3 -B -m unittest tests.test_rc_t177_site_diagnostics
 ```
 
+For RC-T179, install `fss-daemon` alongside `fss` and set
+`FSS_RC_T177_TRACE=1` for that last command. Each JSON line records the
+actual build, schema, reply digest, exit, length, time and rejected
+mutations. Compare direct refusals by selecting `fss.daemon_error.v1`
+and dropping only `elapsed_ns`. The two site manifests also exercise an
+ephemeral loopback address. Expect its input digest and the identifying
+validation receipt to change across launches.
+
+Two debug runs of `43a5f197455c9203a7e803d03193ca1e360783a6` on December 27
+returned the same 68 direct refusal records. They totaled 9,322 bytes,
+peaked at 201 bytes per reply and rejected 748 mutations per run. The
+slowest measured subprocess took 14.05 ms. The SHA-256 of the selected
+array in test order, serialized as sorted compact JSON with no newline, was
+`f10ca45595ecee9c53224095bfaef7d8cab5bd2ba324a4422166ce1833cd0211`.
+The binary digest participates in that comparison. A different build
+needs fresh measurements. A separate Draft 2020-12 reader also checked
+the control-evidence fixture and all site replies, agreeing with the
+repository reader on 89 accepted and 884 rejected instances. These are
+offline compatibility checks. They do not establish camera availability.
+
 Consult the dated [implementation status](../IMPLEMENTATION_STATUS.md) for the
 tests actually executed in this environment and its full-build limitations.
 

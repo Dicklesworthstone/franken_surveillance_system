@@ -125,14 +125,20 @@ routes, cost ties, zero-cost cycles, namespace separation, checked numeric extre
 permutations, exact cumulative budgets and cancellation at every checkpoint. Legacy
 successful flow outputs, counters and witness identities remain unchanged.
 
-The six CLI adapter tests and one cold retained-custody process test are authored,
-including source deletion, byte-identical replay, stale pins, window changes, failure
-shortfalls and unchanged storage. **They have not executed in this environment:**
-the locked asynchronous dependency exceeds its build memory limit. Independent API
-and source review and scoped formatting were completed; native kernel verification
-does not qualify the full command/runtime. Strict scoped graph Clippy passes with
-only four unchanged baseline lint categories allowed. No live-device or production
-throughput qualification is claimed.
+At revision `a881e0d3d` the 18 graph contracts, six CLI adapter tests and one cold
+retained-custody process test passed in a local debug workspace run. They cover
+source deletion, byte-identical replay, stale pins, window changes, failure
+shortfalls and unchanged storage. Reproduce those checks with the repository's
+pinned toolchain.
+
+```sh
+cargo test --locked --offline -p fss-graph-algorithms --test stream_capacity_contract
+cargo test --locked --offline -p fss-cli --bin fss -- graph::capacity::tests
+cargo test --locked --offline -p fss-cli --test coverage_cli_contract -- stream_capacity_uses_cold_custody
+```
+
+The wider workspace run had failures. These checks establish fixture behavior
+only. Production throughput and live-device qualification remain open.
 
 The library API is `fss_graph_algorithms::stream_capacity::{analyze, analyze_with_cancel}`.
 Its exact identity, reduction, bounds and claim limits are recorded in

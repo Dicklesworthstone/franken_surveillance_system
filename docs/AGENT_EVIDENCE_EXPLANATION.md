@@ -51,12 +51,12 @@ reverse traversal and repeated node removal. Run:
 cargo test -p fss-graph-algorithms --test evidence_brief_contract
 ```
 
-Rust compilation, native tests, rustfmt and Clippy have not run in this authoring
-environment: no Rust toolchain is installed and the available network routes
-could not obtain one. A supplementary Python model was executed over 1,024
-histories, with independent traversal and node-removal comparisons; it is not
-execution of the Rust implementation. This remains an unqualified reference
-increment, with no broad bead or release gate closed.
+At `a881e0d3d`, the Linux x86_64 workspace run on `nightly-2026-12-07`
+passed all ten Rust graph contracts, seven evidence adapter units, three
+`explain_support_cli_contract` cases and seven `orient_cli_contract` cases.
+The earlier Python comparison covered 1,024 histories separately. The wider
+workspace run had failures elsewhere. This evidence covers the reference
+implementation only.
 
 ## Standard agent command
 

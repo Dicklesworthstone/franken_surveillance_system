@@ -70,15 +70,15 @@ append followed by cold recovery. Fixtures use exclusive synthetic journals, nat
 existing fault injection. No source bytes are written into the citation/session journal.
 
 ```sh
-cargo +nightly-2026-08-31 test --locked --offline -p fss-reference \
+cargo test --locked --offline -p fss-reference \
   --lib coordination::investigations::journal::source_citation
-cargo +nightly-2026-08-31 test --locked --offline -p fss-reference \
+cargo test --locked --offline -p fss-reference \
   --lib disclosure::recovery::coordinated::tests::citation
 ```
 
 The existing `scripts/test_belief_provenance.sh` now includes the native citation module; its disclosure
-selection also includes the six integration tests. At publication, native execution of this increment
-has not been observed: the editing environment has no Rust toolchain and the first hosted run is
-queued. Source review, authored tests and matching Git blobs are not compilation or release evidence.
-Repository qualification gates remain unchanged. This is a reference-library recovery operation,
-not a new CLI grammar, an authentication/privacy service or wholesale migration of existing callers.
+selection also includes the six integration tests. All nine native inspection cases and six
+shared-owner inspection cases passed in a local debug workspace run at `a881e0d3d` with the
+toolchain selected by `rust-toolchain.toml`. The wider run had failures. This evidence covers
+the reference library only. The CLI has no direct inspection command and release qualification
+remains open.
