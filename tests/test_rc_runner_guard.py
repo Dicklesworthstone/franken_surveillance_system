@@ -130,6 +130,35 @@ class TestCommissioningResults(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             play(peer, url, pictures(True), refuse_setup=mismatch)
 
+    def test_t22_browser_keeps_two_receipts_at_one_head_and_replays_both(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts/e2e"))
+        try:
+            from rc_site import dashboard_observations
+        finally:
+            sys.path.pop(0)
+
+        root, pending, final, accepted, verified = ["sha256:" + c * 64 for c in "abcde"]
+        site = dict(restarted=dict(sequence=11, state_root=root), accepted_receipt=accepted)
+        one = f"RC_T121_FRAME pending 11 {root} {pending} {accepted} 1 800 7 200 2 61"
+        zero = f"RC_T121_FRAME verified 11 {root} {final} {verified} 0 900 7 200 2 59"
+        stream = f"RC_T121_STREAM 11 {pending} {final} 40 41"
+        raw = "\n".join((one, zero, stream))
+        observed = dashboard_observations(raw, site, verified)
+        self.assertEqual(observed["observations"], ["unknown", 1, "unavailable", 0])
+        self.assertEqual(observed["frames"]["pending"]["metadata_bytes"], 800)
+        self.assertEqual(observed["frames"]["verified"]["projection_attempts"], 2)
+        for altered in (
+            raw + "\n" + one, raw.replace(stream, ""), raw.replace(one, zero),
+            "\n".join((zero, one, stream)), raw.replace(root, pending),
+            raw.replace(" 11 ", " 12 ", 1), raw.replace(accepted, verified),
+            raw.replace(" 1 800", " 0 800"), raw.replace(" 7 ", " 65535 "),
+            raw.replace(" 900 ", " 268435456 "), raw.replace(" 61", " 0"),
+            raw.replace(pending, final), raw.replace(stream, stream.replace(final, accepted)),
+            raw.replace(" 41", " -1"), raw + " extra", raw + "\nRC_T121_REFUSED pending 5",
+        ):
+            with self.subTest(altered=altered), self.assertRaises(RuntimeError):
+                dashboard_observations(altered, site, verified)
+
     def test_t22_requires_every_receiver_case_before_captured_output(self) -> None:
         sys.path.insert(0, str(ROOT / "scripts/e2e"))
         try:

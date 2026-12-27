@@ -581,11 +581,7 @@ fn status_cmd(args: &[String]) -> ExitCode {
     let (desc, status) = match query_live_daemon_status(&root, site_id.as_deref(), principal) {
         Ok(v) => v,
         Err(err) => {
-            return fail_daemon(
-                json,
-                &err,
-                "Cannot confirm status. Check the selected site and local daemon.",
-            );
+            return fail_daemon(json, &err, err.status_guidance());
         }
     };
     if json {

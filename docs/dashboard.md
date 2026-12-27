@@ -218,6 +218,22 @@ selection/zoom, keyboard navigation, themes, narrow layouts, exact timestamps,
 failed-read clearing, recovery and text injection. It does not test native HTTP,
 CSP enforcement, real capture, field-camera behavior or production qualification.
 
+To exercise the compiled views on both sides of **one synthetic delivery**,
+enable the browser check in the commissioning lab. Use a local test
+Chromium executable and make Playwright available to `python3`.
+
+```sh
+FSS_RC_T121_CHROMIUM=/usr/bin/chromium bash scripts/e2e/rc_t22_contract.sh HEAD
+```
+
+The final stage must include a `dashboard` observation with the same
+sequence and authority root before and after independent verification.
+Compare its two standing digests, receipt identities and read charges.
+The browser stays connected while the lab replays an interrupted journal
+on a private copy. The reported invalidation and recovery times include
+browser observation. Measure the native push deadline separately.
+An ordinary commissioning run without this option provides no browser proof.
+
 For a separate browser check, use **only a stopped synthetic RC-T22 site**
 with one verified lab delivery and the selected install directory. Choose a
 new private path for the retained replay.

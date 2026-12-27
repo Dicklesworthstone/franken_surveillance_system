@@ -49,6 +49,7 @@ def require(condition, reason):
 
 
 T22_REFUSAL = re.compile(
+    r"RC_T121_REFUSED (?:pending|verified) [0-9]{1,10}|"
     r"RC_T22_REFUSED (?:executable_set_changed|"
     r"orient (?:pulse|brief) -?[1-9][0-9]{0,9} (?:ERR-AGENT-CONTEXT-INCOMPLETE-001|UNCLASSIFIED)|"
     r"commission -?[1-9][0-9]{0,9} (?:ERR-CLI-MALFORMED-VALUE-001|"
@@ -219,6 +220,11 @@ def check_commissioning(args, transcript, required, result):
                   for phase, history, tokens, cost, encoded, size, files, pack, receipt,
                   full_pack, full_receipt in samples}
         rc_site.verify_pulse_evidence(site, floors, verified)
+        if "FSS_RC_T121_CHROMIUM" in os.environ:
+            require(basis["dashboard_inputs"] == dashboard_inputs(), "dashboard input changed")
+            result["dashboard"] = rc_site.dashboard_observations(transcript, site, verified)
+        else:
+            require("RC_T121_" not in transcript, "unexpected browser observations")
         if os.environ.get("FSS_RC_T73_WIDTHS") == "1":
             # Load the read-only verifier from the selected archive, just as
             # the commissioning test does for its two private reader peers.
@@ -234,6 +240,18 @@ def check_commissioning(args, transcript, required, result):
                                                     for k in ("streamed", "restarted")),
                       same_site_alert_chain=True, corroborated=False,
                       external_sends=0, local_deliveries=1, outstanding_obligations=0)
+
+
+def dashboard_inputs():
+    browser = pathlib.Path(os.environ["FSS_RC_T121_CHROMIUM"])
+    require(browser.is_absolute() and browser.is_file() and os.access(browser, os.X_OK),
+            "expected an absolute test Chromium executable")
+    inputs = {name: digest(pathlib.Path(name).read_bytes()) for name in (
+        "tests/test_dashboard_browser.py", "tests/test_dashboard_http.py",
+    )}
+    with browser.open("rb") as binary:
+        inputs["chromium"] = hashlib.file_digest(binary, "sha256").hexdigest()
+    return inputs
 
 
 def check_pulse(args, transcript, result):
@@ -550,6 +568,8 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
             same_site_alert_chain=False,
         )
         names = ["fss", "fss-daemon", "fss-mcp"]
+        if "FSS_RC_T121_CHROMIUM" in os.environ:
+            basis["dashboard_inputs"] = dashboard_inputs()
         if "FSS_RC_T73_WIDTHS" in os.environ:
             require(os.environ["FSS_RC_T73_WIDTHS"] == "1", "invalid extended commissioning option")
             basis["pulse_width_inputs"] = {p: digest(pathlib.Path(p).read_bytes()) for p in (

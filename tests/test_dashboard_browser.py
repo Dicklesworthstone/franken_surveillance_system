@@ -189,7 +189,15 @@ def expected_read_costs(site, sequence):
     return inventory, reads, size, attempts
 
 
-def check_live(chromium, prefix, site, expected):
+def dashboard_binary(prefix, cargo_shim):
+    binary = prefix / 'fss-dashboard'
+    if cargo_shim:
+        binary = prefix / 'fss-shims' / binary.name
+    assert binary.samefile(prefix / 'fss'), 'dashboard is not the selected multicall program'
+    return binary
+
+
+def check_live(chromium, prefix, site, expected, binary):
     """Compare the installed read paths and the real browser on the same frozen site."""
     from playwright.sync_api import sync_playwright
     from test_dashboard_http import request, running
@@ -199,6 +207,7 @@ def check_live(chromium, prefix, site, expected):
 
     prefix = prefix.resolve(strict=True)
     site = site.resolve(strict=True)
+    programs = rc_site.commissioning_binaries(prefix)
     before = rc_site.fingerprint(site)
     status = rc_site.cli(prefix, 'status', '--root', site)
     anchor = status['anchor']
@@ -227,7 +236,6 @@ def check_live(chromium, prefix, site, expected):
         assert situation['anchor']['capsuleSequence'] == anchor['commit_sequence']
         assert situation['obligations'] == duties
     assert briefing['payload']['anchor'] == peer['payload']['anchor']
-    binary = prefix / 'fss-dashboard'
 
     def read(*flags):
         proc = subprocess.run(
@@ -311,8 +319,14 @@ def check_live(chromium, prefix, site, expected):
     assert stopped['error_id'] == 'ERR-DAEMON-OFFLINE-001'
     assert stopped['command'] == 'site status' and stopped['exit_code'] == 1
     help_text, separator, example = stopped['reason'].partition('Read retained status with ')
-    assert separator and 'fss site run --help' in help_text and '--manifest' in help_text
+    assert separator and 'fss site run --help' in help_text and 'reviewed --manifest' in help_text
+    assert str(site) not in stopped['reason'] and 'absolute' in help_text
+    assert 'stale' in help_text and 'fss site run --root' not in stopped['reason']
     words = shlex.split(example)
+    assert words == ['fss', 'status', '--root', '<DEPLOYMENT_ROOT>', '--json']
+    # Supply the original path as one argument. No shell or substitution
+    # into command text, even for roots containing spaces or apostrophes.
+    words[3] = str(site)
     assert words == ['fss', 'status', '--root', str(site), '--json']
     readback = subprocess.run(
         [prefix / 'fss', *words[1:]], cwd=prefix, capture_output=True, timeout=15,
@@ -326,13 +340,16 @@ def check_live(chromium, prefix, site, expected):
     assert usage.returncode == 0 and b'--manifest' in usage.stdout
     assert b'--root' in usage.stdout
     assert rc_site.fingerprint(site) == before
+    assert programs == rc_site.commissioning_binaries(prefix)
     print(json.dumps(dict(sequence=anchor['commit_sequence'], standing=digest, open=pending,
+                          authority=anchor['state_root'], programs=programs,
+                          receipt=standing['operations'][0]['receipt_digest'],
                           metadata_bytes=pane['metadata_bytes_debited'], attempts=pane['metadata_read_attempts'],
                           projection_bytes=projected, projection_attempts=probes,
                           viewports=[1440, 390], mcp_brief_bytes=reply_bytes, read_only=True), sort_keys=True))
 
 
-def replay_delivery(chromium, prefix, site, destination):
+def replay_delivery(chromium, prefix, site, destination, binary):
     """Replay a verified lab journal through a single browser connection."""
     from playwright.sync_api import expect, sync_playwright
     from test_dashboard_http import request, running
@@ -370,7 +387,7 @@ def replay_delivery(chromium, prefix, site, destination):
     final, = complete['standing_alerts']['operations']
     assert final['state'] == 'verified'
     expected = rc_site.fingerprint(root)
-    with running(prefix / 'fss-dashboard', commissioning_site=root) as (child, port), sync_playwright() as p:
+    with running(binary, commissioning_site=root) as (child, port), sync_playwright() as p:
         browser = p.chromium.launch(executable_path=chromium, headless=True)
         try:
             page = browser.new_page()
@@ -444,6 +461,8 @@ def replay_delivery(chromium, prefix, site, destination):
     assert rc_site.fingerprint(site) == before and rc_site.fingerprint(root) == expected
     assert journal.read_bytes() == raw
     print(json.dumps(dict(sequence=anchor['commit_sequence'], observations=['unknown', 1, 'unavailable', 0],
+                          pending=pending['standing_alerts']['journal_digest'],
+                          verified=complete['standing_alerts']['journal_digest'],
                           invalidation_ms=invalidated, recovery_ms=recovered, connections=1), sort_keys=True))
 
 
@@ -455,16 +474,18 @@ if __name__=='__main__':
     parser.add_argument('--artifacts',type=Path,default=Path('/tmp/fss-dashboard-ui'))
     parser.add_argument('--t22-site', type=Path, help='Stopped synthetic site:t32 fixture only')
     parser.add_argument('--prefix', type=Path, help='Installed companion directory')
+    parser.add_argument('--cargo-shim', action='store_true', help='Check the Rust test shim under the build directory')
     parser.add_argument('--expected', choices=['pending', 'verified'])
     parser.add_argument('--replay-into', type=Path, help='New private directory for a stopped verified T22 replay')
     args=parser.parse_args()
     if args.replay_into and args.expected != 'verified':
         parser.error('--replay-into needs a verified synthetic fixture')
-    if any((args.t22_site, args.prefix, args.expected)):
+    if any((args.t22_site, args.prefix, args.expected, args.cargo_shim)):
         if not all((args.t22_site, args.prefix, args.expected)):
             parser.error('--t22-site, --prefix and --expected must be provided together')
-        check_live(args.chromium, args.prefix, args.t22_site, args.expected)
+        binary = dashboard_binary(args.prefix, args.cargo_shim)
+        check_live(args.chromium, args.prefix, args.t22_site, args.expected, binary)
         if args.replay_into:
-            replay_delivery(args.chromium, args.prefix, args.t22_site, args.replay_into)
+            replay_delivery(args.chromium, args.prefix, args.t22_site, args.replay_into, binary)
     else:
         run(args.chromium,args.artifacts)

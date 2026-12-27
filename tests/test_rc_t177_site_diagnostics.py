@@ -9,6 +9,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import shlex
 import socket
 import subprocess
 import sys
@@ -23,6 +24,16 @@ PLANNING = "fss.site_diagnostic.v1"
 DAEMON = "fss.site_daemon_diagnostic.v1"
 POLICY = "fss.site_policy_diagnostic.v1"
 INVENTORY = ROOT / "fixtures/site/manifest.v1.json"
+
+
+def check_offline_read(test, reason):
+    guidance, separator, example = reason.partition("Read retained status with ")
+    test.assertTrue(separator)
+    test.assertIn("fss site run --help", guidance)
+    test.assertIn("reviewed --manifest", guidance)
+    test.assertIn("absolute", guidance)
+    test.assertNotIn("fss site run --root", reason)
+    test.assertEqual(shlex.split(example), ["fss", "status", "--root", "<DEPLOYMENT_ROOT>", "--json"])
 
 
 def digest(data):
@@ -190,8 +201,12 @@ class SiteDiagnostics(unittest.TestCase):
                     "ERR-DAEMON-MANIFEST-INVALID-001", stage="manifest",
                     effect_status="not_attempted", control_evidence={})
         for action, status in (("status", "not_attempted"), ("stop", "indeterminate")):
-            self.invoke(action, args, DAEMON, "ERR-DAEMON-OFFLINE-001", stage=action,
-                        effect_status=status, control_evidence={})
+            reply = self.invoke(action, args, DAEMON, "ERR-DAEMON-OFFLINE-001", stage=action,
+                                effect_status=status, control_evidence={})
+            if action == "status":
+                check_offline_read(self, reply["reason"])
+            else:
+                self.assertNotIn("Read retained status with ", reply["reason"])
 
     def test_policy_constraints_and_planning_controls(self):
         source = ["--manifest", INVENTORY]
@@ -272,6 +287,10 @@ class StandaloneDiagnostics(unittest.TestCase):
                 reply = self.refusal(command, ["--root", self.root], "ERR-DAEMON-OFFLINE-001",
                                      first=first)
                 self.assertIn("confirm", reply["reason"])
+                if command == "status":
+                    check_offline_read(self, reply["reason"])
+                else:
+                    self.assertNotIn("Read retained status with ", reply["reason"])
         self.assertEqual(list(self.directory.iterdir()), [])
 
     def test_private_human_guidance_and_success_aliases(self):

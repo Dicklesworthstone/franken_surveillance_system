@@ -10,6 +10,18 @@ use crate::supervisor_types::operation_ids_json;
 use crate::telemetry::escape_json;
 
 impl DaemonError {
+    /// Guidance for a failed live status read. The IPC error can contain
+    /// private paths. The operator binds the root locally after checking it.
+    #[must_use]
+    pub const fn status_guidance(&self) -> &'static str {
+        match self {
+            Self::Ipc(fss_ipc::IpcError::DaemonOffline { .. }) => {
+                "Cannot confirm live status. Retained evidence may be stale. See fss site run --help and check the reviewed --manifest before any restart. Replace <DEPLOYMENT_ROOT> with the selected absolute deployment path. Read retained status with fss status --root '<DEPLOYMENT_ROOT>' --json"
+            }
+            _ => "Cannot confirm status. Check the selected site, camera and local daemon.",
+        }
+    }
+
     /// Static operator guidance for a failed manifest read, independent of private input.
     #[must_use]
     pub const fn manifest_guidance(&self) -> &'static str {

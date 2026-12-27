@@ -62,6 +62,44 @@ def verify_commissioning_results(transcript, required):
             "inconsistent commissioning count")
 
 
+def dashboard_observations(transcript, site, verified):
+    """Bind the two browser observations and the offline replay to the same stopped site."""
+    sha = r"(sha256:[0-9a-f]{64})"
+    number = r"(0|[1-9][0-9]{0,19})"
+    frame = re.compile(" ".join(["RC_T121_FRAME", "(pending|verified)", number]
+                                + [sha] * 3 + [number] * 6))
+    stream = re.compile(" ".join(["RC_T121_STREAM", number, sha, sha, number, number]))
+    rows = [line for line in transcript.splitlines() if "RC_T121_" in line]
+    require(len(rows) == 3, "incomplete or repeated dashboard observations")
+    frames = {}
+    head = site["restarted"]
+    for line, phase, expected, receipt in zip(
+        rows[:2], ("pending", "verified"), (1, 0),
+        (site["accepted_receipt"], verified), strict=True,
+    ):
+        match = frame.fullmatch(line)
+        require(match is not None, "invalid dashboard observation")
+        stage, sequence, authority, journal, actual, count, cost, attempts, projected, probes, reply = match.groups()
+        require(stage == phase and int(sequence) == head["sequence"]
+                and authority == head["state_root"] and receipt == actual and int(count) == expected,
+                "dashboard did not preserve the accepted or verified operation")
+        require(0 < int(cost) <= 256 * 1024 * 1024 - int(projected)
+                and 0 < int(attempts) <= 65_536 - int(probes) and 0 < int(reply) < 2**64,
+                "invalid dashboard read costs")
+        frames[phase] = dict(sequence=int(sequence), authority=authority, standing=journal,
+                             receipt=actual, unresolved=int(count), metadata_bytes=int(cost),
+                             metadata_attempts=int(attempts), projection_bytes=int(projected),
+                             projection_attempts=int(probes), mcp_brief_bytes=int(reply))
+    match = stream.fullmatch(rows[2])
+    require(match is not None, "missing live dashboard replay")
+    sequence, pending, final, invalidated, recovered = match.groups()
+    require(int(sequence) == head["sequence"] and pending == frames["pending"]["standing"]
+            and final == frames["verified"]["standing"] and pending != final
+            and site["accepted_receipt"] != verified, "dashboard replay changed the selected evidence")
+    return dict(frames=frames, observations=["unknown", 1, "unavailable", 0],
+                connections=1, invalidation_ms=int(invalidated), recovery_ms=int(recovered))
+
+
 class OrientationRefusal(RuntimeError):
     """Safe to forward through the loopback test without argv, paths or private output."""
 

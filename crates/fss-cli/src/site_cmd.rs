@@ -2068,7 +2068,7 @@ fn daemon_error_response(
             "site status",
             "status",
             "not_attempted",
-            "Status is unavailable. Check the selected site, camera and local daemon.",
+            err.status_guidance(),
         ),
         DaemonStage::Stop => (
             "site stop",

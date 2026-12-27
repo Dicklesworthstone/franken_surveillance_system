@@ -460,6 +460,24 @@ fn check_fixture(path: &Path, expected: ContentDigest, size: u64) -> TestResult 
 }
 
 fn commissioning_inputs(repo: &Path) -> TestResult {
+    if std::env::var_os("FSS_RC_T121_CHROMIUM").is_some() {
+        for (path, bytes) in [
+            (
+                "tests/test_dashboard_browser.py",
+                include_bytes!("../../../tests/test_dashboard_browser.py").as_slice(),
+            ),
+            (
+                "tests/test_dashboard_http.py",
+                include_bytes!("../../../tests/test_dashboard_http.py").as_slice(),
+            ),
+        ] {
+            check_fixture(
+                &repo.join(path),
+                ContentDigest::sha256(bytes),
+                bytes.len() as u64,
+            )?;
+        }
+    }
     for (path, bytes) in [
         (
             "scripts/e2e/rc_standing.py",
@@ -491,6 +509,132 @@ fn commissioning_inputs(repo: &Path) -> TestResult {
         )?,
         3_746_286,
     )
+}
+
+// Observe the two sides of the existing lab proof without passing any
+// verification authority, sender inputs or private journal data to a UI.
+fn observe_dashboard(
+    repo: &Path,
+    bins: &Path,
+    site: &Path,
+    receiver: &json_input::Value,
+    snapshot: &DeploymentSnapshot,
+    prior: Option<ContentDigest>,
+) -> TestResult<Option<ContentDigest>> {
+    use fss_reference::agent_orient::StandingCoverage;
+    let Some(browser) = std::env::var_os("FSS_RC_T121_CHROMIUM") else {
+        assert!(prior.is_none());
+        return Ok(None);
+    };
+    let browser = PathBuf::from(browser);
+    if !browser.is_absolute() || !browser.is_file() {
+        return Err("expected an absolute Chromium executable path".into());
+    }
+    let StandingCoverage::Verified(journal) = snapshot.standing_coverage else {
+        return Err("no journal to compare with the dashboard".into());
+    };
+    let [operation] = snapshot.operations.as_slice() else {
+        return Err("expected exactly one laboratory operation".into());
+    };
+    let phase = if prior.is_some() {
+        "verified"
+    } else {
+        "pending"
+    };
+    let mut command = Command::new("python3");
+    command
+        .current_dir(repo)
+        .args(["-B", "tests/test_dashboard_browser.py", "--chromium"])
+        .arg(browser)
+        .arg("--prefix")
+        .arg(bins)
+        .arg("--t22-site")
+        .arg(site)
+        .args(["--expected", phase]);
+    if !bins.join("fss-dashboard").try_exists()? {
+        command.arg("--cargo-shim");
+    }
+    if prior.is_some() {
+        command
+            .arg("--replay-into")
+            .arg(site.with_file_name("read-only-replay"));
+    }
+    let output = command.output()?;
+    if !output.status.success() || output.stdout.len() > 4096 {
+        // A failed browser assertion can contain the complete private page.
+        // Expose only a source line for the pinned harness.
+        let line = String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .rev()
+            .find_map(|text| {
+                text.split_once("test_dashboard_browser.py\", line ")?
+                    .1
+                    .split(',')
+                    .next()?
+                    .parse::<u32>()
+                    .ok()
+            })
+            .unwrap_or_default();
+        eprintln!("RC_T121_REFUSED {phase} {line}");
+        return Err("commissioned dashboard check failed".into());
+    }
+    let mut rows = std::str::from_utf8(&output.stdout)?.lines();
+    let frame = json_input::parse(rows.next().ok_or("missing dashboard frame")?)?;
+    let values = frame.object().ok_or("invalid dashboard frame")?;
+    let number = |item: &json_input::Value| -> TestResult<u64> {
+        Ok(item
+            .integer()
+            .ok_or("expected an integer measurement")?
+            .try_into()?)
+    };
+    let sequence = snapshot.position.commit_sequence;
+    let authority = snapshot.anchor.state_root;
+    let receipt = operation.receipt_digest();
+    let count = number(&values["open"])?;
+    assert_eq!(count, u64::from(prior.is_none()));
+    assert_eq!(number(&values["sequence"])?, sequence);
+    assert_eq!(
+        values["authority"].text(),
+        Some(authority.to_text().as_str())
+    );
+    assert_eq!(values["standing"].text(), Some(journal.to_text().as_str()));
+    assert_eq!(values["receipt"].text(), Some(receipt.to_text().as_str()));
+    assert!(
+        values
+            .get("programs")
+            .is_some_and(|p| Some(p) == receiver.object().and_then(|r| r.get("binaries")))
+    );
+    let bytes = number(&values["metadata_bytes"])?;
+    let attempts = number(&values["attempts"])?;
+    let projected = number(&values["projection_bytes"])?;
+    let probes = number(&values["projection_attempts"])?;
+    let reply = number(&values["mcp_brief_bytes"])?;
+    assert!(bytes > 0 && attempts > 0 && reply > 0);
+    assert!(
+        bytes.saturating_add(projected) <= 256 * 1024 * 1024
+            && attempts.saturating_add(probes) <= 65_536
+    );
+    println!(
+        "RC_T121_FRAME {phase} {sequence} {authority} {journal} {receipt} {count} {bytes} {attempts} {projected} {probes} {reply}"
+    );
+    if let Some(pending) = prior {
+        let stream = json_input::parse(rows.next().ok_or("missing stream observation")?)?;
+        let values = stream.object().ok_or("invalid stream observation")?;
+        assert_ne!(pending, journal);
+        assert_eq!(number(&values["sequence"])?, sequence);
+        assert_eq!(number(&values["connections"])?, 1);
+        assert_eq!(values["pending"].text(), Some(pending.to_text().as_str()));
+        assert_eq!(values["verified"].text(), Some(journal.to_text().as_str()));
+        assert_eq!(
+            values["observations"],
+            json_input::parse(r#"["unknown",1,"unavailable",0]"#)?
+        );
+        let invalidated = number(&values["invalidation_ms"])?;
+        let recovered = number(&values["recovery_ms"])?;
+        println!("RC_T121_STREAM {sequence} {pending} {journal} {invalidated} {recovered}");
+    }
+    assert!(rows.next().is_none());
+    Ok(Some(journal))
 }
 
 fn safe_receiver_failure(stderr: &[u8]) -> Option<String> {
@@ -728,6 +872,7 @@ fn authenticated_one_camera_receipt_survives_restart_and_reconciles() -> TestRes
     assert_eq!(&pending.open_obligations()[0].operation_id, id);
     assert_eq!(pending.operations, vec![accepted.clone()]);
     verify_dashboard(&root, &pending)?;
+    let pending_journal = observe_dashboard(&repo, bins, &root, &parsed, &pending, None)?;
     verify_pulse_floors(
         &root,
         &pending,
@@ -822,6 +967,7 @@ fn authenticated_one_camera_receipt_survives_restart_and_reconciles() -> TestRes
     assert_eq!(reconciled.operations, vec![verified.clone()]);
     assert_ne!(pending.effect_journal_root, reconciled.effect_journal_root);
     verify_dashboard(&root, &reconciled)?;
+    observe_dashboard(&repo, bins, &root, &parsed, &reconciled, pending_journal)?;
     verify_pulse_floors(&root, &reconciled, None)?;
     if let Some(probe) = widths {
         probe.observe(

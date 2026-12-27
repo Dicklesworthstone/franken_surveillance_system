@@ -594,6 +594,15 @@ failed those schemas. Treat such replies as unverified and reconcile possible
 effects. A read can be repeated after refreshing the executable and its
 schema bundle. Never repeat a run or stop merely to obtain a newer reply.
 
+When the daemon is offline, `fss site status` and `fss-daemon status`
+return `ERR-DAEMON-OFFLINE-001` with a read-only command template. Bind
+`<DEPLOYMENT_ROOT>` locally as one argument using the absolute path to the
+selected deployment. The diagnostic omits that private path. For example,
+with the absolute path already stored in the shell variable `site`, run
+`fss status --root "$site" --json`. This reads retained evidence, which
+can be stale. Confirm the intended deployment and reviewed manifest
+separately before starting any supervisor.
+
 Only explicitly named control files may be read. Reads are bounded, refuse
 nonregular files and final-component symlinks, and check file identity and
 metadata before and after reading. Linux/macOS opens also refuse a raced
