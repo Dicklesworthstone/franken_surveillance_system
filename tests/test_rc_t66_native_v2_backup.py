@@ -386,6 +386,11 @@ class RcT66NativeV2BackupTests(unittest.TestCase):
         movie_digest = "sha256:46d6ff6b1c9459e062722f975d80d69515cd35ee8f0dffe4a32ea5129372587d"
         event_digest = "sha256:7cde2492f39df6fdc10f5dfade7146d6a564fa11ce146be051f88be0982cd281"
         self.assertEqual("sha256:" + hashlib.sha256(movie.read_bytes()).hexdigest(), movie_digest)
+        recorded = json.loads(movie.with_name("after-hours-watch.json").read_bytes())
+        original = recorded["candidates"][0]
+        proposal = "sha256:b93a47c66895ac1ba56161bcbc87ac7004c7ccb5d7d653a474908020cda5c900"
+        self.assertEqual(original["proposal_digest"], proposal)
+        self.assertEqual((recorded["frames_decoded"], recorded["candidate_count"]), (64, 3))
         with tempfile.TemporaryDirectory() as td:
             work = Path(td)
 
@@ -402,6 +407,16 @@ class RcT66NativeV2BackupTests(unittest.TestCase):
                 self.assertEqual(handles[0]["privacyClass"], "private:property")
                 self.assertEqual(handles[0]["requiredCapability"], "CAP-AGENT-QUERY-001")
                 self.assertEqual(handles[0]["allowedHydration"], ["H0"])
+                explanation = invoke(
+                    "explain", "--root", root, "--event-id", original["event_id"], "--json",
+                )
+                self.assertEqual((explanation["operationId"], explanation["outcome"]), ("AOP-011", "ok"))
+                detail = explanation["payload"]
+                self.assertEqual(detail["answerClass"], "indeterminate")
+                self.assertEqual([item["objectDigest"] for item in detail["evidenceHandles"]
+                                  if item["kind"] == "event_manifest"], [event_digest])
+                self.assertIn("site activity outside the retained recording",
+                              detail["coverage"]["notObservableDomain"])
                 brief = invoke("orient", "--view", "brief", "--root", root, "--json")
                 coverage = brief["payload"]["situationFrame"]["coverage"]
                 self.assertFalse(coverage["absenceClaimsCertified"])
@@ -422,9 +437,28 @@ class RcT66NativeV2BackupTests(unittest.TestCase):
                 "--confirmation-hits", "2", "--first-segment", "0", "--segment-count", "64", "--json",
             ]
             preview = invoke(*watch)
-            published = invoke(*watch, "--approve", preview["candidates"][0]["proposal_digest"])
-            self.assertEqual(published["published_count"], 1)
-            self.assertFalse(published["effects_authorized"])
+            self.assertEqual(preview["candidates"][0]["proposal_digest"], proposal)
+            published = invoke(*watch, "--approve", proposal)
+            retried = invoke(*watch, "--approve", proposal)
+            self.assertEqual([r["published_count"] for r in (preview, published, retried)], [0, 1, 0])
+            self.assertEqual(retried["already_published_count"], 1)
+            self.assertEqual(retried["authority_sequence"], published["authority_sequence"])
+            for report in (recorded, preview, published, retried):
+                for key in ("import_identity", "import_root", "analysis_digest", "frames_decoded", "candidate_count"):
+                    self.assertEqual(report[key], recorded[key], key)
+                for key in ("event_id", "proposal_digest", "provenance_root"):
+                    self.assertEqual(report["candidates"][0][key], original[key], key)
+                for key in ("effects_authorized", "alert_authorized", "absence_certifiable", "corroborated"):
+                    self.assertIs(report[key], False, key)
+            fusion = invoke(
+                "fuse", "evaluate", "--root", "recorded", "--event-id", original["event_id"], "--json",
+            )
+            self.assertEqual((fusion["operationId"], fusion["outcome"]), ("AOP-005", "ok"))
+            self.assertIs(fusion["payload"]["effectsAuthorized"], False)
+            baseline = fusion["payload"]["baseline"]
+            self.assertEqual(baseline["supportingClusters"], 0)
+            self.assertEqual(baseline["knowledgeState"], "unknown")
+            self.assertIn("uncalibrated_evidence_ignored", baseline["reasons"])
             verify_incident("recorded")
 
             def transfer(source: str, destination: str, profile: str, historical: bool) -> None:

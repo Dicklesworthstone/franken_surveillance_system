@@ -71,6 +71,25 @@ narrow `inspection_limits()` within their supplied authority budget. The result 
 verified anchor, native records and aggregate read usage. A successful inspection verifies the
 retention metadata; it does not certify that the referenced recording remains intact.
 
+### Checking a stopped migration or restore
+
+Use the same site and the destination root. The outer anchor on the hold
+list follows the current deployment. Each decision keeps its original
+basis and approval. The reader verifies both histories against the
+migration receipt. A missing receipt or ambiguous deletion record requires
+investigation. Do not reapply an old approval to the destination.
+
+```sh
+fss-hold list --root "$DESTINATION" --site "$SITE" --json
+fss-event delete policy-show --root "$DESTINATION" --site "$SITE"
+fss-file verify --root "$DESTINATION" --site "$SITE" --import-id "$IMPORT" --json
+```
+
+The third command requires access to the original recording. It can
+distinguish a retained import from a deleted peer even if the hold list
+includes both a live decision and a release. See the
+[backup recovery procedure](deployment_backup.md#recordings-with-holds-and-deletions).
+
 ## Preservation and authority
 
 A hold covers the named import's current retained derivative closure, recalculated at deletion
@@ -114,7 +133,8 @@ family; mixed-version downgrade, direct filesystem tampering and malicious raw j
 are outside this implementation's boundary. The existing plan still reports local unlinking,
 not cryptographic erasure.
 
-Remote replicas, backups, retention schedules, event/subject scopes, and universal agent/MCP
+The stopped local backup can preserve a hold and its history. Automatic enforcement
+on remote replicas, broader event and subject scopes, and universal agent/MCP
 hold operations remain open. This command does not certify that source evidence is intact,
 that replicas are protected, or that a statutory preservation obligation has been satisfied.
 The contract and error identities are in `registries/evidence_holds.json`.
@@ -126,9 +146,16 @@ cargo test -p fss-reference --lib deletion::holds
 cargo test -p fss-reference --test evidence_hold_contract
 cargo test -p fss-reference --test retention_cohort_contract inspection::
 cargo test -p fss-reference --lib deletion::inspection::tests
-cargo test -p fss-cli --bin fss-hold
+cargo test -p fss-cli --bin fss -- legacy_bins::fss_hold
 cargo test -p fss-cli --test evidence_hold_cli_contract
 ```
+
+For an installed package set `FSS_BIN` to the absolute path of `fss` and run
+`python3 -B -m unittest tests.test_rc_t186_migrated_retention` from the
+repository. This creates a fresh temporary site and exercises two local
+imports. Only the released fixture is approved for deletion. The test
+checks approval records, file digests, read costs and the restore fence
+with the source and backup paths offline.
 
 The integration cases exercise real generated JPEG imports, authority journals, writer
 reservations, shared derivatives, cold reopen, deletion, stale approvals, independent releases,
