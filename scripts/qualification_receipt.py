@@ -351,6 +351,75 @@ def load_command_records(records_path: Path | str) -> tuple[list[dict[str, Any]]
     return commands, malformed
 
 
+def checked_policy_run(
+    run_dir: Path, source: Path, manifest_root: str, *, archive: bool = False
+) -> tuple[str, str]:
+    """Check the policy run just invoked by a local driver, including its gate logs.
+
+    Git-free archives have no commit binding. Only an explicitly diagnostic
+    consumer can accept that disposition. This is never release evidence.
+    """
+    raw = read_bundle_bytes(run_dir, Path("qualification-receipt.json"))
+    receipt = json.loads(raw, object_pairs_hook=_no_duplicate_keys)
+    expected = {
+        "schema": RECEIPT_SCHEMA, "laneId": LANE_IDS["policy"], "status": "passed",
+        "artifactManifestDigest": manifest_root,
+        "cargoLockDigest": "sha256:" + hashlib.sha256((source / "Cargo.lock").read_bytes()).hexdigest(),
+    }
+    if archive:
+        if (source / ".git").exists():
+            raise ValueError("expected a Git-free diagnostic archive")
+        commit, tree = "unknown00000000", "unknown00000000"
+    else:
+        commit, tree = subprocess.check_output(
+            ["git", "rev-parse", "HEAD", "HEAD^{tree}"], cwd=source, text=True
+        ).splitlines()
+    expected.update(sourceCommit="git:" + commit, sourceTree="git-tree:" + tree)
+    if (not SHA256_DIGEST_RE.fullmatch(manifest_root) or not isinstance(receipt, dict)
+            or any(receipt.get(key) != value for key, value in expected.items())):
+        raise ValueError("policy run lacks a matching source, manifest, or passing verdict")
+
+    required = {
+        "policy": ["python3", "scripts/check-policy.py", "--skip-manifest"],
+        "manifest-audit": ["python3", "scripts/manifest_audit.py"],
+        "no-zero-cargo-theater": ["python3", "scripts/no_zero_cargo_theater_checker.py"],
+        "capacity-preflight": ["python3", str(source / "scripts/capacity_check.py"), "--qualification"],
+    }
+    entries = []
+    seen = set()
+    for line in read_bundle_bytes(run_dir, Path(RECORDS_FILENAME)).splitlines():
+        row = json.loads(line, object_pairs_hook=_no_duplicate_keys)
+        cmd = _valid_command(row)
+        if cmd is None or cmd["status"] != "passed":
+            raise ValueError("incomplete policy command")
+        step = row.get("id")
+        if not isinstance(step, str) or not step or step in seen:
+            raise ValueError("missing or repeated policy step")
+        seen.add(step)
+        entries.append(cmd)
+        if step not in required:
+            continue
+        argv = cmd["argv"]
+        log = read_bundle_bytes(run_dir, Path(step + ".log"))
+        if step == "capacity-preflight":
+            capacity = json.loads(log, object_pairs_hook=_no_duplicate_keys)
+            if (len(argv) != 5 or not argv[3].isdigit() or not Path(argv[4]).is_absolute()
+                    or not isinstance(capacity, dict) or capacity.get("schema") != "fss.capacity_check.v1"
+                    or capacity.get("path") != argv[4] or capacity.get("needBytes") != int(argv[3])
+                    or capacity.get("state") not in ("sufficient", "unavailable")):
+                raise ValueError("invalid capacity check")
+            argv = argv[:3]
+        if argv != required[step] or cmd["outputDigest"] != "sha256:" + hashlib.sha256(log).hexdigest():
+            raise ValueError(f"policy step disagrees with its command or retained output: {step}")
+        if step == "manifest-audit":
+            roots = [s for s in log.decode().splitlines() if s.startswith("effectiveRoot=")]
+            if roots != ["effectiveRoot=" + manifest_root] or b"status=passed" not in log.splitlines():
+                raise ValueError("manifest audit disagrees with effective source")
+    if entries != receipt.get("commands") or not required.keys() <= seen:
+        raise ValueError("policy run is missing required steps or disagrees with its command log")
+    return expected["sourceCommit"], "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
 def build_receipt(
     *,
     commands: list[dict[str, Any]],

@@ -32,6 +32,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 mkdir -p "${OUT_DIR}"
+OUT_DIR="$(cd "${OUT_DIR}" && pwd -P)"
 export FSS_TEST_LOG_DIR="${OUT_DIR}"
 export FSS_TEST_RUN_ID="${RUN_ID}"
 export RCH_ENABLED=false
@@ -59,9 +60,8 @@ MCP_BIN="${TARGET_DIR}/debug/fss-mcp"
 SITE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/fss_rc22_site.XXXXXX")"
 BUNDLE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/fss_rc22_bundle.XXXXXX")"
 TAMPER_DIR="$(mktemp -d "${TMPDIR:-/tmp}/fss_rc22_tamper.XXXXXX")"
-QUAL_TARGET_DIR="$(mktemp -d "/tmp/fss_rc22_qual_target.XXXXXX")"
 cleanup() {
-  rm -rf "${SITE_ROOT}" "${BUNDLE_DIR}" "${TAMPER_DIR}" "${QUAL_TARGET_DIR}"
+  rm -rf "${SITE_ROOT}" "${BUNDLE_DIR}" "${TAMPER_DIR}"
   if [[ -n "${ARCHIVE_TMP}" ]]; then
     rm -rf "${ARCHIVE_TMP}"
   fi
@@ -147,15 +147,51 @@ echo "[rc-22] Stage 2 & 3/6: Vertical pure-Rust daemon capstone (Asupersync Lab,
 cargo test --locked --offline -j 8 -p fss-daemon --test appliance_capstone_e2e -- --nocapture
 
 echo "[rc-22] Stage 3b/6: Real loopback TLS 1.3 SystemOne observer + prompt-injection isolation + RaptorQ/PoR cold-host restore"
-T_OBS_START="$(date -u +%s000)"
-cargo test --locked --offline -j 8 -p fss-daemon --test live_observer_factory_tests rc_t08_live_tls13_multi_driver_mask_teardown_prompt_injection_and_budget_chaos
-cargo test --locked --offline -j 8 -p fss-daemon --test atp_raptorq_por_tls13_e2e rc_t11_remote_atp_raptorq_por_eviction_guard_cold_restore_and_deletion_closure
-T_OBS_END="$(date -u +%s000)"
-OBS_LAT=$(( T_OBS_END - T_OBS_START ))
-DAEMON_SHA="$(sha256sum "${DAEMON_BIN}" | awk '{print "sha256:" $1}')"
-cat >> "${OUT_DIR}/rc22_capstone_${RUN_ID}.jsonl" <<EOF
-{"ts_ms":${T_OBS_END},"run_id":"${RUN_ID}","stage":"stage_3_and_5_loopback_tls13","step_id":"observer_prompt_injection_and_raptorq_por_restore","correlation_id":"corr-rc22-loopback-tls13","plane":"authority","seed":22,"binary_digest":"${DAEMON_SHA}","latency_ms":${OBS_LAT},"rss_bytes":0,"obligations_open":0,"input_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","output_digest":"${DAEMON_SHA}","outcome":"pass","error_code":""}
-EOF
+T_OBS_START="$(python3 -c 'import time; print(time.time_ns() // 1_000_000)')"
+OBS_DIR="${OUT_DIR}/loopback_${RUN_ID}"
+mkdir "${OBS_DIR}"
+FSS_TEST_LOG_DIR="${OBS_DIR}" cargo test --locked --offline -j 8 -p fss-daemon --test live_observer_factory_tests rc_t08_live_tls13_multi_driver_mask_teardown_prompt_injection_and_budget_chaos
+FSS_TEST_LOG_DIR="${OBS_DIR}" cargo test --locked --offline -j 8 -p fss-daemon --test atp_raptorq_por_tls13_e2e rc_t11_remote_atp_raptorq_por_eviction_guard_cold_restore_and_deletion_closure
+python3 - "${OBS_DIR}" "${RUN_ID}" "${T_OBS_START}" "${DAEMON_BIN}" <<'PY'
+import hashlib, json, sys, time
+from pathlib import Path
+from scripts.qualification_receipt import read_bundle_bytes
+
+directory, run_id, started, binary = sys.argv[1:]
+directory = Path(directory)
+observer, = directory.glob("rc_t08_rc_t08_tls13_multi_driver_and_faults_*.jsonl")
+checks = [
+    (observer.name, ["tls13_systemone_mask_teardown_budget_halt", "tls13_openai_prompt_injection_isolated",
+                     "tls13_anthropic_and_gemini_beats", "tls13_provider_429_chaos_bounded"]),
+    ("RC-T11_atp_raptorq_por_tls13.jsonl", ["upload_tls13_and_initial_por",
+        "fault_drop_5_shards_corrupt_1byte_por_blocks_eviction",
+        "raptorq_gf256_repair_delete_local_and_cold_host_restore",
+        "graph_complete_remote_deletion_closure_tls13"]),
+]
+def digest(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+inputs, logs = [], {}
+for name, stages in checks:
+    data = read_bundle_bytes(directory, Path(name))
+    rows = [json.loads(line) for line in data.splitlines()]
+    if ([r["step_id"] for r in rows] != stages or any(r["outcome"] != "pass" for r in rows)
+            or rows[-1]["obligations_open"] != 0):
+        raise ValueError(f"missing or unfinished loopback evidence in {name}")
+    inputs.extend(r["input_digest"] for r in rows)
+    logs[name] = digest(data)
+now = time.time_ns() // 1_000_000
+with (directory.parent / f"rc22_capstone_{run_id}.jsonl").open("a", encoding="utf-8") as fh:
+    print(json.dumps({
+        "ts_ms": now, "run_id": run_id, "stage": "stage_3_and_5_loopback_tls13",
+        "step_id": "observer_prompt_injection_and_raptorq_por_restore",
+        "correlation_id": "corr-rc22-loopback-tls13", "plane": "authority", "seed": 22,
+        "binary_digest": digest(Path(binary).read_bytes()), "latency_ms": now - int(started),
+        "rss_bytes": 0, "obligations_open": 0, "input_digest": digest(json.dumps(inputs).encode()),
+        "output_digest": digest(json.dumps(logs, sort_keys=True).encode()), "child_logs": logs,
+        "outcome": "pass", "error_code": "",
+    }), file=fh)
+PY
 
 echo "[rc-22] Stage 4/6: Real compiled fss-mcp stdio control loop (tools/list <=12KB, resources/read, session_open <=4KB, handoff -> restart -> resume, pulse <=1.5KB)"
 METRICS_JSON="${OUT_DIR}/rc22_payload_metrics_${RUN_ID}.json"
@@ -425,9 +461,10 @@ assert sorted(bins) == ["fss", "fss-daemon", "fss-mcp"], f"unexpected workspace 
 emit("capabilities_honesty_and_3_binaries", "authority", int((time.time() - t0) * 1000), b"capabilities+metadata", caps.stdout.encode())
 PY
 
-T_POL_START="$(date -u +%s000)"
+T_POL_START="$(python3 -c 'import time; print(time.time_ns() // 1_000_000)')"
 # Run all core constitutional policy, unsafe, plane, schema, dependency, registry, concurrency, and secret checkers.
-python3 scripts/check-policy.py
+python3 scripts/check-policy.py --skip-manifest
+python3 scripts/manifest_audit.py
 python3 scripts/unsafe_prohibition_checker.py
 python3 scripts/semantic_plane_checker.py
 python3 scripts/schema_validate.py
@@ -436,36 +473,48 @@ python3 scripts/architecture_registry_consistency.py
 python3 scripts/asupersync_concurrency_guard.py
 python3 scripts/secret_leak_scan.py --path "$OUT_DIR"
 
-# Also invoke scripts/qualify.sh --lane policy honestly: if host disk/RAM-scratch capacity preflight
-# refuses due to shared host headroom, record that disposition transparently without bypassing sbh;
-# fail hard on any actual policy error.
-QUAL_STATUS="passed"
-QUAL_LOG="${OUT_DIR}/qualify_policy_${RUN_ID}.log"
-set +e
-bash scripts/qualify.sh --lane policy --receipt-dir "${OUT_DIR}/qualify_policy_${RUN_ID}" > "${QUAL_LOG}" 2>&1
-QUAL_RC=$?
-set -e
-if [[ "${QUAL_RC}" -ne 0 ]]; then
-  if grep -q '"state": "insufficient"' "${QUAL_LOG}"; then
-    QUAL_STATUS="capacity_preflight_refused_host_headroom"
-    echo "[rc-22] NOTE: scripts/qualify.sh --lane policy honestly refused capacity preflight due to host headroom (all 8 constitutional checkers passed directly)."
-  else
-    cat "${QUAL_LOG}" >&2
-    exit "${QUAL_RC}"
-  fi
+# Preserve the full lane's exit, including a capacity refusal. Incomplete
+# qualification must never produce a passing policy step or summary.
+QUAL_DIR="${OUT_DIR}/qualify_policy_${RUN_ID}"
+QUAL_LOG="${QUAL_DIR}.log"
+if bash scripts/qualify.sh --lane policy --target-dir "${TARGET_DIR}" --receipt-dir "${QUAL_DIR}" >"${QUAL_LOG}" 2>&1; then
+  echo "[rc-22] Checking the policy receipt and retained gate outputs"
+else
+  QUAL_RC=$?
+  tail -n 40 "${QUAL_LOG}" >&2
+  echo "[rc-22] Policy lane did not complete successfully. See ${QUAL_LOG}" >&2
+  exit "${QUAL_RC}"
 fi
-T_POL_END="$(date -u +%s000)"
-POL_LAT=$(( T_POL_END - T_POL_START ))
-FSS_SHA="$(sha256sum "${FSS_BIN}" | awk '{print "sha256:" $1}')"
-cat >> "${OUT_DIR}/rc22_capstone_${RUN_ID}.jsonl" <<EOF
-{"ts_ms":${T_POL_END},"run_id":"${RUN_ID}","stage":"stage_5_archival","step_id":"constitutional_policy_and_qualify_check","correlation_id":"corr-rc22-stage5-policy","plane":"authority","seed":22,"binary_digest":"${FSS_SHA}","latency_ms":${POL_LAT},"rss_bytes":0,"obligations_open":0,"input_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","output_digest":"${FSS_SHA}","outcome":"pass","error_code":""}
-EOF
+
+python3 - "${OUT_DIR}" "${RUN_ID}" "${QUAL_DIR}" "${T_POL_START}" "${FSS_BIN}" <<'PY'
+import hashlib, json, sys, time
+from pathlib import Path
+from scripts import manifest_audit, qualification_receipt
+
+out, run_id, lane, started, binary = sys.argv[1:]
+root = Path.cwd()
+archive = not (root / ".git").exists()
+manifest = manifest_audit.audit()["effectiveRoot"]
+commit, receipt = qualification_receipt.checked_policy_run(Path(lane), root, manifest, archive=archive)
+now = time.time_ns() // 1_000_000
+with (Path(out) / f"rc22_capstone_{run_id}.jsonl").open("a", encoding="utf-8") as fh:
+    print(json.dumps({
+        "ts_ms": now, "run_id": run_id, "stage": "stage_5_archival",
+        "step_id": "constitutional_policy_and_qualify_check", "correlation_id": "corr-rc22-stage5-policy",
+        "plane": "authority", "seed": 22, "binary_digest": "sha256:" + hashlib.sha256(Path(binary).read_bytes()).hexdigest(),
+        "latency_ms": now - int(started), "rss_bytes": 0, "obligations_open": 0,
+        "input_digest": manifest, "output_digest": receipt, "source_commit": commit,
+        "scope": "archive_diagnostic" if archive else "local_git", "outcome": "pass", "error_code": "",
+    }), file=fh)
+PY
 
 echo "[rc-22] Stage 6/6: Validate 15-field structured JSONL logs and emit rc22_summary.json"
-python3 - "${OUT_DIR}" "${RUN_ID}" "${METRICS_JSON}" "${QUAL_STATUS}" <<'PY'
+python3 - "${OUT_DIR}" "${RUN_ID}" "${METRICS_JSON}" <<'PY'
 import json, os, sys
+from pathlib import Path
+from scripts import qualification_receipt
 
-out_dir, run_id, metrics_path, qual_status = sys.argv[1:5]
+out_dir, run_id, metrics_path = sys.argv[1:4]
 jsonl_path = os.path.join(out_dir, f"rc22_capstone_{run_id}.jsonl")
 assert os.path.isfile(jsonl_path), f"missing JSONL log: {jsonl_path}"
 
@@ -483,11 +532,28 @@ with open(jsonl_path, "r", encoding="utf-8") as fh:
         obj = json.loads(line)
         missing = required - set(obj.keys())
         assert not missing, f"{jsonl_path}:{lineno} missing fields: {missing}"
+        assert obj["run_id"] == run_id, f"{jsonl_path}:{lineno} wrong run"
         assert obj["obligations_open"] == 0, f"{jsonl_path}:{lineno} leaked obligations!"
         assert obj["outcome"] == "pass", f"{jsonl_path}:{lineno} unexpected outcome: {obj['outcome']}"
         records.append(obj)
 
-assert len(records) >= 15, f"expected >= 15 capstone JSONL records, got {len(records)}"
+expected_steps = {
+    "fss_quickstart_cold_site", "fss_doctor_agent_envelope", "fss_vault_doctor_honest",
+    "fss_daemon_binary_surface", "agent_store_index_260_roots_and_ptz_lease",
+    "asupersync_lab_daemon_lifecycle_and_audio_off", "mondrian_conformal_eprocess_and_inv074",
+    "graph_complete_deletion_closure_and_hold_protection", "masked_frame_view_zero_leak_canary",
+    "dbsp_blind_spot_cut_under_2ms", "bocpd_optical_blackout_under_5s",
+    "ssi_hold_blocks_concurrent_retention_delete", "pure_rust_tls13_loopback_handshake",
+    "disjoint_corroboration_indeterminate_ack_and_twin_handoff",
+    "observer_prompt_injection_and_raptorq_por_restore", "mcp_tools_hydrate_open_handoff_restart_resume",
+    "fss_compact_open_and_pulse_budgets", "offline_export_verify_and_tamper_refusal",
+    "capabilities_honesty_and_3_binaries", "constitutional_policy_and_qualify_check",
+}
+if len(records) != len(expected_steps) or {r["step_id"] for r in records} != expected_steps:
+    raise ValueError("missing, repeated or unexpected appliance capstone step")
+policy = records[-1]
+if policy["step_id"] != "constitutional_policy_and_qualify_check":
+    raise ValueError("policy receipt must bind the final step")
 
 lats = sorted(int(r["latency_ms"]) for r in records)
 def pct(vals, p):
@@ -500,7 +566,7 @@ payload_metrics = json.load(open(metrics_path, "r", encoding="utf-8"))
 summary = {
     "bead_id": "RC-22",
     "run_id": run_id,
-    "verdict": "passed",
+    "verdict": "diagnostic_only" if policy["scope"] == "archive_diagnostic" else "passed",
     "jsonl_records": len(records),
     "jsonl_path": os.path.basename(jsonl_path),
     "latency_ms": {
@@ -511,7 +577,11 @@ summary = {
     },
     "peak_rss_bytes": peak_rss,
     "payload_sizes_bytes": payload_metrics,
-    "qualify_policy_lane_status": qual_status,
+    "qualify_policy_lane_status": "passed",
+    "policy_receipt_digest": policy["output_digest"],
+    "effective_manifest_root": policy["input_digest"],
+    "source_commit": policy["source_commit"],
+    "scope": policy["scope"],
     "stages": [
         {"stage": r["stage"], "step_id": r["step_id"], "latency_ms": r["latency_ms"], "outcome": r["outcome"]}
         for r in records
@@ -519,9 +589,7 @@ summary = {
     "gate_120_honesty_note": "RC-22 verifies autonomous loopback appliance vertical integration; GATE-120 also requires owner-consented real-footage RC-T14 (fss-yslqz) and owner security hygiene RC-T04 (RC-12).",
 }
 summary_path = os.path.join(out_dir, "rc22_summary.json")
-with open(summary_path, "w", encoding="utf-8") as fh:
-    json.dump(summary, fh, indent=2)
-    fh.write("\n")
+qualification_receipt.write_json_atomic(Path(summary_path), summary)
 
-print(f"[rc-22] PASS: {len(records)} 15-field JSONL records validated (p50={summary['latency_ms']['p50']}ms, p95={summary['latency_ms']['p95']}ms, peak_rss={peak_rss}B, tools/list={payload_metrics['tools_list_bytes']}B, open={payload_metrics['session_open_bytes']}B, pulse={payload_metrics['pulse_bytes']}B); summary -> {summary_path}")
+print(f"[rc-22] {summary['verdict']}: {len(records)} 15-field JSONL records validated (p50={summary['latency_ms']['p50']}ms, p95={summary['latency_ms']['p95']}ms, peak_rss={peak_rss}B, tools/list={payload_metrics['tools_list_bytes']}B, open={payload_metrics['session_open_bytes']}B, pulse={payload_metrics['pulse_bytes']}B); summary -> {summary_path}")
 PY

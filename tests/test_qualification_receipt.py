@@ -9,6 +9,7 @@ are deterministic over the same inputs; and corrupt input is recorded, never
 silently dropped.
 """
 
+import hashlib
 import json
 import os
 import subprocess
@@ -215,6 +216,80 @@ class TestRecordLoading(unittest.TestCase):
             path = self._write(Path(td), [json.dumps(GOOD_COMMAND), json.dumps(GOOD_COMMAND)])
             commands, malformed = qr.load_command_records(path)
         self.assertEqual(len(commands), 2, "duplicates must not be silently coalesced")
+
+
+class TestLocalPolicyEvidence(unittest.TestCase):
+    def test_two_drivers_run_both_owner_checks_and_bind_the_receipt(self):
+        scripts = Path(qr.__file__).resolve().parent
+        for driver in ("rc_t01_qualify_honesty_e2e.sh", "rc_22_appliance_capstone_e2e.sh"):
+            script = (scripts / "e2e" / driver).read_text(encoding="utf-8")
+            lines = [line.strip() for line in script.splitlines()]
+            index = lines.index("python3 scripts/check-policy.py --skip-manifest")
+            self.assertEqual(lines[index + 1], "python3 scripts/manifest_audit.py")
+            self.assertNotIn("python3 scripts/check-policy.py", lines)
+            self.assertIn("qualification_receipt.checked_policy_run(", script)
+            self.assertIn("bash scripts/qualify.sh --lane policy", script)
+            self.assertNotIn("capacity_preflight_refused_host_headroom", script)
+
+    def test_check_current_policy_logs_before_summarizing(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            run = root / "results"
+            run.mkdir()
+            manifest = "sha256:" + "3" * 64
+            proof = f"effectiveRoot={manifest}\nstatus=passed\n"
+            capacity = dict(schema="fss.capacity_check.v1", needBytes=1024,
+                            path=str(root), state="sufficient")
+            steps = [
+                ("capacity-preflight", ["python3", str(root / "scripts/capacity_check.py"),
+                                        "--qualification", "1024", str(root)], json.dumps(capacity)),
+                ("policy", ["python3", "scripts/check-policy.py", "--skip-manifest"], "policy check passed"),
+                ("manifest-audit", ["python3", "scripts/manifest_audit.py"], proof),
+                ("no-zero-cargo-theater", ["python3", "scripts/no_zero_cargo_theater_checker.py"], "OK"),
+            ]
+
+            def write(rows, **edits):
+                commands, records = [], []
+                for name, argv, body in rows:
+                    data = body.encode()
+                    (run / (name + ".log")).write_bytes(data)
+                    cmd = dict(argv=argv, status="passed",
+                               outputDigest="sha256:" + hashlib.sha256(data).hexdigest())
+                    commands.append(cmd)
+                    records.append(json.dumps(dict(id=name, **cmd)) + "\n")
+                (run / "commands.jsonl").write_text("".join(records), encoding="utf-8")
+                kwargs = _receipt_kwargs(root, commands)
+                kwargs.update(source_commit="git:unknown00000000", source_tree="git-tree:unknown00000000")
+                kwargs.update(edits)
+                qr.write_qualification_receipt(run / "qualification-receipt.json", qr.build_receipt(**kwargs))
+
+            def check():
+                return qr.checked_policy_run(run, root, manifest, archive=True)
+
+            write(steps)
+            commit, pin = check()
+            self.assertEqual(commit, "git:unknown00000000")
+            raw = (run / "qualification-receipt.json").read_bytes()
+            self.assertEqual(pin, "sha256:" + hashlib.sha256(raw).hexdigest())
+            for name in ("policy.log", "manifest-audit.log", "capacity-preflight.log",
+                         "no-zero-cargo-theater.log", "commands.jsonl", "Cargo.lock"):
+                write(steps)
+                path = (root if name == "Cargo.lock" else run) / name
+                path.write_bytes(b"{}")
+                with self.subTest(changed=name), self.assertRaises(ValueError):
+                    check()
+            for edits in (dict(status="failed"), dict(manifest_root="sha256:" + "a" * 64),
+                          dict(source_commit="git:" + "f" * 40), dict(lane="rust")):
+                write(steps, **edits)
+                with self.subTest(edits=edits), self.assertRaises(ValueError):
+                    check()
+            for bad in [steps[:-1], steps + steps[:1], steps[1:],
+                        [(*steps[0][:2], json.dumps(dict(capacity, state="insufficient"))), *steps[1:]],
+                        [steps[0], ("policy", steps[1][1][:-1], "OK"), *steps[2:]],
+                        steps[:2] + [(*steps[2][:2], proof + proof), steps[3]]]:
+                write(bad)
+                with self.subTest(steps=[s[0] for s in bad]), self.assertRaises(ValueError):
+                    check()
 
 
 class TestDurability(unittest.TestCase):

@@ -23,6 +23,47 @@ def sha(path: Path) -> str:
 
 
 class TestManifestAudit(unittest.TestCase):
+    def test_effective_source_still_requires_policy_and_both_layers(self) -> None:
+        # RC-T190. A base-only refusal is expected for a valid replacement
+        # plus addition. The mirror check remains independent of either layer.
+        spec = importlib.util.spec_from_file_location("policy", ROOT / "scripts/check-policy.py")
+        assert spec is not None and spec.loader is not None
+        policy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(policy)
+        with tempfile.TemporaryDirectory() as work:
+            self.addCleanup(setattr, module, "ROOT", module.ROOT)
+            root = module.ROOT = policy.ROOT = Path(work)
+            guide = "LOCAL_QUALIFICATION_AND_RELEASE.md"
+            canonical, mirror = root / guide, root / "docs" / guide
+            mirror.parent.mkdir()
+            base = root / "MANIFEST.sha256"
+            delta = root / "MANIFEST.delta.sha256"
+            canonical.write_bytes(b"earlier")
+            base.write_text(f"{sha(canonical)}  {guide}\n", encoding="utf-8")
+            canonical.write_bytes(b"current")
+            mirror.write_bytes(canonical.read_bytes())
+            changed = f"{sha(canonical)}  {guide}\n"
+            added = f"{sha(mirror)}  docs/{guide}\n"
+            delta.write_text(changed + added, encoding="utf-8")
+            effective = module.audit(base, delta)
+            self.assertEqual((effective["changedEntries"], effective["addedEntries"]), (1, 1))
+            policy.validate_manifest()
+            self.assertCountEqual(policy.errors, [
+                f"manifest digest mismatch: {guide}", f"source file missing from manifest: docs/{guide}",
+            ])
+            for invalid in [changed, changed + added + added, changed + added.replace(sha(mirror), "0" * 64)]:
+                delta.write_text(invalid, encoding="utf-8")
+                with self.assertRaises(module.ManifestError):
+                    module.audit(base, delta)
+            with self.assertRaisesRegex(module.ManifestError, "missing manifest layer"):
+                module.audit(base, root / "missing.delta")
+            mirror.write_bytes(b"out of sync")
+            delta.write_text(changed + f"{sha(mirror)}  docs/{guide}\n", encoding="utf-8")
+            self.assertNotEqual(module.audit(base, delta)["effectiveRoot"], effective["effectiveRoot"])
+            policy.errors.clear()
+            policy.canonical_mirror_policy()
+            self.assertIn(f"canonical/mirror drift: {guide} <-> docs/{guide}", policy.errors)
+
     def test_only_canonical_source_names_can_appear_in_either_layer(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             for name in ("MANIFEST.sha256", "MANIFEST.delta.sha256"):
