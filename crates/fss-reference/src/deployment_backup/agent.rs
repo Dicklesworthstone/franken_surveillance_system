@@ -18,7 +18,7 @@ use super::io::ReadIo;
 use super::manifest::{BackupFile, BackupProfile, named_digest};
 use super::{BackupError, BackupLimits, Result};
 
-pub(super) const DIRECTORIES: &[&str] = &[
+pub(crate) const DIRECTORIES: &[&str] = &[
     "agent",
     "agent/sessions",
     "agent/publications",
@@ -29,11 +29,15 @@ pub(super) const DIRECTORIES: &[&str] = &[
     "agent/publications/spool/staging",
     "agent/publications/spool/verified",
 ];
-pub(super) const LOCKS: &[&str] = &[
+pub(crate) const LOCKS: &[&str] = &[
     "agent/sessions/LOCK",
     "agent/publications/LOCK",
     "agent/publications/spool/LOCK",
 ];
+// Never create a live session lock for an imported V1 journal. Even an older
+// reader that knows nothing about migration must refuse the missing writer.
+pub(crate) const HISTORY_LOCK: &str = "agent/sessions/HISTORY_LOCK";
+pub(crate) const HISTORY_LOCKS: &[&str] = &[HISTORY_LOCK, LOCKS[1], LOCKS[2]];
 const MAX_RECORD_BYTES: usize = 1024 * 1024;
 
 /// Canonical recovery metadata, independently bound to all copied raw file bytes.

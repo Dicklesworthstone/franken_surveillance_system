@@ -194,16 +194,9 @@ pub(super) fn agent_present(root: &Path, gate: &dyn Fn() -> Result<()>) -> Resul
     Ok(populated)
 }
 
-/// Existing file descriptions are locked without creating/truncating any source state.
-pub(super) fn source_locks(
-    root: &Path,
-    cx: &ReplayCx,
-    gate: &dyn Fn() -> Result<()>,
-) -> Result<(Vec<File>, bool)> {
-    let with_agent = agent_present(root, gate)?;
-    let mut locks = Vec::new();
+pub(super) fn v1_writer_paths(with_agent: bool) -> impl Iterator<Item = &'static str> + Clone {
     let agent_locks = if with_agent { super::agent::LOCKS } else { &[] };
-    for relative in [
+    [
         "objects/LOCK",
         "objects/spool/LOCK",
         "ledger/journal.fssj",
@@ -212,7 +205,17 @@ pub(super) fn source_locks(
     .into_iter()
     .chain(agent_locks.iter().copied())
     .chain(with_agent.then_some("agent/sessions/journal.fssj"))
-    {
+}
+
+/// Existing file descriptions are locked without creating/truncating any source state.
+pub(super) fn source_locks(
+    root: &Path,
+    cx: &ReplayCx,
+    gate: &dyn Fn() -> Result<()>,
+) -> Result<(Vec<File>, bool)> {
+    let with_agent = agent_present(root, gate)?;
+    let mut locks = Vec::new();
+    for relative in v1_writer_paths(with_agent) {
         gate()?;
         let path = root.join(relative);
         let file = open_file(&path, cx)?;

@@ -314,6 +314,8 @@ impl std::error::Error for DeploymentSessionError {}
 
 const HISTORICAL_AGENT_STATE: &str =
     "restored agent state is historical read-only; use fss-backup agent-inspect";
+const MIGRATED_AGENT_STATE: &str = "migrated agent state is historical read-only";
+const UNOWNED_AGENT_STATE: &str = "migrated agent custody is incomplete";
 const INVALID_FENCE_CUSTODY: &str = "deployment recovery fence custody is invalid";
 const INCOMPLETE_RECOVERY: &str = "deployment recovery is incomplete";
 
@@ -330,6 +332,12 @@ impl DeploymentSessionError {
             HISTORICAL_AGENT_STATE => Some(
                 "Restored agent state is historical read-only. With original-read permission, \
                  use fss-backup agent-inspect --root <DIR> --allow-originals.",
+            ),
+            MIGRATED_AGENT_STATE => Some(
+                "Keep copied sessions historical. With original-read permission, use fss backup agent-inspect --root <DIR> --allow-originals. Use a separately commissioned site for new work.",
+            ),
+            UNOWNED_AGENT_STATE => Some(
+                "Keep this migration offline. Preserve its files and the original V1. Do not add locks. Check fss doctor and repeat the approved agent history migration into a fresh directory.",
             ),
             INVALID_FENCE_CUSTODY => Some(
                 "Restore custody is unverified. Keep this site offline and compare \
@@ -1022,6 +1030,7 @@ fn admit_agent_writer_paths(root: &Path) -> Result<PathBuf, DeploymentSessionErr
     }
     for relative in [
         "agent/sessions/LOCK",
+        crate::deployment_backup::HISTORY_LOCK,
         "agent/sessions/journal.fssj",
         "agent/sessions/ROOT",
         "agent/sessions/ROOT.tmp",
@@ -1289,7 +1298,54 @@ fn check_agent_access(
             ));
         }
     }
+    check_migrated_owner(&root, budget, cancelled)?;
     Ok(root)
+}
+
+// A migration receipt is a reason to refuse a writer, never a grant. The ordinary
+// agent backup reader independently validates its complete authority prefix.
+fn check_migrated_owner(
+    root: &Path,
+    budget: &MetadataReadBudget,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), DeploymentSessionError> {
+    let invalid = || DeploymentSessionError::StoreInvalid(UNOWNED_AGENT_STATE.into());
+    let historical = root
+        .join(crate::deployment_backup::HISTORY_LOCK)
+        .try_exists()
+        .map_err(|_| invalid())?;
+    let path = root.join(crate::migration::MIGRATION_RECEIPT_FILENAME);
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !historical => return Ok(()),
+        Ok(meta) if meta.is_file() => {}
+        _ => return Err(invalid()),
+    }
+    const MAX_RECEIPT_BYTES: usize = 16 * 1024 * 1024;
+    let receipt = budget
+        .read_file(&path, MAX_RECEIPT_BYTES, cancelled)
+        .map_err(|_| {
+            if budget.was_cancelled() {
+                SessionTimeError::Cancelled.into()
+            } else {
+                invalid()
+            }
+        })?
+        .ok_or_else(invalid)?;
+    let receipt = crate::migration::MigrationEquivalenceReceipt::from_canonical_json(
+        std::str::from_utf8(&receipt).map_err(|_| invalid())?,
+        MAX_RECEIPT_BYTES,
+    )
+    .map_err(|_| invalid())?;
+    if receipt.agent_files_verified == 0 && !historical {
+        return Ok(());
+    }
+    if !historical || receipt.agent_files_verified == 0 {
+        return Err(invalid());
+    }
+    crate::migration::v1_to_v2::verify_history_layout(root).map_err(|_| invalid())?;
+    Err(DeploymentSessionError::StoreInvalid(
+        MIGRATED_AGENT_STATE.into(),
+    ))
 }
 
 impl SessionJournal {

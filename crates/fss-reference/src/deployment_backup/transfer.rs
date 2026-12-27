@@ -33,6 +33,126 @@ fn checkpoint(cx: &ReplayCx, stage: &'static str) -> Result<()> {
     cx.checkpoint(stage).map_err(|_| BackupError::Cancelled)
 }
 
+/// Only an explicitly pinned V1 transfer may hold these locks across conversion.
+/// The ordinary out-of-place migrator never obtains a writer set. Keep this
+/// reader and its budget alive through the final source comparison.
+pub(crate) struct PinnedAgentSource<'a> {
+    root: std::path::PathBuf,
+    directory: fs::Metadata,
+    locks: Vec<(fs::File, fs::Metadata)>,
+    manifest: BackupManifest,
+    io: ReadIo<'a>,
+}
+
+impl<'a> PinnedAgentSource<'a> {
+    pub(crate) fn acquire(
+        source: &Path,
+        deployment: DeploymentLimits,
+        approved: ContentDigest,
+        cx: &'a ReplayCx,
+        gate: &'a (dyn Fn() -> Result<()> + Sync),
+    ) -> Result<Self> {
+        gate()?;
+        let root = admit_root_directory(source)?;
+        let directory = fs::symlink_metadata(&root)?;
+        let limits = BackupLimits::default();
+        if !matches!(detect_source_layout(&root, cx, gate)?, SourceLayout::V1) {
+            return Err(BackupError::Unsupported("agent_history_source_layout"));
+        }
+        let (files, with_agent) = source_locks(&root, cx, gate)?;
+        if !with_agent {
+            return Err(BackupError::Unsupported("agent_state_absent"));
+        }
+        let locks = files
+            .into_iter()
+            .map(|file| {
+                let admitted = file.metadata()?;
+                Ok((file, admitted))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let io = ReadIo::new(cx, gate, limits);
+        let manifest = snapshot(
+            &root,
+            deployment,
+            limits,
+            &io,
+            SnapshotKind::Source { agent: true },
+        )?;
+        if manifest.agent_state().is_none() || manifest.digest() != approved {
+            return Err(BackupError::Changed);
+        }
+        let pinned = Self {
+            root,
+            directory,
+            locks,
+            manifest,
+            io,
+        };
+        pinned.verify_writers()?;
+        Ok(pinned)
+    }
+
+    pub(crate) fn verify_writers(&self) -> Result<()> {
+        self.io.check()?;
+        if !super::io::same_file(&self.directory, &fs::symlink_metadata(&self.root)?) {
+            return Err(BackupError::Changed);
+        }
+        let paths = super::io::v1_writer_paths(true);
+        if self.locks.len() != paths.clone().count() {
+            return Err(BackupError::Changed);
+        }
+        for ((file, original), relative) in self.locks.iter().zip(paths) {
+            let path = super::io::checked_path(&self.root.join(relative))?;
+            if !super::io::same_file(original, &file.metadata()?)
+                || !super::io::same_file(original, &fs::symlink_metadata(path)?)
+            {
+                return Err(BackupError::Changed);
+            }
+        }
+        self.io.check()
+    }
+
+    pub(crate) fn verify_source(&self, source: &Path) -> Result<()> {
+        if self.root != source {
+            return Err(BackupError::Changed);
+        }
+        self.verify_writers()
+    }
+
+    pub(crate) fn agent_files(&self) -> impl Iterator<Item = &BackupFile> {
+        self.manifest
+            .files()
+            .iter()
+            .filter(|f| f.path.starts_with("agent/"))
+    }
+
+    pub(crate) fn read_approved(&self, file: &BackupFile) -> Result<Vec<u8>> {
+        self.verify_writers()?;
+        let bytes = self
+            .io
+            .read_exact(&self.root.join(&file.path), file.bytes)?;
+        if bytes.len() as u64 != file.bytes || ContentDigest::sha256(&bytes) != file.digest {
+            return Err(BackupError::Changed);
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) fn revalidate(&self) -> Result<()> {
+        self.verify_writers()?;
+        let current = snapshot(
+            &self.root,
+            *self.manifest.deployment_limits(),
+            BackupLimits::default(),
+            &self.io,
+            SnapshotKind::Source { agent: true },
+        )?;
+        if self.manifest != current {
+            return Err(BackupError::Changed);
+        }
+        self.verify_writers()
+    }
+}
+
 /// Preview an exact source snapshot under existing deployment/publisher locks. No source open,
 /// repair, effect reconciliation, clock read or destination creation occurs.
 pub fn prepare_backup(

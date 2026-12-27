@@ -41,6 +41,9 @@ use fss_publication::{LOCAL_TOMBSTONES_DIR, LocalInspection, inspect_linkage};
 
 use crate::deletion::DeletionIndex;
 use crate::deletion::holds::HoldRecord;
+use crate::deployment_backup::{
+    AGENT_DIRECTORIES, BackupAccess, BackupAuthority, BackupError, HISTORY_LOCKS, PinnedAgentSource,
+};
 use crate::discovery::retained_liveness::SensorLivenessRecord;
 use crate::discovery::watchdog::{WatchOfflineReason, WatchState};
 use crate::durable_effect::DurableEffectJournal;
@@ -144,10 +147,54 @@ pub fn migrate_v1_to_v2_with_progress(
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(MigrationProgressEvent),
 ) -> Result<MigrationEquivalenceReceipt, MigrationError> {
+    migrate_inner(request, cancelled, progress, None)
+}
+
+fn history_error(error: BackupError) -> MigrationError {
+    match error {
+        BackupError::Cancelled => MigrationError::Cancelled {
+            stage: "agent_history",
+        },
+        _ => MigrationError::AgentHistory(error.reason()),
+    }
+}
+
+/// Migrate a stopped V1 source with private history. The caller supplies permission
+/// to read the original deployment and the exact digest from a separate backup plan.
+/// The destination is always fresh and cannot admit copied sessions as live writers.
+pub fn migrate_v1_to_v2_with_agent_history(
+    request: &MigrationRequest,
+    approved: ContentDigest,
+    authority: &dyn BackupAuthority,
+    cx: &crate::ReplayCx,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    progress: &mut dyn FnMut(MigrationProgressEvent),
+) -> Result<MigrationEquivalenceReceipt, MigrationError> {
+    let source = &request.source_v1_root;
+    let gate = || {
+        if cancelled() {
+            return Err(BackupError::Cancelled);
+        }
+        crate::deployment_backup::authorize(authority, BackupAccess::ReadDeployment { source }, cx)
+    };
+    let pinned = PinnedAgentSource::acquire(source, request.deployment_limits, approved, cx, &gate)
+        .map_err(history_error)?;
+    migrate_inner(request, cancelled, progress, Some(&pinned))
+}
+
+fn migrate_inner(
+    request: &MigrationRequest,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(MigrationProgressEvent),
+    history: Option<&PinnedAgentSource<'_>>,
+) -> Result<MigrationEquivalenceReceipt, MigrationError> {
     check_cancel(cancelled, "preflight")?;
 
     // Phase 0: Strict path validation and destination non-existence refusal.
     let source_root = admit_source_dir(&request.source_v1_root)?;
+    if let Some(pinned) = history {
+        pinned.verify_source(&source_root).map_err(history_error)?;
+    }
     let dest_root = admit_fresh_dest_path(&request.dest_v2_root, &source_root)?;
 
     let v1_layout = match detect_deployment_format(&source_root)? {
@@ -182,7 +229,10 @@ pub fn migrate_v1_to_v2_with_progress(
         });
     }
 
-    // Phase 1: Clean read-only v1 inspection (zero mutation, zero locks on source).
+    // Phase 1: Never copy a live session directory through the loose-file path.
+    if history.is_none() {
+        refuse_session_tree(&source_root)?;
+    }
     check_cancel(cancelled, "inspect_source")?;
     progress(MigrationProgressEvent {
         stage: "inspect_source",
@@ -306,7 +356,17 @@ pub fn migrate_v1_to_v2_with_progress(
         max_obj_bytes,
     )?;
 
-    let agent_inventory = collect_agent_file_inventory(&source_root, request.max_journal_bytes)?;
+    let agent_inventory = if let Some(pinned) = history {
+        pinned
+            .agent_files()
+            .map(|file| (file.relative_path().to_owned(), file.digest(), Some(file)))
+            .collect::<Vec<_>>()
+    } else {
+        collect_agent_file_inventory(&source_root, request.max_journal_bytes, None)?
+            .into_iter()
+            .map(|(path, digest)| (path, digest, None))
+            .collect()
+    };
     let tombstone_files =
         collect_tombstone_files(&v1_objects_dir.join(LOCAL_TOMBSTONES_DIR), max_obj_bytes)?;
 
@@ -325,6 +385,11 @@ pub fn migrate_v1_to_v2_with_progress(
 
     // Phase 2: Reserve fresh destination and write atomic `.migrate-incomplete` sentinel.
     check_cancel(cancelled, "reserve_destination")?;
+    if let Some(pinned) = history {
+        pinned.verify_writers().map_err(history_error)?;
+    } else {
+        refuse_session_tree(&source_root)?;
+    }
     fs::create_dir(&dest_root).map_err(|err| {
         if err.kind() == io::ErrorKind::AlreadyExists {
             MigrationError::DestinationExists {
@@ -695,16 +760,31 @@ pub fn migrate_v1_to_v2_with_progress(
         });
     }
 
+    if history.is_some() {
+        for relative in AGENT_DIRECTORIES {
+            fs::create_dir(dest_root.join(relative))
+                .map_err(|e| MigrationError::io("create_agent_directory", e))?;
+        }
+        for relative in HISTORY_LOCKS {
+            write_new_file_fsynced(&dest_root.join(relative), &[])?;
+        }
+    }
     let mut agent_files_verified: u64 = 0;
-    for (rel_path, expected_sha) in &agent_inventory {
+    for (rel_path, expected_sha, approved) in &agent_inventory {
         check_cancel(cancelled, "copy_effects_and_agent")?;
         let src_file = source_root.join(rel_path);
         let dst_file = dest_root.join(rel_path);
-        if let Some(parent) = dst_file.parent() {
+        if history.is_none()
+            && let Some(parent) = dst_file.parent()
+        {
             fs::create_dir_all(parent)
                 .map_err(|err| MigrationError::io("create_agent_dir", err))?;
         }
-        let bytes = read_bounded_bytes(&src_file, request.max_journal_bytes)?;
+        let bytes = match (history, approved) {
+            (Some(source), Some(file)) => source.read_approved(file).map_err(history_error)?,
+            (None, None) => read_bounded_bytes(&src_file, request.max_journal_bytes)?,
+            _ => return Err(MigrationError::AgentHistory("missing file approval")),
+        };
         if ContentDigest::sha256(&bytes) != *expected_sha {
             return Err(MigrationError::VerificationFailed {
                 detail: format!("source agent file '{rel_path}' changed during migration"),
@@ -717,10 +797,18 @@ pub fn migrate_v1_to_v2_with_progress(
                 detail: format!("copied agent file '{rel_path}' failed SHA-256 verification"),
             });
         }
-        if let Some(parent) = dst_file.parent() {
+        if history.is_none()
+            && let Some(parent) = dst_file.parent()
+        {
             sync_dir(parent)?;
         }
         agent_files_verified = agent_files_verified.saturating_add(1);
+    }
+    if history.is_some() {
+        for relative in AGENT_DIRECTORIES.iter().rev() {
+            sync_dir(&dest_root.join(relative))?;
+        }
+        sync_dir(&dest_root)?;
     }
 
     progress(MigrationProgressEvent {
@@ -780,6 +868,28 @@ pub fn migrate_v1_to_v2_with_progress(
         v2_layout_text.as_bytes(),
     )?;
 
+    if let Some(pinned) = history {
+        check_cancel(cancelled, "agent_history")?;
+        verify_history_layout(&dest_root)?;
+        let copied = collect_agent_file_inventory(
+            &dest_root,
+            request.max_journal_bytes,
+            Some(HISTORY_LOCKS),
+        )?;
+        if !copied
+            .iter()
+            .map(|(path, digest)| (path.as_str(), *digest))
+            .eq(pinned
+                .agent_files()
+                .map(|f| (f.relative_path(), f.digest())))
+        {
+            return Err(MigrationError::AgentHistory("destination history changed"));
+        }
+        pinned.revalidate().map_err(history_error)?;
+    } else {
+        refuse_session_tree(&source_root)?;
+        refuse_session_tree(&dest_root)?;
+    }
     // Final cancellation boundary strictly before activating by removing `.migrate-incomplete`.
     check_cancel(cancelled, "activate")?;
     fs::remove_file(&sentinel_path).map_err(|err| MigrationError::io("remove_sentinel", err))?;
@@ -1566,11 +1676,72 @@ fn collect_tombstone_files(
     Ok(files)
 }
 
-/// Deterministically collects every regular data file under `<root>/agent/` (excluding transient
-/// empty `LOCK` files), returning sorted `(relative_path, sha256)` pairs.
+fn refuse_session_tree(root: &Path) -> Result<(), MigrationError> {
+    match fs::symlink_metadata(root.join("agent")) {
+        Ok(meta) if meta.is_dir() => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        _ => return Err(MigrationError::AgentHistory("invalid private directory")),
+    }
+    for rel in ["agent/sessions", "agent/publications"] {
+        match fs::symlink_metadata(root.join(rel)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            _ => {
+                return Err(MigrationError::AgentHistory(
+                    "an approved history transfer is required",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A transferred journal has a new offline owner, and must never have a session writer.
+pub(crate) fn verify_history_layout(root: &Path) -> Result<(), MigrationError> {
+    verify_agent_owners(
+        root,
+        HISTORY_LOCKS,
+        crate::deployment_backup::AGENT_LOCKS[0],
+    )
+}
+
+pub(super) fn verify_original_layout(root: &Path) -> Result<(), MigrationError> {
+    verify_agent_owners(
+        root,
+        crate::deployment_backup::AGENT_LOCKS,
+        crate::deployment_backup::HISTORY_LOCK,
+    )
+}
+
+fn verify_agent_owners(root: &Path, owners: &[&str], excluded: &str) -> Result<(), MigrationError> {
+    let invalid = || MigrationError::AgentHistory("historical owner layout invalid");
+    for dir in AGENT_DIRECTORIES {
+        if !fs::symlink_metadata(root.join(dir)).is_ok_and(|m| m.is_dir()) {
+            return Err(invalid());
+        }
+    }
+    for name in owners {
+        let meta = fs::symlink_metadata(root.join(name)).map_err(|_| invalid())?;
+        if !meta.is_file() || meta.len() != 0 {
+            return Err(invalid());
+        }
+        #[cfg(unix)]
+        if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+            return Err(invalid());
+        }
+    }
+    match fs::symlink_metadata(root.join(excluded)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => Err(invalid()),
+    }
+}
+
+/// With no admitted lock set, do not enter a session or publication store, even
+/// if one appeared after the loose-file preflight. With a lock set, the only
+/// entries excluded from the comparison are those exact, empty owner files.
 pub(crate) fn collect_agent_file_inventory(
     root: &Path,
     max_file_bytes: usize,
+    owners: Option<&[&str]>,
 ) -> Result<Vec<(String, ContentDigest)>, MigrationError> {
     let agent_dir = root.join("agent");
     match fs::symlink_metadata(&agent_dir) {
@@ -1585,7 +1756,15 @@ pub(crate) fn collect_agent_file_inventory(
     }
 
     let mut out = Vec::new();
-    walk_agent_dir(root, &agent_dir, max_file_bytes, &mut out)?;
+    let mut remaining = crate::deployment_backup::BackupLimits::default();
+    walk_agent_dir(
+        root,
+        &agent_dir,
+        max_file_bytes,
+        &mut out,
+        &mut remaining,
+        owners,
+    )?;
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
 }
@@ -1595,20 +1774,35 @@ fn walk_agent_dir(
     dir: &Path,
     max_file_bytes: usize,
     out: &mut Vec<(String, ContentDigest)>,
+    remaining: &mut crate::deployment_backup::BackupLimits,
+    owners: Option<&[&str]>,
 ) -> Result<(), MigrationError> {
-    let mut entries: Vec<_> = fs::read_dir(dir)
+    if dir
+        .components()
+        .count()
+        .saturating_sub(root.components().count())
+        > 32
+    {
+        return Err(MigrationError::AgentHistory(
+            "agent directory depth exceeded",
+        ));
+    }
+    let entries = fs::read_dir(dir)
         .map_err(|err| MigrationError::io("read_agent_dir", err))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|err| MigrationError::io("next_agent_entry", err))?;
-    entries.sort_by_key(|e| e.file_name());
+        .map(|entry| entry.map_err(|err| MigrationError::io("next_agent_entry", err)));
 
     for entry in entries {
+        let entry = entry?;
+        remaining.max_files = remaining
+            .max_files
+            .checked_sub(1)
+            .ok_or(MigrationError::AgentHistory("agent entry limit exceeded"))?;
         let path = entry.path();
         let meta =
             fs::symlink_metadata(&path).map_err(|err| MigrationError::io("stat_agent", err))?;
         if meta.file_type().is_symlink() {
             return Err(MigrationError::SourceNotClean {
-                detail: format!("symlink inside agent/: {}", path.display()),
+                detail: "linked agent entry".to_owned(),
             });
         }
         let name = entry
@@ -1617,24 +1811,41 @@ fn walk_agent_dir(
             .map_err(|_| MigrationError::SourceNotClean {
                 detail: "non-UTF-8 filename inside agent/".to_owned(),
             })?;
+        if name.contains('\\') {
+            return Err(MigrationError::AgentHistory("ambiguous agent entry"));
+        }
+        let rel = path
+            .strip_prefix(root)
+            .ok()
+            .and_then(Path::to_str)
+            .ok_or(MigrationError::AgentHistory("invalid agent entry"))?;
+        if owners.is_none() && matches!(rel, "agent/sessions" | "agent/publications") {
+            return Err(MigrationError::AgentHistory(
+                "an approved history transfer is required",
+            ));
+        }
         if meta.is_dir() {
-            walk_agent_dir(root, &path, max_file_bytes, out)?;
+            if owners.is_some() && !AGENT_DIRECTORIES.contains(&rel) {
+                return Err(MigrationError::AgentHistory("unlisted agent directory"));
+            }
+            walk_agent_dir(root, &path, max_file_bytes, out, remaining, owners)?;
         } else if meta.is_file() {
-            if name == "LOCK" && meta.len() == 0 {
+            #[cfg(unix)]
+            if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+                return Err(MigrationError::AgentHistory("shared agent file"));
+            }
+            if owners.map_or(name == "LOCK", |paths| paths.contains(&rel)) && meta.len() == 0 {
                 continue;
             }
-            let rel = path
-                .strip_prefix(root)
-                .map_err(|_| MigrationError::InvalidPath {
-                    detail: "agent file escaped root".to_owned(),
-                })?
-                .to_string_lossy()
-                .replace('\\', "/");
+            remaining.max_total_bytes = remaining
+                .max_total_bytes
+                .checked_sub(meta.len())
+                .ok_or(MigrationError::AgentHistory("agent byte limit exceeded"))?;
             let bytes = read_bounded_bytes(&path, max_file_bytes)?;
-            out.push((rel, ContentDigest::sha256(&bytes)));
+            out.push((rel.to_owned(), ContentDigest::sha256(&bytes)));
         } else {
             return Err(MigrationError::SourceNotClean {
-                detail: format!("non-regular file inside agent/: {}", path.display()),
+                detail: "non-regular agent file".to_owned(),
             });
         }
     }

@@ -150,7 +150,8 @@ impl PlanningContextGuard {
         })?;
         let expected = &self.context.session;
         let admitted = journal.admit(&expected.principal_id, &expected.session_id, now)?;
-        if admitted.session_digest() != expected.session_digest() {
+        // The whole admitted record is available, as at PlanDeployment::checkpoint.
+        if &admitted != expected {
             return Err(DeploymentSessionError::SessionStale(
                 "the held planning session changed during admission".into(),
             ));
@@ -321,6 +322,9 @@ pub fn publish_plan(
     }
     let slot = PlanRecord::slot(&record.plan_id)?;
     if let Some(published_root) = verify_plan_publication(root, record)? {
+        // An identical publication can be inspected in a historical copy.
+        // A successful writer retry still requires a live deployment.
+        super::ensure_agent_writable(root)?;
         return Ok(published_root);
     }
     Ok(publish_record(

@@ -14,7 +14,9 @@
 //! - canonical v2 `LAYOUT` (`fss.reference_deployment.layout.v2`) and self-verifying
 //!   `migration_receipt.json` (`fss.migration_receipt.v1`).
 //!
-//! The v1 source deployment is inspected strictly read-only and NEVER mutated or locked.
+//! The v1 source deployment is never mutated. Ordinary migration does not hold writer
+//! locks. A private session journal requires an explicit, separately approved historical
+//! transfer under the existing offline backup locks.
 //! An atomic `.migrate-incomplete` sentinel guards the destination directory until every
 //! artifact is fsynced and verified.
 
@@ -48,7 +50,7 @@ pub use receipt::{
 };
 pub use v1_to_v2::{
     MIGRATION_PROGRESS_SCHEMA, MigrationProgressEvent, MigrationRequest, migrate_v1_to_v2,
-    migrate_v1_to_v2_with_progress,
+    migrate_v1_to_v2_with_agent_history, migrate_v1_to_v2_with_progress,
 };
 
 /// Canonical schema identifier for a v2 deployment `LAYOUT` descriptor.
@@ -550,6 +552,8 @@ pub enum MigrationError {
         /// Specific cleanliness failure reason.
         detail: String,
     },
+    /// Private V1 history needs an independently approved and quiescent backup prefix.
+    AgentHistory(&'static str),
     /// Source path is already a v2 deployment root.
     SourceAlreadyV2 {
         /// Path of the already-v2 deployment.
@@ -613,7 +617,9 @@ impl MigrationError {
         match self {
             Self::DestinationExists { .. } => ERR_MIGRATION_DESTINATION_EXISTS_001,
             Self::InvalidPath { .. } | Self::InvalidLayout(_) => ERR_MIGRATION_INVALID_PATH_001,
-            Self::SourceNotClean { .. } => ERR_MIGRATION_SOURCE_NOT_CLEAN_001,
+            Self::SourceNotClean { .. } | Self::AgentHistory(_) => {
+                ERR_MIGRATION_SOURCE_NOT_CLEAN_001
+            }
             Self::SourceAlreadyV2 { .. } => ERR_MIGRATION_SOURCE_ALREADY_V2_001,
             Self::NotADeployment { .. } => ERR_MIGRATION_NOT_A_DEPLOYMENT_001,
             Self::UnsupportedV1Format(_) => ERR_DEPLOYMENT_FORMAT_V1_001,
@@ -644,6 +650,7 @@ impl fmt::Display for MigrationError {
                     "source v1 deployment is not clean for migration: {detail}"
                 )
             }
+            Self::AgentHistory(reason) => write!(f, "historical agent transfer refused: {reason}"),
             Self::SourceAlreadyV2 { path } => write!(
                 f,
                 "source deployment '{}' is already in v2 format",

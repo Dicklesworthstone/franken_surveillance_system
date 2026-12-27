@@ -218,6 +218,64 @@ Compare their histories and any delivery receipts independently. Neither an
 identical site name nor a larger sequence proves continuity. Do not combine
 journals, replay alerts, replace a manifest or force a retry to reconcile them.
 
+## Moving a V1 session history to V2
+
+Stop all writers. Retain the V1 original and choose a new, private directory
+outside it. If you have permission to read and copy unredacted originals, run
+
+```sh
+fss backup plan --root /srv/fss/v1 --allow-originals --json
+fss backup agent-inspect --root /srv/fss/v1 --allow-originals --json
+```
+
+For `reference-local-with-agent-v1`, check the site, source anchor, session
+and publication inventory, and save the exact `manifest_digest` independently.
+Supply that value as `PIN` after checking the destination and ownership.
+
+```sh
+fss migrate --from /srv/fss/v1 --to /srv/fss/converted \
+  --allow-originals --agent-history "$PIN" --json
+fss doctor --root /srv/fss/converted --json
+fss backup agent-inspect --root /srv/fss/converted --allow-originals --json
+fss backup plan --root /srv/fss/converted --allow-originals --json
+```
+
+Compare the original and converted session records, claims, cases, workspace
+revisions and publications. The new backup profile is
+`reference-native-with-agent-v2`. Retain a **new** manifest pin for that
+backup. The V1 pin, migration receipt digest and V2 backup pin have distinct
+purposes. The migration keeps the V1 receipt encoding and counts the copied
+data files. The source approval is checked at transfer time. Retain that
+approval alongside the receipt for later independent comparison.
+
+**Copied sessions remain historical.** The original V1 leases cannot be
+renewed here. The transfer creates a new empty `agent/sessions/HISTORY_LOCK`
+and two new publication locks. It never installs a live session lock.
+Doctor checks owner shape. Only the private inspector replays the complete
+agent history. A subsequent restore uses the canonical restore fence.
+Use a separately commissioned site for new work. A V1 site with no agent
+store can still use ordinary `fss migrate --from ... --to ...` and open
+fresh sessions. The ordinary command refuses session and publication trees.
+
+Older migrations could copy a journal without its owner or empty directories.
+Preserve such copies offline. Do not add locks or turn a historical lock into
+a writer. If the original verifies, repeat the approved transfer into a fresh
+directory. A receipt with a nonzero count of unclassified agent files, such
+as standalone notes, cannot identify the original writer. These files can
+still be preserved and compared by ordinary migration. They do not establish
+a supported session or backup profile.
+
+The private path takes the eight existing V1 owners without waiting. It
+checks the approved source snapshot before copying, verifies each copied
+file, and compares both inventories and the physical owners again before
+activation. A late change or cancellation leaves the incomplete marker.
+Never boot that destination. A stale pin, missing owner, or busy writer
+refuses before reservation. The default snapshot limits include 131,584
+files and 1 GiB of data. Comparison passes share the backup read allowance
+of 16 times the data limit plus four 32 MiB manifest allowances. The
+ordinary migration and destination comparison have separate bounds,
+including 64 MiB per agent file and directory depth 32.
+
 ## Reviewing a plan with the unified CLI
 
 Quiesce the site. Choose a private, new bundle directory outside the source tree.

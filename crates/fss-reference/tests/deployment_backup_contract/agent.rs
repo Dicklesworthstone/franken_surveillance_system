@@ -34,6 +34,10 @@ use fss_reference::deployment_session::{
     AgentRecoveryRecord, DeploymentSessionError, HandoffRequest, OpenSessionRequest, OpenedSession,
     ResumeRequest, open_session, prepare_handoff, publication_limits, resume_session,
 };
+use fss_reference::migration::{
+    MIGRATE_INCOMPLETE_FILENAME, MigrationError, MigrationRequest, migrate_v1_to_v2,
+    migrate_v1_to_v2_with_agent_history, require_v2_deployment,
+};
 
 use super::*;
 
@@ -143,6 +147,189 @@ fn advance_fixture_workspace(fixture: &Fixture, opened: &OpenedSession) -> Test<
         format!("{}\n", store.committed_root().to_text()),
     )?;
     Ok(revision)
+}
+
+#[test]
+fn migrated_private_plan_is_replayable_but_its_session_can_never_write() -> Test {
+    let f = Fixture::new("agent-migration")?;
+    let opened = open_session(&f.source, &request()?)?;
+    let plan = retained_plan(&opened);
+    publish_plan(&f.source, &plan, b"exact-native-plan-child")?;
+    let original = inspect_agent_state(
+        &f.source,
+        f.limits,
+        BackupLimits::default(),
+        &Grant,
+        &f.cx()?,
+    )?;
+    let pin = f.plan()?.digest();
+    let before = bytes_under(&f.source)?;
+    let dest = f.directory.0.join("converted");
+    let mut work = MigrationRequest::new(&f.source, &dest);
+    work.deployment_limits = f.limits;
+    assert!(matches!(
+        migrate_v1_to_v2(&work, &|| false),
+        Err(MigrationError::AgentHistory(_))
+    ));
+    assert!(matches!(
+        migrate_v1_to_v2_with_agent_history(&work, pin, &Deny, &f.cx()?, &|| false, &mut |_| {}),
+        Err(MigrationError::AgentHistory("backup_authority_refused"))
+    ));
+    assert!(!dest.exists());
+    let mut excluded = Vec::new();
+    let receipt = migrate_v1_to_v2_with_agent_history(
+        &work,
+        pin,
+        &Grant,
+        &f.cx()?,
+        &|| false,
+        &mut |event| {
+            if event.stage == "copy_effects_and_agent" {
+                for name in [
+                    "objects/LOCK",
+                    "objects/spool/LOCK",
+                    "ledger/journal.fssj",
+                    "effects/journal.fssj",
+                    "agent/sessions/LOCK",
+                    "agent/sessions/journal.fssj",
+                    "agent/publications/LOCK",
+                    "agent/publications/spool/LOCK",
+                ] {
+                    if let Ok(file) = fs::File::open(f.source.join(name))
+                        && matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+                    {
+                        excluded.push(name);
+                    }
+                }
+            }
+        },
+    )?;
+    assert_eq!(excluded.len(), 8);
+    receipt.verify_equivalence_with_limits(&f.source, &dest, f.limits, work.max_journal_bytes)?;
+    assert_eq!(f.plan()?.digest(), pin);
+    assert_eq!(bytes_under(&f.source)?, before);
+    let owner = f.source.join("agent/sessions/LOCK");
+    let parked = f.directory.0.join("original-lock");
+    fs::rename(&owner, &parked)?;
+    assert!(matches!(
+        receipt.verify_equivalence_with_limits(&f.source, &dest, f.limits, work.max_journal_bytes),
+        Err(MigrationError::AgentHistory(_))
+    ));
+    fs::rename(parked, owner)?;
+    receipt.verify_equivalence_with_limits(&f.source, &dest, f.limits, work.max_journal_bytes)?;
+    let after = bytes_under(&dest)?;
+    let inspect = || -> Test<AgentRecoveryState> {
+        Ok(inspect_agent_state(
+            &dest,
+            f.limits,
+            BackupLimits::default(),
+            &Grant,
+            &f.cx()?,
+        )?)
+    };
+    let recovered = inspect()?;
+    assert_eq!(recovered.profile(), NATIVE_V2_AGENT_BACKUP_PROFILE);
+    assert_eq!(recovered.sessions, original.sessions);
+    assert_eq!(recovered.publications, original.publications);
+    assert!(!recovered.restored);
+    assert!(matches!(
+        open_session(&dest, &request()?),
+        Err(DeploymentSessionError::StoreInvalid(_))
+    ));
+    assert!(matches!(
+        publish_plan(&dest, &plan, b"exact-native-plan-child"),
+        Err(DeploymentSessionError::StoreInvalid(_))
+    ));
+    let mut fresh = plan.clone();
+    fresh.plan_id = "plan:copied-session-new-slot".into();
+    assert!(matches!(
+        publish_plan(&dest, &fresh, b"exact-native-plan-child"),
+        Err(DeploymentSessionError::StoreInvalid(_))
+    ));
+    assert_eq!(bytes_under(&dest)?, after);
+    let guard = fs::File::open(dest.join("agent/sessions/HISTORY_LOCK"))?;
+    guard.try_lock()?;
+    assert!(inspect().is_err());
+    drop(guard);
+    fs::File::create_new(dest.join("agent/sessions/LOCK"))?;
+    assert!(inspect().is_err());
+    assert!(
+        receipt
+            .verify_equivalence_with_limits(&f.source, &dest, f.limits, work.max_journal_bytes)
+            .is_err()
+    );
+    assert!(open_session(&dest, &request()?).is_err());
+    Ok(())
+}
+
+#[test]
+fn agent_migration_keeps_sentinel_on_cancellation_or_a_late_change() -> Test {
+    for fault in [
+        "cancel",
+        "replace-source-lock",
+        "change-destination-pin",
+        "foreign-destination-owner",
+        "foreign-destination-directory",
+        "new-source-entry",
+    ] {
+        let f = Fixture::new(fault)?;
+        open_session(&f.source, &request()?)?;
+        let pin = f.plan()?.digest();
+        let dest = f.directory.0.join("converted");
+        let mut work = MigrationRequest::new(&f.source, &dest);
+        work.deployment_limits = f.limits;
+        let cancel = AtomicBool::new(false);
+        let mut injected = None;
+        let result = migrate_v1_to_v2_with_agent_history(
+            &work,
+            pin,
+            &Grant,
+            &f.cx()?,
+            &|| cancel.load(Ordering::SeqCst),
+            &mut |event| {
+                if event.stage == "copy_effects_and_agent" {
+                    injected = Some(match fault {
+                        "cancel" => {
+                            cancel.store(true, Ordering::SeqCst);
+                            Ok(())
+                        }
+                        "replace-source-lock" => {
+                            let owner = f.source.join("agent/sessions/LOCK");
+                            fs::rename(&owner, f.directory.0.join("displaced"))
+                                .and_then(|()| fs::write(owner, []))
+                        }
+                        "change-destination-pin" => {
+                            fs::write(dest.join("agent/sessions/ROOT"), b"changed")
+                        }
+                        "foreign-destination-owner" => fs::write(dest.join("agent/LOCK"), []),
+                        "foreign-destination-directory" => {
+                            fs::create_dir(dest.join("agent/sessions/unlisted"))
+                        }
+                        _ => fs::write(
+                            f.source.join("agent/publications/spool/staging/partial"),
+                            b"partial",
+                        ),
+                    });
+                }
+            },
+        );
+        injected.ok_or("copy fault was not exercised")??;
+        if fault == "cancel" {
+            assert!(matches!(result, Err(MigrationError::Cancelled { .. })));
+        } else {
+            assert!(
+                matches!(result, Err(MigrationError::AgentHistory(_))),
+                "{fault}: {result:?}"
+            );
+        }
+        assert!(dest.join(MIGRATE_INCOMPLETE_FILENAME).is_file());
+        assert!(matches!(
+            require_v2_deployment(&dest),
+            Err(MigrationError::IncompleteMigration { .. })
+        ));
+        assert!(open_session(&dest, &request()?).is_err());
+    }
+    Ok(())
 }
 
 #[test]
@@ -348,6 +535,10 @@ fn populated_agent_roundtrip_keeps_native_history_and_fences_all_deployment_writ
                 ..claim_request
             }
         ),
+        Err(DeploymentSessionError::StoreInvalid(_))
+    ));
+    assert!(matches!(
+        publish_plan(&restored, &plan, b"exact-native-plan-child"),
         Err(DeploymentSessionError::StoreInvalid(_))
     ));
     let mut new_plan = plan.clone();

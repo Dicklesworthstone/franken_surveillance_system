@@ -127,6 +127,7 @@ fn migrate_argument_grammar_validates_strictly() {
         Some(FssCommand::Migrate(MigrateArgs {
             from: PathBuf::from("/v1"),
             to: PathBuf::from("/v2"),
+            agent_history: None,
             json: true,
             progress_jsonl: false,
         }))
@@ -136,6 +137,7 @@ fn migrate_argument_grammar_validates_strictly() {
         Some(FssCommand::Migrate(MigrateArgs {
             from: PathBuf::from("/v1"),
             to: PathBuf::from("/v2"),
+            agent_history: None,
             json: false,
             progress_jsonl: true,
         }))
@@ -171,6 +173,42 @@ fn migrate_argument_grammar_validates_strictly() {
             .map(|e| e.error_id()),
         Some(ERR_CLI_TRAILING_ARGUMENT)
     );
+}
+
+#[test]
+fn history_grant_and_independent_pin_are_inseparable() {
+    let pin = ContentDigest::sha256(b"approved source");
+    let text = pin.to_text();
+    let attached = format!("--agent-history={text}");
+    let zero = format!("sha256:{}", "0".repeat(64));
+    let parse = |extra: &[&str]| {
+        parse_fss_args(
+            ["migrate", "--from", "/v1", "--to", "/v2"]
+                .into_iter()
+                .chain(extra.iter().copied())
+                .map(OsString::from),
+        )
+    };
+    for valid in [
+        &["--allow-originals", "--agent-history", text.as_str()][..],
+        &[attached.as_str(), "--allow-originals"],
+    ] {
+        assert!(
+            matches!(parse(valid), Ok(FssCommand::Migrate(args)) if args.agent_history == Some(pin))
+        );
+    }
+    for invalid in [
+        &["--allow-originals"][..],
+        &["--agent-history", &text],
+        &["--agent-history", "--allow-originals"],
+        &["--allow-originals", "--agent-history"],
+        &["--allow-originals", "--agent-history", &zero],
+        &["--allow-originals", "--agent-history=bad"],
+        &["--allow-originals", &attached, &attached],
+        &["--allow-originals", "--allow-originals", &attached],
+    ] {
+        assert!(parse(invalid).is_err());
+    }
 }
 
 #[test]

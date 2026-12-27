@@ -106,6 +106,20 @@ pub(super) fn inspect_v2_deployment(
         }
     }
 
+    match agent_session_owner(io, root) {
+        Ok(Some(kind)) => layout_check.field("agent_session_owner", text(kind)),
+        Ok(None) => {}
+        Err(()) => layout_check.find(
+            "agent_session_owner_unverified",
+            DoctorSeverity::Attention,
+            None,
+            Some(DoctorAffordance::owner(
+                "owner_action",
+                "Preserve the journal and original site. Do not create missing locks. Check the original backup plan and repeat an incomplete migration to a fresh path with --agent-history.",
+            )),
+        ),
+    }
+
     // 2. Writer detection (lock-free observation of <root>/LOCK)
     let lock_paths = vec![root.join("LOCK")];
     let writer_state = detect_writers(
@@ -217,6 +231,43 @@ pub(super) fn inspect_v2_deployment(
         possibly_stale,
         limits,
         checks,
+    }
+}
+
+// Metadata only. A present owner says nothing about the contents of the
+// journal or the current rights of a principal. Agent-inspect performs replay.
+fn agent_session_owner(io: DoctorIo<'_>, root: &Path) -> Result<Option<&'static str>, ()> {
+    for relative in ["agent", "agent/sessions"] {
+        match io.fs.symlink_metadata(&root.join(relative)) {
+            Ok(meta) if meta.is_dir() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            _ => return Err(()),
+        }
+    }
+    let present = |relative: &str, empty: bool| match io.fs.symlink_metadata(&root.join(relative)) {
+        Ok(meta) if meta.is_file() && (!empty || meta.len() == 0) => {
+            #[cfg(unix)]
+            if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+                return Err(());
+            }
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        _ => Err(()),
+    };
+    let writer = present("agent/sessions/LOCK", true)?;
+    let historical = present(crate::deployment_backup::HISTORY_LOCK, true)?;
+    let journal = present("agent/sessions/journal.fssj", false)?;
+    let pin = present("agent/sessions/ROOT", false)?;
+    match (writer, historical, journal, pin) {
+        (true, false, true, true) => Ok(Some("standard_lock")),
+        (false, true, true, true)
+            if present(crate::migration::MIGRATION_RECEIPT_FILENAME, false)? =>
+        {
+            Ok(Some("historical_migration_lock"))
+        }
+        (false, false, false, false) => Ok(None),
+        _ => Err(()),
     }
 }
 

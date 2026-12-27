@@ -217,7 +217,15 @@ pub(super) fn v2_source_locks(
         locks.push(lock_existing_file(&standing_path, false, cx)?);
     }
     if with_agent {
-        for relative in super::agent::LOCKS
+        let agent_locks = if path_exists_raw(&root.join(super::HISTORY_LOCK))? {
+            if path_exists_raw(&root.join("agent/sessions/LOCK"))? {
+                return Err(BackupError::RecoveryRequired("mixed_session_owners"));
+            }
+            super::HISTORY_LOCKS
+        } else {
+            super::agent::LOCKS
+        };
+        for relative in agent_locks
             .iter()
             .copied()
             .chain(std::iter::once("agent/sessions/journal.fssj"))
@@ -307,6 +315,7 @@ struct V2Inventory {
     // inventory and must never need a local writer's transient index directory.
     boundary: Option<PackBoundaryRecord>,
     with_agent: bool,
+    migrated_history: bool,
     excluded_roots: BTreeSet<String>,
     rebuilt_derived_roots: BTreeSet<String>,
     key_recovery_requirements: BTreeSet<String>,
@@ -459,7 +468,9 @@ fn scan_v2_inventory(
 
             regular(&metadata)?;
             if matches!(name.as_str(), "LOCK" | "ledger/LOCK")
-                || (with_agent && super::agent::LOCKS.contains(&name.as_str()))
+                || (with_agent
+                    && (super::agent::LOCKS.contains(&name.as_str())
+                        || name == super::HISTORY_LOCK))
             {
                 if !matches!(kind, SnapshotKind::Source { .. }) || metadata.len() != 0 {
                     return Err(BackupError::Unsupported("lock_record"));
@@ -512,13 +523,23 @@ fn scan_v2_inventory(
         }
     }
 
+    let migrated_history = seen_locks.contains(super::HISTORY_LOCK);
     if matches!(kind, SnapshotKind::Source { .. }) {
         let expected_locks = 2 + if with_agent {
             super::agent::LOCKS.len()
         } else {
             0
         };
-        if seen_locks.len() != expected_locks {
+        let owners = if migrated_history {
+            super::HISTORY_LOCKS
+        } else {
+            super::agent::LOCKS
+        };
+        if seen_locks.len() != expected_locks
+            || !seen_locks.contains("LOCK")
+            || !seen_locks.contains("ledger/LOCK")
+            || (with_agent && owners.iter().any(|path| !seen_locks.contains(*path)))
+        {
             return Err(BackupError::RecoveryRequired("missing_lock"));
         }
         // Always declare derived and secret exclusions even if vault/ hasn't been created yet.
@@ -570,6 +591,7 @@ fn scan_v2_inventory(
         files,
         boundary,
         with_agent,
+        migrated_history,
         excluded_roots,
         rebuilt_derived_roots,
         key_recovery_requirements,
@@ -1330,12 +1352,14 @@ pub(super) fn v2_snapshot_with_agent(
     let packs = OfflinePackInventory::verify_all(root, &first, limits, io)?;
 
     // A restore additionally pins the exact presence and bytes of the receipt.
-    if restore_position.is_none()
-        && first
-            .files
-            .iter()
-            .any(|f| f.path == MIGRATION_RECEIPT_FILENAME)
-    {
+    let has_receipt = first
+        .files
+        .iter()
+        .any(|f| f.path == MIGRATION_RECEIPT_FILENAME);
+    if first.migrated_history && (!has_receipt || restore_position.is_some()) {
+        return Err(BackupError::RecoveryRequired("agent_migration_basis"));
+    }
+    if restore_position.is_none() && has_receipt {
         let receipt_bytes = io.read_exact(
             &root.join(MIGRATION_RECEIPT_FILENAME),
             MAX_MIGRATION_RECEIPT_BYTES as u64,
@@ -1352,6 +1376,27 @@ pub(super) fn v2_snapshot_with_agent(
         }
         if receipt.dest_v2_anchor.commit_sequence > inspected.head_anchor.commit_sequence {
             return Err(BackupError::Corrupt("migration_receipt_ahead_of_ledger"));
+        }
+        if first.migrated_history || receipt.agent_files_verified != 0 {
+            let count = first
+                .files
+                .iter()
+                .filter(|f| f.relative_path().starts_with("agent/"))
+                .count();
+            if !first.with_agent
+                || receipt.agent_files_verified != count as u64
+                || (matches!(kind, SnapshotKind::Source { .. }) && !first.migrated_history)
+            {
+                return Err(BackupError::RecoveryRequired("agent_migration_owner"));
+            }
+            let verified = VerifiedMigrationBasis::verify_batches(
+                &inspected.genesis_anchor,
+                &inspected.batches,
+                &receipt,
+                &|| io.check().is_err(),
+            );
+            io.check()?;
+            verified.map_err(|_| BackupError::Corrupt("agent_migration_basis"))?;
         }
     }
 
@@ -1431,7 +1476,10 @@ pub(super) fn v2_snapshot_with_agent(
     };
 
     let second = scan_v2_inventory(root, limits, io, kind)?;
-    if first.files != second.files || first.boundary != second.boundary {
+    if first.files != second.files
+        || first.boundary != second.boundary
+        || first.migrated_history != second.migrated_history
+    {
         return Err(BackupError::Changed);
     }
 

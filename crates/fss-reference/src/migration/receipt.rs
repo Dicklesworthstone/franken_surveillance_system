@@ -22,7 +22,7 @@ use crate::reference_deployment::DeploymentLimits;
 
 use super::v1_to_v2::{
     MigrationPayloadResolver, collect_agent_file_inventory, collect_referenced_and_orphan_objects,
-    read_bounded_bytes,
+    read_bounded_bytes, verify_history_layout,
 };
 use super::{DeploymentFormatVersion, MigrationError, detect_deployment_format, escape_json_str};
 
@@ -525,8 +525,24 @@ impl MigrationEquivalenceReceipt {
         }
 
         // 6. Verify agent/ directory files byte-for-byte if present in source.
-        let v1_agent_inv = collect_agent_file_inventory(source_v1_root, max_journal_bytes)?;
-        let v2_agent_inv = collect_agent_file_inventory(dest_v2_root, max_journal_bytes)?;
+        let with_history = source_v1_root
+            .join("agent/sessions")
+            .try_exists()
+            .map_err(|e| MigrationError::io("stat_agent_sessions", e))?;
+        if with_history {
+            super::v1_to_v2::verify_original_layout(source_v1_root)?;
+            verify_history_layout(dest_v2_root)?;
+        }
+        let v1_agent_inv = collect_agent_file_inventory(
+            source_v1_root,
+            max_journal_bytes,
+            with_history.then_some(crate::deployment_backup::AGENT_LOCKS),
+        )?;
+        let v2_agent_inv = collect_agent_file_inventory(
+            dest_v2_root,
+            max_journal_bytes,
+            with_history.then_some(crate::deployment_backup::HISTORY_LOCKS),
+        )?;
         if v1_agent_inv != v2_agent_inv || v2_agent_inv.len() as u64 != self.agent_files_verified {
             return Err(MigrationError::VerificationFailed {
                 detail: "agent/ subtree inventory mismatch between v1 and v2".to_owned(),
