@@ -30,6 +30,25 @@ For a live reply use the full `error_identities` and `exit_identities` in
 refusal trace and a null payload. Paid hydration retains its separate recovery
 rules. A recovery label alone grants no permission to replay an effect.
 
+For an operation that can change state, reserve enough space for the complete
+answer before starting the native owner. The universal ceiling is 4 MiB.
+The operational plan and commit owners enforce a 256 KiB reply limit.
+A smaller caller budget or authority ceiling refuses the operation up front.
+A zero request budget leaves the authority limit in force.
+
+After a native reply arrives, a byte overrun, a mismatched decision fingerprint
+or a contract mismatch yields `dispatch_withheld`. The baseline dispatch
+envelope has a null payload and records `native_dispatch` in
+`executionBoundary.completed`. It preserves the input anchor when supplied,
+and the request's idempotency key. The dispatch receipt pins the negotiated
+owner basis. The ordered proof pointers identify that basis, the request,
+the withheld bytes by digest, the byte count and the effective ceiling.
+The budget reports measured reply bytes. Other owner costs remain unknown.
+An operation that could change state lands in `possiblyOccurred` with
+outcome and task state `indeterminate`. Inspect saved state and reconcile
+the original request. A read with a withheld answer is refused. Neither
+path grants permission to replay.
+
 For `wait`, an unavailable receipt gives `ERR-OP-RECEIPT-UNAVAILABLE-001`,
 `operator_action_required` and `safeRetry=no`. A timeout gives
 `ERR-OP-TIMEOUT-001` with a partial observation and permits another read.

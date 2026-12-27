@@ -281,6 +281,40 @@ def validate_crosswalk(repo_root: Path = ROOT) -> ValidationResult:
     else:
         check_errors("Dispatcher", "#/dispatch_refusal/error_identities", dispatch.get("error_identities"))
 
+    # A dispatch-stage failure must never upgrade a possible write to a
+    # safe retry. This row is deliberately separate from native outcomes.
+    withheld = crosswalk_data.get("dispatch_withheld")
+    expected = {
+        "scope": "native owner returned but its reply could not be admitted",
+        "trace_prefix": "trace:dispatch-withheld:",
+        "error_identities": [
+            "ERR-AGENT-TRANSPORT-DIVERGED-001",
+            "ERR-AGENT-SESSION-STALE-001",
+            "ERR-BUDGET-EXHAUSTED-001",
+        ],
+        "proof_pointers": [
+            "owner_basis_digest", "request_digest", "withheld_response_digest", "bytes", "limit",
+        ],
+        "recovery_class": "operator_action_required",
+        "safe_retry": "no",
+        "resnapshot_required": True,
+        "read": {"outcome": "refused", "task_state": "none", "exit_identity": refusal_exit},
+        "potential_write": {
+            "outcome": "indeterminate",
+            "task_state": "indeterminate",
+            "exit_identity": "EXIT-CLI-RUNTIME-FAILURE-001",
+        },
+    }
+    if withheld != expected or withheld["resnapshot_required"] is not True:
+        result.add_error(
+            ERR_CROSSWALK_SURFACE_MISSING,
+            "architecture/operation_crosswalk.json",
+            "#/dispatch_withheld",
+            "Withheld replies require exact proof order, recovery and read/write exits",
+        )
+    if isinstance(withheld, dict):
+        check_errors("Withheld", "#/dispatch_withheld/error_identities", withheld.get("error_identities"))
+
     md_rows = parse_markdown_table(crosswalk_md_path)
     md_map: dict[str, dict[str, str]] = {}
     for r in md_rows:

@@ -55,6 +55,8 @@ use fss_reference::{
 };
 
 type Test<T = ()> = Result<T, Box<dyn Error>>;
+#[path = "operational_mcp_targets_contract/dispatch_boundary.rs"]
+mod dispatch_boundary;
 #[path = "operational_mcp_targets_contract/masks.rs"]
 mod masks;
 

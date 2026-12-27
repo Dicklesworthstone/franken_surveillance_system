@@ -138,6 +138,8 @@ const DISPATCH_REQUEST_HASH_TAG: &str = "envelope-dispatch-request-v1";
 const DISPATCH_RECEIPT_HASH_TAG: &str = "envelope-dispatch-receipt-v1";
 const DISPATCH_REFUSAL_HASH_TAG: &str = "envelope-dispatch-refusal-v1";
 
+pub(crate) mod after_dispatch;
+
 /// Keys that request payloads may NEVER supply because deployment scope and authority are
 /// launcher-owned.
 const FORBIDDEN_AUTHORITY_OVERRIDE_KEYS: &[&str] = &[
@@ -513,6 +515,7 @@ struct RefusalSpec {
 #[derive(Clone, Debug)]
 struct ValidatedRequest {
     effective_basis: ContractBasis,
+    idempotency_key: Option<String>,
     operation: AgentOperation,
     request_id: String,
     session_id: Option<SessionId>,
@@ -1044,6 +1047,10 @@ pub fn dispatch_envelope_json_with_control(
         Err(refusal) => return build_refusal_outcome(authority, *refusal),
     };
 
+    let limit = after_dispatch::response_limit(authority, &validated);
+    if let Some(refusal) = after_dispatch::preflight(&validated, &command, limit) {
+        return build_refusal_outcome(authority, refusal);
+    }
     let native = execute_live_fss_with_control(command, control);
     // The receipt poll is admitted only after verifying the initial snapshot.
     // Match the exact local cancellation diagnostic and its exit. A later
@@ -1082,40 +1089,22 @@ pub fn dispatch_envelope_json_with_control(
         );
     };
 
-    // Enforce bounded non-truncating response size limits (authority ceiling + caller budget.bytes).
-    let effective_byte_limit = if validated.budget.bytes > 0 {
-        authority
-            .max_response_bytes
-            .min(usize::try_from(validated.budget.bytes).unwrap_or(usize::MAX))
-    } else {
-        authority.max_response_bytes
-    };
-    if raw_response.len() > effective_byte_limit {
-        return build_refusal_outcome(
-            authority,
-            RefusalSpec {
-                operation: validated.operation,
-                request_id: validated.request_id,
-                session_id: validated.session_id.as_ref().map(|s| s.as_str().to_owned()),
-                mission_id: validated.mission_id.as_ref().map(|m| m.as_str().to_owned()),
-                view: validated.view,
-                error_id: ERR_BUDGET_EXHAUSTED,
-                outcome: ResponseOutcome::Refused,
-                completeness: Completeness::Partial,
-                recovery_class: "refresh_and_retry",
-                safe_retry: ResponseSafeRetry::YesAfterRefresh,
-                resnapshot_required: false,
-                detail: format!(
-                    "Complete response ({} bytes) exceeds declared byte budget ({effective_byte_limit} bytes); nothing was truncated.",
-                    raw_response.len()
-                ),
-                remediation: "Select a tighter view or smaller max_entries, or raise budget.bytes."
-                    .to_owned(),
-                request_payload_schema: validated.payload_schema,
-                request_digest: validated.request_digest,
-                tainted: validated.taint.contains_untrusted_control_text,
-            },
-        );
+    finish_dispatch(authority, validated, raw_response, exit_identity, limit)
+}
+
+// An owner returned. No path below this point can assert nonexecution,
+// including a failed byte check or an unparseable native response.
+fn finish_dispatch(
+    authority: &DispatchAuthority,
+    validated: ValidatedRequest,
+    raw_response: String,
+    exit_identity: ExitIdentity,
+    limit: usize,
+) -> DispatchOutcome {
+    let withhold =
+        |error| after_dispatch::withhold(authority, &validated, &raw_response, limit, error);
+    if raw_response.len() > limit {
+        return withhold(ERR_BUDGET_EXHAUSTED);
     }
 
     // Validate the emitted response envelope against the operation registry's response contract
@@ -1138,32 +1127,7 @@ pub fn dispatch_envelope_json_with_control(
                 && is_readonly_operation(validated.operation)
                 && meta.decision_fingerprint != Some(expected_fp)
             {
-                return build_refusal_outcome(
-                    authority,
-                    RefusalSpec {
-                        operation: validated.operation,
-                        request_id: validated.request_id,
-                        session_id: validated.session_id.as_ref().map(|s| s.as_str().to_owned()),
-                        mission_id: validated.mission_id.as_ref().map(|m| m.as_str().to_owned()),
-                        view: validated.view,
-                        error_id: ERR_AGENT_SESSION_STALE,
-                        outcome: ResponseOutcome::Refused,
-                        completeness: Completeness::Stale,
-                        recovery_class: "rebase_required",
-                        safe_retry: ResponseSafeRetry::YesAfterRefresh,
-                        resnapshot_required: true,
-                        detail: format!(
-                            "Observed decisionFingerprint ({}) drifted from expectedDecisionFingerprint ({}).",
-                            meta.decision_fingerprint
-                                .map_or_else(|| "none".to_owned(), |d| d.to_text()),
-                            expected_fp.to_text()
-                        ),
-                        remediation: "Re-orient on the current deployment head and rebuild the request against the fresh decisionFingerprint.".to_owned(),
-                        request_payload_schema: validated.payload_schema,
-                        request_digest: validated.request_digest,
-                        tainted: validated.taint.contains_untrusted_control_text,
-                    },
-                );
+                return withhold(ERR_AGENT_SESSION_STALE);
             }
             let response_digest = ContentDigest::sha256(raw_response.as_bytes());
             let receipt = build_dispatch_receipt(
@@ -1186,29 +1150,7 @@ pub fn dispatch_envelope_json_with_control(
                 receipt,
             }
         }
-        Err(drift_detail) => build_refusal_outcome(
-            authority,
-            RefusalSpec {
-                operation: validated.operation,
-                request_id: validated.request_id,
-                session_id: validated.session_id.as_ref().map(|s| s.as_str().to_owned()),
-                mission_id: validated.mission_id.as_ref().map(|m| m.as_str().to_owned()),
-                view: validated.view,
-                error_id: ERR_AGENT_TRANSPORT_DIVERGED,
-                outcome: ResponseOutcome::Refused,
-                completeness: Completeness::Unknown,
-                recovery_class: "operator_action_required",
-                safe_retry: ResponseSafeRetry::No,
-                resnapshot_required: false,
-                detail: sanitize_and_truncate(&drift_detail, 320),
-                remediation:
-                    "Repair operation-registry response schema divergence and re-run qualification."
-                        .to_owned(),
-                request_payload_schema: validated.payload_schema,
-                request_digest: validated.request_digest,
-                tainted: validated.taint.contains_untrusted_control_text,
-            },
-        ),
+        Err(_) => withhold(ERR_AGENT_TRANSPORT_DIVERGED),
     }
 }
 
@@ -2624,6 +2566,7 @@ fn parse_and_validate_request(
 
     Ok(ValidatedRequest {
         effective_basis,
+        idempotency_key,
         operation,
         request_id,
         session_id,
@@ -4346,20 +4289,42 @@ where
 }
 
 fn build_refusal_outcome(authority: &DispatchAuthority, spec: RefusalSpec) -> DispatchOutcome {
-    let basis = authority.server_basis.clone();
+    build_dispatch_issue(authority, spec, None)
+}
+
+fn build_dispatch_issue(
+    authority: &DispatchAuthority,
+    spec: RefusalSpec,
+    observed: Option<after_dispatch::Observation>,
+) -> DispatchOutcome {
+    // Native schemas may require a specific payload. Report a withheld
+    // reply on the baseline dispatch row and bind the negotiated owner row
+    // in both the diagnostic witness and the caller's dispatch receipt.
+    let basis = if observed.is_some() {
+        reference_contract_basis()
+    } else {
+        authority.server_basis.clone()
+    };
+    let indeterminate = observed.as_ref().is_some_and(|o| o.potential_write);
     let payload_schema = spec
         .operation
         .response_payload_schemas_for_basis(&basis)
         .and_then(|list| list.first().copied())
         .unwrap_or(fss_core::AgentCognitiveEnvelope::SCHEMA);
-    let anchor = LedgerAnchor::genesis("site:envelope-dispatch");
+    let anchor = observed
+        .as_ref()
+        .and_then(|o| o.anchor.clone())
+        .unwrap_or_else(|| LedgerAnchor::genesis("site:envelope-dispatch"));
     let privacy = agent_json::PrivacyProjection {
         purpose: "payload-free universal envelope refusal".to_owned(),
         policy_generation_id: "privacy-epoch:0".to_owned(),
         visible_domains: Vec::new(),
         redacted_domains: vec!["media-payloads".to_owned()],
     };
-    let budgets_json = agent_json::budget_summary(&BudgetVector::ZERO, &BudgetVector::ZERO);
+    let budgets_json = observed.as_ref().map_or_else(
+        || agent_json::budget_summary(&BudgetVector::ZERO, &BudgetVector::ZERO),
+        after_dispatch::Observation::budget_summary,
+    );
     let payload_json = "null".to_owned();
     let payload_digest = ContentDigest::sha256(payload_json.as_bytes());
     let mut fp_enc = CanonicalEncoder::new();
@@ -4367,8 +4332,28 @@ fn build_refusal_outcome(authority: &DispatchAuthority, spec: RefusalSpec) -> Di
     fp_enc.text(spec.operation.id());
     fp_enc.text(spec.error_id);
     fp_enc.digest(spec.request_digest);
-    let decision_fingerprint = ContentDigest::sha256(&fp_enc.finish());
-    let trace_id = format!("trace:dispatch-refusal:{}", spec.request_digest.to_text());
+    let evidence = observed
+        .as_ref()
+        .map(after_dispatch::Observation::pointers)
+        .unwrap_or_default();
+    let key = observed.as_ref().and_then(|o| o.key.clone());
+    let decision_fingerprint = if observed.is_some() {
+        after_dispatch::fingerprint(
+            spec.operation,
+            spec.error_id,
+            &anchor,
+            key.as_deref(),
+            &evidence,
+        )
+    } else {
+        ContentDigest::sha256(&fp_enc.finish())
+    };
+    let scope = if observed.is_some() {
+        after_dispatch::PREFIX
+    } else {
+        "trace:dispatch-refusal:"
+    };
+    let trace_id = format!("{scope}{}", spec.request_digest.to_text());
     let trace_id_bounded = if trace_id.len() <= 256 {
         trace_id
     } else {
@@ -4384,14 +4369,18 @@ fn build_refusal_outcome(authority: &DispatchAuthority, spec: RefusalSpec) -> Di
         "request:malformed".to_owned()
     };
 
-    let boundary = ExecutionBoundary {
-        completed: Vec::new(),
-        not_started: vec![spec.operation.name().to_owned()],
-        possibly_occurred: Vec::new(),
-        preserved_truth: vec![
-            "No authority, cognition, or effect state was mutated by this refusal.".to_owned(),
-        ],
-        invalidated: Vec::new(),
+    let boundary = if let Some(observation) = &observed {
+        observation.boundary(spec.operation)
+    } else {
+        ExecutionBoundary {
+            completed: Vec::new(),
+            not_started: vec![spec.operation.name().to_owned()],
+            possibly_occurred: Vec::new(),
+            preserved_truth: vec![
+                "No authority, cognition, or effect state was mutated by this refusal.".to_owned(),
+            ],
+            invalidated: Vec::new(),
+        }
     };
 
     let envelope = AgentResponseEnvelope::new(
@@ -4411,7 +4400,11 @@ fn build_refusal_outcome(authority: &DispatchAuthority, spec: RefusalSpec) -> Di
         privacy.envelope_json(),
         spec.outcome,
         None,
-        Some(ResponseTaskState::None),
+        Some(if indeterminate {
+            ResponseTaskState::Indeterminate
+        } else {
+            ResponseTaskState::None
+        }),
         Some(spec.error_id.to_owned()),
         payload_schema,
         payload_json,
@@ -4422,13 +4415,13 @@ fn build_refusal_outcome(authority: &DispatchAuthority, spec: RefusalSpec) -> Di
         Vec::new(),
         vec![sanitize_and_truncate(&spec.remediation, 320)],
         budgets_json,
-        Vec::new(),
+        evidence,
         Vec::new(),
         decision_fingerprint,
         None,
         None,
         None,
-        None,
+        key,
         spec.recovery_class,
         spec.safe_retry,
         spec.resnapshot_required,
@@ -4485,14 +4478,20 @@ fn build_refusal_outcome(authority: &DispatchAuthority, spec: RefusalSpec) -> Di
         Some(payload_schema.to_owned()),
         spec.outcome.as_str(),
         Some(spec.error_id.to_owned()),
-        basis.basis_digest(),
+        observed
+            .as_ref()
+            .map_or_else(|| basis.basis_digest(), |o| o.negotiated),
         spec.request_digest,
         response_digest,
         spec.tainted,
     );
     DispatchOutcome {
         response_json,
-        exit_identity: ExitIdentity::AGENT_REFUSED,
+        exit_identity: if indeterminate {
+            ExitIdentity::RUNTIME_FAILURE
+        } else {
+            ExitIdentity::AGENT_REFUSED
+        },
         receipt,
     }
 }
@@ -4556,7 +4555,7 @@ fn parse_contract_basis_json(val: Option<&Value>) -> Result<ContractBasis, Strin
         .map_err(|err| format!("Invalid contractBasis ({})", err.error_id()))
 }
 
-fn parse_evidence_anchor_json(
+pub(crate) fn parse_evidence_anchor_json(
     val: &Value,
     explicit_privacy_epoch: Option<u64>,
 ) -> Result<LedgerAnchor, String> {

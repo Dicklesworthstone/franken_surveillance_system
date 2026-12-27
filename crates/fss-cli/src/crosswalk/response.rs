@@ -49,6 +49,8 @@ impl ResponseStatus {
 
 type Object = BTreeMap<String, Value>;
 
+mod withheld;
+
 fn field<'a>(root: &'a Object, key: &str) -> Option<&'a str> {
     root.get(key).and_then(Value::text)
 }
@@ -215,7 +217,17 @@ pub fn validate_live_response(
         Some(Value::Text(error)) => Some(error.as_str()),
         _ => return Err("missing or malformed response errorId"),
     };
+    if withheld::marked(root) {
+        withheld::verify(root, operation, &basis, payload)?;
+        validate_exit(row, status, outcome, error, payload)?;
+        return Ok(basis);
+    }
     let dispatch = dispatch_refusal(root, operation);
+    if !dispatch
+        && field(root, "traceId").is_some_and(|trace| trace.starts_with("trace:dispatch-refusal:"))
+    {
+        return Err("invalid dispatch refusal boundary");
+    }
     if let Some(id) = error
         && !row.error_identities.contains(&id)
         && !(dispatch && DISPATCH_ERRORS.contains(&id))

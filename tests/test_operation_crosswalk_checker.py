@@ -218,6 +218,33 @@ class TestOperationCrosswalkChecker(unittest.TestCase):
                 f"Expected unregistered error code error, got {result.errors}",
             )
 
+    def test_withheld_dispatch_never_grants_replay(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo = create_mock_repo(Path(tmp_dir))
+            rel = Path("architecture/operation_crosswalk.json")
+            path = repo / rel
+            path.unlink()
+            for field, change in (
+                ("read", {"outcome": "ok"}),
+                ("potential_write", {"outcome": "refused"}),
+                ("proof_pointers", ["request_digest"]),
+                ("safe_retry", "yes_after_refresh"),
+                ("resnapshot_required", 1),
+                ("error_identities", ["ERR-AUTH-DENIED-001"]),
+                ("trace_prefix", "trace:dispatch-refusal:"),
+                ("deleted", None),
+            ):
+                with self.subTest(field=field):
+                    data = json.loads((ROOT / rel).read_bytes())
+                    if change is None:
+                        del data["dispatch_withheld"]
+                    else:
+                        data["dispatch_withheld"][field] = change
+                    path.write_text(json.dumps(data), encoding="utf-8")
+                    result = validate_crosswalk(repo)
+                    self.assertFalse(result.passed)
+                    self.assertTrue(any(e.target == "#/dispatch_withheld" for e in result.errors))
+
     def test_wait_exit_and_shared_refusal_identities_are_mandatory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             repo = create_mock_repo(Path(tmp_dir))
