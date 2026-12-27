@@ -23,16 +23,18 @@ use std::path::PathBuf;
 use fss_core::{
     AgentView, ExecutionEpisode, PrincipalId, ResponseOutcome, ResponseSafeRetry, SessionId,
 };
-use fss_reference::deployment_session::episode::{CloseRequest, ClosedPlan, close_plan};
+use fss_reference::deployment_session::episode::{CloseRequest, ClosedPlan};
 
 use crate::agent_json;
-use crate::effect_cmd::{Failure, finish, hold_deployment};
+use crate::effect_cmd::{finish, hold_deployment};
 use crate::error::{CliError, ExitIdentity};
 use crate::orient_cmd::{
     RenderError, ResponseParts, build_response, collect_options, contexts, principal,
     required_root, take,
 };
-use crate::session_cmd::{Operation, agent_plane_boundary, idempotency_key};
+use crate::session_cmd::{
+    Operation, agent_plane_boundary, classify, idempotency_key, refuse, refuse_typed_with_boundary,
+};
 use crate::token::ArgToken;
 
 /// Schema of the episode rendering published beside the record (hydrated, never the payload).
@@ -394,14 +396,29 @@ pub(crate) fn execute_close_with_time(
         ]
         .concat(),
     };
-    let result = (|| -> Result<Result<String, Box<dyn std::error::Error>>, Failure> {
-        let _lock = hold_deployment(&args.root, &args.principal)?;
-        let closed = close_plan(
-            crate::session_time::context(&args.root, clock),
-            &request,
-            &episode_json,
-        )?;
-        Ok(response(&closed))
-    })();
-    finish(result, ExitIdentity::SUCCESS, &operation)
+    let deployment = match hold_deployment(&args.root, clock) {
+        Ok(deployment) => deployment,
+        Err(failure) => return finish(Err(failure), ExitIdentity::SUCCESS, &operation),
+    };
+    match deployment.close(&request, &episode_json) {
+        Ok(closed) => finish(Ok(response(&closed)), ExitIdentity::SUCCESS, &operation),
+        Err(error) => match classify(error) {
+            Err(other) => refuse(&operation, other),
+            Ok(refusal) => {
+                let mut boundary = agent_plane_boundary(
+                    "The plan closure returned without a complete public answer.".to_owned(),
+                    Vec::new(),
+                );
+                boundary.possibly_occurred.push(
+                    "Session admission or an immutable episode may already be retained. Inspect the exact plan before deciding on recovery.".to_owned(),
+                );
+                refuse_typed_with_boundary(
+                    &operation,
+                    refusal,
+                    ExitIdentity::AGENT_REFUSED,
+                    Some(boundary),
+                )
+            }
+        },
+    }
 }

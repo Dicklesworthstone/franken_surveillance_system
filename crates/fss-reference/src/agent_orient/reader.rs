@@ -80,6 +80,17 @@ pub struct DeploymentHistory {
 }
 
 impl DeploymentHistory {
+    /// Compare the committed authority and effect prefixes and their interpretation.
+    /// A caller requiring clean journals must check uncommitted tails separately.
+    pub(crate) fn same_committed_basis(&self, other: &Self) -> bool {
+        self.layout_digest == other.layout_digest
+            && self.site_lineage == other.site_lineage
+            && self.migration == other.migration
+            && self.head() == other.head()
+            && self.roots_at(self.head()) == other.roots_at(other.head())
+            && self.observer_outcomes == other.observer_outcomes
+    }
+
     /// A cached prefix cannot confer continuing disclosure rights. Require
     /// a fresh history if its observer policy or outcome ledger changed. A crash
     /// can leave the sidecar unchanged after a native mask commit, so verify the
@@ -100,13 +111,7 @@ impl DeploymentHistory {
             Self::read_metadata_with_scope(&self.root, &self.limits, &budget, scope, &|| {
                 reader.cancelled.is_some_and(|cancel| cancel())
             })?;
-        if current.layout_digest != self.layout_digest
-            || current.site_lineage != self.site_lineage
-            || current.migration != self.migration
-            || current.head() != self.head()
-            || current.roots_at(current.head()) != self.roots_at(self.head())
-            || current.observer_outcomes != self.observer_outcomes
-        {
+        if !self.same_committed_basis(&current) {
             return Err(DeploymentReadError::Unreadable {
                 reason: "observer disclosure basis changed, reopen the deployment history"
                     .to_owned(),

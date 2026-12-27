@@ -111,12 +111,12 @@ fn deployment_layout(
         Some(allowance) => allowance.read_file(&path, 4096, &|| false),
         None => read_bounded(&path, 4096),
     }
-    .map_err(|error| io_failure("session cancellation layout", &error))?
+    .map_err(|error| io_failure("deployment layout", &error))?
     .ok_or_else(|| DeploymentSessionError::StoreInvalid("deployment layout missing".into()))
 }
 
 fn lock_error(error: io::Error) -> DeploymentSessionError {
-    io_failure("session cancellation deployment lock", &error)
+    io_failure("deployment writer lock", &error)
 }
 
 fn check_owner(
@@ -177,12 +177,101 @@ pub(super) fn lock_native_fence(
         layout,
         Some(budget.clone()),
         &["LOCK", "ledger/LOCK"],
-        |file| match file.try_lock_shared() {
-            Ok(()) => Ok(file),
-            Err(TryLockError::WouldBlock) => Err(DeploymentSessionError::StoreLocked),
-            Err(TryLockError::Error(error)) => Err(lock_error(error)),
-        },
+        shared,
     )
+}
+
+fn shared(file: File) -> Result<File, DeploymentSessionError> {
+    match file.try_lock_shared() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(DeploymentSessionError::StoreLocked),
+        Err(TryLockError::Error(error)) => Err(lock_error(error)),
+    }
+}
+
+/// Exclude each independent writer in backup order. A plan reads the deployment and
+/// writes only the separately locked session and publications. Shared reads allow the
+/// native restore-fence verifier to take its own read locks during session admission.
+pub(super) fn lock_plan(
+    root: &Path,
+    budget: &MetadataReadBudget,
+) -> Result<DeploymentLocks<File>, DeploymentSessionError> {
+    use crate::reference_deployment::{RELATIVE_PATH_EFFECTS, RELATIVE_PATH_LEDGER};
+    let layout = deployment_layout(root, Some(budget))?;
+    let invalid = || DeploymentSessionError::StoreInvalid("invalid plan deployment layout".into());
+    let text = std::str::from_utf8(&layout).map_err(|_| invalid())?;
+    let mut paths = if crate::DeploymentLayout::parse_canonical_text(text).is_ok() {
+        vec![
+            "objects/LOCK",
+            "objects/spool/LOCK",
+            RELATIVE_PATH_LEDGER,
+            RELATIVE_PATH_EFFECTS,
+        ]
+    } else {
+        crate::migration::DeploymentLayoutV2::parse_canonical_text(text).map_err(|_| invalid())?;
+        if !cfg!(unix) {
+            return Err(DeploymentSessionError::StoreInvalid(
+                "native plan admission requires physical writer identity".into(),
+            ));
+        }
+        let mut paths = vec!["LOCK", "ledger/LOCK", RELATIVE_PATH_EFFECTS];
+        let standing = "effects/standing_alerts.fssj";
+        if present(&root.join(standing))? {
+            paths.push(standing);
+        }
+        paths
+    };
+    // Bind the physical descriptor too. A replacement with identical bytes
+    // must not inherit the owner's admission.
+    paths.push("LAYOUT");
+    lock_files(root, layout, Some(budget.clone()), &paths, shared)
+}
+
+impl DeploymentLocks<File> {
+    pub(super) fn native_plan(&self, root: &Path) -> bool {
+        self.held
+            .iter()
+            .any(|(path, _, _)| path == &root.join("ledger/LOCK"))
+    }
+
+    pub(super) fn verify_plan(&self, root: &Path) -> Result<(), DeploymentSessionError> {
+        self.verify(root)?;
+        let held = |relative: &str| {
+            self.held
+                .iter()
+                .any(|(path, _, _)| path == &root.join(relative))
+        };
+        let incompatible: &[&str] = if self.native_plan(root) {
+            let standing = "effects/standing_alerts.fssj";
+            if present(&root.join(standing))? != held(standing) {
+                return Err(DeploymentSessionError::StoreInvalid(
+                    "standing history changed while locked".into(),
+                ));
+            }
+            &[
+                crate::reference_deployment::RELATIVE_PATH_LEDGER,
+                "objects/spool",
+            ]
+        } else {
+            &["ledger/epochs", "objects/packs", "projections/mvcc"]
+        };
+        for path in incompatible {
+            if present(&root.join(path))? {
+                return Err(DeploymentSessionError::StoreInvalid(
+                    "mixed deployment layouts".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn present(path: &Path) -> Result<bool, DeploymentSessionError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(lock_error(error)),
+    }
 }
 
 fn lock_deployment(root: &Path) -> Result<DeploymentLocks, DeploymentSessionError> {
@@ -386,6 +475,7 @@ fn cancel_session_in(
         .cloned()
         .ok_or_else(|| DeploymentSessionError::StoreInvalid("session workspace missing".into()))?;
     let (plan, previous) = if let Some(receipt) = previous {
+        // ubs:ignore[rust.security.constant-time-compare] Both sides are public canonical record digests.
         if !retained.closed || receipt.plan.session_digest != session.session_digest() {
             return Err(DurableSessionError::InvalidHistory.into());
         }
@@ -462,6 +552,7 @@ fn cancel_session_in(
         (plan, None)
     };
     let exact = plan.approval_digest()?;
+    // ubs:ignore[rust.security.constant-time-compare] The preview publishes this digest. authorize checks the live grant.
     if approval.is_some_and(|approved| approved != exact) {
         return Err(SessionCancellationError::ApprovalMismatch);
     }

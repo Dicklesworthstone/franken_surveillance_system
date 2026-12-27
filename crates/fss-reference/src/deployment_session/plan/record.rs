@@ -10,7 +10,7 @@ use fss_core::{
     ContractError, MissionId, PrincipalId, SessionId, TimestampNs,
 };
 
-use crate::webhook::WebhookDisclosureProfile;
+use crate::webhook::{WebhookDisclosureProfile, WebhookEndpoint};
 
 pub(super) const MAX_PLAN_RECORD_BYTES: usize = 1024 * 1024;
 const PLAN_RECORD_DOMAIN: &str = "fss.reference_agent_plan.v1";
@@ -35,6 +35,21 @@ pub struct AlertRoute {
 }
 
 impl AlertRoute {
+    /// Reconstruct the exact endpoint identity for proof checking and live revalidation.
+    /// This grants neither disclosure nor dispatch authority.
+    pub fn endpoint(&self) -> Result<WebhookEndpoint, ContractError> {
+        WebhookEndpoint::new_with_profile(
+            self.relay
+                .parse()
+                .map_err(|_| ContractError::InvalidIdentifier)?,
+            &self.path,
+            self.plaintext_approval,
+            self.disclosure_profile,
+            self.metadata_approval,
+        )
+        .map_err(|_| ContractError::InvalidIdentifier)
+    }
+
     /// Refuses missing, inapplicable or invalid metadata-disclosure approvals.
     ///
     /// This validates a recorded choice only. The effect owner still verifies the live relay,

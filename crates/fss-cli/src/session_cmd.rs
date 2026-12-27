@@ -1209,6 +1209,13 @@ pub(crate) fn classify(error: DeploymentSessionError) -> Result<Refusal, Deploym
             recovery_class: "operator_action_required",
             safe_retry: ResponseSafeRetry::No,
         },
+        DeploymentSessionError::SessionStorageReadOnly => Refusal {
+            error_id: fss_core::ERR_OP_EXECUTION_FAILED_001,
+            reason: error.to_string(),
+            guidance: "A live session change requires its authorized writable deployment. Keep historical copies read-only. With original-read permission use fss-backup agent-inspect --root <DIR> --allow-originals.",
+            recovery_class: "operator_action_required",
+            safe_retry: ResponseSafeRetry::No,
+        },
         DeploymentSessionError::StoreInvalid(_) => Refusal {
             error_id: ERR_AGENT_SESSION_STORE_INVALID,
             reason: error.to_string(),
@@ -1268,10 +1275,17 @@ pub(crate) fn classify(error: DeploymentSessionError) -> Result<Refusal, Deploym
             recovery_class: "never_unchanged",
             safe_retry: ResponseSafeRetry::No,
         },
+        DeploymentSessionError::PlanVerificationBudget => Refusal {
+            error_id: ERR_BUDGET_EXHAUSTED,
+            reason: error.to_string(),
+            guidance: "Stop and inspect the deployment size and retained plan. Repeating the request cannot enlarge its verification allowance.",
+            recovery_class: "operator_action_required",
+            safe_retry: ResponseSafeRetry::No,
+        },
         DeploymentSessionError::PlanUnknown => Refusal {
             error_id: ERR_OP_PRECONDITION_FAILED,
             reason: error.to_string(),
-            guidance: "Commit only a plan identity that `fss plan` returned for this deployment.",
+            guidance: "Check the exact plan identity, mission and principal against the original authorized session before continuing.",
             recovery_class: "operator_action_required",
             safe_retry: ResponseSafeRetry::No,
         },

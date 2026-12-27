@@ -2,6 +2,8 @@
 //! Unit tests for durable sessions and root-last handoffs over real on-disk deployments.
 
 mod opening_retry;
+#[cfg(unix)]
+mod plan_lock;
 mod runtime_time;
 
 use std::error::Error;

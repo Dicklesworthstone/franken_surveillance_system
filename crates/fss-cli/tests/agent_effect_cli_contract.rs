@@ -1726,6 +1726,225 @@ fn dispatch_holds_its_case_and_session_witnesses_until_the_receipt_is_durable() 
 }
 
 #[test]
+fn mission_preserves_the_approved_metadata_route_through_cancellation_and_mcp_retry() -> TestResult
+{
+    let (directory, event_id) = corroborated_event("mission-disclosure")?;
+    let agent = Agent::open_with_options(
+        &directory,
+        &["--view", "epistemic_map", "--budget-tokens", "64000"],
+    )?;
+    let relay = Relay::spawn(None)?;
+    let effects = agent.root.join("effects/journal.fssj");
+    let ledger = agent.root.join("ledger/journal.fssj");
+    let before = (fs::read(&effects)?, fs::read(&ledger)?);
+    let (code, references) = agent.plan(&event_id, relay.address, &[])?;
+    assert_eq!(code, Some(0), "{references:?}");
+    let meta = ContentDigest::sha256(b"synthetic separate disclosure approval").to_text();
+    let options = [
+        "--disclosure-profile",
+        "event-metadata-v1",
+        "--metadata-approval",
+        &meta,
+    ];
+    let (code, planned) = agent.plan(&event_id, relay.address, &options)?;
+    assert_eq!(code, Some(0), "{planned:?}");
+    assert_ne!(operation_of(&references)?, operation_of(&planned)?);
+    let (plan, approval, _) = approvals(&planned)?;
+    let (reference_plan, _, _) = approvals(&references)?;
+    let (code, _, withdrawn) = agent.close(&reference_plan)?;
+    assert_eq!(code, Some(0));
+    assert!(texts(&withdrawn.ok_or("withdrawal")?.0, &["effectReceipts"])?.is_empty());
+    let principal = text(&planned, &["principalId"])?;
+    let (code, bound) = agent.run(
+        "plan",
+        &[
+            "--session",
+            &agent.session,
+            "--mission-bind",
+            &plan,
+            "--mission-deadline-ns",
+            &i128::MAX.to_string(),
+        ],
+    )?;
+    assert_eq!(code, Some(0), "{bound:?}");
+    let initial = texts(&bound, &["proofPointers"])?[0].clone();
+    assert_eq!(before, (fs::read(&effects)?, fs::read(&ledger)?));
+    let mut prepare = options.to_vec();
+    prepare.extend(["--approve", &approval]);
+    let (code, prepared) = agent.plan(&event_id, relay.address, &prepare)?;
+    assert_eq!(code, Some(0), "{prepared:?}");
+    let operation = operation_of(&prepared)?;
+    assert_eq!(operation_of(&planned)?, operation);
+    let prepared_effects = fs::read(&effects)?;
+    let prepared_ledger = fs::read(&ledger)?;
+    let prefix = fss_ledger::inspect_durable(&ledger, SITE, 64_usize * 1024 * 1024)?;
+    let (code, _, episode) = agent.close(&plan)?;
+    assert_eq!(code, Some(5));
+    assert!(episode.is_none());
+    let (code, preview) = agent.run("cancel", &["--operation", &operation])?;
+    assert_eq!(code, Some(0), "{preview:?}");
+    assert!(prepared_effects == fs::read(&effects)?);
+    assert!(prepared_ledger == fs::read(&ledger)?);
+    let cancel = texts(&preview, &["proofPointers"])?[0].clone();
+    let (code, cancelled) =
+        agent.run("cancel", &["--operation", &operation, "--approve", &cancel])?;
+    assert_eq!(code, Some(0), "{cancelled:?}");
+    assert_eq!(text(&cancelled, &["payload", "state"])?, "cancelled");
+    let cancelled_effects = fs::read(&effects)?;
+    let cancelled_ledger = fs::read(&ledger)?;
+    assert!(cancelled_effects.starts_with(&prepared_effects));
+    assert!(cancelled_effects.len() > prepared_effects.len());
+    // Approval publishes exactly one cancellation witness. Every later
+    // closure, assessment and retry must preserve both resulting journals.
+    assert!(cancelled_ledger.starts_with(&prepared_ledger));
+    let history = fss_ledger::inspect_durable(&ledger, SITE, 64_usize * 1024 * 1024)?;
+    assert!(history.is_clean());
+    assert_eq!(history.batches.len(), prefix.batches.len() + 1);
+    let proof = texts(&cancelled, &["proofPointers"])?[1].clone();
+    let suffix = proof.strip_prefix("sha256:").ok_or("cancel proof")?;
+    let batch = history.batches.last().ok_or("cancel approval batch")?;
+    assert_eq!(
+        batch.batch_id.as_str(),
+        format!("batch:local-root:alert-cancel-{suffix}")
+    );
+    let call = |intent: &str, fields: &str| -> TestResult<Value> {
+        let arguments = format!(
+            r#"{{"session":"{}","plan":"{plan}","intent":"{intent}"{fields}}}"#,
+            agent.session
+        );
+        let wire = learning_mcp_tool_wire(&agent, principal, "plan", &arguments)?;
+        assert_eq!(field(&wire, &["result", "isError"])?, &Value::Bool(false));
+        let content = field(&wire, &["result", "content"])?
+            .array()
+            .ok_or("MCP content")?;
+        assert_eq!(content.len(), 1);
+        let (_, reply) = agent.answer(None, text(&content[0], &["text"])?)?;
+        assert_eq!(field(&reply, &["payload"])?, field(&planned, &["payload"])?);
+        Ok(reply)
+    };
+    let (code, closed, episode) = agent.close(&plan)?;
+    assert_eq!(code, Some(0), "{closed:?}");
+    let (episode, _) = episode.ok_or("cancelled episode missing")?;
+    assert_eq!(text(&episode, &["outcome", "state"])?, "cancelled");
+    let recovered = call("close", "")?;
+    assert_eq!(
+        texts(&closed, &["proofPointers"])?,
+        texts(&recovered, &["proofPointers"])?
+    );
+    let terminal = call(
+        "mission-assess",
+        &format!(r#","expected_mission":"{initial}""#),
+    )?;
+    let revision = texts(&terminal, &["proofPointers"])?[0].clone();
+    assert_ne!(initial, revision);
+    assert!(
+        texts(&terminal, &["degradation"])?
+            .iter()
+            .any(|s| s.contains(" is cancelled at "))
+    );
+    let (code, retry) = agent.run(
+        "plan",
+        &[
+            "--session",
+            &agent.session,
+            "--mission-assess",
+            &plan,
+            "--expected-mission",
+            &revision,
+        ],
+    )?;
+    assert_eq!(code, Some(0), "{retry:?}");
+    assert_eq!(texts(&retry, &["proofPointers"])?[0], revision);
+    assert!(cancelled_effects == fs::read(effects)?);
+    assert!(cancelled_ledger == fs::read(ledger)?);
+    assert_eq!(relay.connections(), 0);
+    Ok(())
+}
+
+#[test]
+fn approved_preparation_and_withdrawal_cannot_both_commit() -> TestResult {
+    let (directory, event_id) = corroborated_event("withdraw-race")?;
+    let agent = Agent::open_with_options(&directory, &["--budget-tokens", "64000"])?;
+    let relay = Relay::spawn(None)?;
+    let (code, preview) = agent.plan(&event_id, relay.address, &[])?;
+    assert_eq!(code, Some(0));
+    let (plan, approval, _) = approvals(&preview)?;
+    let operation = operation_of(&preview)?;
+    let before = fs::read(agent.root.join("effects/journal.fssj"))?;
+    let prepare = RunningFss::spawn(&agent.args(
+        "plan",
+        &[
+            "--session",
+            &agent.session,
+            "--intent",
+            "alert",
+            "--event-id",
+            &event_id,
+            "--relay",
+            &relay.address.to_string(),
+            "--path",
+            "/fss/alert",
+            "--plaintext-approval",
+            &plaintext_approval(),
+            "--deadline-ms",
+            "5000",
+            "--approve",
+            &approval,
+        ],
+    ))?;
+    let withdraw =
+        RunningFss::spawn(&agent.args("plan", &["--session", &agent.session, "--close", &plan]))?;
+    let check = |output: Output| -> TestResult<bool> {
+        assert!(output.stderr.is_empty());
+        let (code, envelope) =
+            agent.answer(output.status.code(), std::str::from_utf8(&output.stdout)?)?;
+        match code {
+            Some(0) => Ok(true),
+            Some(5) if text(&envelope, &["outcome"])? == "refused" => Ok(false),
+            _ => Err("neither a typed refusal nor an admitted plan".into()),
+        }
+    };
+    let prepared = check(prepare.finish()?)?;
+    let withdrawn = check(withdraw.finish()?)?;
+    assert!(!(prepared && withdrawn));
+    // Inverted acquisition order can refuse both requests without waiting.
+    // Reopen cold and require a single outcome before leaving this fixture.
+    if prepared {
+        assert_eq!(agent.close(&plan)?.0, Some(5));
+        let (code, proposal) = agent.run("cancel", &["--operation", &operation])?;
+        assert_eq!(code, Some(0));
+        let cancel = texts(&proposal, &["proofPointers"])?[0].clone();
+        let (code, cancelled) =
+            agent.run("cancel", &["--operation", &operation, "--approve", &cancel])?;
+        assert_eq!(code, Some(0));
+        assert_eq!(text(&cancelled, &["payload", "state"])?, "cancelled");
+    }
+    let (code, closed, episode) = agent.close(&plan)?;
+    assert_eq!(code, Some(0));
+    let (episode, _) = episode.ok_or("missing terminal episode")?;
+    if prepared {
+        assert_eq!(text(&episode, &["outcome", "state"])?, "cancelled");
+    } else {
+        assert!(texts(&episode, &["effectReceipts"])?.is_empty());
+        assert_eq!(
+            agent
+                .plan(&event_id, relay.address, &["--approve", &approval])?
+                .0,
+            Some(5)
+        );
+        assert!(fs::read(agent.root.join("effects/journal.fssj"))? == before);
+    }
+    let (code, retry, _) = agent.close(&plan)?;
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        texts(&closed, &["proofPointers"])?,
+        texts(&retry, &["proofPointers"])?
+    );
+    assert_eq!(relay.connections(), 0);
+    Ok(())
+}
+
+#[test]
 fn enrolled_mission_requires_terminal_episode_and_retains_handoff_proof() -> TestResult {
     let (directory, event_id) = corroborated_event("mission-cancelled")?;
     let agent = Agent::open(&directory)?;

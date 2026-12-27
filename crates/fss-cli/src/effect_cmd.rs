@@ -43,7 +43,7 @@ use fss_reference::deployment_session::plan::{
     AlertRoute, PlanRecord, PlanningContext, hold_planning_context, publish_plan, read_plan,
     verify_plan_publication,
 };
-use fss_reference::deployment_session::{DeploymentSessionError, SessionTimeError};
+use fss_reference::deployment_session::{DeploymentSessionError, PlanDeployment, SessionTimeError};
 use fss_reference::plan_obligation_graph::PlanObligationProjection;
 use fss_reference::webhook::{
     WebhookDenial, WebhookDisclosureProfile, WebhookEndpoint, WebhookRequestPreview,
@@ -698,15 +698,27 @@ fn snapshot(root: &Path) -> Result<DeploymentSnapshot, Failure> {
     })
 }
 
-/// Holds the deployment's exclusive lock (no capability beyond replay) for as long as the
-/// returned deployment lives, so agent-plane writes that must not race an effect preparation
-/// (closing a never-prepared plan) are serialized with it.
-pub(crate) fn hold_deployment(
-    root: &Path,
-    principal: &PrincipalId,
-) -> Result<ReferenceDeployment, Failure> {
-    let site = snapshot(root)?.site_lineage;
-    Ok(open_deployment(root, &site, principal, &[], None)?.0)
+/// Pin an existing deployment without initializing it or reconciling effects on open.
+pub(crate) fn hold_deployment<'a>(
+    root: &'a Path,
+    clock: crate::session_time::Clock<'a>,
+) -> Result<PlanDeployment<'a>, Failure> {
+    PlanDeployment::lock(crate::session_time::context(root, clock)).map_err(|error| {
+        if matches!(error, DeploymentSessionError::StoreLocked) {
+            Failure::Typed(
+                Refusal {
+                    error_id: fss_core::ERR_OP_EXECUTION_FAILED_001,
+                    reason: "A deployment writer is active. Plan admission could not pin the authority and effects.".into(),
+                    guidance: "Wait for the deployment writer to finish and retry the same request. Do not remove a lock.",
+                    recovery_class: "backoff",
+                    safe_retry: ResponseSafeRetry::YesSameRequest,
+                },
+                ExitIdentity::AGENT_REFUSED,
+            )
+        } else {
+            Failure::Session(error)
+        }
+    })
 }
 
 /// Opens the deployment under a root authority holding exactly `capabilities`.
@@ -1688,7 +1700,10 @@ fn commit_answer(
     )?;
     let context = planning.context();
     let principal_label = args.principal.as_str();
-    let relay: SocketAddr = record.route.relay.parse().map_err(|_| Failure::Internal)?;
+    let endpoint = record
+        .route
+        .endpoint()
+        .map_err(|_| alert_refusal(&AlertEffectError::Route))?;
     let event_id = EventId::parse(record.event_id.clone()).map_err(|_| Failure::Internal)?;
     let (mut deployment, authority, cx) = open_deployment(
         &args.root,
@@ -1698,14 +1713,6 @@ fn commit_answer(
         Some(record.route.deadline_ms),
     )?;
     let result = (|| {
-        let endpoint = WebhookEndpoint::new_with_profile(
-            relay,
-            &record.route.path,
-            record.route.plaintext_approval,
-            record.route.disclosure_profile,
-            record.route.metadata_approval,
-        )
-        .map_err(|_| alert_refusal(&AlertEffectError::Route))?;
         let (event, receipt) = deployment
             .current_event_authority(&event_id)
             .map_err(|error| alert_refusal(&AlertEffectError::Authority(error)))?;

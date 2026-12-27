@@ -111,6 +111,8 @@ pub mod investigation;
 
 /// Published, witnessed control plans (AOP-007) for the canonical agent effect grammar.
 pub mod plan;
+mod plan_lock;
+pub use plan_lock::PlanDeployment;
 
 /// Advisory, evidence-linked feedback proposals (AOP-013); never a policy mutation.
 pub mod feedback;
@@ -223,13 +225,17 @@ pub enum DeploymentSessionError {
     StoreLocked,
     /// The verified session prefix cannot be opened to persist a live clock on read-only storage.
     ClockStorageReadOnly,
+    /// An existing session writer lock could not be opened on a read-only filesystem.
+    SessionStorageReadOnly,
     /// The agent-session store failed verification; it is never repaired implicitly.
     StoreInvalid(String),
     /// The session was not negotiated with the advisory feedback grant.
     FeedbackDenied,
     /// A feedback proposal is ungrounded, unevidenced, or conflicts with a published one.
     FeedbackRefused(String),
-    /// No plan with that identity is published in this deployment.
+    /// Plan custody could not be revalidated within the command's metadata allowance.
+    PlanVerificationBudget,
+    /// This session has no visible plan with that identity.
     PlanUnknown,
     /// The published plan is tampered, incomplete, or conflicts with a different plan.
     PlanInvalid(String),
@@ -274,10 +280,18 @@ impl fmt::Display for DeploymentSessionError {
             Self::ClockStorageReadOnly => {
                 f.write_str("the live session clock cannot be recorded on read-only storage")
             }
+            Self::SessionStorageReadOnly => {
+                f.write_str("the session writer cannot open on read-only storage")
+            }
             Self::StoreInvalid(reason) => write!(f, "agent-session store refused: {reason}"),
             Self::FeedbackDenied => f.write_str("the session lacks the advisory feedback grant"),
             Self::FeedbackRefused(reason) => write!(f, "feedback refused: {reason}"),
-            Self::PlanUnknown => f.write_str("no plan with that identity is published"),
+            Self::PlanVerificationBudget => {
+                f.write_str("the plan verification metadata allowance was exhausted")
+            }
+            Self::PlanUnknown => {
+                f.write_str("no verified plan with that identity is available to this session")
+            }
             Self::PlanInvalid(reason) => write!(f, "plan refused: {reason}"),
             Self::PlanDenied => f.write_str("the session lacks the plan grant"),
             Self::PlanOpen(None) => {
@@ -1332,6 +1346,8 @@ impl SessionJournal {
             .map_err(|error| {
                 if create_lock && error.kind() == io::ErrorKind::AlreadyExists {
                     DeploymentSessionError::StoreLocked
+                } else if !create_lock && error.kind() == io::ErrorKind::ReadOnlyFilesystem {
+                    DeploymentSessionError::SessionStorageReadOnly
                 } else {
                     io_failure("session lock", &error)
                 }

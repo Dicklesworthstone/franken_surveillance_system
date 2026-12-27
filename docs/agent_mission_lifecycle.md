@@ -44,6 +44,37 @@ client cannot preserve a 128-bit JSON integer. Assessment takes `session`, `plan
 `expected_mission`. Mixed intents, scope overrides, arbitrary state labels, exponent notation,
 and noncanonical decimal timestamps are refused.
 
+## Which site can change a mission
+
+The CLI and stdio MCP use the same admission path for closing, binding and assessing a plan.
+On V1 they take shared locks on the object and spool owners and both journals. On native V2
+they take the pack and ledger owner locks, the effect journal and any separate standing-alert
+journal. They also pin the layout file. The session and publication owners keep their own
+exclusive locks. A busy deployment or session returns backoff. Leave all lock files in place.
+Admission cannot create a missing journal or finish a pending recovery.
+
+Use a live, writable deployment. A verified restore with inherited agent history permits
+historical inspection only. With permission to read originals, use
+`fss-backup agent-inspect --root DIR --allow-originals`. A restore without inherited
+agent state can admit a new session. A plan must still resolve against the site's actual
+history. These commands grant no approval to prepare or dispatch an alert on either layout.
+Mission proof checks reconstruct the recorded disclosure profile and its separate approval.
+A reference-only route and an event-metadata route have different operation identities.
+
+After the initial deployment read, the command checks the authority and effect prefixes
+again after sampling the clock. It checks again before enrolling or assessing a selected
+plan or publishing a newly rendered episode. Supplemental metadata checks share a 256 MiB,
+65,536-object allowance, including the layout and initial restore check. This allowance
+excludes the original deployment inspection, session and publication I/O, and filesystem
+metadata calls. A failed answer may follow a durable clock, expiry or episode transition.
+Inspect the original plan and retained session before deciding how to recover.
+
+On Linux, set `FSS_BIN` to the installed `fss` beside `fss-mcp` and run
+`python3 -B tests/test_rc_t152_plan.py -v` with Bubblewrap available. It checks both
+layouts, original and relocated sites, read-only mounts, historical and fresh sessions,
+writer conflicts and proof identity. The Rust `agent_effect_cli_contract` exercises a real
+corroborated event through preparation, cancellation and recovery of the same episode.
+
 ## Derivation and terminal proofs
 
 Enrollment records the criterion before an assessment establishes current execution facts.

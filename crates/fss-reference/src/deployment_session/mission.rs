@@ -12,7 +12,6 @@
 //! episode, claim, case, subscription or workspace is created, cancelled, acknowledged or changed.
 
 use std::fmt;
-use std::net::SocketAddr;
 use std::path::Path;
 
 use crate::agent_session::checkpoint::journal::projection::SessionProjection;
@@ -191,8 +190,14 @@ impl MissionError {
             Self::Session(DeploymentSessionError::SessionStale(_)) => "ERR-AGENT-SESSION-STALE-001",
             Self::Session(DeploymentSessionError::PlanDenied) => "ERR-AUTH-DENIED-001",
             Self::Session(DeploymentSessionError::PlanUnknown) => "ERR-EVIDENCE-MISSING-001",
+            Self::Session(DeploymentSessionError::PlanVerificationBudget) => {
+                "ERR-BUDGET-EXHAUSTED-001"
+            }
             Self::Session(DeploymentSessionError::StoreLocked) => {
                 "ERR-AGENT-SESSION-STORE-LOCKED-001"
+            }
+            Self::Session(DeploymentSessionError::SessionStorageReadOnly) => {
+                fss_core::ERR_OP_EXECUTION_FAILED_001
             }
             Self::Session(DeploymentSessionError::Orient(
                 OrientError::ContextBudgetExceeded { .. } | OrientError::TooManyEvents { .. },
@@ -302,12 +307,9 @@ fn selected_plan(
     {
         return Err(MissionError::InvalidProof);
     }
-    let peer: SocketAddr = record
+    let endpoint = record
         .route
-        .relay
-        .parse()
-        .map_err(|_| MissionError::InvalidProof)?;
-    let endpoint = WebhookEndpoint::new(peer, &record.route.path, record.route.plaintext_approval)
+        .endpoint()
         .map_err(|_| MissionError::InvalidProof)?;
     // Existing alert identity domain, shared with the canonical CLI effect lane. This is
     // verification of a retained binding, not a new intent or authority path.
@@ -911,13 +913,20 @@ pub(super) fn projection_current(
 }
 
 /// Enroll or assess an explicitly selected plan while the caller holds the deployment lock.
+/// Callers without a writer use [`super::PlanDeployment::lock`] and [`super::PlanDeployment::mission`].
 /// Exact retries preserve the original criterion, all budgets, and every immutable revision.
 pub fn execute(
     root: impl super::SessionRoot,
     request: &MissionRequest,
 ) -> Result<MissionAnswer, MissionError> {
-    let context = root.session_context();
-    let root = context.root();
+    super::PlanDeployment::caller_held(root.session_context()).mission(request)
+}
+
+pub(super) fn execute_held(
+    deployment: &super::PlanDeployment<'_>,
+    request: &MissionRequest,
+) -> Result<MissionAnswer, MissionError> {
+    let root = deployment.root.as_path();
     let plan_id = request.action.plan_id();
     if plan_id.is_empty() || plan_id.len() > PLAN_ID_LIMIT || !plan_id.starts_with("plan:") {
         return Err(MissionError::Contract(ContractError::InvalidIdentifier));
@@ -934,8 +943,10 @@ pub fn execute(
     let head = history
         .snapshot_at(history.head())
         .map_err(DeploymentSessionError::from)?;
-    let now = context.now(&head, &request.principal)?;
+    let now = deployment.context.now(&head, &request.principal)?;
+    deployment.revalidate(&history)?;
     let mut journal = SessionJournal::open(root)?;
+    let mut pinned = journal.store.committed_root();
     let result = (|| {
         let position = super::session_position(
             &mut journal,
@@ -984,7 +995,8 @@ pub fn execute(
         }) {
             return Err(owner_error(OwnerMissionError::Conflict));
         }
-        let before = journal.store.committed_root();
+        let now = deployment.checkpoint(&history, &head, &mut journal, &session, now)?;
+        pinned = journal.store.committed_root();
         let revision = match &request.action {
             MissionAction::Adopt {
                 decision_deadline, ..
@@ -1017,6 +1029,7 @@ pub fn execute(
                 // Verify any already present execution before enrollment; never bind a label
                 // to another event, route or approval just because its ID happens to match.
                 checked_operation(&head, &selected, original_event_root)?;
+                deployment.verify()?;
                 journal
                     .store
                     .register_mission_plan(&request.principal, criterion, now)?
@@ -1037,6 +1050,7 @@ pub fn execute(
                     // historical, but a later observation cannot replace its retained receipt.
                     current
                 } else {
+                    deployment.verify()?;
                     journal.store.assess_mission_plan(
                         &request.principal,
                         &request.session_id,
@@ -1048,7 +1062,7 @@ pub fn execute(
                 }
             }
         };
-        let committed = before != journal.store.committed_root();
+        let committed = pinned != journal.store.committed_root();
         let orientation = orient_bound(
             Some((root, &head)),
             &head,
@@ -1087,6 +1101,8 @@ pub fn execute(
     })();
     // All live-session clock/expiry and mission transitions are pinned even when later checks
     // refuse. No partially committed result is exposed before this succeeds.
-    journal.commit_pin()?;
+    deployment.verify()?;
+    journal.pin(Some(pinned))?;
+    deployment.verify()?;
     result
 }

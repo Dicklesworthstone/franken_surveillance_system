@@ -319,6 +319,11 @@ fn mission_refusal(error: &MissionError) -> Refusal {
             "operator_action_required",
             ResponseSafeRetry::No,
         ),
+        "ERR-EVIDENCE-MISSING-001" | "ERR-AGENT-SESSION-NOT-FOUND-001" => (
+            "Verify the original session, principal, deployment and published plan. Missing access does not establish that an effect was absent. This request cannot create a replacement plan.",
+            "operator_action_required",
+            ResponseSafeRetry::No,
+        ),
         _ => (
             "Read the authorized retained head with fss session orient --json --root DEPLOYMENT --session SESSION. For an enrolled mission, proofPointers[0] is its exact revision digest; use it as --expected-mission for assessment. Preserve the original enrollment and reconcile unresolved effects. The read does not rebase the workspace or authorize an effect.",
             "refresh_and_retry",
@@ -406,18 +411,16 @@ pub(crate) fn execute_mission_with_time(
         principal: args.principal.clone(),
         request: request_bytes,
     };
-    let deployment = match hold_deployment(&args.root, &args.principal) {
+    let deployment = match hold_deployment(&args.root, clock) {
         Ok(deployment) => deployment,
         Err(failure) => return finish(Err(failure), ExitIdentity::SUCCESS, &operation),
     };
-    let result = fss_reference::deployment_session::mission::execute(
-        crate::session_time::context(&args.root, clock),
-        &request,
-    );
-    // Refusal rendering may reread the deployment. Release only this command's lock after the
-    // native owner has pinned its result, before that independent read.
-    drop(deployment);
+    // The owner holds the deployment through the pin and releases it before refusal rendering.
+    let result = deployment.mission(&request);
     match result {
+        Err(MissionError::Session(error @ (DeploymentSessionError::SessionStorageReadOnly
+            | DeploymentSessionError::PlanVerificationBudget
+            | DeploymentSessionError::Time(_)))) => crate::session_cmd::refuse(&operation, error),
         Err(error) => refuse_typed_with_boundary(
             &operation,
             mission_refusal(&error),

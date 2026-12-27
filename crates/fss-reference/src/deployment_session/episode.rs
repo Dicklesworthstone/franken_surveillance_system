@@ -823,7 +823,7 @@ fn close_in(
     head: &DeploymentSnapshot,
     session: &AgentSession,
     plan: &PlanRecord,
-    now: TimestampNs,
+    checkpoint: &mut dyn FnMut() -> Result<TimestampNs, DeploymentSessionError>,
     render: &dyn Fn(&ExecutionEpisode) -> String,
 ) -> Result<(PublishedEpisode, bool), DeploymentSessionError> {
     let plan_id = plan.plan_id.as_str();
@@ -879,6 +879,8 @@ fn close_in(
         feedback: &feedback,
         omitted_feedback,
     })?;
+    let rendering = render(&episode).into_bytes();
+    let rendering_digest = ContentDigest::sha256(&rendering);
     let record = EpisodeRecord {
         plan_id: plan.plan_id.clone(),
         mission_id: plan.mission_id.clone(),
@@ -886,11 +888,9 @@ fn close_in(
         operation_id: plan.operation_id.clone(),
         terminal_state: terminal,
         episode,
-        recorded_at: now,
+        recorded_at: checkpoint()?,
     };
     let slot = EpisodeRecord::slot(&record.episode.episode_id)?;
-    let rendering = render(&record.episode).into_bytes();
-    let rendering_digest = ContentDigest::sha256(&rendering);
     match publish_record(
         root,
         &slot,
@@ -919,7 +919,8 @@ fn close_in(
 ///
 /// The session must be live, hold the plan grant, and belong to the plan's mission and
 /// principal. A plan never prepared closes as withdrawn (the caller must hold the deployment
-/// lock so a preparation cannot race it); a plan whose operation is not terminal is refused
+/// lock so a preparation cannot race it, or use [`super::PlanDeployment::lock`] and
+/// [`super::PlanDeployment::close`]); a plan whose operation is not terminal is refused
 /// (`PlanOpen`); a plan already closed returns its published episode unchanged. The session journal root is pinned
 /// before the answer or refusal is returned.
 ///
@@ -930,12 +931,20 @@ pub fn close_plan(
     request: &CloseRequest,
     render: &dyn Fn(&ExecutionEpisode) -> String,
 ) -> Result<ClosedPlan, DeploymentSessionError> {
-    let context = root.session_context();
-    let root = context.root();
+    super::PlanDeployment::caller_held(root.session_context()).close(request, render)
+}
+
+pub(super) fn close_held(
+    deployment: &super::PlanDeployment<'_>,
+    request: &CloseRequest,
+    render: &dyn Fn(&ExecutionEpisode) -> String,
+) -> Result<ClosedPlan, DeploymentSessionError> {
+    let root = deployment.root.as_path();
     let limits = OrientLimits::default();
     let history = DeploymentHistory::read(root, &limits)?;
     let head = history.snapshot_at(history.head())?;
-    let now = context.now(&head, &request.principal)?;
+    let mut now = deployment.context.now(&head, &request.principal)?;
+    deployment.revalidate(&history)?;
     let mut journal = SessionJournal::open(root)?;
     let position = super::session_position(
         &mut journal,
@@ -953,16 +962,25 @@ pub fn close_plan(
         if plan.mission_id != session.mission_id || plan.principal != session.principal_id {
             return Err(DeploymentSessionError::PlanUnknown);
         }
-        let (episode, committed) = close_in(root, &history, &head, &session, &plan, now, render)?;
+        let mut checkpoint = || {
+            now = deployment.checkpoint(&history, &head, &mut journal, &session, now)?;
+            Ok(now)
+        };
+        let (episode, committed) = close_in(
+            root,
+            &history,
+            &head,
+            &session,
+            &plan,
+            &mut checkpoint,
+            render,
+        )?;
         Ok((episode, committed, plan_root, control_plan))
     })();
-    let (episode, committed, plan_root, control_plan) = match closed {
-        Ok(closed) => closed,
-        Err(error) => {
-            journal.commit_pin()?;
-            return Err(error);
-        }
-    };
+    // Admission and the publication checkpoint each pin their own clock
+    // transitions, including on refusal. The episode has a separate root.
+    deployment.verify()?;
+    let (episode, committed, plan_root, control_plan) = closed?;
     let orientation = orient_bound(
         Some((root, &head)),
         &position.snapshot,
@@ -974,7 +992,7 @@ pub fn close_plan(
         super::session_briefs(root, &journal.store, &session, &position.snapshot, now)?,
         &super::mission_for_workspace(root, &session, &position.workspace)?,
     )?;
-    journal.commit_pin()?;
+    deployment.verify()?;
     let request_digest = digest_of(EPISODE_REQUEST_DOMAIN, |encoder| {
         request.session_id.encode_canonical(encoder);
         request.principal.encode_canonical(encoder);
