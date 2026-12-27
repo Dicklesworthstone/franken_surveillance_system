@@ -344,10 +344,9 @@ fn preflight_os_keychain_policy(policy: VaultBackendPolicy) -> Result<(), VaultO
     let live_probe = probe_host_os_vault(Duration::from_millis(DEFAULT_OS_VAULT_PROBE_TIMEOUT_MS));
     match live_probe.status {
         OsBackendProbeStatus::Available => Ok(()),
-        OsBackendProbeStatus::Locked => Err(format_vault_manager_error(
-            policy,
-            SecretError::VaultLocked,
-        )),
+        OsBackendProbeStatus::Locked => {
+            Err(format_vault_manager_error(policy, SecretError::VaultLocked))
+        }
         _ => Err(format_vault_manager_error(
             policy,
             SecretError::BackendUnavailable {
@@ -631,13 +630,12 @@ fn ensure_vault_dir_0700(vault_dir: &Path) -> Result<(), VaultOpError> {
         Err(SecretError::StorageIo {
             operation: "create_vault_dir",
             ref kind,
-        }) if kind == "AlreadyExists" => {
-            fss_vault::fs_guard::validate_secure_dir(vault_dir).map_err(|err| VaultOpError {
+        }) if kind == "AlreadyExists" => fss_vault::fs_guard::validate_secure_dir(vault_dir)
+            .map_err(|err| VaultOpError {
                 code: err.error_id(),
                 message: err.to_string(),
                 exit: ExitIdentity::RUNTIME_FAILURE,
-            })
-        }
+            }),
         Err(err) => Err(VaultOpError {
             code: err.error_id(),
             message: err.to_string(),
@@ -754,7 +752,8 @@ fn exec_list(args: &[ArgToken]) -> (String, ExitIdentity) {
         Ok(c) => c,
         Err(e) => return e,
     };
-    let mut manager = match open_managed_vault(&opts.vault_dir, policy, passphrase.as_ref(), false) {
+    let mut manager = match open_managed_vault(&opts.vault_dir, policy, passphrase.as_ref(), false)
+    {
         Ok(m) => m,
         Err(err) => return err.into_json(),
     };
@@ -916,7 +915,10 @@ fn exec_doctor(args: &[ArgToken]) -> (String, ExitIdentity) {
             ("vault_file_present", file_ok.to_string()),
             ("header_valid", header_valid.to_string()),
             ("active_backend", string(active_backend)),
-            ("platform_os_backend", string(live_probe.platform_os_backend)),
+            (
+                "platform_os_backend",
+                string(live_probe.platform_os_backend),
+            ),
             (
                 "os_backend_probe_status",
                 string(live_probe.status.as_str()),
@@ -1185,11 +1187,12 @@ pub(crate) fn read_secret_file_0600_checked(
             exit: ExitIdentity::MALFORMED_VALUE,
         });
     }
-    let (buf, total) = read_bounded_into_zeroizing(&mut file, max_read).map_err(|err| VaultOpError {
-        code: ERR_SECRET_INVALID_INPUT_001,
-        message: format!("cannot read secret file: {err}"),
-        exit: ExitIdentity::RUNTIME_FAILURE,
-    })?;
+    let (buf, total) =
+        read_bounded_into_zeroizing(&mut file, max_read).map_err(|err| VaultOpError {
+            code: ERR_SECRET_INVALID_INPUT_001,
+            message: format!("cannot read secret file: {err}"),
+            exit: ExitIdentity::RUNTIME_FAILURE,
+        })?;
     finalize_secret_buf_checked(buf, total, raw_bytes, effective_max)
 }
 
@@ -1202,8 +1205,9 @@ pub(crate) fn read_secret_file_0600_checked(
 ) -> Result<SecretBytes, VaultOpError> {
     Err(VaultOpError {
         code: ERR_SECRET_PERMISSION_DENIED_001,
-        message: "secret/passphrase file permission enforcement requires a Unix target (fail-closed)"
-            .to_owned(),
+        message:
+            "secret/passphrase file permission enforcement requires a Unix target (fail-closed)"
+                .to_owned(),
         exit: ExitIdentity::RUNTIME_FAILURE,
     })
 }
@@ -1213,7 +1217,8 @@ pub(crate) fn read_secret_file_0600(
     path: &Path,
     raw_bytes: bool,
 ) -> Result<SecretBytes, (String, ExitIdentity)> {
-    read_secret_file_0600_checked(path, raw_bytes, MAX_SECRET_BYTES).map_err(VaultOpError::into_json)
+    read_secret_file_0600_checked(path, raw_bytes, MAX_SECRET_BYTES)
+        .map_err(VaultOpError::into_json)
 }
 
 fn read_secret_stdin(raw_bytes: bool) -> Result<SecretBytes, (String, ExitIdentity)> {
@@ -1376,10 +1381,8 @@ mod secret_file_tests {
     fn read_secret_file_0600_rejects_exec_and_symlink_and_allows_max_plus_crlf()
     -> Result<(), Box<dyn std::error::Error>> {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "fss-vault-sec-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("fss-vault-sec-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&dir)?;
 
         // Executable 0700 must be rejected (`0o7177` mask).
@@ -1411,10 +1414,8 @@ mod secret_file_tests {
     fn pass4_vault_lock_rejects_symlink_and_serializes_concurrent_auto_init()
     -> Result<(), Box<dyn std::error::Error>> {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let base = std::env::temp_dir().join(format!(
-            "fss-vault-lock-{}-{nanos}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("fss-vault-lock-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&base)?;
 
         // Symlinked vault.lock must be refused fail-closed.
@@ -1494,14 +1495,25 @@ mod secret_file_tests {
         });
         let (_, init1) = r1??;
         let (_, init2) = r2??;
-        assert_ne!(init1, init2, "exactly one writer must initialize vault.fssv");
+        assert_ne!(
+            init1, init2,
+            "exactly one writer must initialize vault.fssv"
+        );
 
         let pass = SecretBytes::from_slice(b"test-vault-passphrase-concurrent-01")?;
         let mut vault = LocalEncryptedVault::open(&race_dir);
         vault.unlock(&pass)?;
         for (id_raw, target, expected) in [
-            ("secret:observer:one", "observer:one", b"canary-val-one".as_slice()),
-            ("secret:observer:two", "observer:two", b"canary-val-two".as_slice()),
+            (
+                "secret:observer:one",
+                "observer:one",
+                b"canary-val-one".as_slice(),
+            ),
+            (
+                "secret:observer:two",
+                "observer:two",
+                b"canary-val-two".as_slice(),
+            ),
         ] {
             let id = SecretId::parse(id_raw)?;
             let scope = SecretScope::new(

@@ -38,10 +38,8 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "fss-rc-t21-{label}-{}-{id}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("fss-rc-t21-{label}-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir)?;
         Ok(Self(dir))
@@ -100,7 +98,10 @@ fn collect_files(
     Ok(())
 }
 
-fn run_fss(args: &[&str], env_overrides: &[(&str, &str)]) -> Result<Output, Box<dyn std::error::Error>> {
+fn run_fss(
+    args: &[&str],
+    env_overrides: &[(&str, &str)],
+) -> Result<Output, Box<dyn std::error::Error>> {
     let mut cmd = Command::new(fss_bin());
     // Clear any inherited FSS_* config env vars so tests are 100% deterministic.
     for (k, _) in std::env::vars() {
@@ -212,11 +213,21 @@ fn missing_root_and_malformed_paths_refused_with_zero_mutation_and_zero_canary_l
 
     // 1. Missing root must fail closed (exit 5), never create directory, never leak path canary
     let out_missing = run_fss(
-        &["config", "explain", "site", "--root", &nonexistent_s, "--json"],
+        &[
+            "config",
+            "explain",
+            "site",
+            "--root",
+            &nonexistent_s,
+            "--json",
+        ],
         &[],
     )?;
     assert_eq!(out_missing.status.code(), Some(5));
-    assert!(!nonexistent.exists(), "explain must never initialize missing root");
+    assert!(
+        !nonexistent.exists(),
+        "explain must never initialize missing root"
+    );
     assert_zero_canaries(&out_missing, "missing_root");
     let v_missing = parse_json_stdout(&out_missing)?;
     assert_eq!(json_str(&v_missing, "error_id")?, ERR_CONFIG_MISSING_ROOT);
@@ -228,7 +239,14 @@ fn missing_root_and_malformed_paths_refused_with_zero_mutation_and_zero_canary_l
     let site_s = site_path.to_string_lossy().into_owned();
     let bad_path = format!("../{CANARY_DIAG}");
     let out_bad_path = run_fss(
-        &["config", "explain", &bad_path, "--manifest", &site_s, "--json"],
+        &[
+            "config",
+            "explain",
+            &bad_path,
+            "--manifest",
+            &site_s,
+            "--json",
+        ],
         &[],
     )?;
     assert_eq!(out_bad_path.status.code(), Some(2));
@@ -286,7 +304,10 @@ fn unknown_security_keys_secret_canaries_and_denied_principal_refused() -> TestR
         minimal_site_json(&format!("\"disable_privacy_mask\":\"{CANARY_VALUE}\",")),
     )?;
     let bad_s = bad_site.to_string_lossy().into_owned();
-    let out_bad_sec = run_fss(&["config", "explain", "site", "--manifest", &bad_s, "--json"], &[])?;
+    let out_bad_sec = run_fss(
+        &["config", "explain", "site", "--manifest", &bad_s, "--json"],
+        &[],
+    )?;
     assert_eq!(out_bad_sec.status.code(), Some(5));
     assert_zero_canaries(&out_bad_sec, "unknown_safety_manifest");
     assert_eq!(
@@ -448,21 +469,38 @@ fn all_five_source_classes_individually_pairwise_and_together_match_startup() ->
 
     // Individual 1: BuiltinDefault wins when no layer sets retain_hot_ns
     let out_def = run_fss(
-        &["config", "explain", "retention.retain_hot_ns", "--manifest", &site_s, "--json"],
+        &[
+            "config",
+            "explain",
+            "retention.retain_hot_ns",
+            "--manifest",
+            &site_s,
+            "--json",
+        ],
         &[],
     )?;
     assert_eq!(out_def.status.code(), Some(0));
     assert_zero_canaries(&out_def, "indiv_default");
     let v_def = parse_json_stdout(&out_def)?;
     assert_eq!(json_str(&v_def, "format")?, CONFIG_EXPLAIN_FORMAT_TAG);
-    assert_eq!(json_str(&v_def, "query_alias_resolved_from")?, "retention.retain_hot_ns");
+    assert_eq!(
+        json_str(&v_def, "query_alias_resolved_from")?,
+        "retention.retain_hot_ns"
+    );
     let s_def = find_setting(&v_def, "site.retain_hot_ns")?;
     assert_eq!(json_str(s_def, "winning_source")?, "builtin_default");
     assert_eq!(json_str(s_def, "effective_value")?, "86400000000000");
 
     // Individual 2: EnvOverride wins over BuiltinDefault
     let out_env = run_fss(
-        &["config", "explain", "site.retain_hot_ns", "--manifest", &site_s, "--json"],
+        &[
+            "config",
+            "explain",
+            "site.retain_hot_ns",
+            "--manifest",
+            &site_s,
+            "--json",
+        ],
         &[("FSS_RETAIN_HOT_NS", "4000000000000")],
     )?;
     assert_eq!(out_env.status.code(), Some(0));
@@ -490,7 +528,10 @@ fn all_five_source_classes_individually_pairwise_and_together_match_startup() ->
     assert_zero_canaries(&out_user, "indiv_user");
     let v_user = parse_json_stdout(&out_user)?;
     assert_eq!(
-        json_str(find_setting(&v_user, "site.retain_hot_ns")?, "winning_source")?,
+        json_str(
+            find_setting(&v_user, "site.retain_hot_ns")?,
+            "winning_source"
+        )?,
         "user_config"
     );
 
@@ -502,14 +543,24 @@ fn all_five_source_classes_individually_pairwise_and_together_match_startup() ->
     )?;
     let deploy_s = deploy_site.to_string_lossy().into_owned();
     let out_deploy = run_fss(
-        &["config", "explain", "site.retain_hot_ns", "--manifest", &deploy_s, "--json"],
+        &[
+            "config",
+            "explain",
+            "site.retain_hot_ns",
+            "--manifest",
+            &deploy_s,
+            "--json",
+        ],
         &[],
     )?;
     assert_eq!(out_deploy.status.code(), Some(0));
     assert_zero_canaries(&out_deploy, "indiv_deploy");
     let v_deploy = parse_json_stdout(&out_deploy)?;
     assert_eq!(
-        json_str(find_setting(&v_deploy, "site.retain_hot_ns")?, "winning_source")?,
+        json_str(
+            find_setting(&v_deploy, "site.retain_hot_ns")?,
+            "winning_source"
+        )?,
         "deployment_config"
     );
 
@@ -531,7 +582,10 @@ fn all_five_source_classes_individually_pairwise_and_together_match_startup() ->
     assert_zero_canaries(&out_cli, "indiv_cli");
     let v_cli = parse_json_stdout(&out_cli)?;
     assert_eq!(
-        json_str(find_setting(&v_cli, "site.retain_hot_ns")?, "winning_source")?,
+        json_str(
+            find_setting(&v_cli, "site.retain_hot_ns")?,
+            "winning_source"
+        )?,
         "cli_override"
     );
 
@@ -559,7 +613,14 @@ fn all_five_source_classes_individually_pairwise_and_together_match_startup() ->
 
     // Pairwise: DeploymentConfig (2) beats EnvOverride (4)
     let out_dep_vs_env = run_fss(
-        &["config", "explain", "site.retain_hot_ns", "--manifest", &deploy_s, "--json"],
+        &[
+            "config",
+            "explain",
+            "site.retain_hot_ns",
+            "--manifest",
+            &deploy_s,
+            "--json",
+        ],
         &[("FSS_RETAIN_HOT_NS", "4000000000000")],
     )?;
     assert_eq!(out_dep_vs_env.status.code(), Some(0));
@@ -699,11 +760,17 @@ fn all_five_source_classes_individually_pairwise_and_together_match_startup() ->
         expected_gen
     );
     assert_eq!(
-        json_str(find_setting(&v_all, "site.retain_hot_ns")?, "winning_source")?,
+        json_str(
+            find_setting(&v_all, "site.retain_hot_ns")?,
+            "winning_source"
+        )?,
         ConfigSourceClass::CliOverride.as_str()
     );
     assert_eq!(
-        json_str(find_setting(&v_all, "site.ring_cap_bytes")?, "winning_source")?,
+        json_str(
+            find_setting(&v_all, "site.ring_cap_bytes")?,
+            "winning_source"
+        )?,
         ConfigSourceClass::DeploymentConfig.as_str()
     );
     assert_eq!(

@@ -208,19 +208,35 @@ fn doc028_cli_register_evaluate_drift_degraded_shadow_promote_and_rollback() -> 
     )?;
     fs::write(
         &obs_ok_path,
-        obs_json("4.52.17.26", "2560x1440:crop=0,0,2560,1440", BASE_NS + DAY_NS),
+        obs_json(
+            "4.52.17.26",
+            "2560x1440:crop=0,0,2560,1440",
+            BASE_NS + DAY_NS,
+        ),
     )?;
     fs::write(
         &obs_crop_path,
-        obs_json("4.52.17.26", "2560x1440:crop=8,8,2544,1424", BASE_NS + DAY_NS),
+        obs_json(
+            "4.52.17.26",
+            "2560x1440:crop=8,8,2544,1424",
+            BASE_NS + DAY_NS,
+        ),
     )?;
     fs::write(
         &obs_fw_path,
-        obs_json("4.52.19.99", "2560x1440:crop=0,0,2560,1440", BASE_NS + DAY_NS),
+        obs_json(
+            "4.52.19.99",
+            "2560x1440:crop=0,0,2560,1440",
+            BASE_NS + DAY_NS,
+        ),
     )?;
     fs::write(
         &obs_exp_path,
-        obs_json("4.52.17.26", "2560x1440:crop=0,0,2560,1440", BASE_NS + 31 * DAY_NS),
+        obs_json(
+            "4.52.17.26",
+            "2560x1440:crop=0,0,2560,1440",
+            BASE_NS + 31 * DAY_NS,
+        ),
     )?;
 
     let now_s = (BASE_NS + DAY_NS).to_string();
@@ -232,58 +248,142 @@ fn doc028_cli_register_evaluate_drift_degraded_shadow_promote_and_rollback() -> 
     let o_exp = obs_exp_path.to_string_lossy().to_string();
 
     let (out_reg1, _, code_reg1) = run_fss(&[
-        "adapter-compat", "register", "--json", "--root", &root_s, "--cert", &c1,
-        "--principal", "principal:owner", "--capability", CAP_COMPAT_REGISTER,
-        "--idempotency-key", "cli:reg:1", "--now-unix-ns", &now_s,
+        "adapter-compat",
+        "register",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert",
+        &c1,
+        "--principal",
+        "principal:owner",
+        "--capability",
+        CAP_COMPAT_REGISTER,
+        "--idempotency-key",
+        "cli:reg:1",
+        "--now-unix-ns",
+        &now_s,
     ])?;
     assert_eq!(code_reg1, 0, "{out_reg1}");
     assert!(out_reg1.contains("\"lifecycleState\":\"qualified_active\""));
 
     let (out_dup, _, code_dup) = run_fss(&[
-        "adapter-compat", "register", "--json", "--root", &root_s, "--cert", &c1,
-        "--principal", "principal:owner", "--capability", CAP_COMPAT_REGISTER,
-        "--idempotency-key", "cli:reg:1", "--now-unix-ns", &now_s,
+        "adapter-compat",
+        "register",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert",
+        &c1,
+        "--principal",
+        "principal:owner",
+        "--capability",
+        CAP_COMPAT_REGISTER,
+        "--idempotency-key",
+        "cli:reg:1",
+        "--now-unix-ns",
+        &now_s,
     ])?;
     assert_eq!(code_dup, 0, "{out_dup}");
     assert!(out_dup.contains("\"replayedIdempotent\":true"));
 
     let (out_conf, _, code_conf) = run_fss(&[
-        "adapter-compat", "register", "--json", "--root", &root_s, "--cert", &c2,
-        "--principal", "principal:owner", "--capability", CAP_COMPAT_REGISTER,
-        "--idempotency-key", "cli:reg:1", "--now-unix-ns", &now_s,
+        "adapter-compat",
+        "register",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert",
+        &c2,
+        "--principal",
+        "principal:owner",
+        "--capability",
+        CAP_COMPAT_REGISTER,
+        "--idempotency-key",
+        "cli:reg:1",
+        "--now-unix-ns",
+        &now_s,
     ])?;
     assert_eq!(code_conf, 1);
     assert!(out_conf.contains(ERR_COMPAT_IDEMPOTENCY_CONFLICT));
 
     let (out_reg2, _, code_reg2) = run_fss(&[
-        "adapter-compat", "register", "--json", "--root", &root_s, "--cert", &c2,
-        "--principal", "principal:owner", "--capability", CAP_COMPAT_REGISTER,
-        "--idempotency-key", "cli:reg:2", "--now-unix-ns", &now_s,
+        "adapter-compat",
+        "register",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert",
+        &c2,
+        "--principal",
+        "principal:owner",
+        "--capability",
+        CAP_COMPAT_REGISTER,
+        "--idempotency-key",
+        "cli:reg:2",
+        "--now-unix-ns",
+        &now_s,
     ])?;
     assert_eq!(code_reg2, 0, "{out_reg2}");
 
     let (out_ok, _, code_ok) = run_fss(&[
-        "adapter-compat", "evaluate", "--json", "--root", &root_s, "--cert-id", "cert:cli:gen1",
-        "--observed", &o_ok, "--principal", "principal:owner", "--capability", CAP_COMPAT_EVALUATE,
-        "--idempotency-key", "cli:eval:ok",
+        "adapter-compat",
+        "evaluate",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert-id",
+        "cert:cli:gen1",
+        "--observed",
+        &o_ok,
+        "--principal",
+        "principal:owner",
+        "--capability",
+        CAP_COMPAT_EVALUATE,
+        "--idempotency-key",
+        "cli:eval:ok",
     ])?;
     assert_eq!(code_ok, 0, "{out_ok}");
     assert!(out_ok.contains("\"lifecycleState\":\"qualified_active\""));
     assert!(out_ok.contains("\"grantsEffectAuthority\":false"));
 
     let (out_deg, _, code_deg) = run_fss(&[
-        "adapter-compat", "evaluate", "--json", "--root", &root_s, "--cert-id", "cert:cli:gen1",
-        "--observed", &o_crop, "--principal", "principal:owner", "--capability", CAP_COMPAT_EVALUATE,
-        "--idempotency-key", "cli:eval:crop",
+        "adapter-compat",
+        "evaluate",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert-id",
+        "cert:cli:gen1",
+        "--observed",
+        &o_crop,
+        "--principal",
+        "principal:owner",
+        "--capability",
+        CAP_COMPAT_EVALUATE,
+        "--idempotency-key",
+        "cli:eval:crop",
     ])?;
     assert_eq!(code_deg, 0, "{out_deg}");
     assert!(out_deg.contains("\"lifecycleState\":\"declared_degraded\""));
     assert!(out_deg.contains("\"activeDegradedMode\":\"import_only_recorded_media\""));
 
     let (out_fw, _, code_fw) = run_fss(&[
-        "adapter-compat", "evaluate", "--json", "--root", &root_s, "--cert-id", "cert:cli:gen2",
-        "--observed", &o_fw, "--principal", "principal:owner", "--capability", CAP_COMPAT_EVALUATE,
-        "--idempotency-key", "cli:eval:fw",
+        "adapter-compat",
+        "evaluate",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert-id",
+        "cert:cli:gen2",
+        "--observed",
+        &o_fw,
+        "--principal",
+        "principal:owner",
+        "--capability",
+        CAP_COMPAT_EVALUATE,
+        "--idempotency-key",
+        "cli:eval:fw",
     ])?;
     assert_eq!(code_fw, 5, "{out_fw}");
     assert!(out_fw.contains("\"lifecycleState\":\"quarantined\""));
@@ -291,50 +391,130 @@ fn doc028_cli_register_evaluate_drift_degraded_shadow_promote_and_rollback() -> 
     assert!(out_fw.contains("ADP-RTSP-001"));
 
     let (out_exp, _, code_exp) = run_fss(&[
-        "adapter-compat", "evaluate", "--json", "--root", &root_s, "--cert-id", "cert:cli:gen1",
-        "--observed", &o_exp, "--principal", "principal:owner", "--capability", CAP_COMPAT_EVALUATE,
-        "--idempotency-key", "cli:eval:exp",
+        "adapter-compat",
+        "evaluate",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert-id",
+        "cert:cli:gen1",
+        "--observed",
+        &o_exp,
+        "--principal",
+        "principal:owner",
+        "--capability",
+        CAP_COMPAT_EVALUATE,
+        "--idempotency-key",
+        "cli:eval:exp",
     ])?;
     assert_eq!(code_exp, 5, "{out_exp}");
     assert!(out_exp.contains(ERR_COMPAT_EXPIRED));
 
     let (out_sh, _, code_sh) = run_fss(&[
-        "adapter-compat", "shadow", "--json", "--root", &root_s, "--cert-id", "cert:cli:gen2",
-        "--principal", "principal:owner", "--capability", CAP_COMPAT_UPGRADE,
-        "--idempotency-key", "cli:shadow:2", "--now-unix-ns", &now_s,
+        "adapter-compat",
+        "shadow",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert-id",
+        "cert:cli:gen2",
+        "--principal",
+        "principal:owner",
+        "--capability",
+        CAP_COMPAT_UPGRADE,
+        "--idempotency-key",
+        "cli:shadow:2",
+        "--now-unix-ns",
+        &now_s,
     ])?;
     assert_eq!(code_sh, 0, "{out_sh}");
     assert!(out_sh.contains("\"lifecycleState\":\"shadow\""));
 
     let soak_hex = ContentDigest::sha256(b"soak:cli:gen2").to_text();
     let (out_pr, _, code_pr) = run_fss(&[
-        "adapter-compat", "promote", "--json", "--root", &root_s, "--cert-id", "cert:cli:gen2",
-        "--shadow-receipt", &soak_hex, "--principal", "principal:owner",
-        "--capability", CAP_COMPAT_UPGRADE, "--idempotency-key", "cli:prom:2", "--now-unix-ns", &now_s,
+        "adapter-compat",
+        "promote",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert-id",
+        "cert:cli:gen2",
+        "--shadow-receipt",
+        &soak_hex,
+        "--principal",
+        "principal:owner",
+        "--capability",
+        CAP_COMPAT_UPGRADE,
+        "--idempotency-key",
+        "cli:prom:2",
+        "--now-unix-ns",
+        &now_s,
     ])?;
     assert_eq!(code_pr, 0, "{out_pr}");
     assert!(out_pr.contains("\"effectOutcome\":\"promoted\""));
 
     let (out_rb, _, code_rb) = run_fss(&[
-        "adapter-compat", "rollback", "--json", "--root", &root_s, "--cert-id", "cert:cli:gen2",
-        "--target-cert-id", "cert:cli:gen1", "--principal", "principal:owner",
-        "--capability", CAP_COMPAT_ROLLBACK, "--idempotency-key", "cli:rb:1", "--now-unix-ns", &now_s,
+        "adapter-compat",
+        "rollback",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert-id",
+        "cert:cli:gen2",
+        "--target-cert-id",
+        "cert:cli:gen1",
+        "--principal",
+        "principal:owner",
+        "--capability",
+        CAP_COMPAT_ROLLBACK,
+        "--idempotency-key",
+        "cli:rb:1",
+        "--now-unix-ns",
+        &now_s,
     ])?;
     assert_eq!(code_rb, 0, "{out_rb}");
     assert!(out_rb.contains("\"effectOutcome\":\"rolled_back\""));
 
     let (out_rev, _, code_rev) = run_fss(&[
-        "adapter-compat", "revoke", "--json", "--root", &root_s, "--cert-id", "cert:cli:gen1",
-        "--reason", "retired after hardware swap", "--principal", "principal:owner",
-        "--capability", CAP_COMPAT_REVOKE, "--idempotency-key", "cli:rev:1", "--now-unix-ns", &now_s,
+        "adapter-compat",
+        "revoke",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert-id",
+        "cert:cli:gen1",
+        "--reason",
+        "retired after hardware swap",
+        "--principal",
+        "principal:owner",
+        "--capability",
+        CAP_COMPAT_REVOKE,
+        "--idempotency-key",
+        "cli:rev:1",
+        "--now-unix-ns",
+        &now_s,
     ])?;
     assert_eq!(code_rev, 0, "{out_rev}");
     assert!(out_rev.contains("\"lifecycleState\":\"revoked\""));
 
     let (out_rb_bad, _, code_rb_bad) = run_fss(&[
-        "adapter-compat", "rollback", "--json", "--root", &root_s, "--cert-id", "cert:cli:gen2",
-        "--target-cert-id", "cert:cli:gen1", "--principal", "principal:owner",
-        "--capability", CAP_COMPAT_ROLLBACK, "--idempotency-key", "cli:rb:bad", "--now-unix-ns", &now_s,
+        "adapter-compat",
+        "rollback",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert-id",
+        "cert:cli:gen2",
+        "--target-cert-id",
+        "cert:cli:gen1",
+        "--principal",
+        "principal:owner",
+        "--capability",
+        CAP_COMPAT_ROLLBACK,
+        "--idempotency-key",
+        "cli:rb:bad",
+        "--now-unix-ns",
+        &now_s,
     ])?;
     assert_eq!(code_rb_bad, 1);
     assert!(out_rb_bad.contains(ERR_COMPAT_ROLLBACK_REFUSED));
@@ -406,26 +586,63 @@ fn doc028_cli_migration_operator_redaction_crash_recovery_and_zero_cred_echo() -
     let until_s = (BASE_NS + 30 * DAY_NS).to_string();
 
     let (out_mig, _, code_mig) = run_fss(&[
-        "adapter-compat", "migrate", "--json", "--root", &root_s, "--cert", &v1_s,
-        "--valid-until-unix-ns", &until_s, "--region", "us-west",
-        "--account-generation", "gen:acct:owner-cli-private-tag",
-        "--principal", "principal:owner", "--capability", CAP_COMPAT_REGISTER,
-        "--idempotency-key", "cli:mig:1", "--now-unix-ns", &now_s,
+        "adapter-compat",
+        "migrate",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert",
+        &v1_s,
+        "--valid-until-unix-ns",
+        &until_s,
+        "--region",
+        "us-west",
+        "--account-generation",
+        "gen:acct:owner-cli-private-tag",
+        "--principal",
+        "principal:owner",
+        "--capability",
+        CAP_COMPAT_REGISTER,
+        "--idempotency-key",
+        "cli:mig:1",
+        "--now-unix-ns",
+        &now_s,
     ])?;
     assert_eq!(code_mig, 0, "{out_mig}");
     assert!(out_mig.contains("\"schema\":\"fss.adapter_compatibility_migration.v1\""));
 
     let (out_unauth, _, code_unauth) = run_fss(&[
-        "adapter-compat", "status", "--json", "--root", &root_s, "--cert-id", "cert:cli:legacy-v1",
-        "--principal", "principal:viewer", "--now-unix-ns", &now_s,
+        "adapter-compat",
+        "status",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert-id",
+        "cert:cli:legacy-v1",
+        "--principal",
+        "principal:viewer",
+        "--now-unix-ns",
+        &now_s,
     ])?;
     assert_eq!(code_unauth, 1);
     assert!(out_unauth.contains(ERR_AUTH_DENIED));
 
     let (out_op, _, code_op) = run_fss(&[
-        "adapter-compat", "status", "--json", "--root", &root_s, "--cert-id", "cert:cli:legacy-v1",
-        "--principal", "principal:operator", "--capability", CAP_COMPAT_READ,
-        "--access-level", "operator", "--now-unix-ns", &now_s,
+        "adapter-compat",
+        "status",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert-id",
+        "cert:cli:legacy-v1",
+        "--principal",
+        "principal:operator",
+        "--capability",
+        CAP_COMPAT_READ,
+        "--access-level",
+        "operator",
+        "--now-unix-ns",
+        &now_s,
     ])?;
     assert_eq!(code_op, 0, "{out_op}");
     assert!(out_op.contains("\"accessTransform\":\"redacted_operator\""));
@@ -433,17 +650,41 @@ fn doc028_cli_migration_operator_redaction_crash_recovery_and_zero_cred_echo() -
     assert!(!out_op.contains("gen:acct:owner-cli-private-tag"));
 
     let (out_crit, _, code_crit) = run_fss(&[
-        "adapter-compat", "status", "--json", "--root", &root_s, "--cert-id", "cert:cli:legacy-v1",
-        "--principal", "principal:operator", "--capability", CAP_COMPAT_READ,
-        "--pressure", "critical", "--now-unix-ns", &now_s,
+        "adapter-compat",
+        "status",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert-id",
+        "cert:cli:legacy-v1",
+        "--principal",
+        "principal:operator",
+        "--capability",
+        CAP_COMPAT_READ,
+        "--pressure",
+        "critical",
+        "--now-unix-ns",
+        &now_s,
     ])?;
     assert_eq!(code_crit, 1);
     assert!(out_crit.contains(ERR_COMPAT_BUDGET_EXHAUSTED));
 
     let (out_sec, err_sec, code_sec) = run_fss(&[
-        "adapter-compat", "register", "--json", "--root", &root_s, "--cert", &bad_s,
-        "--principal", "principal:owner", "--capability", CAP_COMPAT_REGISTER,
-        "--idempotency-key", "cli:bad:sec", "--now-unix-ns", &now_s,
+        "adapter-compat",
+        "register",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert",
+        &bad_s,
+        "--principal",
+        "principal:owner",
+        "--capability",
+        CAP_COMPAT_REGISTER,
+        "--idempotency-key",
+        "cli:bad:sec",
+        "--now-unix-ns",
+        &now_s,
     ])?;
     assert_eq!(code_sec, 1);
     assert!(out_sec.contains(ERR_COMPAT_SENSITIVE));
@@ -453,9 +694,21 @@ fn doc028_cli_migration_operator_redaction_crash_recovery_and_zero_cred_echo() -
     // Malformed CLI flag carrying credentialed URI must NEVER echo raw secret material!
     let bad_flag_uri = format!("rtsp://admin:{canary_pw}@10.0.0.9/live");
     let (out_flag_sec, err_flag_sec, code_flag_sec) = run_fss(&[
-        "adapter-compat", "status", "--json", "--root", &root_s, "--cert-id", "cert:cli:legacy-v1",
-        "--principal", "principal:owner", "--capability", CAP_COMPAT_READ,
-        "--authority-anchor", &bad_flag_uri, "--now-unix-ns", &now_s,
+        "adapter-compat",
+        "status",
+        "--json",
+        "--root",
+        &root_s,
+        "--cert-id",
+        "cert:cli:legacy-v1",
+        "--principal",
+        "principal:owner",
+        "--capability",
+        CAP_COMPAT_READ,
+        "--authority-anchor",
+        &bad_flag_uri,
+        "--now-unix-ns",
+        &now_s,
     ])?;
     assert_ne!(code_flag_sec, 0);
     assert!(!out_flag_sec.contains(canary_pw) && !err_flag_sec.contains(canary_pw));
@@ -469,8 +722,15 @@ fn doc028_cli_migration_operator_redaction_crash_recovery_and_zero_cred_echo() -
     fs::write(dir.path().join("compat/orphaned.tmp"), b"junk")?;
 
     let (out_rec, _, code_rec) = run_fss(&[
-        "adapter-compat", "recover", "--json", "--root", &root_s,
-        "--principal", "principal:owner", "--capability", CAP_COMPAT_RECOVER,
+        "adapter-compat",
+        "recover",
+        "--json",
+        "--root",
+        &root_s,
+        "--principal",
+        "principal:owner",
+        "--capability",
+        CAP_COMPAT_RECOVER,
     ])?;
     assert_eq!(code_rec, 0, "{out_rec}");
     assert!(out_rec.contains("\"tornTailBytesQuarantined\":11"));

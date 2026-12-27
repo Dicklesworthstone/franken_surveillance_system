@@ -119,14 +119,19 @@ impl FileObservation {
         if !metadata.is_file() {
             return Err(PackError::io(
                 PackIoOperation::Metadata,
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "sealed pack is not a regular file"),
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "sealed pack is not a regular file",
+                ),
             ));
         }
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         Ok(Self {
             len: metadata.len(),
-            modified: metadata.modified().map_err(|error| PackError::io(PackIoOperation::Metadata, error))?,
+            modified: metadata
+                .modified()
+                .map_err(|error| PackError::io(PackIoOperation::Metadata, error))?,
             created: metadata.created().ok(),
             #[cfg(unix)]
             identity: (metadata.dev(), metadata.ino()),
@@ -243,7 +248,11 @@ impl BackgroundScrubber {
         self.last_work = ScrubWork::default();
         checkpoint()?;
         let budget = budget.validate()?;
-        if self.store_root.as_deref().is_some_and(|root| root != store.root_dir()) {
+        if self
+            .store_root
+            .as_deref()
+            .is_some_and(|root| root != store.root_dir())
+        {
             return Err(PackError::InvalidConfig {
                 detail: "reset the scrub cycle before using a different pack store".to_owned(),
             });
@@ -262,7 +271,12 @@ impl BackgroundScrubber {
         let cycle_number = self.cursor.completed_cycles.saturating_add(1);
         let mut pass = PassState::default();
 
-        while let Some(pack_id) = self.inventory.as_ref().and_then(|ids| ids.get(self.next_pack)).copied() {
+        while let Some(pack_id) = self
+            .inventory
+            .as_ref()
+            .and_then(|ids| ids.get(self.next_pack))
+            .copied()
+        {
             checkpoint()?;
             if pass.work.examined_packs >= budget.max_packs
                 || pass.work.charged_bytes >= budget.max_bytes
@@ -300,25 +314,37 @@ impl BackgroundScrubber {
                     continue;
                 }
             };
-            let observation = match file.metadata()
+            let observation = match file
+                .metadata()
                 .map_err(|error| PackError::io(PackIoOperation::Metadata, error))
                 .and_then(FileObservation::from_metadata)
             {
                 Ok(observation) => observation,
                 Err(error) => {
                     pass.findings.push(ScrubFinding {
-                        pack_id, digest: None, offset: 0,
-                        kind: ScrubFailureKind::IoError, detail: error.to_string(),
+                        pack_id,
+                        digest: None,
+                        offset: 0,
+                        kind: ScrubFailureKind::IoError,
+                        detail: error.to_string(),
                     });
                     self.retain_failure_and_work(&pass);
                     self.advance_pack();
                     continue;
                 }
             };
-            if self.active.as_ref().is_some_and(|active| active.observation != observation) {
+            if self
+                .active
+                .as_ref()
+                .is_some_and(|active| active.observation != observation)
+            {
                 pass.findings.push(ScrubFinding {
-                    pack_id, digest: None,
-                    offset: self.active.as_ref().map_or(0, |active| active.scan.offset()),
+                    pack_id,
+                    digest: None,
+                    offset: self
+                        .active
+                        .as_ref()
+                        .map_or(0, |active| active.scan.offset()),
                     kind: ScrubFailureKind::IoError,
                     detail: "sealed pack changed between incremental observations".to_owned(),
                 });
@@ -339,9 +365,13 @@ impl BackgroundScrubber {
                 checkpoint,
             );
             self.cursor.next_entry_index = active.scan.completed_records();
-            self.cursor.cycle_verified_objects = self.cursor.cycle_verified_objects
+            self.cursor.cycle_verified_objects = self
+                .cursor
+                .cycle_verified_objects
                 .saturating_add(pass.verified_objects - previous_objects);
-            self.cursor.cycle_verified_bytes = self.cursor.cycle_verified_bytes
+            self.cursor.cycle_verified_bytes = self
+                .cursor
+                .cycle_verified_bytes
                 .saturating_add(pass.verified_bytes - previous_bytes);
             self.retain_failure_and_work(&pass);
             let mut complete = advanced?;
@@ -349,7 +379,8 @@ impl BackgroundScrubber {
 
             // Check both the open handle and the current pathname so replacement/unlink
             // during this pass cannot leave a clean claim about a stale file descriptor.
-            let final_handle = file.metadata()
+            let final_handle = file
+                .metadata()
                 .map_err(|error| PackError::io(PackIoOperation::Metadata, error))
                 .and_then(FileObservation::from_metadata);
             let final_path = std::fs::metadata(&path)
@@ -359,10 +390,15 @@ impl BackgroundScrubber {
                 if handle == &observation && path == &observation);
             if !stable {
                 pass.findings.push(ScrubFinding {
-                    pack_id, digest: None,
-                    offset: self.active.as_ref().map_or(0, |active| active.scan.offset()),
+                    pack_id,
+                    digest: None,
+                    offset: self
+                        .active
+                        .as_ref()
+                        .map_or(0, |active| active.scan.offset()),
                     kind: ScrubFailureKind::IoError,
-                    detail: "sealed pack changed or became unavailable during verification".to_owned(),
+                    detail: "sealed pack changed or became unavailable during verification"
+                        .to_owned(),
                 });
                 self.retain_failure_and_work(&pass);
                 complete = true;
@@ -371,7 +407,12 @@ impl BackgroundScrubber {
             if !complete {
                 break;
             }
-            if stable && self.active.as_ref().is_some_and(|active| !active.scan.failed()) {
+            if stable
+                && self
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| !active.scan.failed())
+            {
                 pass.verified_packs += 1;
                 self.cursor.cycle_verified_packs += 1;
             }
@@ -390,13 +431,18 @@ impl BackgroundScrubber {
         let verified_fraction_ppm = if inventory_len == 0 || self.inventory_changed {
             0
         } else {
-            ((u128::from(self.cursor.cycle_verified_packs)
-                * u128::from(MAX_VERIFIED_FRACTION_PPM)) / inventory_len as u128) as u32
+            ((u128::from(self.cursor.cycle_verified_packs) * u128::from(MAX_VERIFIED_FRACTION_PPM))
+                / inventory_len as u128) as u32
         };
-        self.cursor.next_pack_id = self.inventory.as_ref().and_then(|ids| ids.get(self.next_pack)).copied();
+        self.cursor.next_pack_id = self
+            .inventory
+            .as_ref()
+            .and_then(|ids| ids.get(self.next_pack))
+            .copied();
         let verdict = if self.cycle_failure.is_some() {
             ScrubVerdict::Failed
-        } else if cycle_completed && !self.inventory_changed
+        } else if cycle_completed
+            && !self.inventory_changed
             && verified_fraction_ppm == MAX_VERIFIED_FRACTION_PPM
         {
             ScrubVerdict::Clean
@@ -408,11 +454,17 @@ impl BackgroundScrubber {
         {
             pass.findings.push(finding.clone());
         }
-        let corrupt_digests: BTreeSet<ContentDigest> = pass.findings.iter()
-            .filter_map(|finding| finding.digest).collect();
-        let missing_packs: BTreeSet<PackId> = pass.findings.iter()
+        let corrupt_digests: BTreeSet<ContentDigest> = pass
+            .findings
+            .iter()
+            .filter_map(|finding| finding.digest)
+            .collect();
+        let missing_packs: BTreeSet<PackId> = pass
+            .findings
+            .iter()
             .filter(|finding| finding.kind == ScrubFailureKind::MissingPackFile)
-            .map(|finding| finding.pack_id).collect();
+            .map(|finding| finding.pack_id)
+            .collect();
         if cycle_completed {
             self.cursor.completed_cycles = self.cursor.completed_cycles.saturating_add(1);
             self.reset_cycle();
@@ -421,11 +473,18 @@ impl BackgroundScrubber {
         }
 
         finalize_report(
-            now_ns, cycle_number, cycle_completed,
-            pass.verified_packs, pass.verified_objects, pass.verified_bytes,
-            final_inventory.len() as u64, verified_fraction_ppm,
-            corrupt_digests.into_iter().collect(), missing_packs.into_iter().collect(),
-            pass.findings, verdict,
+            now_ns,
+            cycle_number,
+            cycle_completed,
+            pass.verified_packs,
+            pass.verified_objects,
+            pass.verified_bytes,
+            final_inventory.len() as u64,
+            verified_fraction_ppm,
+            corrupt_digests.into_iter().collect(),
+            missing_packs.into_iter().collect(),
+            pass.findings,
+            verdict,
         )
     }
 }

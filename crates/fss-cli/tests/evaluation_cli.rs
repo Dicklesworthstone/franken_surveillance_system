@@ -15,7 +15,10 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn command(labels: &str, candidates: &str, maximum: &str, period: &str) -> Command {
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-evaluate"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-evaluate",
+    ));
     command
         .arg("--labels")
         .arg(fixture(labels))
@@ -218,9 +221,12 @@ fn dangling_clip_and_missing_file_are_typed_refusals() -> TestResult {
 
 #[test]
 fn help_is_available_without_opening_inputs() -> TestResult {
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-evaluate"))
-        .arg("--help")
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-evaluate",
+    ))
+    .arg("--help")
+    .output()?;
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
     let help = std::str::from_utf8(&output.stdout)?;

@@ -592,11 +592,7 @@ fn intersect_bitset_runs(
     RoaringContainer::normalize_bitset(words)
 }
 
-fn intersect_runs(
-    a: &[(u16, u16)],
-    b: &[(u16, u16)],
-    ops: &mut u64,
-) -> Option<RoaringContainer> {
+fn intersect_runs(a: &[(u16, u16)], b: &[(u16, u16)], ops: &mut u64) -> Option<RoaringContainer> {
     let mut out = Vec::new();
     let (mut i, mut j) = (0_usize, 0_usize);
     while i < a.len() && j < b.len() {
@@ -622,7 +618,8 @@ fn intersect_runs(
         .iter()
         .map(|&(s, e)| usize::from(e) - usize::from(s) + 1)
         .sum();
-    if card <= ROARING_ARRAY_MAX_CARDINALITY && card.saturating_mul(2) <= out.len().saturating_mul(4)
+    if card <= ROARING_ARRAY_MAX_CARDINALITY
+        && card.saturating_mul(2) <= out.len().saturating_mul(4)
     {
         let mut vals = Vec::with_capacity(card);
         for (s, e) in out {
@@ -1684,10 +1681,8 @@ impl LeapfrogJoinWitness {
         let mut dominant_operation_counts = BTreeMap::new();
         dominant_operation_counts.insert("trie_seeks".to_owned(), self.trie_seeks);
         dominant_operation_counts.insert("roaring_ops".to_owned(), self.roaring_ops);
-        dominant_operation_counts.insert(
-            "agm_bound_rows".to_owned(),
-            self.agm_bound.agm_bound_rows,
-        );
+        dominant_operation_counts
+            .insert("agm_bound_rows".to_owned(), self.agm_bound.agm_bound_rows);
         dominant_operation_counts.insert(
             "fallback_used".to_owned(),
             u64::from(self.fallback_reason.is_some()),
@@ -2224,8 +2219,8 @@ fn finalize_result(
     fallback_reason: Option<FallbackReason>,
 ) -> LeapfrogJoinResult {
     let output_digest = digest_join_rows(problem.num_vars, &rows);
-    let output_bytes = (rows.len() as u64)
-        .saturating_mul((u64::from(problem.num_vars) * 4).saturating_add(8));
+    let output_bytes =
+        (rows.len() as u64).saturating_mul((u64::from(problem.num_vars) * 4).saturating_add(8));
     let peak_working_bytes = trie_bytes.saturating_add(output_bytes);
 
     let mut path = CanonicalEncoder::new();
@@ -2533,7 +2528,10 @@ mod tests {
         assert_eq!(lf.rows, oracle_rows);
         assert_eq!(
             lf.rows,
-            vec![(vec![1, 2, 3], 3 * 5 * 7), (vec![2, 3, 1], (-2) * (-3) * 11)]
+            vec![
+                (vec![1, 2, 3], 3 * 5 * 7),
+                (vec![2, 3, 1], (-2) * (-3) * 11)
+            ]
         );
         assert!(lf.witness.fallback_reason.is_none());
         assert!(lf.witness.coverage_witness.absence_certifiable);
@@ -2544,8 +2542,8 @@ mod tests {
     #[test]
     fn empty_relation_short_circuits_with_zero_seeks_and_coverage_gap_honesty() {
         let r0 = TrieRelation::from_tuples("r0", &[0, 1], Vec::<Vec<u32>>::new()).expect("empty");
-        let r1 =
-            TrieRelation::from_tuples("r1", &[1, 2], (0..1000).map(|i| vec![i, i + 1])).expect("r1");
+        let r1 = TrieRelation::from_tuples("r1", &[1, 2], (0..1000).map(|i| vec![i, i + 1]))
+            .expect("r1");
         let gap = CoverageGapRecord {
             sensor_id: "cam-north".to_owned(),
             zone_id: "entry".to_owned(),

@@ -57,14 +57,27 @@ fn h265_static_clip_achieves_80pct_skip_and_mandatory_heartbeat() -> TestResult 
     for (idx, out) in outputs.iter().enumerate() {
         match &out.telemetry.disposition {
             GateDisposition::SkipStatic => assert!(out.picture.is_none()),
-            GateDisposition::RunFullFrameHeartbeat { .. } | GateDisposition::RunActiveRoi { .. } => {
+            GateDisposition::RunFullFrameHeartbeat { .. }
+            | GateDisposition::RunActiveRoi { .. } => {
                 let pic = out
                     .picture
                     .as_ref()
                     .ok_or("heartbeat frame must provide Picture")?;
-                assert_eq!(pic.luma(), ref_pics[idx].luma(), "H.265 0-LSB luma mismatch at frame {idx}");
-                assert_eq!(pic.cb(), ref_pics[idx].cb(), "H.265 0-LSB Cb mismatch at frame {idx}");
-                assert_eq!(pic.cr(), ref_pics[idx].cr(), "H.265 0-LSB Cr mismatch at frame {idx}");
+                assert_eq!(
+                    pic.luma(),
+                    ref_pics[idx].luma(),
+                    "H.265 0-LSB luma mismatch at frame {idx}"
+                );
+                assert_eq!(
+                    pic.cb(),
+                    ref_pics[idx].cb(),
+                    "H.265 0-LSB Cb mismatch at frame {idx}"
+                );
+                assert_eq!(
+                    pic.cr(),
+                    ref_pics[idx].cr(),
+                    "H.265 0-LSB Cr mismatch at frame {idx}"
+                );
                 verified += 1;
             }
         }

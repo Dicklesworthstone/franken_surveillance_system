@@ -163,16 +163,26 @@ pub(super) fn arguments(
         None => false,
         Some(Value::Boolean(true)) if level == "H2" => true,
         Some(_) => {
-            return Err((-32602, "native_event must be true and is admitted only for H2"));
+            return Err((
+                -32602,
+                "native_event must be true and is admitted only for H2",
+            ));
         }
     };
     if native_event {
         for forbidden in ["session", "generation", "descriptor_digest", "import_id"] {
             if fields.contains_key(forbidden) {
-                return Err((-32602, "Native-event H2 admits no session, descriptor or import"));
+                return Err((
+                    -32602,
+                    "Native-event H2 admits no session, descriptor or import",
+                ));
             }
         }
-        if fields.get("anchor").and_then(|value| bounded_clean_text(value, 256)).is_none() {
+        if fields
+            .get("anchor")
+            .and_then(|value| bounded_clean_text(value, 256))
+            .is_none()
+        {
             return Err((-32602, "Native-event H2 requires its exact current anchor"));
         }
         argv.push("--native-event=yes".into());

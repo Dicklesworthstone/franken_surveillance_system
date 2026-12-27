@@ -190,7 +190,10 @@ fn fixture(label: &str) -> TestResult<Fixture> {
     })
 }
 fn command(f: &Fixture, action: &str) -> Command {
-    let mut c = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
+    let mut c = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ));
     c.arg(action)
         .arg("--root")
         .arg(&f.root)
@@ -497,29 +500,35 @@ fn malformed_approval_and_missing_deployment_do_not_create_storage() -> TestResu
     let directory = Directory::new("absent")?;
     let root = directory.0.join("absent");
     let digest = ContentDigest::sha256(b"absent").to_text();
-    let parsed = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg("publish")
-        .arg("--root")
-        .arg(&root)
-        .args([
-            "--site",
-            "site:event-cli",
-            "--report",
-            "missing.bin",
-            "--report-digest",
-            &digest,
-            "--track",
-            &digest,
-        ])
-        .output()?;
+    let parsed = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg("publish")
+    .arg("--root")
+    .arg(&root)
+    .args([
+        "--site",
+        "site:event-cli",
+        "--report",
+        "missing.bin",
+        "--report-digest",
+        &digest,
+        "--track",
+        &digest,
+    ])
+    .output()?;
     assert_eq!(parsed.status.code(), Some(2));
     assert!(!root.exists());
-    let missing = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg("read")
-        .arg("--root")
-        .arg(&root)
-        .args(["--site", "site:event-cli", "--event-id", "event:missing"])
-        .output()?;
+    let missing = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg("read")
+    .arg("--root")
+    .arg(&root)
+    .args(["--site", "site:event-cli", "--event-id", "event:missing"])
+    .output()?;
     assert_eq!(missing.status.code(), Some(1));
     assert!(!root.exists());
     Ok(())

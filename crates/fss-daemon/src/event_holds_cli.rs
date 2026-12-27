@@ -68,16 +68,18 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
 fn execute(options: &Options) -> Result<(Outcome, Option<String>), DaemonError> {
     let manifest = SiteManifest::from_file(&options.manifest)?;
     let root = options.root.as_deref().unwrap_or(&manifest.deployment_root);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| DaemonError::InvalidConfig {
-            detail: "operator clock is before the Unix epoch".to_owned(),
-        })?;
-    let now = TimestampNs(i128::try_from(now.as_nanos()).map_err(|_| {
-        DaemonError::InvalidConfig {
-            detail: "operator clock exceeds the timestamp range".to_owned(),
-        }
-    })?);
+    let now =
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| DaemonError::InvalidConfig {
+                detail: "operator clock is before the Unix epoch".to_owned(),
+            })?;
+    let now =
+        TimestampNs(
+            i128::try_from(now.as_nanos()).map_err(|_| DaemonError::InvalidConfig {
+                detail: "operator clock exceeds the timestamp range".to_owned(),
+            })?,
+        );
     // Check the action invariant before acquiring either storage or runtime ownership.
     if options.action == Action::Release && options.approval.is_none() {
         return Err(DaemonError::InvalidConfig {

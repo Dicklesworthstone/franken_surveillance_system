@@ -355,9 +355,9 @@ impl CapabilityCaveat {
                 .to_owned();
             allowed_ops.insert(s);
         }
-        let site_len = dec
-            .u32()
-            .map_err(|e| RemoteAgentError::Transport(e.to_string()))? as usize;
+        let site_len =
+            dec.u32()
+                .map_err(|e| RemoteAgentError::Transport(e.to_string()))? as usize;
         if site_len > 1024 {
             return Err(RemoteAgentError::Transport(
                 "capability caveat allowed_sites exceeds bound".to_owned(),
@@ -371,9 +371,9 @@ impl CapabilityCaveat {
                 .to_owned();
             allowed_sites.insert(s);
         }
-        let sensor_len = dec
-            .u32()
-            .map_err(|e| RemoteAgentError::Transport(e.to_string()))? as usize;
+        let sensor_len =
+            dec.u32()
+                .map_err(|e| RemoteAgentError::Transport(e.to_string()))? as usize;
         if sensor_len > 1024 {
             return Err(RemoteAgentError::Transport(
                 "capability caveat allowed_sensors exceeds bound".to_owned(),
@@ -562,10 +562,7 @@ impl ClientTrustRegistry {
     /// Returns a cloned snapshot of all recorded audit entries.
     #[must_use]
     pub fn audit_snapshot(&self) -> Vec<RemoteAuditRecord> {
-        self.audit_log
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.audit_log.lock().map(|g| g.clone()).unwrap_or_default()
     }
 }
 
@@ -970,12 +967,13 @@ impl RemoteRpcSession<CommitInFlight> {
             .inflight_idempotency_key
             .clone()
             .unwrap_or_else(|| "unknown".to_owned());
-        let entry = journal.mark_observed(&key).ok_or_else(|| {
-            RemoteAgentError::ReconcileRequired {
-                idempotency_key: key,
-                detail: "commit entry missing during reconciliation".to_owned(),
-            }
-        })?;
+        let entry =
+            journal
+                .mark_observed(&key)
+                .ok_or_else(|| RemoteAgentError::ReconcileRequired {
+                    idempotency_key: key,
+                    detail: "commit entry missing during reconciliation".to_owned(),
+                })?;
         Ok((
             RemoteRpcSession {
                 principal_id: self.principal_id,
@@ -993,10 +991,7 @@ impl RemoteRpcSession<CommitInFlight> {
 
     /// Fails closed into [`RemoteAgentError::ReconcileRequired`] when a socket drops mid-commit,
     /// keeping the durable journal entry in `Indeterminate` so `wait` reconciles without re-running.
-    pub fn on_disconnect_mid_commit(
-        self,
-        registry: &ClientTrustRegistry,
-    ) -> RemoteAgentError {
+    pub fn on_disconnect_mid_commit(self, registry: &ClientTrustRegistry) -> RemoteAgentError {
         let key = self
             .inflight_idempotency_key
             .unwrap_or_else(|| "unknown".to_owned());
@@ -1156,8 +1151,11 @@ impl RemoteOperationDispatcher for DeterministicAgentDispatcher {
 
         let payload_json = match operation {
             "commit" => {
-                let entry =
-                    commit_journal.record_or_get_once(idempotency_key, "plan-default", principal_id);
+                let entry = commit_journal.record_or_get_once(
+                    idempotency_key,
+                    "plan-default",
+                    principal_id,
+                );
                 let observed = commit_journal
                     .mark_observed(idempotency_key)
                     .unwrap_or(entry);
@@ -1226,11 +1224,10 @@ fn write_framed<W: Write>(
             max: max_bytes,
         });
     }
-    let len = u32::try_from(payload.len())
-        .map_err(|_| RemoteAgentError::FrameTooLarge {
-            declared: payload.len(),
-            max: max_bytes,
-        })?;
+    let len = u32::try_from(payload.len()).map_err(|_| RemoteAgentError::FrameTooLarge {
+        declared: payload.len(),
+        max: max_bytes,
+    })?;
     let mut header = [0_u8; 5];
     header[..4].copy_from_slice(&len.to_be_bytes());
     header[4] = kind;
@@ -1348,13 +1345,17 @@ impl RemoteAgentConfig {
         let now_ns = self.fixed_now_ns.unwrap_or_else(|| {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0_i128, |d| i128::try_from(d.as_nanos()).unwrap_or(i128::MAX))
+                .map_or(0_i128, |d| {
+                    i128::try_from(d.as_nanos()).unwrap_or(i128::MAX)
+                })
         });
         let half = self.clock_skew_half_window_ns.max(0);
         let earliest = TimestampNs(now_ns.saturating_sub(half));
         let latest = TimestampNs(now_ns.saturating_add(half));
-        let interval = CaptureInterval::new(earliest, latest)
-            .unwrap_or(CaptureInterval { earliest, latest: earliest });
+        let interval = CaptureInterval::new(earliest, latest).unwrap_or(CaptureInterval {
+            earliest,
+            latest: earliest,
+        });
         let unix_s = i64::try_from(now_ns / 1_000_000_000).unwrap_or(0);
         (unix_s, interval)
     }
@@ -1720,7 +1721,13 @@ fn handle_client_connection(
     let (now_unix_s, now_interval) = config.current_clock_interval();
 
     let session = match RemoteRpcSession::new()
-        .authenticate_mtls(registry, &client_cert_der, &transcript, &sig_bytes, now_unix_s)
+        .authenticate_mtls(
+            registry,
+            &client_cert_der,
+            &transcript,
+            &sig_bytes,
+            now_unix_s,
+        )
         .and_then(|s| s.bind_attenuated_capability(registry, requested_caveat, now_interval))
     {
         Ok(s) => s,
@@ -1929,7 +1936,8 @@ fn handle_client_connection(
                 );
             }
             _ => {
-                let err = RemoteAgentError::Transport(format!("unknown frame kind 0x{frame_kind:02x}"));
+                let err =
+                    RemoteAgentError::Transport(format!("unknown frame kind 0x{frame_kind:02x}"));
                 let _ = send_error_frame(&mut tls, &err, config.max_frame_bytes);
                 return;
             }
@@ -2130,7 +2138,10 @@ impl RemoteAgentClient {
     }
 
     /// Sends a raw declared frame length exceeding `max_frame_bytes` (adversarial oversized-frame test).
-    pub fn send_oversized_frame_header(&mut self, declared_len: u32) -> Result<(), RemoteAgentError> {
+    pub fn send_oversized_frame_header(
+        &mut self,
+        declared_len: u32,
+    ) -> Result<(), RemoteAgentError> {
         let mut header = [0_u8; 5];
         header[..4].copy_from_slice(&declared_len.to_be_bytes());
         header[4] = FRAME_RPC_REQUEST;

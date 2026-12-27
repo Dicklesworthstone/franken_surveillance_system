@@ -2019,11 +2019,8 @@ mod tests {
                 AdapterFamily::ArchiveS3,
                 AdapterFamily::StorageKek,
             ] {
-                let foreign_scope = SecretScope::new(
-                    foreign_family,
-                    "observer:respan",
-                    https_scope_str.as_str(),
-                )?;
+                let foreign_scope =
+                    SecretScope::new(foreign_family, "observer:respan", https_scope_str.as_str())?;
                 let foreign_cx = make_cx(foreign_scope, &[CAP_SECRET_READ_001], t0)?;
                 let err = vault.fetch(&foreign_cx, &secret_id);
                 assert!(
@@ -2095,7 +2092,10 @@ mod tests {
                 provider.use_leased_secret(&leased, &authority, &tree, &early_cx, |_| {
                     closure_invoked = true;
                 });
-            assert!(!closure_invoked, "secret bytes must not be yielded before issued_at");
+            assert!(
+                !closure_invoked,
+                "secret bytes must not be yielded before issued_at"
+            );
             let Err(early_err) = early_err else {
                 return Err("expected refusal for now = issued_at - 1".into());
             };
@@ -2112,9 +2112,9 @@ mod tests {
             assert_eq!(early_err.error_id(), ERR_OBSERVER_LEASE_EXPIRED_001);
             assert_eq!(early_err.recovery_class(), RecoveryClass::RefreshAndRetry);
             // Evaluating at exact `issued_at` (`t0`) still succeeds.
-            let matched = provider.use_leased_secret(&leased, &authority, &tree, &read_cx, |b| {
-                b == &key_v1
-            })?;
+            let matched =
+                provider
+                    .use_leased_secret(&leased, &authority, &tree, &read_cx, |b| b == &key_v1)?;
             assert!(matched);
 
             assert!(leased.is_lease_valid_at(1, false, TimestampNs(expiry.0 - 1)));
@@ -2213,7 +2213,10 @@ mod tests {
                     ..
                 })
             ));
-            assert_eq!(v2_early_renew_err.error_id(), ERR_OBSERVER_LEASE_EXPIRED_001);
+            assert_eq!(
+                v2_early_renew_err.error_id(),
+                ERR_OBSERVER_LEASE_EXPIRED_001
+            );
             assert_eq!(
                 v2_early_renew_err.recovery_class(),
                 RecoveryClass::RefreshAndRetry
@@ -2315,10 +2318,7 @@ mod tests {
                 ),
                 "expected SecretError::Revoked, got {use_rev_err:?}"
             );
-            assert_eq!(
-                use_rev_err.error_id(),
-                crate::error::ERR_SECRET_REVOKED_001
-            );
+            assert_eq!(use_rev_err.error_id(), crate::error::ERR_SECRET_REVOKED_001);
             assert_eq!(use_rev_err.recovery_class(), RecoveryClass::NeverUnchanged);
 
             let Err(renew_rev_err) = provider.renew_lease(
@@ -2342,7 +2342,10 @@ mod tests {
                 renew_rev_err.error_id(),
                 crate::error::ERR_SECRET_REVOKED_001
             );
-            assert_eq!(renew_rev_err.recovery_class(), RecoveryClass::NeverUnchanged);
+            assert_eq!(
+                renew_rev_err.recovery_class(),
+                RecoveryClass::NeverUnchanged
+            );
 
             // A lease that already expired at `t2 + 900s` (and transitioned via `use_leased_secret`)
             // before `revoke_audited` — as well as pre-`issued_at` checks and earlier rotated
@@ -2350,7 +2353,13 @@ mod tests {
             let expired_post_rev_results = [
                 (
                     "expired use_leased_secret at expiry",
-                    provider.use_leased_secret(&leased_v2, &authority, &tree, &v2_expiry_cx, |_| ()),
+                    provider.use_leased_secret(
+                        &leased_v2,
+                        &authority,
+                        &tree,
+                        &v2_expiry_cx,
+                        |_| (),
+                    ),
                 ),
                 (
                     "expired use_leased_secret after revoke",

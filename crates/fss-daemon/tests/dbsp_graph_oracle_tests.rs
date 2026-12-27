@@ -19,8 +19,8 @@ use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use fss_core::ContentDigest;
-use fss_daemon::perception::LiveCoverageTopologyTracker;
 use fss_daemon::escape_json;
+use fss_daemon::perception::LiveCoverageTopologyTracker;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -93,15 +93,29 @@ fn rc_t11_dbsp_1000_trace_oracle_bridge_dominators_mincut_and_drift_fallback() -
     let logger = JsonlLogger::open(test_name)?;
     let started = Instant::now();
 
-    let sensors = ["sensor:cam-1", "sensor:cam-2", "sensor:cam-3", "sensor:cam-4", "sensor:cam-5"];
-    let zones = ["zone:entry", "zone:driveway", "zone:backyard", "zone:garage"];
+    let sensors = [
+        "sensor:cam-1",
+        "sensor:cam-2",
+        "sensor:cam-3",
+        "sensor:cam-4",
+        "sensor:cam-5",
+    ];
+    let zones = [
+        "zone:entry",
+        "zone:driveway",
+        "zone:backyard",
+        "zone:garage",
+    ];
     // Static multi-zone camera topology (some redundant, some single-observer bridges).
     let declared_links: Vec<(usize, usize)> = vec![
-        (0, 0), (1, 0), // entry covered by cam-1 & cam-2 (min cut = 2 when both active!)
-        (1, 1), (2, 1), // driveway covered by cam-2 & cam-3
-        (2, 2),         // backyard covered ONLY by cam-3 (single-observer dominator & min cut = 1)
-        (3, 3), (4, 3), // garage covered by cam-4 & cam-5
-        (4, 2),         // cam-5 also backs up backyard
+        (0, 0),
+        (1, 0), // entry covered by cam-1 & cam-2 (min cut = 2 when both active!)
+        (1, 1),
+        (2, 1), // driveway covered by cam-2 & cam-3
+        (2, 2), // backyard covered ONLY by cam-3 (single-observer dominator & min cut = 1)
+        (3, 3),
+        (4, 3), // garage covered by cam-4 & cam-5
+        (4, 2), // cam-5 also backs up backyard
     ];
 
     let mut tracker = LiveCoverageTopologyTracker::new("site-rc17-dbsp");
@@ -111,7 +125,9 @@ fn rc_t11_dbsp_1000_trace_oracle_bridge_dominators_mincut_and_drift_fallback() -
 
     for step in 0_u64..1_000 {
         // Deterministic LCG toggling camera/zone observability (simulating disconnects, tamper, mask edits).
-        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        rng = rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let flip_idx = ((rng >> 32) as usize) % active_flags.len();
         active_flags[flip_idx] = !active_flags[flip_idx];
 
@@ -119,7 +135,11 @@ fn rc_t11_dbsp_1000_trace_oracle_bridge_dominators_mincut_and_drift_fallback() -
             .iter()
             .enumerate()
             .map(|(idx, &(si, zi))| {
-                (sensors[si].to_owned(), zones[zi].to_owned(), active_flags[idx])
+                (
+                    sensors[si].to_owned(),
+                    zones[zi].to_owned(),
+                    active_flags[idx],
+                )
             })
             .collect();
 
@@ -206,7 +226,13 @@ fn rc_t11_dbsp_1000_trace_oracle_bridge_dominators_mincut_and_drift_fallback() -
     let final_obs: Vec<(String, String, bool)> = declared_links
         .iter()
         .enumerate()
-        .map(|(idx, &(si, zi))| (sensors[si].to_owned(), zones[zi].to_owned(), active_flags[idx]))
+        .map(|(idx, &(si, zi))| {
+            (
+                sensors[si].to_owned(),
+                zones[zi].to_owned(),
+                active_flags[idx],
+            )
+        })
         .collect();
     tracker.inject_zset_drift("sensor:cam-1", "zone:entry", 5)?;
     let (drift_detected, recovered_opt) = tracker.reconcile_with_drift_guard(&final_obs)?;

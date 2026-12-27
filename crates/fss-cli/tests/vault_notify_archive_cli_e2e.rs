@@ -1286,22 +1286,39 @@ fn fss_archive_cli_seal_verify_s3_upload_restore_and_crypto_erase_e2e() -> TestR
     let manifest_pin = json_text(&upload, "manifest_digest")?.to_owned();
     // Preserve the exact encrypted upload for an independent recovery without S3.
     let source_cipher = dir.path().join("uploaded-ciphertext.fsep");
-    let object_key = format!("/fss-cold-bucket/{}", json_text(&upload, "pack_object_key")?);
+    let object_key = format!(
+        "/fss-cold-bucket/{}",
+        json_text(&upload, "pack_object_key")?
+    );
     fs::write(
         &source_cipher,
-        s3.objects.lock().map_err(|_| "lock poisoned")?
-            .get(&object_key).ok_or("missing ciphertext")?,
+        s3.objects
+            .lock()
+            .map_err(|_| "lock poisoned")?
+            .get(&object_key)
+            .ok_or("missing ciphertext")?,
     )?;
     let mirror = dir.path().join("offline-mirror");
     fss_vault::fs_guard::ensure_secure_dir(&mirror)?;
-    let mirrored = std::process::Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
-        .arg("mirror-sealed")
-        .arg("--manifest").arg(&manifest_file)
-        .arg("--expected-manifest").arg(&manifest_pin)
-        .arg("--ciphertext").arg(&source_cipher)
-        .arg("--to-dir").arg(&mirror)
-        .output()?;
-    assert!(mirrored.status.success(), "{}", String::from_utf8_lossy(&mirrored.stderr));
+    let mirrored = std::process::Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-archive",
+    ))
+    .arg("mirror-sealed")
+    .arg("--manifest")
+    .arg(&manifest_file)
+    .arg("--expected-manifest")
+    .arg(&manifest_pin)
+    .arg("--ciphertext")
+    .arg(&source_cipher)
+    .arg("--to-dir")
+    .arg(&mirror)
+    .output()?;
+    assert!(
+        mirrored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mirrored.stderr)
+    );
     let mirror_receipt = parse_json(std::str::from_utf8(&mirrored.stdout)?)?;
     let offline_manifest = mirror.join(json_text(&mirror_receipt, "manifest_file")?);
     let offline_cipher = mirror.join(json_text(&mirror_receipt, "ciphertext_file")?);
@@ -1317,21 +1334,37 @@ fn fss_archive_cli_seal_verify_s3_upload_restore_and_crypto_erase_e2e() -> TestR
     let local_recovery = dir.path().join("offline-recovered");
     fss_vault::fs_guard::ensure_secure_dir(&local_recovery)?;
     let (code, result, err) = run_fss(&[
-        "archive", "restore",
-        "--enc-file", offline_cipher.to_str().ok_or("non-UTF8 path")?,
-        "--manifest-file", offline_manifest.to_str().ok_or("non-UTF8 path")?,
-        "--expected-manifest", &manifest_pin,
-        "--packs-dir", local_recovery.to_str().ok_or("non-UTF8 path")?,
-        "--key-catalog", &kc,
-        "--vault-dir", &vd,
-        "--passphrase-file", &pf,
-        "--site", "site:archive-e2e",
-        "--kek-secret-id", "secret:kek:site-1",
+        "archive",
+        "restore",
+        "--enc-file",
+        offline_cipher.to_str().ok_or("non-UTF8 path")?,
+        "--manifest-file",
+        offline_manifest.to_str().ok_or("non-UTF8 path")?,
+        "--expected-manifest",
+        &manifest_pin,
+        "--packs-dir",
+        local_recovery.to_str().ok_or("non-UTF8 path")?,
+        "--key-catalog",
+        &kc,
+        "--vault-dir",
+        &vd,
+        "--passphrase-file",
+        &pf,
+        "--site",
+        "site:archive-e2e",
+        "--kek-secret-id",
+        "secret:kek:site-1",
         "--json",
     ])?;
     assert_eq!(code, 0, "{result} {err}");
-    assert_eq!(json_text(&parse_json(&result)?, "manifest_source")?, "local_mirror");
-    assert_eq!(fs::read(local_recovery.join(PackId::new(1, 1).file_name()))?, orig_bytes);
+    assert_eq!(
+        json_text(&parse_json(&result)?, "manifest_source")?,
+        "local_mirror"
+    );
+    assert_eq!(
+        fs::read(local_recovery.join(PackId::new(1, 1).file_name()))?,
+        orig_bytes
+    );
     fs::remove_dir_all(local_recovery)?;
     // The cold read audit uses only S3 credentials and the independent upload pin.
     // At this point the plaintext pack, restored copy, and local manifests are all absent.
@@ -1383,18 +1416,32 @@ fn fss_archive_cli_seal_verify_s3_upload_restore_and_crypto_erase_e2e() -> TestR
     assert_ne!(code, 0, "{report} {err}");
     assert!(format!("{report}{err}").contains("download budget"));
 
-    let pack_object = format!("/fss-cold-bucket/{}", json_text(&upload, "pack_object_key")?);
-    let ciphertext = s3.objects.lock().map_err(|_| "lock poisoned")?
-        .remove(&pack_object).ok_or("expected uploaded ciphertext")?;
+    let pack_object = format!(
+        "/fss-cold-bucket/{}",
+        json_text(&upload, "pack_object_key")?
+    );
+    let ciphertext = s3
+        .objects
+        .lock()
+        .map_err(|_| "lock poisoned")?
+        .remove(&pack_object)
+        .ok_or("expected uploaded ciphertext")?;
     let (code, report, err) = run_fss(&audit_args)?;
     assert_ne!(code, 0, "{report} {err}");
-    let body = if report.trim().is_empty() { &err } else { &report };
+    let body = if report.trim().is_empty() {
+        &err
+    } else {
+        &report
+    };
     let Value::Object(fields) = parse_json(body)? else {
         return Err("expected failed audit response".into());
     };
     let audit = fields.get("audit").ok_or("missing failure evidence")?;
     assert_eq!(json_text(audit, "verdict")?, "missing");
-    s3.objects.lock().map_err(|_| "lock poisoned")?.insert(pack_object, ciphertext);
+    s3.objects
+        .lock()
+        .map_err(|_| "lock poisoned")?
+        .insert(pack_object, ciphertext);
 
     let remote_args = [
         "archive",
@@ -2104,7 +2151,10 @@ fn handle_tls_s3_conn(
         raw.extend_from_slice(&buf[..n]);
     }
     let body = raw[head_end..head_end + content_len].to_vec();
-    let path_only = target.split_once('?').map_or(target.as_str(), |(p, _)| p).to_owned();
+    let path_only = target
+        .split_once('?')
+        .map_or(target.as_str(), |(p, _)| p)
+        .to_owned();
     if let Ok(mut guard) = requests.lock() {
         guard.push(RecordedTlsS3Request {
             method: method.clone(),
@@ -2561,7 +2611,10 @@ fn fss_archive_https_tls13_dns_upload_audit_restore_vhost_and_hardening_e2e() ->
         "64",
         "--json",
     ])?;
-    assert_eq!(past_c, i32::from(fss_cli::ExitIdentity::MALFORMED_VALUE.code));
+    assert_eq!(
+        past_c,
+        i32::from(fss_cli::ExitIdentity::MALFORMED_VALUE.code)
+    );
     assert!(past_o.contains("ERR-CLI-MALFORMED-VALUE-001"), "{past_o}");
 
     #[cfg(unix)]
@@ -2660,7 +2713,9 @@ fn fss_archive_https_tls13_dns_upload_audit_restore_vhost_and_hardening_e2e() ->
         let reqs = s3.requests.lock().map_err(|_| "lock poisoned")?;
         let put = reqs
             .iter()
-            .find(|r| r.method == "PUT" && r.target == format!("/fss-cold-bucket/{pack_object_key}"))
+            .find(|r| {
+                r.method == "PUT" && r.target == format!("/fss-cold-bucket/{pack_object_key}")
+            })
             .ok_or("missing path-style TLS PUT")?;
         assert_eq!(put.lock_mode.as_deref(), Some("COMPLIANCE"));
         assert_eq!(put.lock_until.as_deref(), Some("2030-06-01T00:00:00Z"));
@@ -2868,48 +2923,51 @@ fn fss_archive_https_tls13_dns_upload_audit_restore_vhost_and_hardening_e2e() ->
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos()
             + 60_000_000_000;
-        let out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
-            .args([
-                "restore-s3-object",
-                "--https",
-                "--host",
-                "localhost",
-                "--port",
-                &port_str,
-                "--ca-pem",
-                &ca_str,
-                "--region",
-                "us-east-1",
-                "--bucket",
-                "fss-cold-bucket",
-                "--key",
-                &pack_object_key,
-                "--object-sha256",
-                &cipher_sha,
-                "--object-bytes",
-                &cipher_bytes.to_string(),
-                "--credentials",
-                &cred_file.to_string_lossy(),
-                "--operation",
-                "operation:tls-standalone-restore",
-                "--deadline-ns",
-                &deadline.to_string(),
-                "--receipt",
-                &receipt_file.to_string_lossy(),
-                "--output",
-                &restored_cipher.to_string_lossy(),
-                "--max-memory-bytes",
-                "16777216",
-                "--max-wire-bytes",
-                "4194304",
-                "--max-requests",
-                "4",
-                "--max-local-bytes",
-                "4194304",
-                "--max-local-operations",
-                "20000",
-            ])
-            .output()?;
+        let out = Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-archive",
+        ))
+        .args([
+            "restore-s3-object",
+            "--https",
+            "--host",
+            "localhost",
+            "--port",
+            &port_str,
+            "--ca-pem",
+            &ca_str,
+            "--region",
+            "us-east-1",
+            "--bucket",
+            "fss-cold-bucket",
+            "--key",
+            &pack_object_key,
+            "--object-sha256",
+            &cipher_sha,
+            "--object-bytes",
+            &cipher_bytes.to_string(),
+            "--credentials",
+            &cred_file.to_string_lossy(),
+            "--operation",
+            "operation:tls-standalone-restore",
+            "--deadline-ns",
+            &deadline.to_string(),
+            "--receipt",
+            &receipt_file.to_string_lossy(),
+            "--output",
+            &restored_cipher.to_string_lossy(),
+            "--max-memory-bytes",
+            "16777216",
+            "--max-wire-bytes",
+            "4194304",
+            "--max-requests",
+            "4",
+            "--max-local-bytes",
+            "4194304",
+            "--max-local-operations",
+            "20000",
+        ])
+        .output()?;
         let stdout = String::from_utf8(out.stdout)?;
         let stderr = String::from_utf8(out.stderr)?;
         assert!(
@@ -2931,48 +2989,51 @@ fn fss_archive_https_tls13_dns_upload_audit_restore_vhost_and_hardening_e2e() ->
         assert_eq!(fs::read(&restored_cipher)?, expected_cipher);
 
         // Standalone `fss-archive` refuses mixing --https with --plaintext-approval.
-        let bad = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
-            .args([
-                "verify-s3-object",
-                "--https",
-                "--host",
-                "localhost",
-                "--port",
-                &port_str,
-                "--ca-pem",
-                &ca_str,
-                "--plaintext-approval",
-                &ContentDigest::sha256(b"mixed").to_text(),
-                "--region",
-                "us-east-1",
-                "--bucket",
-                "fss-cold-bucket",
-                "--key",
-                &pack_object_key,
-                "--object-sha256",
-                &cipher_sha,
-                "--object-bytes",
-                &cipher_bytes.to_string(),
-                "--credentials",
-                &cred_file.to_string_lossy(),
-                "--operation",
-                "operation:tls-bad-mix",
-                "--deadline-ns",
-                &deadline.to_string(),
-                "--receipt",
-                &priv_dir.join("bad.receipt").to_string_lossy(),
-                "--max-memory-bytes",
-                "16777216",
-                "--max-wire-bytes",
-                "4194304",
-                "--max-requests",
-                "4",
-                "--max-local-bytes",
-                "4194304",
-                "--max-local-operations",
-                "20000",
-            ])
-            .output()?;
+        let bad = Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-archive",
+        ))
+        .args([
+            "verify-s3-object",
+            "--https",
+            "--host",
+            "localhost",
+            "--port",
+            &port_str,
+            "--ca-pem",
+            &ca_str,
+            "--plaintext-approval",
+            &ContentDigest::sha256(b"mixed").to_text(),
+            "--region",
+            "us-east-1",
+            "--bucket",
+            "fss-cold-bucket",
+            "--key",
+            &pack_object_key,
+            "--object-sha256",
+            &cipher_sha,
+            "--object-bytes",
+            &cipher_bytes.to_string(),
+            "--credentials",
+            &cred_file.to_string_lossy(),
+            "--operation",
+            "operation:tls-bad-mix",
+            "--deadline-ns",
+            &deadline.to_string(),
+            "--receipt",
+            &priv_dir.join("bad.receipt").to_string_lossy(),
+            "--max-memory-bytes",
+            "16777216",
+            "--max-wire-bytes",
+            "4194304",
+            "--max-requests",
+            "4",
+            "--max-local-bytes",
+            "4194304",
+            "--max-local-operations",
+            "20000",
+        ])
+        .output()?;
         assert!(!bad.status.success());
     }
 

@@ -306,7 +306,9 @@ pub enum FacetCompositionError {
 impl fmt::Display for FacetCompositionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyFacetSet => f.write_str("cognitive facet composition requires at least one facet"),
+            Self::EmptyFacetSet => {
+                f.write_str("cognitive facet composition requires at least one facet")
+            }
             Self::FacetBoundExceeded { count } => {
                 write!(f, "facet count {count} exceeds bound {MAX_COMPOSED_FACETS}")
             }
@@ -317,10 +319,16 @@ impl fmt::Display for FacetCompositionError {
                 write!(f, "duplicate cognitive facet identity: {facet_identity}")
             }
             Self::EffectAuthorityForbidden { facet_identity } => {
-                write!(f, "cognitive facet {facet_identity} cannot grant effect authority")
+                write!(
+                    f,
+                    "cognitive facet {facet_identity} cannot grant effect authority"
+                )
             }
             Self::InvalidContractBasis { facet_identity } => {
-                write!(f, "cognitive facet {facet_identity} carries an invalid contract basis digest")
+                write!(
+                    f,
+                    "cognitive facet {facet_identity} carries an invalid contract basis digest"
+                )
             }
             Self::FutureHighWater {
                 facet_identity,
@@ -347,7 +355,10 @@ impl fmt::Display for FacetCompositionError {
             Self::ScopeMismatch {
                 facet_identity,
                 detail,
-            } => write!(f, "cognitive facet {facet_identity} scope mismatch: {detail}"),
+            } => write!(
+                f,
+                "cognitive facet {facet_identity} scope mismatch: {detail}"
+            ),
             Self::UncapabilityGatedAffordance {
                 facet_identity,
                 affordance_id,
@@ -899,9 +910,11 @@ pub fn verify_omission_counterfactual(
             tampered.publication_digest = forged_pub_digest;
         }
         if tampered.verify().is_ok() {
-            return Err(OmissionCounterfactualError::SilentCriticalOmissionAdmitted {
-                omitted_item_id: critical_id.clone(),
-            });
+            return Err(
+                OmissionCounterfactualError::SilentCriticalOmissionAdmitted {
+                    omitted_item_id: critical_id.clone(),
+                },
+            );
         }
         mutants_rejected += 1;
     }

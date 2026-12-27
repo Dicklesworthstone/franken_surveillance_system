@@ -500,7 +500,8 @@ pub(crate) fn summarize_mb_infos(
             intra_blocks = intra_blocks.saturating_add(1);
             active = true;
         }
-        let has_cbp = !mb.skip && (mb.cbp != 0 || mb.coded_dc != 0 || mb.nz.iter().any(|&c| c != 0));
+        let has_cbp =
+            !mb.skip && (mb.cbp != 0 || mb.coded_dc != 0 || mb.nz.iter().any(|&c| c != 0));
         if !is_keyframe && has_cbp {
             cbp_active_blocks = cbp_active_blocks.saturating_add(1);
             active = true;

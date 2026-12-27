@@ -1165,8 +1165,13 @@ impl OptimizedGraph {
         s: Source,
     ) -> Result<conv::ConvInput<'a>, ExecError> {
         match s {
-            Source::Const(c) => self.constants.get(c).map(|v| conv::ConvInput::Const(v.as_slice())),
-            Source::Slot(slot) => env.get(slot).and_then(|v| v.as_ref().map(|a| conv::ConvInput::Slot(Arc::clone(a)))),
+            Source::Const(c) => self
+                .constants
+                .get(c)
+                .map(|v| conv::ConvInput::Const(v.as_slice())),
+            Source::Slot(slot) => env
+                .get(slot)
+                .and_then(|v| v.as_ref().map(|a| conv::ConvInput::Slot(Arc::clone(a)))),
         }
         .ok_or_else(|| mismatch("optimized", "optimized_value", "value not live"))
     }

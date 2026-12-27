@@ -952,7 +952,8 @@ mod optical_tests {
             &cx,
         )?;
         assert!(
-            naive.laplacian_variance_x1000 > OpticalThresholds::default().min_laplacian_variance_x1000,
+            naive.laplacian_variance_x1000
+                > OpticalThresholds::default().min_laplacian_variance_x1000,
             "unmasked baseline demonstrates the synthetic mask-border sharpness spike"
         );
         let masked = screen_optical_quality_masked(
@@ -988,7 +989,10 @@ mod optical_tests {
         )?;
         assert_eq!(glare.glare_pixels, 4 * 32);
         assert_eq!(glare.glare_ppm, 250_000);
-        assert_eq!(glare.findings, vec![OpticalFinding::LocalizedHighlightGlare]);
+        assert_eq!(
+            glare.findings,
+            vec![OpticalFinding::LocalizedHighlightGlare]
+        );
 
         // Fully masked frame has zero valid interior unmasked pixels -> InsufficientResolution.
         let full_masked = screen_optical_quality_masked(

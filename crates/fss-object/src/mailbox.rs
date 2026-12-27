@@ -88,10 +88,7 @@ impl fmt::Display for MailboxError {
 impl std::error::Error for MailboxError {}
 
 fn check_text(value: &str, field: &str) -> Result<(), MailboxError> {
-    if value.is_empty()
-        || value.len() > MAX_MAILBOX_TEXT
-        || value.chars().any(char::is_control)
-    {
+    if value.is_empty() || value.len() > MAX_MAILBOX_TEXT || value.chars().any(char::is_control) {
         return Err(MailboxError::InvalidInput(format!(
             "{field} must be non-empty, <= {MAX_MAILBOX_TEXT} bytes, and control-free"
         )));
@@ -219,7 +216,8 @@ pub fn select_adaptive_raptorq_redundancy(
     // Effective loss-driven overhead ratio (ppm):
     //   base_loss * importance_multiplier + correlation_penalty (100_000 ppm = +10% if correlated).
     let mult = u128::from(input.importance.safety_multiplier_ppm());
-    let scaled_loss_ppm = (u128::from(input.path_loss_ppm) * mult).div_ceil(u128::from(MAILBOX_PPM_SCALE));
+    let scaled_loss_ppm =
+        (u128::from(input.path_loss_ppm) * mult).div_ceil(u128::from(MAILBOX_PPM_SCALE));
     let corr_penalty_ppm: u128 = if input.correlated_paths { 100_000 } else { 0 };
     let effective_overhead_ppm = scaled_loss_ppm.saturating_add(corr_penalty_ppm);
 
@@ -232,8 +230,9 @@ pub fn select_adaptive_raptorq_redundancy(
         .max(input.min_repair_symbols)
         .min(input.max_repair_symbols);
 
-    let raw_fixed = (u128::from(input.source_symbols) * u128::from(input.fixed_baseline_overhead_ppm))
-        .div_ceil(u128::from(MAILBOX_PPM_SCALE));
+    let raw_fixed = (u128::from(input.source_symbols)
+        * u128::from(input.fixed_baseline_overhead_ppm))
+    .div_ceil(u128::from(MAILBOX_PPM_SCALE));
     let fixed_baseline_repair_symbols = u32::try_from(raw_fixed)
         .unwrap_or(u32::MAX)
         .max(input.min_repair_symbols)
@@ -246,10 +245,9 @@ pub fn select_adaptive_raptorq_redundancy(
 
     let adaptive_total_bytes = adaptive_total_syms.saturating_mul(sym_bytes);
     let fixed_baseline_total_bytes = fixed_total_syms.saturating_mul(sym_bytes);
-    let bytes_saved_vs_fixed = i64::try_from(
-        i128::from(fixed_baseline_total_bytes) - i128::from(adaptive_total_bytes),
-    )
-    .unwrap_or(0);
+    let bytes_saved_vs_fixed =
+        i64::try_from(i128::from(fixed_baseline_total_bytes) - i128::from(adaptive_total_bytes))
+            .unwrap_or(0);
 
     let adaptive_cost_microcents =
         adaptive_total_syms.saturating_mul(input.cost_per_symbol_microcents);
@@ -621,12 +619,11 @@ impl AtpMailbox {
                 axis: "max_envelopes",
             });
         }
-        let new_bytes = self
-            .used_bytes
-            .checked_add(envelope.payload_bytes)
-            .ok_or(MailboxError::QuotaExceeded {
+        let new_bytes = self.used_bytes.checked_add(envelope.payload_bytes).ok_or(
+            MailboxError::QuotaExceeded {
                 axis: "max_total_bytes",
-            })?;
+            },
+        )?;
         if new_bytes > self.limits.max_total_bytes {
             return Err(MailboxError::QuotaExceeded {
                 axis: "max_total_bytes",
@@ -673,7 +670,10 @@ impl AtpMailbox {
             .records
             .get_mut(envelope_id)
             .ok_or_else(|| MailboxError::UnknownEnvelope(envelope_id.to_owned()))?;
-        if self.revoked_capabilities.contains(&rec.envelope.capability_id) {
+        if self
+            .revoked_capabilities
+            .contains(&rec.envelope.capability_id)
+        {
             rec.state = MailboxCustodyState::Revoked;
             rec.updated_at_ns = now_ns;
             return Err(MailboxError::CapabilityRevoked {
@@ -742,7 +742,10 @@ impl AtpMailbox {
             .records
             .get_mut(envelope_id)
             .ok_or_else(|| MailboxError::UnknownEnvelope(envelope_id.to_owned()))?;
-        if self.revoked_capabilities.contains(&rec.envelope.capability_id) {
+        if self
+            .revoked_capabilities
+            .contains(&rec.envelope.capability_id)
+        {
             rec.state = MailboxCustodyState::Revoked;
             rec.updated_at_ns = now_ns;
             return Err(MailboxError::CapabilityRevoked {

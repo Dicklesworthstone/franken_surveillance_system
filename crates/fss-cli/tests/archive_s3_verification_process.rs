@@ -104,12 +104,15 @@ fn replace(args: &mut [String], key: &str, value: String) -> Test {
     Ok(())
 }
 fn run(args: &[String]) -> Test<Output> {
-    let mut child = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let mut child = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-archive",
+    ))
+    .args(args)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()?;
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         if child.try_wait()?.is_some() {

@@ -680,30 +680,36 @@ fn deleted_source_cannot_escape_through_probe_projection_or_ack_and_work_remains
     success(&poll(&f, &request, &session, "agent-probe", 8, None)?);
     let original = state(&f, "agent-probe")?;
     let receipt = original.pending().ok_or("pending delivery")?.receipt();
-    let planned = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["delete", "plan", "--root"])
-        .arg(&f.root)
-        .args([
-            "--site",
-            SITE,
-            "--import-id",
-            &f.cameras[0].import.to_text(),
-        ])
-        .output()?;
+    let planned = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["delete", "plan", "--root"])
+    .arg(&f.root)
+    .args([
+        "--site",
+        SITE,
+        "--import-id",
+        &f.cameras[0].import.to_text(),
+    ])
+    .output()?;
     success(&planned);
     let planned = report(&planned)?;
-    let deleted = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["delete", "commit", "--root"])
-        .arg(&f.root)
-        .args([
-            "--site",
-            SITE,
-            "--plan",
-            text(&planned, "plan_digest")?,
-            "--approve",
-            text(&planned, "approval_digest")?,
-        ])
-        .output()?;
+    let deleted = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["delete", "commit", "--root"])
+    .arg(&f.root)
+    .args([
+        "--site",
+        SITE,
+        "--plan",
+        text(&planned, "plan_digest")?,
+        "--approve",
+        text(&planned, "approval_digest")?,
+    ])
+    .output()?;
     success(&deleted);
     f.refresh_authority()?;
     let canonical = canonical_inventory(&f)?;

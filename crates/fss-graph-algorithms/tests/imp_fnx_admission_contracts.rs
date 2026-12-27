@@ -279,16 +279,17 @@ fn imp_fnx_witness_001_bounds_tamper_refusal_and_instrumentation_isolation() -> 
         &[("s", "a", 3), ("s", "b", 4), ("a", "t", 5), ("b", "t", 4)],
     )
     .map_err(|e| e.to_string())?;
-    let run = paths::shortest_paths_with_cancel(
-        &g,
-        "s",
-        Some("t"),
-        Budget::new(100_000, 1_000),
-        &|| false,
-    )
-    .map_err(|e| e.to_string())?;
+    let run =
+        paths::shortest_paths_with_cancel(&g, "s", Some("t"), Budget::new(100_000, 1_000), &|| {
+            false
+        })
+        .map_err(|e| e.to_string())?;
 
-    let bound = sp_bound(Orientation::Undirected, g.node_count() as u64, g.arc_count() as u64);
+    let bound = sp_bound(
+        Orientation::Undirected,
+        g.node_count() as u64,
+        g.arc_count() as u64,
+    );
     let witness = run
         .witness("SensorMeshGraph", a.clone())
         .map_err(|e| e.to_string())?;
@@ -380,7 +381,10 @@ fn imp_fnx_witness_001_bounds_tamper_refusal_and_instrumentation_isolation() -> 
         .witness("SensorMeshGraph", a.clone())
         .map_err(|e| e.to_string())?;
     assert_eq!(witness_after.output_digest(), selected_digest_before);
-    assert_eq!(witness_after.decision_path_digest(), witness.decision_path_digest());
+    assert_eq!(
+        witness_after.decision_path_digest(),
+        witness.decision_path_digest()
+    );
 
     emit_jsonl(
         "IMP-FNX-WITNESS-001",

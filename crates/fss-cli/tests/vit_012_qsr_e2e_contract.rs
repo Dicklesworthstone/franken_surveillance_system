@@ -180,21 +180,24 @@ fn vit012_qsr_event_cli_and_canonical_query_mcp_parity() -> Test {
     // 1. `fss-event qsr` determinism + exact match to native report JSON.
     let mut prev_event_out = None;
     for _ in 0..2 {
-        let out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-            .arg("qsr")
-            .arg("--root")
-            .arg(&fixture.source.root)
-            .args([
-                "--site",
-                SITE,
-                "--principal",
-                PRINCIPAL,
-                "--report-digest",
-                &fixture.report.to_text(),
-                "--zone-role",
-                "image:queue",
-            ])
-            .output()?;
+        let out = Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ))
+        .arg("qsr")
+        .arg("--root")
+        .arg(&fixture.source.root)
+        .args([
+            "--site",
+            SITE,
+            "--principal",
+            PRINCIPAL,
+            "--report-digest",
+            &fixture.report.to_text(),
+            "--zone-role",
+            "image:queue",
+        ])
+        .output()?;
         assert!(
             out.status.success(),
             "fss-event qsr failed: {}",
@@ -387,21 +390,24 @@ fn vit012_grant_budget_malformed_and_corrupt_source_refusals() -> Test {
     assert!(!tight.0.contains("claim:qsr:samples"));
 
     // 3. Unknown zone role on `fss-event qsr` refuses with empty stdout.
-    let bad_zone = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg("qsr")
-        .arg("--root")
-        .arg(&fixture.source.root)
-        .args([
-            "--site",
-            SITE,
-            "--principal",
-            PRINCIPAL,
-            "--report-digest",
-            &fixture.report.to_text(),
-            "--zone-role",
-            "unknown-zone:queue",
-        ])
-        .output()?;
+    let bad_zone = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg("qsr")
+    .arg("--root")
+    .arg(&fixture.source.root)
+    .args([
+        "--site",
+        SITE,
+        "--principal",
+        PRINCIPAL,
+        "--report-digest",
+        &fixture.report.to_text(),
+        "--zone-role",
+        "unknown-zone:queue",
+    ])
+    .output()?;
     assert!(!bad_zone.status.success());
     assert!(bad_zone.stdout.is_empty());
 

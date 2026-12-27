@@ -1513,7 +1513,8 @@ fn indeterminate_quarantine_revocation_bounds_and_version_refusals() -> TestResu
 }
 
 #[test]
-fn path_growth_requires_current_fence_budget_and_authority_while_drain_survives_revocation() -> TestResult {
+fn path_growth_requires_current_fence_budget_and_authority_while_drain_survives_revocation()
+-> TestResult {
     let spec = base_spec(false);
     let auth = base_authority(&spec);
     let mut coord = AtpLifecycleCoordinator::new(spec, auth.clone())?;
@@ -1523,7 +1524,10 @@ fn path_growth_requires_current_fence_budget_and_authority_while_drain_survives_
     };
     assert!(matches!(
         coord.apply_event(11, TimestampNs(0), discover.clone(), 0, 1),
-        Err(AtpLifecycleError::StaleFence { active: 10, supplied: 11 })
+        Err(AtpLifecycleError::StaleFence {
+            active: 10,
+            supplied: 11
+        })
     ));
     assert!(coord.journal().records().is_empty());
     let mut journal = coord.journal().clone();
@@ -1534,7 +1538,10 @@ fn path_growth_requires_current_fence_budget_and_authority_while_drain_survives_
             auth.clone(),
             &journal.export_framed_prefix(1)?,
         ),
-        Err(AtpLifecycleError::StaleFence { active: 10, supplied: 11 })
+        Err(AtpLifecycleError::StaleFence {
+            active: 10,
+            supplied: 11
+        })
     ));
     coord.apply_event(10, TimestampNs(1), discover, 0, 1)?;
     let transition = |to| LifecycleEvent::PathTransition {
@@ -1570,7 +1577,10 @@ fn path_growth_requires_current_fence_budget_and_authority_while_drain_survives_
     coord.update_authority(auth);
     assert!(matches!(
         coord.apply_event(10, TimestampNs(6), work(1, 0), 0, 1),
-        Err(AtpLifecycleError::PathNotActive { state: PathState::Draining, .. })
+        Err(AtpLifecycleError::PathNotActive {
+            state: PathState::Draining,
+            ..
+        })
     ));
     coord.apply_event(10, TimestampNs(7), transition(PathState::Closed), 0, 1)?;
     Ok(())

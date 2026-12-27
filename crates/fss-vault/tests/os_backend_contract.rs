@@ -565,13 +565,17 @@ mod pure_rust_dbus_uds_tests {
         }
         fn sig(&mut self) -> Option<String> {
             let n = usize::from(self.u8()?);
-            let s = std::str::from_utf8(self.bytes.get(self.pos..self.pos + n)?).ok()?.to_owned();
+            let s = std::str::from_utf8(self.bytes.get(self.pos..self.pos + n)?)
+                .ok()?
+                .to_owned();
             self.pos += n + 1;
             Some(s)
         }
         fn str(&mut self) -> Option<String> {
             let n = self.u32()? as usize;
-            let s = std::str::from_utf8(self.bytes.get(self.pos..self.pos + n)?).ok()?.to_owned();
+            let s = std::str::from_utf8(self.bytes.get(self.pos..self.pos + n)?)
+                .ok()?
+                .to_owned();
             self.pos += n + 1;
             Some(s)
         }
@@ -735,11 +739,14 @@ mod pure_rust_dbus_uds_tests {
                         let _ctype = bc.str();
                         let _replace = bc.u32();
                         st.next_item_id += 1;
-                        let item_path =
-                            format!("/org/freedesktop/secrets/collection/default/{}", st.next_item_id);
+                        let item_path = format!(
+                            "/org/freedesktop/secrets/collection/default/{}",
+                            st.next_item_id
+                        );
                         let svc = attrs.get("service").cloned().unwrap_or_default();
                         let acct = attrs.get("account").cloned().unwrap_or_default();
-                        st.items.insert((svc, acct), (item_path.clone(), secret_val));
+                        st.items
+                            .insert((svc, acct), (item_path.clone(), secret_val));
                         let mut b = Vec::new();
                         push_str(&mut b, &item_path);
                         push_str(&mut b, "/");
@@ -939,9 +946,13 @@ mod pure_rust_dbus_uds_tests {
     #[test]
     fn rc15_dbus_locked_collection_headless_and_stalled_socket_fail_closed() -> TestResult {
         // 1. Headless / malformed DBUS_SESSION_BUS_ADDRESS reports UnavailableHeadless and fails closed.
-        let headless = LinuxDbusSecretServiceTransport::with_address("", Duration::from_millis(250));
+        let headless =
+            LinuxDbusSecretServiceTransport::with_address("", Duration::from_millis(250));
         let headless_report = headless.probe();
-        assert_eq!(headless_report.status, OsBackendProbeStatus::UnavailableHeadless);
+        assert_eq!(
+            headless_report.status,
+            OsBackendProbeStatus::UnavailableHeadless
+        );
         let headless_backend = LinuxKeyringBackend::new(
             "com.fss.vault.headless",
             Zeroizing::new([0x11; 32]),
@@ -954,7 +965,9 @@ mod pure_rust_dbus_uds_tests {
             "site-headless",
             VaultBackendPolicy::OsKeychain,
             &headless_backend,
-            Some(&SecretBytes::from_slice(b"unused-passphrase-must-not-fallback")?),
+            Some(&SecretBytes::from_slice(
+                b"unused-passphrase-must-not-fallback",
+            )?),
             true,
             KdfParams::for_testing(16)?,
             LabEntropy::from_seed([0x22; 32]),
@@ -989,11 +1002,12 @@ mod pure_rust_dbus_uds_tests {
             }
         });
         let locked_addr = format!("unix:path={}", locked_sock.display());
-        let locked_transport = LinuxDbusSecretServiceTransport::with_address(
-            &locked_addr,
-            Duration::from_millis(500),
+        let locked_transport =
+            LinuxDbusSecretServiceTransport::with_address(&locked_addr, Duration::from_millis(500));
+        assert_eq!(
+            locked_transport.probe().status,
+            OsBackendProbeStatus::Locked
         );
-        assert_eq!(locked_transport.probe().status, OsBackendProbeStatus::Locked);
         let locked_backend = LinuxKeyringBackend::new(
             "com.fss.vault.locked",
             Zeroizing::new([0x22; 32]),
@@ -1005,7 +1019,9 @@ mod pure_rust_dbus_uds_tests {
             "site-locked",
             VaultBackendPolicy::Auto,
             &locked_backend,
-            Some(&SecretBytes::from_slice(b"passphrase-must-not-bypass-locked-keyring")?),
+            Some(&SecretBytes::from_slice(
+                b"passphrase-must-not-bypass-locked-keyring",
+            )?),
             true,
             KdfParams::for_testing(16)?,
             LabEntropy::from_seed([0x24; 32]),

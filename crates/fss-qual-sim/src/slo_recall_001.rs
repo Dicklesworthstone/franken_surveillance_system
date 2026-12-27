@@ -38,6 +38,7 @@ use fss_core::{
 };
 use fss_tensor::{DType, Shape, Tensor};
 
+use crate::slo_detect_001::wilson_lcb95;
 use fss_model_ir::canonical::compute_model_ir_digest;
 use fss_model_ir::detector_segmenter::{
     CandidateCapabilityKind, DetectorAuthority, DetectorCandidatePolicy, DetectorError,
@@ -57,7 +58,6 @@ use fss_model_ir::perception_eval_harness::{
     HeldOutClipObservation, PerceptionEvalAuthority, PerceptionEvalCheckpoint,
     PerceptionEvalHarness, PerceptionEvalPolicy, PerceptionEvalReport, SplitProvenanceEntry,
 };
-use crate::slo_detect_001::wilson_lcb95;
 use fss_model_ir::tracker_candidate::{
     TrackerAuthority, TrackerCandidateDescriptor, TrackerCandidatePolicy, TrackerCandidateRunner,
     TrackerError, TrackerFrameInput,

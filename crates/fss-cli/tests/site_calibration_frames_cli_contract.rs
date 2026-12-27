@@ -492,7 +492,10 @@ fn write_frame(
 }
 
 fn calibrate(site: &Site, out: &Path) -> TestResult<Output> {
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ));
     command
         .arg("calibrate")
         .arg("--twin")
@@ -784,10 +787,13 @@ fn undecodable_resized_and_unmapped_frames_are_typed_refusals_that_write_nothing
     assert!(String::from_utf8_lossy(&output.stderr).contains("descriptor match"));
 
     // A frame without its metadata is a malformed request.
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg("calibrate")
-        .args(["--frame", "east:east.jpg", "--camera", "west:west.obs"])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg("calibrate")
+    .args(["--frame", "east:east.jpg", "--camera", "west:west.obs"])
+    .output()?;
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("requires --frame-metadata east"));
     Ok(())

@@ -375,7 +375,9 @@ fn gate_080_refuses_all_16_invalid_recall_manifest_classes() -> TestResult {
     m_nan.manifest_root_digest = m_nan.compute_root_digest();
     assert!(matches!(
         verify_gate_080_slo_recall_001(&m_nan, cfg.contract_basis_digest, verify_ts),
-        Err(SloRecall001Error::StatisticsMismatch("summary_vs_raw_trials"))
+        Err(SloRecall001Error::StatisticsMismatch(
+            "summary_vs_raw_trials"
+        ))
     ));
 
     let mut m_forged_pr = base.clone();
@@ -383,7 +385,9 @@ fn gate_080_refuses_all_16_invalid_recall_manifest_classes() -> TestResult {
     m_forged_pr.manifest_root_digest = m_forged_pr.compute_root_digest();
     assert!(matches!(
         verify_gate_080_slo_recall_001(&m_forged_pr, cfg.contract_basis_digest, verify_ts),
-        Err(SloRecall001Error::StatisticsMismatch("summary_vs_raw_trials"))
+        Err(SloRecall001Error::StatisticsMismatch(
+            "summary_vs_raw_trials"
+        ))
     ));
 
     let mut m_forged_far = base.clone();
@@ -391,7 +395,9 @@ fn gate_080_refuses_all_16_invalid_recall_manifest_classes() -> TestResult {
     m_forged_far.manifest_root_digest = m_forged_far.compute_root_digest();
     assert!(matches!(
         verify_gate_080_slo_recall_001(&m_forged_far, cfg.contract_basis_digest, verify_ts),
-        Err(SloRecall001Error::StatisticsMismatch("summary_vs_raw_trials"))
+        Err(SloRecall001Error::StatisticsMismatch(
+            "summary_vs_raw_trials"
+        ))
     ));
 
     // 18. Empty clip_id, degraded slice ground-truth spoofing, & duplicate fault regime refused!

@@ -238,25 +238,28 @@ pub fn import_corroboration_pair(ws: &TempWorkspace) -> TestResult<(String, Stri
     ] {
         let input = ws.base.join(format!("{label}.mjpeg"));
         fs::write(&input, encode_corroboration_mjpeg(rightward)?)?;
-        let out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-            .args(["import", "--root"])
-            .arg(&ws.deploy_root)
-            .args(["--site", SITE_ID, "--input"])
-            .arg(&input)
-            .args(["--sensor", sensor, "--stream", &format!("stream:{label}")])
-            .args([
-                "--media-format",
-                "mjpeg",
-                "--receive-time-ns",
-                &now.to_string(),
-                "--capture-start-ns",
-                &capture_start.to_string(),
-                "--capture-uncertainty-ns",
-                "1000000",
-                "--assumed-fps",
-                "10",
-            ])
-            .output()?;
+        let out = Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-file",
+        ))
+        .args(["import", "--root"])
+        .arg(&ws.deploy_root)
+        .args(["--site", SITE_ID, "--input"])
+        .arg(&input)
+        .args(["--sensor", sensor, "--stream", &format!("stream:{label}")])
+        .args([
+            "--media-format",
+            "mjpeg",
+            "--receive-time-ns",
+            &now.to_string(),
+            "--capture-start-ns",
+            &capture_start.to_string(),
+            "--capture-uncertainty-ns",
+            "1000000",
+            "--assumed-fps",
+            "10",
+        ])
+        .output()?;
         assert_bin_ok(&out, "fss-file import")?;
         let import_id = String::from_utf8(out.stdout)?
             .lines()
@@ -299,9 +302,12 @@ pub fn publish_corroborated_event(
             "16",
         ];
         args.extend_from_slice(extra);
-        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-            .args(args)
-            .output()?)
+        Ok(Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ))
+        .args(args)
+        .output()?)
     };
     let prepared = run(&[])?;
     assert_bin_ok(&prepared, "fss-event corroborate preview")?;

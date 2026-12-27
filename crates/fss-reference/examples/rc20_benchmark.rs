@@ -162,8 +162,14 @@ fn process_cpu_ticks() -> u64 {
         return 0;
     };
     let fields: Vec<&str> = after_comm.split_whitespace().collect();
-    let utime = fields.get(11).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-    let stime = fields.get(12).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let utime = fields
+        .get(11)
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    let stime = fields
+        .get(12)
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
     utime.saturating_add(stime)
 }
 
@@ -328,7 +334,8 @@ fn run() -> Res {
         f32_times.push(t0.elapsed());
         f32_outcome = Some(out);
     }
-    let cpu_f32_ms = ((process_cpu_ticks().saturating_sub(cpu_f32_0)) as f64 * 10.0) / (runs as f64);
+    let cpu_f32_ms =
+        ((process_cpu_ticks().saturating_sub(cpu_f32_0)) as f64 * 10.0) / (runs as f64);
     let f32_outcome = f32_outcome.ok_or("no f32 run")?;
     let f32_med_ms = median_ms(f32_times);
     let f32_digest = output_bits_digest(&f32_outcome)?;
@@ -354,7 +361,10 @@ fn run() -> Res {
     // 2. Benchmark OptimizedQuantGraph modes across threads = 1, 2, 4, 8!
     let modes = [
         ("int8", QuantExecMode::SymmetricInt8PerChannel),
-        ("int4_g32", QuantExecMode::GroupWiseInt4WeightOnly { group_size: 32 }),
+        (
+            "int4_g32",
+            QuantExecMode::GroupWiseInt4WeightOnly { group_size: 32 },
+        ),
         ("fast_f32_simd", QuantExecMode::FastF32Simd),
     ];
     let mut best_4t_ms: BTreeMap<&str, f64> = BTreeMap::new();
@@ -473,11 +483,8 @@ fn run() -> Res {
             // (a) NaN activation injection -> automatic ScalarExecutor fallback!
             let mut nan_vals = synthetic.to_vec::<f32>()?;
             nan_vals[0] = f32::NAN;
-            let nan_tensor = Tensor::from_values(
-                synthetic.shape().clone(),
-                &nan_vals,
-                synthetic.generation(),
-            )?;
+            let nan_tensor =
+                Tensor::from_values(synthetic.shape().clone(), &nan_vals, synthetic.generation())?;
             let nan_res = qgraph.run_with_scalar_fallback(
                 &[(input_name.clone(), nan_tensor)],
                 &mut arena,
@@ -512,7 +519,9 @@ fn run() -> Res {
                 f32_digest,
                 "corrupt scale fallback must reproduce exact ScalarExecutor F32 output bits!"
             );
-            println!("fallback_corrupt_scale PASS reason=corrupt_quantized_checksum exact_scalar_parity=true");
+            println!(
+                "fallback_corrupt_scale PASS reason=corrupt_quantized_checksum exact_scalar_parity=true"
+            );
             emit_jsonl(
                 "fallback_fault_injection",
                 "yolox-nano:v1",
@@ -531,10 +540,7 @@ fn run() -> Res {
         }
     }
 
-    let fast_4t = best_4t_ms
-        .values()
-        .copied()
-        .fold(f64::INFINITY, f64::min);
+    let fast_4t = best_4t_ms.values().copied().fold(f64::INFINITY, f64::min);
     println!("yolox_best_4t_ms={fast_4t:.2}");
     if strict {
         assert!(
@@ -590,21 +596,15 @@ fn run() -> Res {
     let mut last_roi = None;
     for _ in 0..20 {
         let t0 = Instant::now();
-        let rep = detect_active_roi_luma_simd(&f_cur, &f_ref, Some(&guard), RoiCropConfig::default())?;
+        let rep =
+            detect_active_roi_luma_simd(&f_cur, &f_ref, Some(&guard), RoiCropConfig::default())?;
         roi_times.push(t0.elapsed());
         last_roi = rep.active_roi;
     }
     let roi_med_ms = median_ms(roi_times);
     let roi_box = last_roi.ok_or("expected active ROI on 1080p frame")?;
-    let crop_tensor = extract_roi_nchw_f32_tensor(
-        &f_cur,
-        roi_box,
-        64,
-        64,
-        true,
-        Generation(1),
-        Some(&guard),
-    )?;
+    let crop_tensor =
+        extract_roi_nchw_f32_tensor(&f_cur, roi_box, 64, 64, true, Generation(1), Some(&guard))?;
     assert!(
         !f_cur.rgb_materialized(),
         "Stage 2 ROI crop + tensor extraction must NEVER materialize full-frame RGB!"
@@ -653,7 +653,8 @@ fn run() -> Res {
     for gf in &gated_frames {
         match gf.telemetry.disposition {
             GateDisposition::SkipStatic => {}
-            GateDisposition::RunFullFrameHeartbeat { .. } | GateDisposition::RunActiveRoi { .. } => {
+            GateDisposition::RunFullFrameHeartbeat { .. }
+            | GateDisposition::RunActiveRoi { .. } => {
                 let _ = qgraph.run_with_scalar_fallback(
                     &[(input_name.clone(), silhouette.clone())],
                     &mut mv_arena,
@@ -770,10 +771,7 @@ fn run() -> Res {
         .fold(0.0_f32, f32::max);
     println!(
         "second_verifier_crop median_ms={v_med_ms:.3} digest={verifier_digest} foliage={:?}(p={:.3}) person={:?}(p={:.3}) max_prob_delta={max_prob_delta:.5}",
-        v_pf.predicted_class,
-        v_pf.probabilities[4],
-        v_pp.predicted_class,
-        v_pp.probabilities[0]
+        v_pf.predicted_class, v_pf.probabilities[4], v_pp.predicted_class, v_pp.probabilities[0]
     );
     if strict {
         assert!(

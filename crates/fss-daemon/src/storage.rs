@@ -1835,7 +1835,8 @@ impl AtpArchiveReplicationCoordinator {
             body.extend_from_slice(&sym.payload);
             write_atp_frame(&mut tls, ATP_OP_PUT_SYMBOL, &body)?;
             let (status, ack) = read_atp_frame(&mut tls)?;
-            if status != 0 || ack.as_slice() != ContentDigest::sha256(&sym.payload).bytes().as_slice()
+            if status != 0
+                || ack.as_slice() != ContentDigest::sha256(&sym.payload).bytes().as_slice()
             {
                 return Err(DaemonError::InvalidConfig {
                     detail: format!("ATP symbol {} staging digest mismatch", sym.esi),
@@ -2022,7 +2023,9 @@ impl AtpArchiveReplicationCoordinator {
         ts: TimestampNs,
     ) -> Result<(Vec<u8>, fss_object::repair_gate::PostRepairReceipt), DaemonError> {
         use fss_object::atp_lifecycle::ArchiveObjectState;
-        use fss_object::repair_gate::{PostRepairDigestGate, RepairGateState, RepairSymbolEnvelope};
+        use fss_object::repair_gate::{
+            PostRepairDigestGate, RepairGateState, RepairSymbolEnvelope,
+        };
 
         let mut tls = fss_reference::net::tls13::connect_tls13_tcp(peer, tls_cfg, entropy)
             .map_err(|e| DaemonError::InvalidConfig {
@@ -2064,11 +2067,12 @@ impl AtpArchiveReplicationCoordinator {
             }
             let sym_bytes = payload[cursor..cursor + sym_len].to_vec();
             cursor += sym_len;
-            let env = RepairSymbolEnvelope::seal(&self.repair_plan, esi, sym_bytes).map_err(
-                |e| DaemonError::InvalidConfig {
-                    detail: format!("seal fetched symbol {esi} failed: {e}"),
-                },
-            )?;
+            let env =
+                RepairSymbolEnvelope::seal(&self.repair_plan, esi, sym_bytes).map_err(|e| {
+                    DaemonError::InvalidConfig {
+                        detail: format!("seal fetched symbol {esi} failed: {e}"),
+                    }
+                })?;
             envelopes.push(env);
         }
 
@@ -2087,12 +2091,17 @@ impl AtpArchiveReplicationCoordinator {
         })?;
         if res.receipt.state != RepairGateState::VerifiedCanonicalMatch {
             return Err(DaemonError::InvalidConfig {
-                detail: format!("repair did not reach VerifiedCanonicalMatch: {:?}", res.receipt.state),
+                detail: format!(
+                    "repair did not reach VerifiedCanonicalMatch: {:?}",
+                    res.receipt.state
+                ),
             });
         }
-        let repaired_bytes = res.verified_bytes.ok_or_else(|| DaemonError::InvalidConfig {
-            detail: "verified repair missing reconstructed bytes".to_owned(),
-        })?;
+        let repaired_bytes = res
+            .verified_bytes
+            .ok_or_else(|| DaemonError::InvalidConfig {
+                detail: "verified repair missing reconstructed bytes".to_owned(),
+            })?;
 
         // Push verified repaired chunk + refreshed full symbol set back to replica before rotating gen.
         let fresh_symbols = self.encode_raptorq_symbols(&repaired_bytes)?;
@@ -2229,11 +2238,10 @@ impl AtpArchiveReplicationCoordinator {
         let mut failed_remote = BTreeSet::new();
         for &(peer, replica_node_digest) in replicas {
             let remote_ok = (|| -> Result<bool, DaemonError> {
-                let mut tls =
-                    fss_reference::net::tls13::connect_tls13_tcp(peer, tls_cfg, entropy)
-                        .map_err(|e| DaemonError::InvalidConfig {
-                            detail: format!("ATP delete TLS 1.3 connect failed: {e}"),
-                        })?;
+                let mut tls = fss_reference::net::tls13::connect_tls13_tcp(peer, tls_cfg, entropy)
+                    .map_err(|e| DaemonError::InvalidConfig {
+                        detail: format!("ATP delete TLS 1.3 connect failed: {e}"),
+                    })?;
                 write_atp_frame(&mut tls, ATP_OP_DELETE_OBJECT, &self.root_digest.bytes())?;
                 let (st, ack) = read_atp_frame(&mut tls)?;
                 let _ = tls.close_notify();

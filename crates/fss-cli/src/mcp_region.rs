@@ -1292,45 +1292,46 @@ pub fn project_registry_for_transport(
         let is_follow = is_follow_operation(row.operation_id);
         let is_stateful = is_stateful_or_effect_operation(row.operation_id);
 
-        let disposition = if !profile.qualified_authenticated_channel || profile.max_output_bytes == 0
-        {
-            TransportVerbDisposition::Omitted {
-                reason: "unqualified_transport_channel_or_output_ceiling".to_owned(),
-                error_id: "ERR-AGENT-PROTOCOL-001",
-            }
-        } else if is_follow && (!profile.supports_follow_stream || !profile.supports_live_cancellation)
-        {
-            TransportVerbDisposition::Omitted {
-                reason: "transport_lacks_qualified_follow_or_live_cancellation".to_owned(),
-                error_id: "ERR-AGENT-PROTOCOL-001",
-            }
-        } else if is_stateful
-            && (!profile.supports_stateful_effect_verbs || !profile.supports_live_cancellation)
-        {
-            TransportVerbDisposition::Omitted {
-                reason: "transport_lacks_stateful_effect_or_live_cancellation_qualification"
-                    .to_owned(),
-                error_id: "ERR-AGENT-PROTOCOL-001",
-            }
-        } else {
-            let mut narrower = Vec::new();
-            if !profile.supports_live_cancellation {
-                narrower.push(NarrowerGuarantee::NoLiveCooperativeCancellation);
-            }
-            if is_follow && !profile.supports_follow_stream {
-                narrower.push(NarrowerGuarantee::NoServerPushedFollowStream);
-            }
-            if profile.max_output_bytes < MAX_MCP_TOOL_OUTPUT_BYTES {
-                narrower.push(NarrowerGuarantee::ReducedOutputCeiling);
-            }
-            if narrower.is_empty() {
-                TransportVerbDisposition::AdmittedFull
-            } else {
-                TransportVerbDisposition::AdmittedNarrower {
-                    narrower_guarantees: narrower,
+        let disposition =
+            if !profile.qualified_authenticated_channel || profile.max_output_bytes == 0 {
+                TransportVerbDisposition::Omitted {
+                    reason: "unqualified_transport_channel_or_output_ceiling".to_owned(),
+                    error_id: "ERR-AGENT-PROTOCOL-001",
                 }
-            }
-        };
+            } else if is_follow
+                && (!profile.supports_follow_stream || !profile.supports_live_cancellation)
+            {
+                TransportVerbDisposition::Omitted {
+                    reason: "transport_lacks_qualified_follow_or_live_cancellation".to_owned(),
+                    error_id: "ERR-AGENT-PROTOCOL-001",
+                }
+            } else if is_stateful
+                && (!profile.supports_stateful_effect_verbs || !profile.supports_live_cancellation)
+            {
+                TransportVerbDisposition::Omitted {
+                    reason: "transport_lacks_stateful_effect_or_live_cancellation_qualification"
+                        .to_owned(),
+                    error_id: "ERR-AGENT-PROTOCOL-001",
+                }
+            } else {
+                let mut narrower = Vec::new();
+                if !profile.supports_live_cancellation {
+                    narrower.push(NarrowerGuarantee::NoLiveCooperativeCancellation);
+                }
+                if is_follow && !profile.supports_follow_stream {
+                    narrower.push(NarrowerGuarantee::NoServerPushedFollowStream);
+                }
+                if profile.max_output_bytes < MAX_MCP_TOOL_OUTPUT_BYTES {
+                    narrower.push(NarrowerGuarantee::ReducedOutputCeiling);
+                }
+                if narrower.is_empty() {
+                    TransportVerbDisposition::AdmittedFull
+                } else {
+                    TransportVerbDisposition::AdmittedNarrower {
+                        narrower_guarantees: narrower,
+                    }
+                }
+            };
 
         let equivalence_claimed = matches!(disposition, TransportVerbDisposition::AdmittedFull);
         match &disposition {

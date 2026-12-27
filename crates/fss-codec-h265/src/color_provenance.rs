@@ -203,8 +203,7 @@ pub fn convert_picture_for_sdr_detector(
         }
         (HdrTransferKind::HdrPqSt2084, ToneMapContract::ExplicitPqToSdr)
         | (HdrTransferKind::HdrHlg, ToneMapContract::ExplicitHlgToSdr) => {}
-        (kind, ToneMapContract::ExplicitPqToSdr)
-        | (kind, ToneMapContract::ExplicitHlgToSdr) => {
+        (kind, ToneMapContract::ExplicitPqToSdr) | (kind, ToneMapContract::ExplicitHlgToSdr) => {
             return Err(HdrProvenanceError::ToneMapContractMismatch {
                 expected: kind,
                 supplied: contract,
@@ -217,9 +216,9 @@ pub fn convert_picture_for_sdr_detector(
 
     // Select ITU-R matrix coefficients matching VUI matrix_coeffs (BT.601, BT.2020, or BT.709).
     let (kr_cr, kg_cb, kg_cr, kb_cb): (f32, f32, f32, f32) = match prov.matrix_coeffs {
-        5 | 6 => (1.402, 0.344136, 0.714136, 1.772),       // BT.601
-        9 => (1.4746, 0.164553, 0.571353, 1.8814),         // BT.2020 NCL
-        _ => (1.5748, 0.187324, 0.468124, 1.8556),         // BT.709 default
+        5 | 6 => (1.402, 0.344136, 0.714136, 1.772), // BT.601
+        9 => (1.4746, 0.164553, 0.571353, 1.8814),   // BT.2020 NCL
+        _ => (1.5748, 0.187324, 0.468124, 1.8556),   // BT.709 default
     };
 
     // Produce deterministic 8-bit RGB from the picture's 10-bit or 8-bit planes with exact
@@ -229,11 +228,9 @@ pub fn convert_picture_for_sdr_detector(
     let cw = w.div_ceil(2);
     let mut rgb = Vec::with_capacity(w.saturating_mul(h).saturating_mul(3));
 
-    if let (Some(y10), Some(cb10), Some(cr10)) = (
-        picture.luma_10bit(),
-        picture.cb_10bit(),
-        picture.cr_10bit(),
-    ) {
+    if let (Some(y10), Some(cb10), Some(cr10)) =
+        (picture.luma_10bit(), picture.cb_10bit(), picture.cr_10bit())
+    {
         for row in 0..h {
             let crow = row / 2;
             for col in 0..w {
@@ -260,8 +257,8 @@ pub fn convert_picture_for_sdr_detector(
                     ToneMapContract::NoneRefuseHdrToSdr => y_raw.clamp(0.0, 1.0),
                 };
                 let r = ((y_lin + kr_cr * cr_raw).clamp(0.0, 1.0) * 255.0).round() as u8;
-                let g = ((y_lin - kg_cb * cb_raw - kg_cr * cr_raw).clamp(0.0, 1.0) * 255.0)
-                    .round() as u8;
+                let g = ((y_lin - kg_cb * cb_raw - kg_cr * cr_raw).clamp(0.0, 1.0) * 255.0).round()
+                    as u8;
                 let b = ((y_lin + kb_cb * cb_raw).clamp(0.0, 1.0) * 255.0).round() as u8;
                 rgb.push(r);
                 rgb.push(g);

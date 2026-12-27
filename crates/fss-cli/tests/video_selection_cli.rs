@@ -98,7 +98,13 @@ fn run_command(command: &mut Command) -> Test<Output> {
     result
 }
 fn raw(args: &[OsString]) -> Test<Output> {
-    run_command(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-video")).args(args))
+    run_command(
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-video",
+        ))
+        .args(args),
+    )
 }
 fn successful(output: Output) -> Test<Vec<u8>> {
     assert!(
@@ -193,22 +199,25 @@ fn import(directory: &Directory, bytes: &[u8], format: &str, name: &str) -> Test
     let input = directory.0.join(format!("input-{name}"));
     fs::write(&input, bytes)?;
     let output = run_command(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-            .arg("import")
-            .arg("--root")
-            .arg(directory.root())
-            .args(["--site", SITE, "--input"])
-            .arg(&input)
-            .args([
-                "--sensor",
-                &format!("sensor:{name}"),
-                "--stream",
-                &format!("stream:{name}"),
-                "--receive-time-ns",
-                "1000000000",
-                "--media-format",
-                format,
-            ]),
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-file",
+        ))
+        .arg("import")
+        .arg("--root")
+        .arg(directory.root())
+        .args(["--site", SITE, "--input"])
+        .arg(&input)
+        .args([
+            "--sensor",
+            &format!("sensor:{name}"),
+            "--stream",
+            &format!("stream:{name}"),
+            "--receive-time-ns",
+            "1000000000",
+            "--media-format",
+            format,
+        ]),
     )?;
     let report = String::from_utf8(successful(output)?)?;
     let identities: Vec<_> = report

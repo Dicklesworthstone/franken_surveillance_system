@@ -232,7 +232,10 @@ impl fmt::Display for VoiSchedulerError {
                 "voi_scheduler_unnormalized_prior: sum={actual_sum_ppm} expected={PPM_SCALE}"
             ),
             Self::IncompleteLossMatrix { action_id } => {
-                write!(f, "voi_scheduler_incomplete_loss_matrix: action={action_id}")
+                write!(
+                    f,
+                    "voi_scheduler_incomplete_loss_matrix: action={action_id}"
+                )
             }
             Self::UnnormalizedLikelihood {
                 probe_id,
@@ -430,7 +433,11 @@ pub struct VoiDecision {
     pub decision_digest: ContentDigest,
 }
 
-fn check_id_bounded(value: &str, max_len: usize, label: &'static str) -> Result<(), VoiSchedulerError> {
+fn check_id_bounded(
+    value: &str,
+    max_len: usize,
+    label: &'static str,
+) -> Result<(), VoiSchedulerError> {
     if value.is_empty() || value.len() > max_len || validate_id(value).is_err() {
         return Err(VoiSchedulerError::Malformed(label));
     }
@@ -580,7 +587,10 @@ pub fn schedule_voi(request: &VoiScheduleRequest) -> Result<VoiDecision, VoiSche
                 action_id: action.action_id.clone(),
             });
         }
-        if action_map.insert(action.action_id.clone(), action).is_some() {
+        if action_map
+            .insert(action.action_id.clone(), action)
+            .is_some()
+        {
             return Err(VoiSchedulerError::DuplicateIdentifier {
                 kind: "action",
                 id: action.action_id.clone(),
@@ -599,7 +609,8 @@ pub fn schedule_voi(request: &VoiScheduleRequest) -> Result<VoiDecision, VoiSche
         if probe.shared_failure_domains.len() > MAX_VOI_DOMAINS {
             return Err(VoiSchedulerError::Malformed("probe_domains_bound"));
         }
-        if probe.likelihood_ppm.is_empty() || probe.likelihood_ppm.len() > MAX_VOI_OUTCOMES_PER_PROBE
+        if probe.likelihood_ppm.is_empty()
+            || probe.likelihood_ppm.len() > MAX_VOI_OUTCOMES_PER_PROBE
         {
             return Err(VoiSchedulerError::Malformed("probe_outcomes_count"));
         }
@@ -832,7 +843,8 @@ pub fn schedule_voi(request: &VoiScheduleRequest) -> Result<VoiDecision, VoiSche
                 let p_o_given_h = like_by_hyp.get(&h.hypothesis_id).copied().unwrap_or(0);
                 acc.saturating_add(u128::from(h.prior_ppm).saturating_mul(u128::from(p_o_given_h)))
             });
-            let marginal_probability_ppm = u32::try_from(marginal_ppm2 / PPM_U128).unwrap_or(PPM_SCALE);
+            let marginal_probability_ppm =
+                u32::try_from(marginal_ppm2 / PPM_U128).unwrap_or(PPM_SCALE);
 
             // Best admissible action conditional on observing `outcome_id`.
             let mut best_for_outcome: Option<(u128, u64, &str)> = None;
@@ -957,7 +969,9 @@ pub fn schedule_voi(request: &VoiScheduleRequest) -> Result<VoiDecision, VoiSche
         {
             VoiRecommendation::WaitOrWatch {
                 reason: "expected_loss_above_act_ceiling_and_no_positive_net_probe",
-                recheck_before_ns: request.decision_deadline_ns.min(request.anchor_valid_until_ns),
+                recheck_before_ns: request
+                    .decision_deadline_ns
+                    .min(request.anchor_valid_until_ns),
             }
         } else {
             VoiRecommendation::StopAndEscalate {

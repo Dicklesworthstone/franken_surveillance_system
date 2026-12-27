@@ -201,12 +201,18 @@ impl LoopbackTlsReplica {
                                 }
                                 ATP_OP_POR_CHALLENGE if payload.len() == 16 => {
                                     let offset = u64::from_be_bytes([
-                                        payload[0], payload[1], payload[2], payload[3],
-                                        payload[4], payload[5], payload[6], payload[7],
+                                        payload[0], payload[1], payload[2], payload[3], payload[4],
+                                        payload[5], payload[6], payload[7],
                                     ]) as usize;
                                     let len = u64::from_be_bytes([
-                                        payload[8], payload[9], payload[10], payload[11],
-                                        payload[12], payload[13], payload[14], payload[15],
+                                        payload[8],
+                                        payload[9],
+                                        payload[10],
+                                        payload[11],
+                                        payload[12],
+                                        payload[13],
+                                        payload[14],
+                                        payload[15],
                                     ]) as usize;
                                     if let Some(chunk) = &st.chunk
                                         && offset + len <= chunk.len()
@@ -456,7 +462,11 @@ fn rc_t11_remote_atp_raptorq_por_eviction_guard_cold_restore_and_deletion_closur
         for lost_esi in [0_u32, 3, 7, 11, 15] {
             st.symbols.remove(&lost_esi);
         }
-        assert_eq!(st.symbols.len(), 16, "exactly 16 surviving shards (11 source + 5 Cauchy repair)");
+        assert_eq!(
+            st.symbols.len(),
+            16,
+            "exactly 16 surviving shards (11 source + 5 Cauchy repair)"
+        );
         if let Some(chunk) = st.chunk.as_mut() {
             chunk[17] ^= 0xFF; // 1-byte silent bitrot in challenged range 0..512!
         }
@@ -553,7 +563,10 @@ fn rc_t11_remote_atp_raptorq_por_eviction_guard_cold_restore_and_deletion_closur
         &mut client_entropy,
         chunk_digest,
     )?;
-    assert_eq!(restored, fssp_chunk, "cold-host restore must match bit-for-bit");
+    assert_eq!(
+        restored, fssp_chunk,
+        "cold-host restore must match bit-for-bit"
+    );
 
     logger.emit(
         test_name,
@@ -658,7 +671,10 @@ fn rc_t11_remote_atp_raptorq_por_eviction_guard_cold_restore_and_deletion_closur
         &del_auth,
         TimestampNs(100_000),
     );
-    assert!(held_err.is_err(), "active legal hold must block deletion closure");
+    assert!(
+        held_err.is_err(),
+        "active legal hold must block deletion closure"
+    );
 
     // (b) If rep-west refuses remote deletion, closure MUST NOT claim UnreachabilityVerified!
     {

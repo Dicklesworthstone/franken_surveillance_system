@@ -74,25 +74,28 @@ impl Directory {
         }
         let input = self.0.join("retained-footage.mjpeg");
         fs::write(&input, recording)?;
-        let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-            .args(["import", "--root"])
-            .arg(root)
-            .args(["--site", "site:mcp-contract", "--input"])
-            .arg(input)
-            .args(["--sensor", "sensor:mcp-footage", "--stream", "stream:main"])
-            .args([
-                "--media-format",
-                "mjpeg",
-                "--receive-time-ns",
-                "10000000000000",
-                "--capture-start-ns",
-                "1000000000",
-                "--capture-uncertainty-ns",
-                "1000000",
-                "--assumed-fps",
-                "10",
-            ])
-            .output()?;
+        let output = Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-file",
+        ))
+        .args(["import", "--root"])
+        .arg(root)
+        .args(["--site", "site:mcp-contract", "--input"])
+        .arg(input)
+        .args(["--sensor", "sensor:mcp-footage", "--stream", "stream:main"])
+        .args([
+            "--media-format",
+            "mjpeg",
+            "--receive-time-ns",
+            "10000000000000",
+            "--capture-start-ns",
+            "1000000000",
+            "--capture-uncertainty-ns",
+            "1000000",
+            "--assumed-fps",
+            "10",
+        ])
+        .output()?;
         assert!(
             output.status.success(),
             "stdout={} stderr={}",

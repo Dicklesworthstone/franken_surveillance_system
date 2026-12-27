@@ -52,9 +52,7 @@ use fss_core::{
     EvidenceDelta, EvidenceDeltaBatch, Generation, LedgerAnchor, ModelGeneration, ObjectId, Plane,
     ReferenceLedger, TimestampNs,
 };
-use fss_graph_algorithms::projection::{
-    AbsenceBoundary, GraphUniverse, ProjectionAuthorityScope,
-};
+use fss_graph_algorithms::projection::{AbsenceBoundary, GraphUniverse, ProjectionAuthorityScope};
 use fss_graph_algorithms::typed_universes::TypedUniverseError;
 use fss_graph_algorithms::typed_universes::g_evidence::{
     CausalEvidenceGraph, EvidenceEdgeKind, EvidenceEffectOutcome, EvidenceGraphEdge,
@@ -73,7 +71,9 @@ use fss_model_ir::op::OpCode;
 use fss_model_ir::port::TensorPort;
 use fss_object::{HostSpoolIo, ObjectManifest, SpoolLimits};
 use fss_publication::custody_audit::{CustodyAuditLimits, audit_local_roots};
-use fss_publication::{LocalPublicationLimits, LocalRootPublisher, SlotName, inspect, read_verified};
+use fss_publication::{
+    LocalPublicationLimits, LocalRootPublisher, SlotName, inspect, read_verified,
+};
 use fss_tensor::{DType, Shape};
 
 /// Durable binary envelope magic for sealed [`OneVersionReplayBundle`] receipts (`FSS-109`).
@@ -298,7 +298,8 @@ impl PrivacyMaskRect {
     }
 
     fn decode_body(dec: &mut CanonicalDecoder<'_>) -> Result<Self, OneVersionReplayError> {
-        let map_e = |e: fss_core::ContractError| OneVersionReplayError::MalformedWire(e.to_string());
+        let map_e =
+            |e: fss_core::ContractError| OneVersionReplayError::MalformedWire(e.to_string());
         Ok(Self {
             x: dec.u32().map_err(map_e)?,
             y: dec.u32().map_err(map_e)?,
@@ -368,7 +369,12 @@ pub fn build_deterministic_rgb_fixture(
     mask: PrivacyMaskRect,
     seed: u8,
 ) -> Vec<u8> {
-    let mut pixels = vec![0_u8; (width as usize).saturating_mul(height as usize).saturating_mul(3)];
+    let mut pixels = vec![
+        0_u8;
+        (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(3)
+    ];
     for y in 0..height {
         for x in 0..width {
             let idx = ((y as usize) * (width as usize) + (x as usize)) * 3;
@@ -778,16 +784,19 @@ impl OneVersionReplayBundle {
     /// Decodes and verifies a canonical `FSS-109` `FSS199R1` v1 checksummed envelope fail-closed.
     pub fn from_wire_bytes(raw: &[u8]) -> Result<Self, OneVersionReplayError> {
         let frame = Self::durable_format().decode(raw)?;
-        let map_e = |e: fss_core::ContractError| OneVersionReplayError::MalformedWire(e.to_string());
+        let map_e =
+            |e: fss_core::ContractError| OneVersionReplayError::MalformedWire(e.to_string());
         let mut dec = CanonicalDecoder::new(frame.payload());
 
         let format_version = dec.u32().map_err(map_e)?;
         if format_version != ONE_VERSION_REPLAY_VERSION {
-            return Err(OneVersionReplayError::Durable(DurableError::UnknownVersion {
-                expected_min: ONE_VERSION_REPLAY_VERSION,
-                expected_max: ONE_VERSION_REPLAY_VERSION,
-                actual: format_version,
-            }));
+            return Err(OneVersionReplayError::Durable(
+                DurableError::UnknownVersion {
+                    expected_min: ONE_VERSION_REPLAY_VERSION,
+                    expected_max: ONE_VERSION_REPLAY_VERSION,
+                    actual: format_version,
+                },
+            ));
         }
         let scenario_id = dec.text().map_err(map_e)?.to_owned();
         validate_label("scenario_id", &scenario_id)?;
@@ -940,7 +949,9 @@ pub fn execute_and_publish_one_version_replay(
     let expected_rgb_len = (scenario.width as usize)
         .checked_mul(scenario.height as usize)
         .and_then(|px| px.checked_mul(3))
-        .ok_or_else(|| OneVersionReplayError::InvalidInput("pixel buffer size overflow".to_owned()))?;
+        .ok_or_else(|| {
+            OneVersionReplayError::InvalidInput("pixel buffer size overflow".to_owned())
+        })?;
     if scenario.raw_rgb_pixels.len() != expected_rgb_len {
         return Err(OneVersionReplayError::InvalidInput(format!(
             "raw_rgb_pixels length {} != expected {expected_rgb_len}",
@@ -1078,18 +1089,16 @@ pub fn execute_and_publish_one_version_replay(
         ],
         max_nodes: 32,
     };
-    let prepared = prepare(&model_graph, &spec).map_err(|e| {
-        OneVersionReplayError::SubsystemFailure {
+    let prepared =
+        prepare(&model_graph, &spec).map_err(|e| OneVersionReplayError::SubsystemFailure {
             stage: "model_prepare",
             detail: e.to_string(),
-        }
-    })?;
-    let exec_receipt = execute(&model_graph, &prepared).map_err(|e| {
-        OneVersionReplayError::SubsystemFailure {
+        })?;
+    let exec_receipt =
+        execute(&model_graph, &prepared).map_err(|e| OneVersionReplayError::SubsystemFailure {
             stage: "model_execute",
             detail: e.to_string(),
-        }
-    })?;
+        })?;
     let (model_output_digest, nodes_evaluated) = match exec_receipt.outcome {
         InvocationOutcome::Completed {
             ref outputs,
@@ -1107,7 +1116,9 @@ pub fn execute_and_publish_one_version_replay(
         other => {
             return Err(OneVersionReplayError::SubsystemFailure {
                 stage: "model_execute",
-                detail: format!("non-completed model outcome refused without laundering: {other:?}"),
+                detail: format!(
+                    "non-completed model outcome refused without laundering: {other:?}"
+                ),
             });
         }
     };
@@ -1322,7 +1333,9 @@ pub fn execute_and_publish_one_version_replay(
     // STAGE 4: EVENT & CANONICAL LEDGER (One ordered EvidenceDeltaBatch!)
     // =========================================================================
     let validity = CaptureInterval::new(scenario.capture_start_ns, scenario.capture_end_ns)
-        .map_err(|e| OneVersionReplayError::InvalidInput(format!("invalid capture interval: {e}")))?;
+        .map_err(|e| {
+            OneVersionReplayError::InvalidInput(format!("invalid capture interval: {e}"))
+        })?;
     let batch_id = BatchId::parse(&scenario.batch_id)
         .map_err(|e| OneVersionReplayError::InvalidInput(format!("invalid batch_id: {e}")))?;
 
@@ -1433,12 +1446,13 @@ pub fn execute_and_publish_one_version_replay(
                 .to_owned(),
         ));
     }
-    let mut publisher = LocalRootPublisher::open(publish_dir, publication_limits()).map_err(|e| {
-        OneVersionReplayError::SubsystemFailure {
-            stage: "atp_open",
-            detail: e.to_string(),
-        }
-    })?;
+    let mut publisher =
+        LocalRootPublisher::open(publish_dir, publication_limits()).map_err(|e| {
+            OneVersionReplayError::SubsystemFailure {
+                stage: "atp_open",
+                detail: e.to_string(),
+            }
+        })?;
 
     let media_child = publisher.stage_object(&jpeg_bytes).map_err(|e| {
         OneVersionReplayError::SubsystemFailure {
@@ -1531,18 +1545,19 @@ pub fn execute_and_publish_one_version_replay(
         journal_digest: Some(prepared_batch.batch_digest),
         error_id: None,
     };
-    transfer_receipt.validate().map_err(|e| {
-        OneVersionReplayError::SubsystemFailure {
+    transfer_receipt
+        .validate()
+        .map_err(|e| OneVersionReplayError::SubsystemFailure {
             stage: "atp_transfer_receipt",
             detail: e.to_string(),
-        }
-    })?;
-    let transfer_receipt_digest = transfer_receipt.receipt_digest().map_err(|e| {
-        OneVersionReplayError::SubsystemFailure {
-            stage: "atp_transfer_receipt_digest",
-            detail: e.to_string(),
-        }
-    })?;
+        })?;
+    let transfer_receipt_digest =
+        transfer_receipt
+            .receipt_digest()
+            .map_err(|e| OneVersionReplayError::SubsystemFailure {
+                stage: "atp_transfer_receipt_digest",
+                detail: e.to_string(),
+            })?;
 
     // Audit local custody immediately to verify root-last invariants on disk!
     let audit = audit_local_roots(
@@ -1680,8 +1695,8 @@ pub fn verify_published_one_version_replay(
         ));
     }
 
-    let manifest_bytes =
-        read_verified(publish_dir, visible.root, MAX_REPLAY_BUNDLE_WIRE_BYTES).map_err(|e| {
+    let manifest_bytes = read_verified(publish_dir, visible.root, MAX_REPLAY_BUNDLE_WIRE_BYTES)
+        .map_err(|e| {
             OneVersionReplayError::SwappedOrBrokenAncestry(format!(
                 "cold read manifest failed: {e}"
             ))
@@ -1810,8 +1825,8 @@ pub fn verify_published_one_version_replay(
         ));
     }
     // Re-decode G_evidence wire bytes to guarantee structural integrity on cold host!
-    let (_decoded_graph, _migration) =
-        CausalEvidenceGraph::from_canonical_bytes(&graph_bytes).map_err(|e| {
+    let (_decoded_graph, _migration) = CausalEvidenceGraph::from_canonical_bytes(&graph_bytes)
+        .map_err(|e| {
             OneVersionReplayError::SwappedOrBrokenAncestry(format!(
                 "published G_evidence failed cold canonical decode: {e}"
             ))

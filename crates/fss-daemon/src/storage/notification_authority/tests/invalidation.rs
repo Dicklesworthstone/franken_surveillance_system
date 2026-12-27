@@ -364,10 +364,16 @@ fn single_sensor_dispatch_requires_exact_privacy_receipt_and_current_generation(
     }
     let intent = single_standing_intent(&mut fixture, Some(&receipt))?;
     fixture.storage.with_standing_alert_authority(
-        &intent, fixture.regions.storage_ledger_cx(), fixture.regions.region_tree(), || (),
+        &intent,
+        fixture.regions.storage_ledger_cx(),
+        fixture.regions.region_tree(),
+        || (),
     )?;
     let (_, next_generation) = install_policy(&fixture, &[[0, 0, 8, 8]])?;
-    assert!(next_generation > generation, "same policy bytes still have a newer authority generation");
+    assert!(
+        next_generation > generation,
+        "same policy bytes still have a newer authority generation"
+    );
     assert_standing_refused(&fixture, &intent)?;
     assert!(single_standing_intent(&mut fixture, Some(&receipt)).is_err());
     Ok(())

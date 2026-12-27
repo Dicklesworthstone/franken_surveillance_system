@@ -308,23 +308,26 @@ fn success(output: &Output) {
 fn import(directory: &OwnedDirectory, name: &str, sensor: &str, level: u8) -> TestResult<String> {
     let input = directory.0.join(format!("{name}.mjpeg"));
     fs::write(&input, quiet_scene(level)?)?;
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(directory.root())
-        .args(["--site", SITE, "--input"])
-        .arg(&input)
-        .args(["--sensor", sensor, "--stream", &format!("stream:{name}")])
-        .args([
-            "--media-format",
-            "mjpeg",
-            "--receive-time-ns",
-            "10000000000000",
-        ])
-        .args(["--capture-start-ns", "1000000000"])
-        .args(["--capture-uncertainty-ns", "1000000"])
-        .args(["--assumed-fps", "10"])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(directory.root())
+    .args(["--site", SITE, "--input"])
+    .arg(&input)
+    .args(["--sensor", sensor, "--stream", &format!("stream:{name}")])
+    .args([
+        "--media-format",
+        "mjpeg",
+        "--receive-time-ns",
+        "10000000000000",
+    ])
+    .args(["--capture-start-ns", "1000000000"])
+    .args(["--capture-uncertainty-ns", "1000000"])
+    .args(["--assumed-fps", "10"])
+    .output()?;
     success(&output);
     fs::remove_file(input)?;
     Ok(String::from_utf8(output.stdout)?
@@ -334,7 +337,10 @@ fn import(directory: &OwnedDirectory, name: &str, sensor: &str, level: u8) -> Te
 }
 
 fn watch(root: &Path, import_id: &str, zones: &[&str], extra: &[&str]) -> TestResult<Json> {
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ));
     command.arg("watch").arg("--root").arg(root).args([
         "--site",
         SITE,
@@ -367,10 +373,13 @@ fn retain(root: &Path, import_id: &str, zones: &[&str]) -> TestResult {
 }
 
 fn graph(args: &[&std::ffi::OsStr]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg("graph")
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg("graph")
+    .args(args)
+    .output()?)
 }
 
 fn single_points(root: &Path, site: &str) -> TestResult<Output> {

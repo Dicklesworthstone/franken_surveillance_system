@@ -374,7 +374,10 @@ impl fmt::Display for CertifiedAbsenceError {
         match self {
             Self::InvalidField(msg) => write!(f, "invalid certified-absence field: {msg}"),
             Self::MutableGenerationForbidden(gen_id) => {
-                write!(f, "mutable generation pin forbidden in certified absence: {gen_id}")
+                write!(
+                    f,
+                    "mutable generation pin forbidden in certified absence: {gen_id}"
+                )
             }
             Self::InvalidInterval(msg) => write!(f, "invalid certified-absence interval: {msg}"),
             Self::SiteLineageMismatch { declared, anchor } => write!(
@@ -428,8 +431,15 @@ fn is_mutable_latest(value: &str) -> bool {
     lower == "latest" || lower.ends_with(":latest") || lower.ends_with("/latest")
 }
 
-fn validate_non_empty_text(name: &str, value: &str, max_len: usize) -> Result<(), CertifiedAbsenceError> {
-    if value.trim().is_empty() || value.len() > max_len || value.bytes().any(|b| b.is_ascii_control()) {
+fn validate_non_empty_text(
+    name: &str,
+    value: &str,
+    max_len: usize,
+) -> Result<(), CertifiedAbsenceError> {
+    if value.trim().is_empty()
+        || value.len() > max_len
+        || value.bytes().any(|b| b.is_ascii_control())
+    {
         return Err(CertifiedAbsenceError::InvalidField(name.to_owned()));
     }
     Ok(())
@@ -452,7 +462,11 @@ impl CertifiedAbsenceObject {
         }
         validate_non_empty_text("domain_spec.predicate", &input.domain_spec.predicate, 8192)?;
         validate_non_empty_text("domain_spec.domain", &input.domain_spec.domain, 8192)?;
-        validate_non_empty_text("domain_spec.site_lineage", &input.domain_spec.site_lineage, 256)?;
+        validate_non_empty_text(
+            "domain_spec.site_lineage",
+            &input.domain_spec.site_lineage,
+            256,
+        )?;
         if input.domain_spec.site_lineage != input.anchor.site_lineage {
             return Err(CertifiedAbsenceError::SiteLineageMismatch {
                 declared: input.domain_spec.site_lineage,
@@ -636,7 +650,8 @@ impl CertifiedAbsenceObject {
         }
 
         // 4. Coverage witness checks.
-        let mut coverage_witness_ids: Vec<String> = Vec::with_capacity(input.coverage.witnesses.len());
+        let mut coverage_witness_ids: Vec<String> =
+            Vec::with_capacity(input.coverage.witnesses.len());
         let mut observed_domain_union: BTreeSet<String> = BTreeSet::new();
         if input.coverage.witnesses.is_empty() {
             refusal_reasons.insert("coverage_witness_missing".to_owned());
@@ -1268,7 +1283,9 @@ fn encode_string_set(set: &BTreeSet<String>, enc: &mut CanonicalEncoder) {
     }
 }
 
-fn decode_string_set(dec: &mut CanonicalDecoder<'_>) -> Result<BTreeSet<String>, CertifiedAbsenceError> {
+fn decode_string_set(
+    dec: &mut CanonicalDecoder<'_>,
+) -> Result<BTreeSet<String>, CertifiedAbsenceError> {
     let count = usize::try_from(dec.u64()?)
         .map_err(|_| CertifiedAbsenceError::Durable("string set length overflow".to_owned()))?;
     if count > 4096 {

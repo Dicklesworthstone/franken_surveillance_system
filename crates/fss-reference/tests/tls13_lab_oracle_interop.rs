@@ -262,13 +262,21 @@ impl KeyAlgo {
                 ],
                 dir,
             ),
-            Self::Ed25519 => run_openssl(&["genpkey", "-algorithm", "ED25519", "-out", out_file], dir),
+            Self::Ed25519 => {
+                run_openssl(&["genpkey", "-algorithm", "ED25519", "-out", out_file], dir)
+            }
         }
     }
 
     fn sig_args(self) -> &'static [&'static str] {
         match self {
-            Self::RsaPss => &["-sha256", "-sigopt", "rsa_padding_mode:pss", "-sigopt", "rsa_pss_saltlen:32"],
+            Self::RsaPss => &[
+                "-sha256",
+                "-sigopt",
+                "rsa_padding_mode:pss",
+                "-sigopt",
+                "rsa_pss_saltlen:32",
+            ],
             Self::EcdsaP256 => &["-sha256"],
             Self::Ed25519 => &[],
         }
@@ -502,7 +510,11 @@ fn rc_t06_openssl_interop_rsa_pss_ecdsa_p256_ed25519_and_unifi_ip_san_pin() -> T
         tls.flush()?;
         let mut reply = vec![0_u8; msg.len()];
         tls.read_exact(&mut reply)?;
-        let mut expected: Vec<u8> = msg.as_bytes()[..msg.len() - 1].iter().copied().rev().collect();
+        let mut expected: Vec<u8> = msg.as_bytes()[..msg.len() - 1]
+            .iter()
+            .copied()
+            .rev()
+            .collect();
         expected.push(b'\n');
         if reply != expected {
             return Err(format!(
@@ -581,7 +593,10 @@ fn rc_t06_openssl_interop_rsa_pss_ecdsa_p256_ed25519_and_unifi_ip_san_pin() -> T
     let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
 
     for (mode, trust) in [
-        ("custom_ca_pem", TlsTrustPolicy::from_pem_bundle(&unifi_pem)?),
+        (
+            "custom_ca_pem",
+            TlsTrustPolicy::from_pem_bundle(&unifi_pem)?,
+        ),
         ("spki_pin", TlsTrustPolicy::from_pinned_leaf_spki(spki_pin)),
     ] {
         let cfg = Tls13ClientConfig {
@@ -758,14 +773,18 @@ fn rc_t06_openssl_large_17mib_stream_with_key_update_std_io_and_asupersync() -> 
                 let n = std::future::poll_fn(|cx| {
                     let mut rb = ReadBuf::new(&mut resp[roff..]);
                     match Pin::new(&mut async_tls).poll_read(cx, &mut rb) {
-                        Poll::Ready(Ok(())) => Poll::Ready(Ok::<usize, io::Error>(rb.filled().len())),
+                        Poll::Ready(Ok(())) => {
+                            Poll::Ready(Ok::<usize, io::Error>(rb.filled().len()))
+                        }
                         Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
                         Poll::Pending => Poll::Pending,
                     }
                 })
                 .await?;
                 if n == 0 {
-                    return Err::<(u64, usize, usize), Box<dyn Error>>("unexpected EOF on AsyncTls13Stream".into());
+                    return Err::<(u64, usize, usize), Box<dyn Error>>(
+                        "unexpected EOF on AsyncTls13Stream".into(),
+                    );
                 }
                 roff += n;
             }
@@ -775,7 +794,11 @@ fn rc_t06_openssl_large_17mib_stream_with_key_update_std_io_and_asupersync() -> 
             moved += 4096;
         }
         std::future::poll_fn(|cx| Pin::new(&mut async_tls).poll_shutdown(cx)).await?;
-        Ok((moved, async_tls.key_updates_sent(), async_tls.key_updates_received()))
+        Ok((
+            moved,
+            async_tls.key_updates_sent(),
+            async_tls.key_updates_received(),
+        ))
     })?;
     if ku_sent < 1 || ku_recv < 1 {
         return Err(format!(

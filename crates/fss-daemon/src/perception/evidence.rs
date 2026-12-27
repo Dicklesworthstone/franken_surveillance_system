@@ -36,7 +36,9 @@ impl DecisionAccumulator {
         &mut self,
         mut incoming: Vec<LiveCorroborationDecision>,
     ) -> Result<(), DaemonError> {
-        self.decisions.len().checked_add(incoming.len())
+        self.decisions
+            .len()
+            .checked_add(incoming.len())
             .filter(|count| *count <= MAX_PERCEPTION_DECISIONS)
             .ok_or(DaemonError::EventHistoryBudgetExhausted)?;
         let mut admitted_bytes = self.proof_bytes;
@@ -45,11 +47,14 @@ impl DecisionAccumulator {
                 if proof.objects().len() > MAX_LIVE_EXPLANATION_OBJECTS {
                     return Err(DaemonError::EventHistoryBudgetExhausted);
                 }
-                let proof_bytes = proof.objects().iter().try_fold(0_usize, |total, (_, bytes)| {
-                    total.checked_add(bytes.len())
-                }).filter(|bytes| *bytes <= MAX_LIVE_EXPLANATION_BYTES)
+                let proof_bytes = proof
+                    .objects()
+                    .iter()
+                    .try_fold(0_usize, |total, (_, bytes)| total.checked_add(bytes.len()))
+                    .filter(|bytes| *bytes <= MAX_LIVE_EXPLANATION_BYTES)
                     .ok_or(DaemonError::EventHistoryBudgetExhausted)?;
-                admitted_bytes = admitted_bytes.checked_add(proof_bytes)
+                admitted_bytes = admitted_bytes
+                    .checked_add(proof_bytes)
                     .filter(|bytes| *bytes <= MAX_PERCEPTION_EVIDENCE_BYTES)
                     .ok_or(DaemonError::EventHistoryBudgetExhausted)?;
             }
@@ -101,9 +106,11 @@ impl PerceptionTickOutcome {
                 (None, None) => continue,
                 (Some(_), Some(proof)) => {
                     if proof.objects().len() > MAX_LIVE_EXPLANATION_OBJECTS
-                        || proof.objects().iter().try_fold(0_usize, |sum, (_, bytes)| {
-                            sum.checked_add(bytes.len())
-                        }).is_none_or(|sum| sum > MAX_LIVE_EXPLANATION_BYTES)
+                        || proof
+                            .objects()
+                            .iter()
+                            .try_fold(0_usize, |sum, (_, bytes)| sum.checked_add(bytes.len()))
+                            .is_none_or(|sum| sum > MAX_LIVE_EXPLANATION_BYTES)
                     {
                         return Err(DaemonError::EventHistoryBudgetExhausted);
                     }
@@ -130,11 +137,8 @@ impl PerceptionTickOutcome {
             let proof = decision
                 .retained_proof()
                 .ok_or_else(|| invalid("live event has no complete explanation"))?;
-            let verified = verify_live_explanation(
-                event,
-                proof.explanation_digest(),
-                proof.objects(),
-            )?;
+            let verified =
+                verify_live_explanation(event, proof.explanation_digest(), proof.objects())?;
             let mut observed: Vec<_> = verified.observations.iter().collect();
             // Live decisions seal observations in sensor order, whereas the proof
             // preserves mechanism-pair order. Digest-only sorting changes that contract.
@@ -142,7 +146,8 @@ impl PerceptionTickOutcome {
                 (&left.sensor_id, left.observation_digest())
                     .cmp(&(&right.sensor_id, right.observation_digest()))
             });
-            let observed: Vec<_> = observed.into_iter()
+            let observed: Vec<_> = observed
+                .into_iter()
                 .map(LiveObservation::observation_digest)
                 .collect();
             if observed != decision.observation_digests
@@ -151,7 +156,9 @@ impl PerceptionTickOutcome {
                 || Some(&verified.proof.match_mechanism) != decision.match_mechanism.as_ref()
                 || verified.clock_receipts != decision.clock_receipts
             {
-                return Err(invalid("live decision differs from its verified explanation"));
+                return Err(invalid(
+                    "live decision differs from its verified explanation",
+                ));
             }
             let sensors = verified
                 .observations
@@ -224,8 +231,13 @@ impl PreparedPerceptionEvidence {
         &self.references
     }
 
-    pub(crate) fn event_sensors(&self, event: &EventHypothesis) -> Result<Vec<SensorId>, DaemonError> {
-        let binding = self.events.get(&event.revision_digest())
+    pub(crate) fn event_sensors(
+        &self,
+        event: &EventHypothesis,
+    ) -> Result<Vec<SensorId>, DaemonError> {
+        let binding = self
+            .events
+            .get(&event.revision_digest())
             .ok_or_else(|| invalid("event has no prepared observation sensor scope"))?;
         Ok(binding.sensors.iter().cloned().collect())
     }
@@ -241,11 +253,14 @@ impl PreparedPerceptionEvidence {
         let mut seen = BTreeSet::new();
         for (event, sensors) in events {
             let revision = event.revision_digest();
-            let expected = self.events
+            let expected = self
+                .events
                 .get(&revision)
                 .ok_or_else(|| invalid("event publication has no prepared explanation"))?;
             if sensors.iter().cloned().collect::<BTreeSet<_>>() != expected.sensors {
-                return Err(invalid("event publication changed its explanation sensor scope"));
+                return Err(invalid(
+                    "event publication changed its explanation sensor scope",
+                ));
             }
             seen.insert(revision);
         }
@@ -285,11 +300,15 @@ fn insert_object(
     bytes: Vec<u8>,
 ) -> Result<(), DaemonError> {
     if ContentDigest::sha256(&bytes) != digest {
-        return Err(invalid("live explanation preimage does not match its digest"));
+        return Err(invalid(
+            "live explanation preimage does not match its digest",
+        ));
     }
     if let Some(previous) = objects.get(&digest) {
         if previous != &bytes {
-            return Err(invalid("live explanation digest has different immutable bytes"));
+            return Err(invalid(
+                "live explanation digest has different immutable bytes",
+            ));
         }
     } else {
         objects.insert(digest, bytes);

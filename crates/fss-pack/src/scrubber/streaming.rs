@@ -155,7 +155,10 @@ impl PackScan {
             return true;
         }
         pass.work.charged_bytes += count as u64;
-        if let Err(error) = read(self.offset, &mut self.fixed[self.filled..self.filled + count]) {
+        if let Err(error) = read(
+            self.offset,
+            &mut self.fixed[self.filled..self.filled + count],
+        ) {
             self.finding(pass, ScrubFailureKind::IoError, error.to_string());
             self.phase = Phase::Done;
             return true;
@@ -180,7 +183,12 @@ impl PackScan {
             });
         }
         if self.records.len() == self.records.capacity() {
-            let capacity = self.records.capacity().max(64).saturating_mul(2).min(maximum_entries);
+            let capacity = self
+                .records
+                .capacity()
+                .max(64)
+                .saturating_mul(2)
+                .min(maximum_entries);
             self.records
                 .try_reserve_exact(capacity - self.records.len())
                 .map_err(|_| {
@@ -244,32 +252,53 @@ impl PackScan {
                         self.footer_offset = self.record_offset;
                         self.phase = Phase::FooterPrefix;
                     } else {
-                        self.stop(pass, ScrubFailureKind::InvalidRecordHeader, "invalid physical record or footer magic");
+                        self.stop(
+                            pass,
+                            ScrubFailureKind::InvalidRecordHeader,
+                            "invalid physical record or footer magic",
+                        );
                     }
                 }
                 Phase::Header => {
                     if self.filled < PACK_RECORD_HEADER_LEN {
-                        if !self.read_fixed(read, PACK_RECORD_HEADER_LEN, PACK_RECORD_HEADER_LEN, budget, pass) {
+                        if !self.read_fixed(
+                            read,
+                            PACK_RECORD_HEADER_LEN,
+                            PACK_RECORD_HEADER_LEN,
+                            budget,
+                            pass,
+                        ) {
                             return Ok(false);
                         }
                         continue;
                     }
                     let mut bytes = [0; PACK_RECORD_HEADER_LEN];
                     bytes.copy_from_slice(&self.fixed[..PACK_RECORD_HEADER_LEN]);
-                    let header = match decode_record_header(self.pack_id, self.record_offset, &bytes) {
-                        Ok(header) => header,
-                        Err(error) => {
-                            self.finding(pass, ScrubFailureKind::InvalidRecordHeader, error.to_string());
-                            self.phase = Phase::Done;
-                            continue;
-                        }
-                    };
+                    let header =
+                        match decode_record_header(self.pack_id, self.record_offset, &bytes) {
+                            Ok(header) => header,
+                            Err(error) => {
+                                self.finding(
+                                    pass,
+                                    ScrubFailureKind::InvalidRecordHeader,
+                                    error.to_string(),
+                                );
+                                self.phase = Phase::Done;
+                                continue;
+                            }
+                        };
                     self.record_header = Some(header);
                     if header.payload_len > DEFAULT_MAX_OBJECT_BYTES
-                        || header.payload_len.checked_add(PACK_RECORD_TRAILER_LEN as u64)
+                        || header
+                            .payload_len
+                            .checked_add(PACK_RECORD_TRAILER_LEN as u64)
                             .is_none_or(|bytes| bytes > self.file_len - self.offset)
                     {
-                        self.stop(pass, ScrubFailureKind::InvalidRecordHeader, "physical record payload exceeds admitted object or file bounds");
+                        self.stop(
+                            pass,
+                            ScrubFailureKind::InvalidRecordHeader,
+                            "physical record payload exceeds admitted object or file bounds",
+                        );
                         continue;
                     }
                     self.remember_record(header)?;
@@ -285,9 +314,11 @@ impl PackScan {
                         self.phase = Phase::RecordTrailer;
                         continue;
                     }
-                    let count = self.payload_remaining
+                    let count = self
+                        .payload_remaining
                         .min(READ_CHUNK_BYTES as u64)
-                        .min(budget.max_bytes - pass.work.charged_bytes) as usize;
+                        .min(budget.max_bytes - pass.work.charged_bytes)
+                        as usize;
                     if count == 0 {
                         return Ok(false);
                     }
@@ -305,27 +336,49 @@ impl PackScan {
                 }
                 Phase::RecordTrailer => {
                     if self.filled < PACK_RECORD_TRAILER_LEN {
-                        if !self.read_fixed(read, PACK_RECORD_TRAILER_LEN, PACK_RECORD_TRAILER_LEN, budget, pass) {
+                        if !self.read_fixed(
+                            read,
+                            PACK_RECORD_TRAILER_LEN,
+                            PACK_RECORD_TRAILER_LEN,
+                            budget,
+                            pass,
+                        ) {
                             return Ok(false);
                         }
                         continue;
                     }
                     let header = self.record_header.ok_or(PackError::ArithmeticOverflow)?;
                     let actual_crc = self.crc.finalize();
-                    let stored_crc = u32::from_be_bytes(self.fixed[..4].try_into().map_err(|_| PackError::ArithmeticOverflow)?);
+                    let stored_crc = u32::from_be_bytes(
+                        self.fixed[..4]
+                            .try_into()
+                            .map_err(|_| PackError::ArithmeticOverflow)?,
+                    );
                     let actual_digest = ContentDigest::new(
                         DigestAlgorithm::Sha256,
-                        self.payload_hash.clone().finalize().map_err(|_| PackError::ArithmeticOverflow)?,
+                        self.payload_hash
+                            .clone()
+                            .finalize()
+                            .map_err(|_| PackError::ArithmeticOverflow)?,
                     );
                     if actual_crc != stored_crc {
-                        self.finding(pass, ScrubFailureKind::CrcMismatch, "physical record CRC32C mismatch".to_owned());
+                        self.finding(
+                            pass,
+                            ScrubFailureKind::CrcMismatch,
+                            "physical record CRC32C mismatch".to_owned(),
+                        );
                     }
                     if actual_digest != header.digest() {
-                        self.finding(pass, ScrubFailureKind::ObjectDigestMismatch, "physical record payload SHA-256 mismatch".to_owned());
+                        self.finding(
+                            pass,
+                            ScrubFailureKind::ObjectDigestMismatch,
+                            "physical record payload SHA-256 mismatch".to_owned(),
+                        );
                     }
                     if actual_crc == stored_crc && actual_digest == header.digest() {
                         pass.verified_objects += 1;
-                        pass.verified_bytes = pass.verified_bytes
+                        pass.verified_bytes = pass
+                            .verified_bytes
                             .checked_add(header.payload_len + PACK_RECORD_OVERHEAD_LEN as u64)
                             .ok_or(PackError::ArithmeticOverflow)?;
                     }
@@ -337,26 +390,51 @@ impl PackScan {
                 }
                 Phase::FooterPrefix => {
                     if self.filled < PACK_FOOTER_PREFIX_LEN {
-                        if !self.read_fixed(read, PACK_FOOTER_PREFIX_LEN, PACK_FOOTER_PREFIX_LEN, budget, pass) {
+                        if !self.read_fixed(
+                            read,
+                            PACK_FOOTER_PREFIX_LEN,
+                            PACK_FOOTER_PREFIX_LEN,
+                            budget,
+                            pass,
+                        ) {
                             return Ok(false);
                         }
                         continue;
                     }
-                    let count = u64::from_be_bytes(self.fixed[4..12].try_into().map_err(|_| PackError::ArithmeticOverflow)?);
-                    let remaining = count.checked_mul(PACK_FOOTER_ENTRY_LEN as u64)
+                    let count = u64::from_be_bytes(
+                        self.fixed[4..12]
+                            .try_into()
+                            .map_err(|_| PackError::ArithmeticOverflow)?,
+                    );
+                    let remaining = count
+                        .checked_mul(PACK_FOOTER_ENTRY_LEN as u64)
                         .and_then(|n| n.checked_add(PACK_FOOTER_TAIL_LEN as u64));
                     if count != self.records.len() as u64
                         || remaining != Some(self.file_len - self.offset)
                     {
-                        self.stop(pass, ScrubFailureKind::CorruptFooter, "sealed footer count or length differs from physical record inventory");
+                        self.stop(
+                            pass,
+                            ScrubFailureKind::CorruptFooter,
+                            "sealed footer count or length differs from physical record inventory",
+                        );
                         continue;
                     }
                     self.filled = 0;
-                    self.phase = if count == 0 { Phase::FooterTail } else { Phase::FooterEntry };
+                    self.phase = if count == 0 {
+                        Phase::FooterTail
+                    } else {
+                        Phase::FooterEntry
+                    };
                 }
                 Phase::FooterEntry => {
                     if self.filled < PACK_FOOTER_ENTRY_LEN {
-                        if !self.read_fixed(read, PACK_FOOTER_ENTRY_LEN, PACK_FOOTER_ENTRY_LEN, budget, pass) {
+                        if !self.read_fixed(
+                            read,
+                            PACK_FOOTER_ENTRY_LEN,
+                            PACK_FOOTER_ENTRY_LEN,
+                            budget,
+                            pass,
+                        ) {
                             return Ok(false);
                         }
                         continue;
@@ -365,15 +443,34 @@ impl PackScan {
                     sha256.copy_from_slice(&self.fixed[..32]);
                     let entry = PackFooterEntry {
                         sha256,
-                        offset: u64::from_be_bytes(self.fixed[32..40].try_into().map_err(|_| PackError::ArithmeticOverflow)?),
-                        len: u64::from_be_bytes(self.fixed[40..48].try_into().map_err(|_| PackError::ArithmeticOverflow)?),
+                        offset: u64::from_be_bytes(
+                            self.fixed[32..40]
+                                .try_into()
+                                .map_err(|_| PackError::ArithmeticOverflow)?,
+                        ),
+                        len: u64::from_be_bytes(
+                            self.fixed[40..48]
+                                .try_into()
+                                .map_err(|_| PackError::ArithmeticOverflow)?,
+                        ),
                         kind: u16::from_be_bytes([self.fixed[48], self.fixed[49]]),
                         flags: u16::from_be_bytes([self.fixed[50], self.fixed[51]]),
                     };
-                    let matches = self.records.binary_search_by_key(&entry.offset, |record| record.offset)
+                    let matches = self
+                        .records
+                        .binary_search_by_key(&entry.offset, |record| record.offset)
                         .is_ok_and(|index| self.records[index] == entry);
-                    if self.last_footer_entry.is_some_and(|previous| previous >= entry) || !matches {
-                        self.finding(pass, ScrubFailureKind::CorruptFooter, "sealed footer is not an exact canonically ordered physical inventory".to_owned());
+                    if self
+                        .last_footer_entry
+                        .is_some_and(|previous| previous >= entry)
+                        || !matches
+                    {
+                        self.finding(
+                            pass,
+                            ScrubFailureKind::CorruptFooter,
+                            "sealed footer is not an exact canonically ordered physical inventory"
+                                .to_owned(),
+                        );
                     }
                     self.last_footer_entry = Some(entry);
                     self.footer_entry_index += 1;
@@ -389,16 +486,32 @@ impl PackScan {
                         }
                         continue;
                     }
-                    let recorded_offset = u64::from_be_bytes(self.fixed[..8].try_into().map_err(|_| PackError::ArithmeticOverflow)?);
+                    let recorded_offset = u64::from_be_bytes(
+                        self.fixed[..8]
+                            .try_into()
+                            .map_err(|_| PackError::ArithmeticOverflow)?,
+                    );
                     if recorded_offset != self.footer_offset
                         || self.fixed[40..44] != PACK_FOOTER_END_MAGIC
                         || self.offset != self.file_len
                     {
-                        self.finding(pass, ScrubFailureKind::CorruptFooter, "sealed footer trailer does not close the physical stream".to_owned());
+                        self.finding(
+                            pass,
+                            ScrubFailureKind::CorruptFooter,
+                            "sealed footer trailer does not close the physical stream".to_owned(),
+                        );
                     }
-                    let actual = self.whole_hash.clone().finalize().map_err(|_| PackError::ArithmeticOverflow)?;
+                    let actual = self
+                        .whole_hash
+                        .clone()
+                        .finalize()
+                        .map_err(|_| PackError::ArithmeticOverflow)?;
                     if self.fixed[8..40] != actual {
-                        self.finding(pass, ScrubFailureKind::WholePackDigestMismatch, "whole-pack SHA-256 mismatch".to_owned());
+                        self.finding(
+                            pass,
+                            ScrubFailureKind::WholePackDigestMismatch,
+                            "whole-pack SHA-256 mismatch".to_owned(),
+                        );
                     }
                     self.phase = Phase::Done;
                 }

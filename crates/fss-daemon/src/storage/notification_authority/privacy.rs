@@ -147,9 +147,8 @@ impl StorageEngine {
         cx: &AuthorityCx,
         tree: &RegionTree,
     ) -> Result<ContentDigest, DaemonError> {
-        let bindings = self.notification_privacy_bindings(
-            sensors, history, budget, deletions, cx, tree,
-        )?;
+        let bindings =
+            self.notification_privacy_bindings(sensors, history, budget, deletions, cx, tree)?;
         let mut lineage = BTreeMap::<
             (SensorId, ContentDigest),
             (BTreeSet<String>, BTreeSet<ContentDigest>),

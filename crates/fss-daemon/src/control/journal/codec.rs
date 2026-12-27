@@ -116,7 +116,11 @@ pub(super) fn encode(scope: &Scope, record: &Record) -> Result<Vec<u8>, EffectPe
     match record {
         Record::Accepted(entry) => {
             validate_entry(scope, entry)?;
-            enc.tag(if entry.idempotency_key.is_some() { 5 } else { 1 });
+            enc.tag(if entry.idempotency_key.is_some() {
+                5
+            } else {
+                1
+            });
             if let Some(key) = entry.idempotency_key {
                 enc.digest(key);
             }
@@ -155,7 +159,9 @@ pub(super) fn encode(scope: &Scope, record: &Record) -> Result<Vec<u8>, EffectPe
             enc.text(operation_id.as_str());
         }
         Record::Outcome(outcome) => {
-            outcome.validate().map_err(|_| invalid("invalid control outcome"))?;
+            outcome
+                .validate()
+                .map_err(|_| invalid("invalid control outcome"))?;
             enc.tag(6);
             outcome.encode_canonical(&mut enc);
         }

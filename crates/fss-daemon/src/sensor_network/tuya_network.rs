@@ -404,7 +404,9 @@ impl TuyaDaemonDriver {
 
         let frame = {
             let Some(client) = self.client.as_mut() else {
-                return Err(TuyaDaemonError::Disconnected("no active session".to_owned()));
+                return Err(TuyaDaemonError::Disconnected(
+                    "no active session".to_owned(),
+                ));
             };
             client
                 .dp_query(iv)
@@ -425,7 +427,9 @@ impl TuyaDaemonDriver {
             .map_err(|e| TuyaDaemonError::Protocol(e.to_string()))?;
         let frame = {
             let Some(client) = self.client.as_mut() else {
-                return Err(TuyaDaemonError::Disconnected("no active session".to_owned()));
+                return Err(TuyaDaemonError::Disconnected(
+                    "no active session".to_owned(),
+                ));
             };
             client
                 .heartbeat(iv)
@@ -572,9 +576,7 @@ impl TuyaDaemonDriver {
 }
 
 fn strip_tuya_version_header(payload: &[u8]) -> &[u8] {
-    if payload.len() >= 15
-        && (payload.starts_with(b"3.4") || payload.starts_with(b"3.5"))
-    {
+    if payload.len() >= 15 && (payload.starts_with(b"3.4") || payload.starts_with(b"3.5")) {
         &payload[15..]
     } else {
         payload
@@ -681,10 +683,7 @@ impl TuyaLoopbackSimServer {
                                     let mut guard =
                                         sim_bg.lock().unwrap_or_else(|e| e.into_inner());
                                     let mut out = guard.handle(&frame);
-                                    let should_push = push_bg
-                                        .lock()
-                                        .map(|g| *g)
-                                        .unwrap_or(false);
+                                    let should_push = push_bg.lock().map(|g| *g).unwrap_or(false);
                                     if is_dp_query
                                         && should_push
                                         && let Some(ev) = guard.event_motion_status()

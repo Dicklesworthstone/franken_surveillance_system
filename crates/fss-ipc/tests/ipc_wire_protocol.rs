@@ -552,18 +552,37 @@ fn reload_preview_wire_uses_additive_tags_and_rejects_incomplete_or_trailing_fie
 
 #[test]
 fn camera_health_protocol_roundtrips_and_refuses_out_of_contract_labels_and_counts() -> TestResult {
-    let request = IpcRequest::QueryCameraHealth { request_id: 21, camera_id: "sensor:west".to_owned() };
-    assert_eq!(IpcRequest::from_canonical_bytes(&request.try_canonical_bytes()?)?, request);
-    let mut row = fss_ipc::CameraHealthSnapshot {
-        camera_id: "sensor:west".to_owned(), assessed_at_ns: -1, head_commit_sequence: 112,
-        stream_generation: 2, transport_state: "streaming".to_owned(), screen: None,
+    let request = IpcRequest::QueryCameraHealth {
+        request_id: 21,
+        camera_id: "sensor:west".to_owned(),
     };
-    let response = |snapshot| IpcResponse::CameraHealth { request_id: 21, snapshot };
-    for screen in [None, Some(fss_ipc::VisualScreenSnapshot {
-        policy: "conservative-v1".to_owned(), state: "held".to_owned(), consecutive_clear_frames: 1,
-        findings: vec!["persistent_dark_field".to_owned()], refusal: None,
-        observation_digest: Some(ContentDigest::sha256(b"observation")),
-    })] {
+    assert_eq!(
+        IpcRequest::from_canonical_bytes(&request.try_canonical_bytes()?)?,
+        request
+    );
+    let mut row = fss_ipc::CameraHealthSnapshot {
+        camera_id: "sensor:west".to_owned(),
+        assessed_at_ns: -1,
+        head_commit_sequence: 112,
+        stream_generation: 2,
+        transport_state: "streaming".to_owned(),
+        screen: None,
+    };
+    let response = |snapshot| IpcResponse::CameraHealth {
+        request_id: 21,
+        snapshot,
+    };
+    for screen in [
+        None,
+        Some(fss_ipc::VisualScreenSnapshot {
+            policy: "conservative-v1".to_owned(),
+            state: "held".to_owned(),
+            consecutive_clear_frames: 1,
+            findings: vec!["persistent_dark_field".to_owned()],
+            refusal: None,
+            observation_digest: Some(ContentDigest::sha256(b"observation")),
+        }),
+    ] {
         row.screen = screen;
         let message = response(row.clone());
         let bytes = message.try_canonical_bytes()?;
@@ -573,7 +592,10 @@ fn camera_health_protocol_roundtrips_and_refuses_out_of_contract_labels_and_coun
     let mut max_valid = row.clone();
     max_valid.screen.as_mut().ok_or("screen missing")?.findings = vec!["x".to_owned(); 7];
     let max_bytes = response(max_valid.clone()).try_canonical_bytes()?;
-    assert_eq!(IpcResponse::from_canonical_bytes(&max_bytes)?, response(max_valid));
+    assert_eq!(
+        IpcResponse::from_canonical_bytes(&max_bytes)?,
+        response(max_valid)
+    );
     let mut invalid = row.clone();
     invalid.screen.as_mut().ok_or("screen missing")?.findings = vec!["x".to_owned(); 8];
     assert!(IpcResponse::from_canonical_bytes(&response(invalid).canonical_bytes()).is_err());

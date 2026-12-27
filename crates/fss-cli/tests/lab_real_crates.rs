@@ -41,11 +41,14 @@ impl Drop for Directory {
 }
 
 fn lab(args: &[&str], root: &Path) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
-        .args(args)
-        .arg("--root")
-        .arg(root)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-lab",
+    ))
+    .args(args)
+    .arg("--root")
+    .arg(root)
+    .output()?)
 }
 
 /// The JSON text value of `"key":"..."`, or the number of `"key":N`.
@@ -346,9 +349,12 @@ fn reports_are_byte_identical_across_fresh_roots() -> TestResult {
 
 #[test]
 fn a_missing_root_and_an_unknown_scenario_are_refused() -> TestResult {
-    let missing = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
-        .args(["run", "quiet"])
-        .output()?;
+    let missing = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-lab",
+    ))
+    .args(["run", "quiet"])
+    .output()?;
     assert_eq!(missing.status.code(), Some(2));
     assert!(missing.stdout.is_empty());
     assert!(String::from_utf8(missing.stderr)?.contains("\"schema\":\"fss.cli_diagnostic.v1\""));

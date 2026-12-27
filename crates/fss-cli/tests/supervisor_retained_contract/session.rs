@@ -57,7 +57,10 @@ fn poll_with_flags(
     let file = f.directory.0.join("session-discovery.json");
     fs::write(&file, &bytes)?;
     let digest = ContentDigest::sha256(bytes.as_bytes()).to_text();
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ));
     command
         .args(["supervise", "--root"])
         .arg(&f.root)
@@ -456,30 +459,36 @@ fn deleted_generation_excluded_source_blocks_pending_replay_and_ack_but_allows_e
             .any(|source| { source.event_id == f.cameras[0].event && source.source_verified })
     );
 
-    let deletion = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["delete", "plan", "--root"])
-        .arg(&f.root)
-        .args([
-            "--site",
-            SITE,
-            "--import-id",
-            &f.cameras[0].import.to_text(),
-        ])
-        .output()?;
+    let deletion = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["delete", "plan", "--root"])
+    .arg(&f.root)
+    .args([
+        "--site",
+        SITE,
+        "--import-id",
+        &f.cameras[0].import.to_text(),
+    ])
+    .output()?;
     success(&deletion);
     let deletion = report(&deletion)?;
-    let committed = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["delete", "commit", "--root"])
-        .arg(&f.root)
-        .args([
-            "--site",
-            SITE,
-            "--plan",
-            text(&deletion, "plan_digest")?,
-            "--approve",
-            text(&deletion, "approval_digest")?,
-        ])
-        .output()?;
+    let committed = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["delete", "commit", "--root"])
+    .arg(&f.root)
+    .args([
+        "--site",
+        SITE,
+        "--plan",
+        text(&deletion, "plan_digest")?,
+        "--approve",
+        text(&deletion, "approval_digest")?,
+    ])
+    .output()?;
     success(&committed);
     f.refresh_authority()?;
     let after_deletion = canonical_inventory(&f)?;

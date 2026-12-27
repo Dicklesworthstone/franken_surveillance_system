@@ -134,7 +134,8 @@ fn slo_false_alert_001_reference_campaign_is_bit_identical_and_passes_gate_080()
     assert_eq!(run1.statistics.aggregate_false_alerts, 2);
     assert!((run1.statistics.aggregate_benign_exposure_property_days - 60.0).abs() < 1e-9);
     assert!(
-        run1.statistics.aggregate_far_poisson_ucb_95_per_property_day
+        run1.statistics
+            .aggregate_far_poisson_ucb_95_per_property_day
             <= run1
                 .fixture
                 .gate_080_max_far_poisson_ucb_95_per_property_day
@@ -157,7 +158,13 @@ fn slo_false_alert_001_reference_campaign_is_bit_identical_and_passes_gate_080()
     assert!(run1.statistics.cost_vector.total_work_units > 0);
     assert!(run1.statistics.cost_vector.total_model_calls > 0);
     assert!(
-        (run1.statistics.cost_vector.operator_false_alert_burden_seconds - 60.0).abs() < 1e-9
+        (run1
+            .statistics
+            .cost_vector
+            .operator_false_alert_burden_seconds
+            - 60.0)
+            .abs()
+            < 1e-9
     );
     assert_eq!(run1.statistics.cost_vector.network_bytes, 0);
     assert_eq!(run1.statistics.cost_vector.privacy_exposure, 0.0);
@@ -192,7 +199,8 @@ fn slo_false_alert_001_reference_campaign_is_bit_identical_and_passes_gate_080()
         run1.statistics.fault_contained_trials,
         run1.statistics.aggregate_benign_exposure_property_days,
         run1.statistics.aggregate_false_alerts,
-        run1.statistics.aggregate_far_poisson_ucb_95_per_property_day,
+        run1.statistics
+            .aggregate_far_poisson_ucb_95_per_property_day,
         run1.statistics.min_concurrent_threat_recall,
         run1.manifest_digest,
         v1.verdict_digest,
@@ -253,11 +261,10 @@ fn gate_080_rejects_all_18_false_alert_tamper_spike_degeneracy_and_overclaim_cla
     .map_err(std::io::Error::other)?;
     let v4 = verify_gate_080_slo_false_alert_001(&m4, &expected, VERIFY_NOW_NS);
     assert!(!v4.is_qualified());
-    assert!(
-        v4.rejections
-            .iter()
-            .any(|r| matches!(r, Gate080FalseAlertRejection::FalseAlertUpperBoundExceeded(_)))
-    );
+    assert!(v4.rejections.iter().any(|r| matches!(
+        r,
+        Gate080FalseAlertRejection::FalseAlertUpperBoundExceeded(_)
+    )));
 
     // 5. Worst single benign-slice FAR burst exceeds slice ceiling.
     let mut slice_trials = base.raw_trials.clone();
@@ -379,11 +386,12 @@ fn gate_080_rejects_all_18_false_alert_tamper_spike_degeneracy_and_overclaim_cla
     .map_err(std::io::Error::other)?;
     let v10 = verify_gate_080_slo_false_alert_001(&m10, &expected, VERIFY_NOW_NS);
     assert!(!v10.is_qualified());
-    assert!(v10.rejections.contains(
-        &Gate080FalseAlertRejection::MissingRequiredFaultRegime(
-            FalseAlertTrialRegime::TrivialNeverAlertClassifierRejected
-        )
-    ));
+    assert!(
+        v10.rejections
+            .contains(&Gate080FalseAlertRejection::MissingRequiredFaultRegime(
+                FalseAlertTrialRegime::TrivialNeverAlertClassifierRejected
+            ))
+    );
 
     // 11. Laboratory digest in trial report root refused (INV-032).
     let mut lab_trials = base.raw_trials.clone();
@@ -488,11 +496,12 @@ fn gate_080_rejects_all_18_false_alert_tamper_spike_degeneracy_and_overclaim_cla
     .map_err(std::io::Error::other)?;
     let v17 = verify_gate_080_slo_false_alert_001(&m17, &expected, VERIFY_NOW_NS);
     assert!(!v17.is_qualified());
-    assert!(v17.rejections.contains(
-        &Gate080FalseAlertRejection::MetadataMismatch(
-            "declared_public_status_not_qualified".to_owned()
-        )
-    ));
+    assert!(
+        v17.rejections
+            .contains(&Gate080FalseAlertRejection::MetadataMismatch(
+                "declared_public_status_not_qualified".to_owned()
+            ))
+    );
 
     let mut nan_spec = spec.clone();
     nan_spec.min_campaign_wilson_lcb_95 = f64::NAN;
@@ -504,11 +513,13 @@ fn gate_080_rejects_all_18_false_alert_tamper_spike_degeneracy_and_overclaim_cla
     .map_err(std::io::Error::other)?;
     let v_nan = verify_gate_080_slo_false_alert_001(&m_nan, &expected, VERIFY_NOW_NS);
     assert!(!v_nan.is_qualified());
-    assert!(v_nan.rejections.contains(
-        &Gate080FalseAlertRejection::MetadataMismatch(
-            "min_campaign_wilson_lcb_95_out_of_bounds".to_owned()
-        )
-    ));
+    assert!(
+        v_nan
+            .rejections
+            .contains(&Gate080FalseAlertRejection::MetadataMismatch(
+                "min_campaign_wilson_lcb_95_out_of_bounds".to_owned()
+            ))
+    );
 
     // 18. Duplicate trial_id inflation refused.
     let mut dup_trials = base.raw_trials.clone();

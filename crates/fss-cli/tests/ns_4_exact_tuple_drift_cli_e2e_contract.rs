@@ -31,10 +31,8 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let id = NEXT_CLI_ID.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "fss-ns4-cli-{label}-{}-{id}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("fss-ns4-cli-{label}-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir)?;
         Ok(Self(dir))
@@ -63,7 +61,9 @@ fn emit_caplog(
 }
 
 fn run_fss(args: &[&str]) -> Result<(String, String, i32), Box<dyn std::error::Error>> {
-    let out = Command::new(env!("CARGO_BIN_EXE_fss")).args(args).output()?;
+    let out = Command::new(env!("CARGO_BIN_EXE_fss"))
+        .args(args)
+        .output()?;
     let stdout = String::from_utf8(out.stdout)?;
     let stderr = String::from_utf8(out.stderr)?;
     let code = out.status.code().unwrap_or(-1);
@@ -213,7 +213,9 @@ fn ns4_cli_prove_and_verify_root_last_bundle_and_refuse_tamper_expiry_unauth() -
     assert!(out_basis.contains(ERR_COMPAT_STALE_GENERATION));
 
     // 5. Tampering with events.jsonl fails closed with ERR-COMPAT-STORE-CORRUPT-001.
-    let mut evf = OpenOptions::new().append(true).open(bundle_dir.join("events.jsonl"))?;
+    let mut evf = OpenOptions::new()
+        .append(true)
+        .open(bundle_dir.join("events.jsonl"))?;
     evf.write_all(b"{\"tampered\":true}\n")?;
     drop(evf);
     let (out_tamp, _, code_tamp) = run_fss(&[

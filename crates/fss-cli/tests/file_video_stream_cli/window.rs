@@ -14,28 +14,31 @@ fn timed_setup(codec: &str) -> Test<(Directory, String, usize)> {
     let input = directory.0.join("timed-source.bin");
     fs::write(&input, bytes)?;
     let output = run_command(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-            .arg("import")
-            .arg("--root")
-            .arg(directory.root())
-            .args(["--site", SITE, "--input"])
-            .arg(&input)
-            .args([
-                "--sensor",
-                "sensor:window-camera",
-                "--stream",
-                "stream:window-camera",
-                "--receive-time-ns",
-                "2000000000",
-                "--media-format",
-                format,
-                "--capture-start-ns",
-                "100000000",
-                "--capture-uncertainty-ns",
-                "1000",
-                "--assumed-fps",
-                "10",
-            ]),
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-file",
+        ))
+        .arg("import")
+        .arg("--root")
+        .arg(directory.root())
+        .args(["--site", SITE, "--input"])
+        .arg(&input)
+        .args([
+            "--sensor",
+            "sensor:window-camera",
+            "--stream",
+            "stream:window-camera",
+            "--receive-time-ns",
+            "2000000000",
+            "--media-format",
+            format,
+            "--capture-start-ns",
+            "100000000",
+            "--capture-uncertainty-ns",
+            "1000",
+            "--assumed-fps",
+            "10",
+        ]),
     )?;
     let imported = fields(&successful(output)?)?;
     let identity = one(&imported, "import_identity")?.to_owned();

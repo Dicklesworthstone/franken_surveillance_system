@@ -174,9 +174,12 @@ fn retained_cli_and_mcp_preserve_native_report_after_archive_removal_for_both_co
         let fixture = Fixture::new(codec, 2, 0)?;
         let identity = import(&fixture)?;
         let native = parse(&good(
-            Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-                .args(query_args(&fixture, Some(&identity)))
-                .output()?,
+            Command::new(fss_cli::multicall::test_shim_path(
+                env!("CARGO_BIN_EXE_fss"),
+                "fss-file",
+            ))
+            .args(query_args(&fixture, Some(&identity)))
+            .output()?,
         )?)?;
         let native_report = item(&native, "report")?;
         assert_eq!(
@@ -276,25 +279,31 @@ fn committed_deletion_removes_canonical_retained_query_availability() -> Test {
     let args = args(&fixture, &identity)?;
     good(cli(&args)?)?;
     let plan = parse(&good(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-            .args(["delete", "plan", "--root"])
-            .arg(fixture.target())
-            .args(["--site", SITE, "--import-id", &identity])
-            .output()?,
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ))
+        .args(["delete", "plan", "--root"])
+        .arg(fixture.target())
+        .args(["--site", SITE, "--import-id", &identity])
+        .output()?,
     )?)?;
     good(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-            .args(["delete", "commit", "--root"])
-            .arg(fixture.target())
-            .args([
-                "--site",
-                SITE,
-                "--plan",
-                field(&plan, "plan_digest")?,
-                "--approve",
-                field(&plan, "approval_digest")?,
-            ])
-            .output()?,
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ))
+        .args(["delete", "commit", "--root"])
+        .arg(fixture.target())
+        .args([
+            "--site",
+            SITE,
+            "--plan",
+            field(&plan, "plan_digest")?,
+            "--approve",
+            field(&plan, "approval_digest")?,
+        ])
+        .output()?,
     )?;
     let before = snapshot(&fixture.target())?;
     refused(cli(&args)?)?;

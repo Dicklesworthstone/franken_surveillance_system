@@ -101,12 +101,8 @@ const BUDGET_ALLOWED_KEYS: &[&str] = &[
     "max_egress_kbps",
 ];
 
-const SCHEDULE_ALLOWED_KEYS: &[&str] = &[
-    "window",
-    "start_minute",
-    "end_minute",
-    "utc_offset_minutes",
-];
+const SCHEDULE_ALLOWED_KEYS: &[&str] =
+    &["window", "start_minute", "end_minute", "utc_offset_minutes"];
 
 const WATCH_CONTRACT_ALLOWED_KEYS: &[&str] = &[
     "contract_id",
@@ -569,7 +565,10 @@ impl ObserverWatchContractEntry {
                 ),
             });
         }
-        if !self.revoked && self.mode != ObserverOperatingMode::LocalOnly && self.provider_chain.is_empty() {
+        if !self.revoked
+            && self.mode != ObserverOperatingMode::LocalOnly
+            && self.provider_chain.is_empty()
+        {
             return Err(DaemonError::InvalidManifest {
                 detail: format!(
                     "{location}.provider_chain must be non-empty when mode is `{}` and contract is active",
@@ -581,12 +580,16 @@ impl ObserverWatchContractEntry {
         for pid in &self.provider_chain {
             if !seen.insert(pid.as_str()) {
                 return Err(DaemonError::InvalidManifest {
-                    detail: format!("{location}.provider_chain contains duplicate provider `{pid}`"),
+                    detail: format!(
+                        "{location}.provider_chain contains duplicate provider `{pid}`"
+                    ),
                 });
             }
             if !known_providers.contains(pid.as_str()) {
                 return Err(DaemonError::InvalidManifest {
-                    detail: format!("{location}.provider_chain references unknown provider `{pid}`"),
+                    detail: format!(
+                        "{location}.provider_chain references unknown provider `{pid}`"
+                    ),
                 });
             }
         }
@@ -618,7 +621,9 @@ impl ObserverWatchContractEntry {
         }
         if self.pre_roll_max_frames > MAX_PRE_ROLL_FRAMES {
             return Err(DaemonError::InvalidManifest {
-                detail: format!("{location}.pre_roll_max_frames must be in 0..={MAX_PRE_ROLL_FRAMES}"),
+                detail: format!(
+                    "{location}.pre_roll_max_frames must be in 0..={MAX_PRE_ROLL_FRAMES}"
+                ),
             });
         }
         if self.pre_roll_max_frames > 0 {
@@ -691,7 +696,9 @@ impl ObserverSiteConfig {
     pub fn validate(&self) -> Result<(), DaemonError> {
         if self.providers.len() > MAX_OBSERVER_PROVIDERS {
             return Err(DaemonError::InvalidManifest {
-                detail: format!("semantic_observers exceeds maximum length {MAX_OBSERVER_PROVIDERS}"),
+                detail: format!(
+                    "semantic_observers exceeds maximum length {MAX_OBSERVER_PROVIDERS}"
+                ),
             });
         }
         if self.watch_contracts.len() > MAX_OBSERVER_WATCH_CONTRACTS {
@@ -853,9 +860,15 @@ impl ObserverSiteConfig {
 pub fn parse_observer_site_config_from_object(
     root_fields: &BTreeMap<String, Value>,
 ) -> Result<Option<ObserverSiteConfig>, DaemonError> {
-    let raw_providers = root_fields.get("semantic_observers").filter(|v| !matches!(v, Value::Null));
-    let raw_budget = root_fields.get("observer_budget").filter(|v| !matches!(v, Value::Null));
-    let raw_contracts = root_fields.get("watch_contracts").filter(|v| !matches!(v, Value::Null));
+    let raw_providers = root_fields
+        .get("semantic_observers")
+        .filter(|v| !matches!(v, Value::Null));
+    let raw_budget = root_fields
+        .get("observer_budget")
+        .filter(|v| !matches!(v, Value::Null));
+    let raw_contracts = root_fields
+        .get("watch_contracts")
+        .filter(|v| !matches!(v, Value::Null));
     if raw_providers.is_none() && raw_budget.is_none() && raw_contracts.is_none() {
         return Ok(None);
     }
@@ -1058,11 +1071,20 @@ fn restart_required_providers(
             return Some("semantic_observers");
         };
         for (widened, field) in [
-            (prev.driver_id != next.driver_id, "semantic_observers.driver_id"),
-            (prev.endpoint != next.endpoint, "semantic_observers.endpoint"),
+            (
+                prev.driver_id != next.driver_id,
+                "semantic_observers.driver_id",
+            ),
+            (
+                prev.endpoint != next.endpoint,
+                "semantic_observers.endpoint",
+            ),
             (prev.model != next.model, "semantic_observers.model"),
             (prev.tier != next.tier, "semantic_observers.tier"),
-            (prev.secret_ref != next.secret_ref, "semantic_observers.secret_ref"),
+            (
+                prev.secret_ref != next.secret_ref,
+                "semantic_observers.secret_ref",
+            ),
             (
                 prev.tls_ca_bundle_path != next.tls_ca_bundle_path,
                 "semantic_observers.tls_ca_bundle_path",
@@ -1145,10 +1167,8 @@ fn restart_required_contracts(
     cur: &[ObserverWatchContractEntry],
     cand: &[ObserverWatchContractEntry],
 ) -> Option<&'static str> {
-    let cur_map: BTreeMap<&str, &ObserverWatchContractEntry> = cur
-        .iter()
-        .map(|wc| (wc.contract_id.as_str(), wc))
-        .collect();
+    let cur_map: BTreeMap<&str, &ObserverWatchContractEntry> =
+        cur.iter().map(|wc| (wc.contract_id.as_str(), wc)).collect();
     for next in cand {
         let Some(prev) = cur_map.get(next.contract_id.as_str()) else {
             return Some("watch_contracts");
@@ -1162,13 +1182,19 @@ fn restart_required_contracts(
             .extra_mask_digests
             .iter()
             .all(|digest| next.extra_mask_digests.contains(digest));
-        let rights_extended = match (prev.rights_lease_expires_at_ns, next.rights_lease_expires_at_ns) {
+        let rights_extended = match (
+            prev.rights_lease_expires_at_ns,
+            next.rights_lease_expires_at_ns,
+        ) {
             (None, None) | (None, Some(_)) => false,
             (Some(_), None) => true,
             (Some(old_exp), Some(new_exp)) => new_exp > old_exp,
         };
         for (widened, field) in [
-            (prev.sensor_id != next.sensor_id, "watch_contracts.sensor_id"),
+            (
+                prev.sensor_id != next.sensor_id,
+                "watch_contracts.sensor_id",
+            ),
             (
                 prev.provider_chain != next.provider_chain,
                 "watch_contracts.provider_chain",
@@ -1177,7 +1203,10 @@ fn restart_required_contracts(
                 prev.osd_ignore_digest != next.osd_ignore_digest,
                 "watch_contracts.osd_ignore_digest",
             ),
-            (prev.high_loss != next.high_loss, "watch_contracts.high_loss"),
+            (
+                prev.high_loss != next.high_loss,
+                "watch_contracts.high_loss",
+            ),
             (
                 !prev.allow_tier_escalation_to_cloud && next.allow_tier_escalation_to_cloud,
                 "watch_contracts.allow_tier_escalation_to_cloud",
@@ -1221,7 +1250,10 @@ fn restart_required_contracts(
                 next.min_dwell_before_failback_secs < prev.min_dwell_before_failback_secs,
                 "watch_contracts.min_dwell_before_failback_secs",
             ),
-            (rights_extended, "watch_contracts.rights_lease_expires_at_ns"),
+            (
+                rights_extended,
+                "watch_contracts.rights_lease_expires_at_ns",
+            ),
         ] {
             if widened {
                 return Some(field);
@@ -1294,10 +1326,12 @@ fn parse_budget_config(value: &Value) -> Result<ObserverBudgetConfig, DaemonErro
         .get("per_camera_daily_caps_micro_usd")
         .filter(|v| !matches!(v, Value::Null))
     {
-        let map_obj = raw_map.object().ok_or_else(|| DaemonError::InvalidManifest {
-            detail: "observer_budget.per_camera_daily_caps_micro_usd must be a JSON object"
-                .to_owned(),
-        })?;
+        let map_obj = raw_map
+            .object()
+            .ok_or_else(|| DaemonError::InvalidManifest {
+                detail: "observer_budget.per_camera_daily_caps_micro_usd must be a JSON object"
+                    .to_owned(),
+            })?;
         if map_obj.len() > MAX_PER_CAMERA_DAILY_CAPS {
             return Err(DaemonError::InvalidManifest {
                 detail: format!(
@@ -1355,7 +1389,8 @@ fn parse_watch_contract_entry(
         opt_bool(obj, "allow_tier_escalation_to_cloud")?.unwrap_or(false);
     let min_dwell_before_failback_secs =
         opt_u64(obj, "min_dwell_before_failback_secs")?.unwrap_or(DEFAULT_MIN_DWELL_FAILBACK_SECS);
-    let target_fps_millihz = opt_u32(obj, "target_fps_millihz")?.unwrap_or(DEFAULT_TARGET_FPS_MILLIHZ);
+    let target_fps_millihz =
+        opt_u32(obj, "target_fps_millihz")?.unwrap_or(DEFAULT_TARGET_FPS_MILLIHZ);
     let heartbeat_interval_ms =
         opt_u64(obj, "heartbeat_interval_ms")?.unwrap_or(DEFAULT_HEARTBEAT_INTERVAL_MS);
     let idle_quiesce_secs = opt_u32(obj, "idle_quiesce_secs")?.unwrap_or(DEFAULT_IDLE_QUIESCE_SECS);
@@ -1422,18 +1457,27 @@ fn parse_schedule_window(value: &Value, loc: &str) -> Result<DailyScheduleWindow
     reject_unknown_keys(obj, SCHEDULE_ALLOWED_KEYS, loc)?;
     let utc_offset_minutes = opt_i16(obj, "utc_offset_minutes")?.unwrap_or(0);
     if let Some(spec) = opt_text(obj, "window")? {
-        if obj.get("start_minute").is_some_and(|v| !matches!(v, Value::Null))
-            || obj.get("end_minute").is_some_and(|v| !matches!(v, Value::Null))
+        if obj
+            .get("start_minute")
+            .is_some_and(|v| !matches!(v, Value::Null))
+            || obj
+                .get("end_minute")
+                .is_some_and(|v| !matches!(v, Value::Null))
         {
             return Err(DaemonError::InvalidManifest {
-                detail: format!("{loc} cannot specify both `window` and `start_minute`/`end_minute`"),
+                detail: format!(
+                    "{loc} cannot specify both `window` and `start_minute`/`end_minute`"
+                ),
             });
         }
         return DailyScheduleWindow::parse(spec, utc_offset_minutes);
     }
-    let start_minute = opt_u16(obj, "start_minute")?.ok_or_else(|| DaemonError::InvalidManifest {
-        detail: format!("{loc} requires either `window` or integer `start_minute`/`end_minute`"),
-    })?;
+    let start_minute =
+        opt_u16(obj, "start_minute")?.ok_or_else(|| DaemonError::InvalidManifest {
+            detail: format!(
+                "{loc} requires either `window` or integer `start_minute`/`end_minute`"
+            ),
+        })?;
     let end_minute = opt_u16(obj, "end_minute")?.ok_or_else(|| DaemonError::InvalidManifest {
         detail: format!("{loc} requires integer `end_minute`"),
     })?;
@@ -1461,7 +1505,9 @@ fn parse_execution_tier(raw: &str) -> Result<ObserverExecutionTier, DaemonError>
 
 fn parse_hhmm(raw: &str) -> Result<u16, DaemonError> {
     let bytes = raw.as_bytes();
-    if bytes.len() != 5 || bytes[2] != b':' || !bytes[0].is_ascii_digit()
+    if bytes.len() != 5
+        || bytes[2] != b':'
+        || !bytes[0].is_ascii_digit()
         || !bytes[1].is_ascii_digit()
         || !bytes[3].is_ascii_digit()
         || !bytes[4].is_ascii_digit()

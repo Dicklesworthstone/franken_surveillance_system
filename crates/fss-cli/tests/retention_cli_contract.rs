@@ -188,7 +188,10 @@ fn import(
 ) -> TestResult<ContentDigest> {
     let input = dir.0.join(format!("{name}.mjpeg"));
     fs::write(&input, bytes)?;
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ));
     command
         .args(["import", "--root"])
         .arg(dir.root())
@@ -238,7 +241,10 @@ fn cli_with_budget(
     source_bytes: Option<u64>,
     approval: Option<(ContentDigest, ContentDigest)>,
 ) -> TestResult<Output> {
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ));
     command.args(["delete", verb, "--root"]).arg(root).args([
         "--site",
         SITE,
@@ -270,7 +276,10 @@ fn hold(
     identity: ContentDigest,
     approval: Option<ContentDigest>,
 ) -> TestResult<Output> {
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-hold",
+    ));
     command.arg(verb).arg("--root").arg(root).args([
         "--site",
         SITE,
@@ -466,19 +475,22 @@ fn exact_old_cohort_deletes_derivatives_but_preserves_recent_unknown_and_shared_
     )?;
     let root = dir.root();
     let decoded = output(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-            .args(["decode", "--root"])
-            .arg(&root)
-            .args([
-                "--site",
-                SITE,
-                "--import-id",
-                &first.to_text(),
-                "--segment",
-                "1",
-                "--interpretation",
-                "gray",
-            ]),
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-file",
+        ))
+        .args(["decode", "--root"])
+        .arg(&root)
+        .args([
+            "--site",
+            SITE,
+            "--import-id",
+            &first.to_text(),
+            "--segment",
+            "1",
+            "--interpretation",
+            "gray",
+        ]),
     )?;
     success(&decoded);
     let planned = plan(&root, NOW)?;

@@ -7,13 +7,19 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use fss_core::ContentDigest;
-use fss_pack::{DurabilityMode, PackConfig, PackError, PackReplicaReceipt, PackStore, format::sync_dir};
+use fss_pack::{
+    DurabilityMode, PackConfig, PackError, PackReplicaReceipt, PackStore, format::sync_dir,
+};
 
 use super::{Options, Response, Result, err_json, malformed, storage_failure};
 use crate::ExitIdentity;
 
 fn failure(message: &str) -> Response {
-    err_json("ERR-PACK-ARCHIVE-001", message, ExitIdentity::RUNTIME_FAILURE)
+    err_json(
+        "ERR-PACK-ARCHIVE-001",
+        message,
+        ExitIdentity::RUNTIME_FAILURE,
+    )
 }
 
 fn create_private(path: &Path) -> io::Result<()> {
@@ -43,7 +49,11 @@ impl Staging {
             match create_private(&path) {
                 Ok(()) => return Ok(Self { path, moved: false }),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-                Err(_) => return Err(failure("private replica staging directory could not be created")),
+                Err(_) => {
+                    return Err(failure(
+                        "private replica staging directory could not be created",
+                    ));
+                }
             }
         }
         Err(failure("private replica staging directory unavailable"))
@@ -64,11 +74,21 @@ pub(super) fn execute(
     pin: ContentDigest,
     mut check: impl FnMut() -> std::result::Result<(), PackError>,
 ) -> Result<PackReplicaReceipt> {
-    let leaf = destination.file_name().ok_or_else(|| malformed("expected a new destination directory name"))?;
-    let parent = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let parent = parent.canonicalize().map_err(|_| failure("destination parent must already exist"))?;
+    let leaf = destination
+        .file_name()
+        .ok_or_else(|| malformed("expected a new destination directory name"))?;
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = parent
+        .canonicalize()
+        .map_err(|_| failure("destination parent must already exist"))?;
     let target = parent.join(leaf);
-    let source = opts.root.canonicalize().map_err(|_| failure("offline source is unavailable"))?;
+    let source = opts
+        .root
+        .canonicalize()
+        .map_err(|_| failure("offline source is unavailable"))?;
     if target.starts_with(&source) || source.starts_with(&target) {
         return Err(malformed("source and destination stores must be disjoint"));
     }
@@ -80,11 +100,23 @@ pub(super) fn execute(
     check().map_err(storage_failure)?;
     let mut staged = Staging::reserve(&parent, &target)?;
     let store = PackStore::open(&staged.path, PackConfig::default()).map_err(storage_failure)?;
-    let receipt = store.copy_root_from_offline(
-        opts.root, opts.root_id, pin, opts.max_objects, opts.max_bytes, &mut check,
-    ).map_err(storage_failure)?;
+    let receipt = store
+        .copy_root_from_offline(
+            opts.root,
+            opts.root_id,
+            pin,
+            opts.max_objects,
+            opts.max_bytes,
+            &mut check,
+        )
+        .map_err(storage_failure)?;
     let objects = staged.path.join("objects");
-    for dir in [objects.join("packs"), objects.join("index"), objects.join("roots"), objects.clone()] {
+    for dir in [
+        objects.join("packs"),
+        objects.join("index"),
+        objects.join("roots"),
+        objects.clone(),
+    ] {
         sync_dir(&dir, DurabilityMode::Fsync).map_err(storage_failure)?;
     }
     sync_dir(&staged.path, DurabilityMode::Fsync).map_err(storage_failure)?;

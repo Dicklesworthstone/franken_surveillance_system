@@ -140,7 +140,10 @@ fn fss_bin() -> TestResult<PathBuf> {
 fn capture_rtsp_bin() -> TestResult<PathBuf> {
     std::env::var_os("FSS_CAPTURE_RTSP_BIN")
         .map(PathBuf::from)
-        .or_else(|| option_env!("CARGO_BIN_EXE_fss").map(|f| fss_cli::multicall::test_shim_path(f, "fss-capture-rtsp")))
+        .or_else(|| {
+            option_env!("CARGO_BIN_EXE_fss")
+                .map(|f| fss_cli::multicall::test_shim_path(f, "fss-capture-rtsp"))
+        })
         .ok_or_else(|| "fss-capture-rtsp CLI binary unavailable".into())
 }
 

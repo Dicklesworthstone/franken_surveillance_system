@@ -55,7 +55,9 @@ impl MotionSamplingPolicy {
         match value {
             "keyframe-v1" => Ok(Self::KeyframeV1),
             "continuous-v1" => Ok(Self::ContinuousV1),
-            _ => Err(ModelPoolError::InvalidConfig("unknown motion sampling policy")),
+            _ => Err(ModelPoolError::InvalidConfig(
+                "unknown motion sampling policy",
+            )),
         }
     }
 }
@@ -539,8 +541,7 @@ impl TwoStageCascade {
             state.hold_remaining = 0;
             state.quiescent_ticks_since_sentinel = 0;
             if self.policy.sentinel_on_first_keyframe
-                && (frame.is_keyframe
-                    || self.sampling_policy == MotionSamplingPolicy::ContinuousV1)
+                && (frame.is_keyframe || self.sampling_policy == MotionSamplingPolicy::ContinuousV1)
             {
                 (StageDecision::SentinelSweep, None)
             } else {

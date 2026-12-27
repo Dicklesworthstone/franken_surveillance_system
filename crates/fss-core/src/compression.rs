@@ -172,10 +172,9 @@ impl SemanticCompressionReceipt {
         for transform in &self.transforms {
             if transform.scope.trim().is_empty()
                 || transform.scope.len() > Self::MAX_LABEL_BYTES
-                || transform
-                    .details
-                    .as_deref()
-                    .is_some_and(|d| d.trim().is_empty() || d.len() > Self::MAX_TRANSFORM_DETAILS_BYTES)
+                || transform.details.as_deref().is_some_and(|d| {
+                    d.trim().is_empty() || d.len() > Self::MAX_TRANSFORM_DETAILS_BYTES
+                })
             {
                 return Err(ContractError::EvidenceRequired);
             }

@@ -121,22 +121,25 @@ fn import(
         .0
         .join(format!("{sensor}.mjpeg").replace(':', "-"));
     fs::write(&input, scene(rightward)?)?;
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(directory.root())
-        .args(["--site", SITE, "--input"])
-        .arg(&input)
-        .args(["--sensor", sensor, "--stream", &format!("stream:{sensor}")])
-        .args([
-            "--receive-time-ns",
-            &now_ns()?.to_string(),
-            "--media-format",
-            "mjpeg",
-        ])
-        .args(["--capture-start-ns", &capture_start.to_string()])
-        .args(["--capture-uncertainty-ns", "1000000", "--assumed-fps", "10"])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(directory.root())
+    .args(["--site", SITE, "--input"])
+    .arg(&input)
+    .args(["--sensor", sensor, "--stream", &format!("stream:{sensor}")])
+    .args([
+        "--receive-time-ns",
+        &now_ns()?.to_string(),
+        "--media-format",
+        "mjpeg",
+    ])
+    .args(["--capture-start-ns", &capture_start.to_string()])
+    .args(["--capture-uncertainty-ns", "1000000", "--assumed-fps", "10"])
+    .output()?;
     success(&output);
     Ok(String::from_utf8(output.stdout)?
         .lines()
@@ -204,13 +207,16 @@ fn publish_corroborated_event(
             "16",
         ];
         args.extend_from_slice(extra);
-        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-            .arg("corroborate")
-            .arg("--root")
-            .arg(&root)
-            .args(["--site", SITE])
-            .args(args)
-            .output()?)
+        Ok(Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ))
+        .arg("corroborate")
+        .arg("--root")
+        .arg(&root)
+        .args(["--site", SITE])
+        .args(args)
+        .output()?)
     };
     let prepared = corroborate(&[])?;
     success(&prepared);

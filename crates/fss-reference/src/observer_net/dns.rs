@@ -498,8 +498,9 @@ impl ObserverDnsPolicy {
         {
             return Err(ObserverTransportError::EgressDenied {
                 zone_error_id: None,
-                detail: "allow_insecure_loopback_sidecar is permitted only for OwnerHostedLanSidecar"
-                    .to_owned(),
+                detail:
+                    "allow_insecure_loopback_sidecar is permitted only for OwnerHostedLanSidecar"
+                        .to_owned(),
             });
         }
         if self.max_addrs == 0 || self.max_addrs > MAX_OBSERVER_DNS_ADDRS {
@@ -692,8 +693,9 @@ impl ObserverDnsPolicy {
             if endpoint.host != "127.0.0.1" && endpoint.host != "::1" {
                 return Err(ObserverTransportError::EgressDenied {
                     zone_error_id: None,
-                    detail: "plaintext http/ws endpoint host must be exact loopback 127.0.0.1 or ::1"
-                        .to_owned(),
+                    detail:
+                        "plaintext http/ws endpoint host must be exact loopback 127.0.0.1 or ::1"
+                            .to_owned(),
                 });
             }
         }
@@ -743,10 +745,7 @@ impl ObserverDnsPolicy {
     /// `remaining_candidates + 1` (reserving one slice as TLS handshake headroom), clamped to at
     /// least `1 ms`.
     #[must_use]
-    pub fn candidate_connect_timeout(
-        remaining: Duration,
-        remaining_candidates: usize,
-    ) -> Duration {
+    pub fn candidate_connect_timeout(remaining: Duration, remaining_candidates: usize) -> Duration {
         let slices = remaining_candidates.saturating_add(1).max(1);
         let divisor = u32::try_from(slices).unwrap_or(u32::MAX);
         remaining
@@ -836,8 +835,9 @@ impl ObserverDnsPolicy {
         {
             return Err(ObserverTransportError::EgressDenied {
                 zone_error_id: Some(ERR_NET_UNAUTHORIZED_001),
-                detail: "NetworkZoneEnforcer receipt did not certify ModelInfer on NetworkZone::Model"
-                    .to_owned(),
+                detail:
+                    "NetworkZoneEnforcer receipt did not certify ModelInfer on NetworkZone::Model"
+                        .to_owned(),
             });
         }
         Ok(receipt)
@@ -950,8 +950,9 @@ impl ObserverDnsPolicy {
             ObserverExecutionTier::OwnerHostedLanSidecar => {
                 if !is_allowed_lan_sidecar_ip(ip) {
                     return Err(ObserverTransportError::DnsBlocked {
-                        detail: "resolved IP rejected by OwnerHostedLanSidecar private-LAN allowlist"
-                            .to_owned(),
+                        detail:
+                            "resolved IP rejected by OwnerHostedLanSidecar private-LAN allowlist"
+                                .to_owned(),
                     });
                 }
                 Ok(())
@@ -974,9 +975,9 @@ fn map_zone_error(err: NetworkZoneError) -> ObserverTransportError {
                 }
             }
         }
-        NetworkZoneError::Cancelled { reason } => ObserverTransportError::Cancelled {
-            detail: reason,
-        },
+        NetworkZoneError::Cancelled { reason } => {
+            ObserverTransportError::Cancelled { detail: reason }
+        }
         NetworkZoneError::AuthorityDenied { detail } => ObserverTransportError::EgressDenied {
             zone_error_id: Some(ERR_NET_UNAUTHORIZED_001),
             detail,
@@ -1015,11 +1016,11 @@ fn parse_canonical_authority(authority: &str) -> Result<(&str, &str, u16), Obser
             })?;
         let token = &authority[..=close + 1];
         let unbracketed = &after_open[..close];
-        let port_str = after_open[close + 1..]
-            .strip_prefix(':')
-            .ok_or_else(|| ObserverTransportError::InvalidInput {
+        let port_str = after_open[close + 1..].strip_prefix(':').ok_or_else(|| {
+            ObserverTransportError::InvalidInput {
                 detail: "canonical IPv6 authority missing explicit port".to_owned(),
-            })?;
+            }
+        })?;
         let port = port_str
             .parse::<u16>()
             .ok()
@@ -1095,7 +1096,10 @@ mod tests {
         Ok((cx, tree))
     }
 
-    fn corr(req: &str, region: &RegionId) -> Result<CorrelationContext, Box<dyn std::error::Error>> {
+    fn corr(
+        req: &str,
+        region: &RegionId,
+    ) -> Result<CorrelationContext, Box<dyn std::error::Error>> {
         Ok(CorrelationContext::new(
             req,
             region.clone(),
@@ -1282,7 +1286,13 @@ mod tests {
         assert!(!is_valid_observer_hostname("::1")); // must be bracketed
         assert!(!is_valid_observer_hostname("[::1"));
         assert!(!is_valid_observer_hostname("a".repeat(64).as_str()));
-        let too_long = format!("{}.{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(62));
+        let too_long = format!(
+            "{}.{}.{}.{}",
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(62)
+        );
         assert!(too_long.len() > 253);
         assert!(!is_valid_observer_hostname(&too_long));
     }
@@ -1308,7 +1318,10 @@ mod tests {
         // Cloud API accepts valid HTTPS/WSS with benign query params and strips query from scope.
         let cloud = ObserverDnsPolicy::cloud_default();
         let ep = cloud.validate_endpoint("WSS://Gateway.Respan.AI/v1/realtime?model=span-03")?;
-        assert_eq!(ep.canonical_scope(), "wss://gateway.respan.ai:443/v1/realtime");
+        assert_eq!(
+            ep.canonical_scope(),
+            "wss://gateway.respan.ai:443/v1/realtime"
+        );
         assert_eq!(ep.scheme(), "wss");
         assert_eq!(ep.host(), "gateway.respan.ai");
         assert_eq!(ep.port(), 443);
@@ -1665,7 +1678,8 @@ mod tests {
         ));
 
         // Missing RuntimeGrant::ModelInfer denied!
-        let (cx_no_grant, tree_no_grant) = open_region("region:obs-no", &[RuntimeGrant::AdapterNet])?;
+        let (cx_no_grant, tree_no_grant) =
+            open_region("region:obs-no", &[RuntimeGrant::AdapterNet])?;
         let no_grant_region = RegionId::new("region:obs-no")?;
         let grant_err = dns_policy
             .authorize_with_zone_enforcer(
@@ -1722,7 +1736,10 @@ mod tests {
             )
             .err()
             .ok_or("expected SSRF IMDS block")?;
-        assert!(matches!(ssrf_err, ObserverTransportError::DnsBlocked { .. }));
+        assert!(matches!(
+            ssrf_err,
+            ObserverTransportError::DnsBlocked { .. }
+        ));
 
         // Verify cryptographic audit chain integrity across all decisions.
         let chain = enforcer.verify_audit_chain()?;
@@ -1732,7 +1749,8 @@ mod tests {
     }
 
     #[test]
-    fn connect_validated_tcp_connects_to_loopback_and_honors_cancel_and_zero_budget() -> TestResult {
+    fn connect_validated_tcp_connects_to_loopback_and_honors_cancel_and_zero_budget() -> TestResult
+    {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
 
@@ -1759,7 +1777,11 @@ mod tests {
 
         // Proxy detection returns only static allowlisted variable names (never mutates env).
         let ignored = detect_ignored_proxy_env_present();
-        assert!(ignored.iter().all(|name| IGNORED_PROXY_ENV_VARS.contains(name)));
+        assert!(
+            ignored
+                .iter()
+                .all(|name| IGNORED_PROXY_ENV_VARS.contains(name))
+        );
         Ok(())
     }
 
@@ -1873,17 +1895,15 @@ mod tests {
             Err(ObserverTransportError::DnsBlocked { .. })
         ));
         assert_eq!(
-            lan_loopback.filter_resolved_addrs(&lb4, &[SocketAddr::new(v4_mapped_loopback, 8000)])?,
+            lan_loopback
+                .filter_resolved_addrs(&lb4, &[SocketAddr::new(v4_mapped_loopback, 8000)])?,
             vec![SocketAddr::new(v4_loopback, 8000)]
         );
 
         let cloud = ObserverDnsPolicy::cloud_default();
         let cloud_lit = cloud.validate_endpoint("https://93.184.216.34/v1/systemone")?;
         assert!(matches!(
-            cloud.filter_resolved_addrs(
-                &cloud_lit,
-                &[SocketAddr::new("1.1.1.1".parse()?, 443)],
-            ),
+            cloud.filter_resolved_addrs(&cloud_lit, &[SocketAddr::new("1.1.1.1".parse()?, 443)],),
             Err(ObserverTransportError::DnsBlocked { .. })
         ));
         assert_eq!(

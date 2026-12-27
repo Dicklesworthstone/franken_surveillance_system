@@ -20,9 +20,7 @@ use fss_core::{
 };
 use fss_ledger::ReceiptProofBudget;
 use fss_pack::{PACK_KIND_METADATA, PackReadBudget};
-use fss_projection_store::{
-    ProjectionAnchor, ProjectionRecordPayload, PublishedCanonicalBatchSet,
-};
+use fss_projection_store::{ProjectionAnchor, ProjectionRecordPayload, PublishedCanonicalBatchSet};
 use fss_reference::deletion::ReferenceDeletionAuthority;
 use fss_reference::{ReferencePolicyAction, committed_reference_policy_action};
 use fss_runtime::authority::{AuthorityCx, AuthorityError};
@@ -154,9 +152,12 @@ impl StorageEngine {
         tree: &RegionTree,
         action: impl FnOnce() -> T,
     ) -> Result<T, DaemonError> {
-        let guard = self.retention_gate.lock().map_err(|_| DaemonError::LockPoisoned {
-            component: "retention_gate",
-        })?;
+        let guard = self
+            .retention_gate
+            .lock()
+            .map_err(|_| DaemonError::LockPoisoned {
+                component: "retention_gate",
+            })?;
         if let Some(source) = &intent.single_sensor_source {
             if intent.policy_basis != AlertPolicyBasis::OperatorStandingSingleSensorRule
                 || intent.corroboration != "none_single_sensor"
@@ -164,17 +165,25 @@ impl StorageEngine {
                 || intent.event_revision != 1
                 || intent.event_revision_digest != source.witness_digest
             {
-                return Err(invalid("standing single-sensor intent differs from its retained witness"));
+                return Err(invalid(
+                    "standing single-sensor intent differs from its retained witness",
+                ));
             }
             self.require_standing_single_source(source, &guard, cx, tree)?;
         } else {
             let current = self.notification_authority_locked(
-                &intent.event_id, cx, tree, RuntimeGrant::ReadMedia, &guard,
+                &intent.event_id,
+                cx,
+                tree,
+                RuntimeGrant::ReadMedia,
+                &guard,
             )?;
             if current.event_revision() != intent.event_revision
                 || current.event_digest() != intent.event_revision_digest
             {
-                return Err(invalid("standing alert event revision is no longer current"));
+                return Err(invalid(
+                    "standing alert event revision is no longer current",
+                ));
             }
         }
         if cx.is_cancel_requested(tree)? {
@@ -200,16 +209,23 @@ impl StorageEngine {
         let guard = gate.lock().map_err(|_| DaemonError::LockPoisoned {
             component: "retention_gate",
         })?;
-        if !guard.is_verified() || !guard.is_available(frame.source_digest)
+        if !guard.is_verified()
+            || !guard.is_available(frame.source_digest)
             || ContentDigest::sha256(&frame.encoded_payload) != frame.source_digest
         {
-            return Err(invalid("standing single-sensor source custody is unavailable"));
+            return Err(invalid(
+                "standing single-sensor source custody is unavailable",
+            ));
         }
         let budget = PackReadBudget::new(super::privacy::MAX_PRIVACY_READ_BYTES);
         let bindings = self.resolve_privacy_bindings(
-            std::slice::from_ref(&frame.sensor_id), &budget, cx, tree,
+            std::slice::from_ref(&frame.sensor_id),
+            &budget,
+            cx,
+            tree,
         )?;
-        let binding = bindings.get(&frame.sensor_id)
+        let binding = bindings
+            .get(&frame.sensor_id)
             .ok_or_else(|| invalid("standing single-sensor privacy authority is absent"))?;
         match (privacy, binding) {
             (None, MaskBinding::NoPolicy) => {}
@@ -230,13 +246,20 @@ impl StorageEngine {
                     return Err(invalid("standing single-sensor privacy witness changed"));
                 }
             }
-            _ => return Err(invalid("standing single-sensor privacy witness is unavailable")),
+            _ => {
+                return Err(invalid(
+                    "standing single-sensor privacy witness is unavailable",
+                ));
+            }
         }
         self.require_current_privacy_bindings(&bindings)?;
         if self.gop_buffers.contains_key(&frame.sensor_id)
             || self.pending_gop_publications.contains_key(&frame.sensor_id)
         {
-            let adapter = self.gop_adapters.get(&frame.sensor_id).copied()
+            let adapter = self
+                .gop_adapters
+                .get(&frame.sensor_id)
+                .copied()
                 .ok_or_else(|| invalid("standing single-sensor buffer has no capture adapter"))?;
             self.flush_camera_gop(&frame.sensor_id, adapter, cx, tree)?;
         }

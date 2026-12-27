@@ -522,8 +522,8 @@ impl RtpUdpReceiver {
         wire: &[u8],
         now_monotonic_ns: u64,
     ) -> Result<(), RtpUdpError> {
-        let parsed = RtpPacket::parse(wire, self.config.reorder.packet)
-            .map_err(RtpUdpError::Packet)?;
+        let parsed =
+            RtpPacket::parse(wire, self.config.reorder.packet).map_err(RtpUdpError::Packet)?;
         let rtp_ts = parsed.timestamp();
         let ssrc = parsed.ssrc();
         let pt = parsed.payload_type();
@@ -643,100 +643,87 @@ impl RtpUdpReceiver {
     ) -> Result<RtpUdpPoll, RtpUdpError> {
         let host_interval = self.host_capture_interval(host_unix_ns);
         match &mut self.codec_rx {
-            CodecReceiver::H264(rx) => match rx.poll(now_monotonic_ns).map_err(RtpUdpError::H264)? {
-                H264ReceivePoll::Packet {
-                    source,
-                    reconstruction,
-                } => {
-                    let seq = source.sequence();
-                    match reconstruction {
-                        Ok(H264Output {
-                            nals, discarded, ..
-                        }) => {
-                            if let Some(disc) = discarded {
+            CodecReceiver::H264(rx) => {
+                match rx.poll(now_monotonic_ns).map_err(RtpUdpError::H264)? {
+                    H264ReceivePoll::Packet {
+                        source,
+                        reconstruction,
+                    } => {
+                        let seq = source.sequence();
+                        match reconstruction {
+                            Ok(H264Output {
+                                nals, discarded, ..
+                            }) => {
+                                if let Some(disc) = discarded {
+                                    self.stats.truncated_nal_discards =
+                                        self.stats.truncated_nal_discards.saturating_add(1);
+                                    self.push_gap(
+                                        disc.first_sequence,
+                                        disc.last_sequence,
+                                        host_unix_ns,
+                                        host_unix_ns,
+                                        RtpUdpGapReason::TruncatedNalDiscard,
+                                    );
+                                }
+                                if nals.is_empty() {
+                                    Ok(RtpUdpPoll::FragmentPending { sequence: seq })
+                                } else {
+                                    let out: Vec<RtpUdpNalUnit> = nals
+                                        .into_iter()
+                                        .map(|nal| {
+                                            let rtp_ts = nal.timestamp();
+                                            let (interval, basis) =
+                                                self.derive_capture_interval(rtp_ts, host_interval);
+                                            let bytes = nal.bytes().to_vec();
+                                            let source_digest = ContentDigest::sha256(&bytes);
+                                            RtpUdpNalUnit {
+                                                stream_key: nal.key(),
+                                                rtp_timestamp: rtp_ts,
+                                                marker: nal.marker(),
+                                                bytes,
+                                                source_digest,
+                                                capture_interval: interval,
+                                                clock_basis: basis,
+                                            }
+                                        })
+                                        .collect();
+                                    self.stats.nals_emitted =
+                                        self.stats.nals_emitted.saturating_add(out.len() as u64);
+                                    Ok(RtpUdpPoll::Nals {
+                                        sequence: seq,
+                                        nals: out,
+                                    })
+                                }
+                            }
+                            Err(_) => {
                                 self.stats.truncated_nal_discards =
                                     self.stats.truncated_nal_discards.saturating_add(1);
-                                self.push_gap(
-                                    disc.first_sequence,
-                                    disc.last_sequence,
+                                let gap = self.push_gap(
+                                    seq,
+                                    seq,
                                     host_unix_ns,
                                     host_unix_ns,
                                     RtpUdpGapReason::TruncatedNalDiscard,
                                 );
-                            }
-                            if nals.is_empty() {
-                                Ok(RtpUdpPoll::FragmentPending { sequence: seq })
-                            } else {
-                                let out: Vec<RtpUdpNalUnit> = nals
-                                    .into_iter()
-                                    .map(|nal| {
-                                        let rtp_ts = nal.timestamp();
-                                        let (interval, basis) =
-                                            self.derive_capture_interval(rtp_ts, host_interval);
-                                        let bytes = nal.bytes().to_vec();
-                                        let source_digest = ContentDigest::sha256(&bytes);
-                                        RtpUdpNalUnit {
-                                            stream_key: nal.key(),
-                                            rtp_timestamp: rtp_ts,
-                                            marker: nal.marker(),
-                                            bytes,
-                                            source_digest,
-                                            capture_interval: interval,
-                                            clock_basis: basis,
-                                        }
-                                    })
-                                    .collect();
-                                self.stats.nals_emitted =
-                                    self.stats.nals_emitted.saturating_add(out.len() as u64);
-                                Ok(RtpUdpPoll::Nals {
-                                    sequence: seq,
-                                    nals: out,
-                                })
+                                Ok(RtpUdpPoll::Gap(gap))
                             }
                         }
-                        Err(_) => {
+                    }
+                    H264ReceivePoll::Gap { gap, discarded } => {
+                        if discarded.is_some() {
                             self.stats.truncated_nal_discards =
                                 self.stats.truncated_nal_discards.saturating_add(1);
-                            let gap = self.push_gap(
-                                seq,
-                                seq,
-                                host_unix_ns,
-                                host_unix_ns,
-                                RtpUdpGapReason::TruncatedNalDiscard,
-                            );
-                            Ok(RtpUdpPoll::Gap(gap))
                         }
+                        let witness = self.push_gap(
+                            gap.first_sequence,
+                            gap.last_sequence,
+                            host_unix_ns,
+                            host_unix_ns,
+                            RtpUdpGapReason::PacketLossHole,
+                        );
+                        Ok(RtpUdpPoll::Gap(witness))
                     }
-                }
-                H264ReceivePoll::Gap { gap, discarded } => {
-                    if discarded.is_some() {
-                        self.stats.truncated_nal_discards =
-                            self.stats.truncated_nal_discards.saturating_add(1);
-                    }
-                    let witness = self.push_gap(
-                        gap.first_sequence,
-                        gap.last_sequence,
-                        host_unix_ns,
-                        host_unix_ns,
-                        RtpUdpGapReason::PacketLossHole,
-                    );
-                    Ok(RtpUdpPoll::Gap(witness))
-                }
-                H264ReceivePoll::FragmentDiscarded(disc) => {
-                    self.stats.truncated_nal_discards =
-                        self.stats.truncated_nal_discards.saturating_add(1);
-                    let witness = self.push_gap(
-                        disc.first_sequence,
-                        disc.last_sequence,
-                        host_unix_ns,
-                        host_unix_ns,
-                        RtpUdpGapReason::TruncatedNalDiscard,
-                    );
-                    Ok(RtpUdpPoll::Gap(witness))
-                }
-                H264ReceivePoll::Pending { wake_at_ns } => Ok(RtpUdpPoll::Pending { wake_at_ns }),
-                H264ReceivePoll::Ended { discarded } => {
-                    if let Some(disc) = discarded {
+                    H264ReceivePoll::FragmentDiscarded(disc) => {
                         self.stats.truncated_nal_discards =
                             self.stats.truncated_nal_discards.saturating_add(1);
                         let witness = self.push_gap(
@@ -746,105 +733,109 @@ impl RtpUdpReceiver {
                             host_unix_ns,
                             RtpUdpGapReason::TruncatedNalDiscard,
                         );
-                        return Ok(RtpUdpPoll::Gap(witness));
+                        Ok(RtpUdpPoll::Gap(witness))
                     }
-                    Ok(RtpUdpPoll::Ended)
-                }
-            },
-            CodecReceiver::H265(rx) => match rx.poll(now_monotonic_ns).map_err(RtpUdpError::H265)? {
-                H265ReceivePoll::Packet {
-                    source,
-                    reconstruction,
-                } => {
-                    let seq = source.sequence();
-                    match reconstruction {
-                        Ok(H265Output {
-                            nals, discarded, ..
-                        }) => {
-                            if let Some(disc) = discarded {
-                                self.stats.truncated_nal_discards =
-                                    self.stats.truncated_nal_discards.saturating_add(1);
-                                self.push_gap(
-                                    disc.first_sequence,
-                                    disc.last_sequence,
-                                    host_unix_ns,
-                                    host_unix_ns,
-                                    RtpUdpGapReason::TruncatedNalDiscard,
-                                );
-                            }
-                            if nals.is_empty() {
-                                Ok(RtpUdpPoll::FragmentPending { sequence: seq })
-                            } else {
-                                let out: Vec<RtpUdpNalUnit> = nals
-                                    .into_iter()
-                                    .map(|nal| {
-                                        let rtp_ts = nal.timestamp();
-                                        let (interval, basis) =
-                                            self.derive_capture_interval(rtp_ts, host_interval);
-                                        let bytes = nal.bytes().to_vec();
-                                        let source_digest = ContentDigest::sha256(&bytes);
-                                        RtpUdpNalUnit {
-                                            stream_key: nal.key(),
-                                            rtp_timestamp: rtp_ts,
-                                            marker: nal.marker(),
-                                            bytes,
-                                            source_digest,
-                                            capture_interval: interval,
-                                            clock_basis: basis,
-                                        }
-                                    })
-                                    .collect();
-                                self.stats.nals_emitted =
-                                    self.stats.nals_emitted.saturating_add(out.len() as u64);
-                                Ok(RtpUdpPoll::Nals {
-                                    sequence: seq,
-                                    nals: out,
-                                })
-                            }
-                        }
-                        Err(_) => {
+                    H264ReceivePoll::Pending { wake_at_ns } => {
+                        Ok(RtpUdpPoll::Pending { wake_at_ns })
+                    }
+                    H264ReceivePoll::Ended { discarded } => {
+                        if let Some(disc) = discarded {
                             self.stats.truncated_nal_discards =
                                 self.stats.truncated_nal_discards.saturating_add(1);
-                            let gap = self.push_gap(
-                                seq,
-                                seq,
+                            let witness = self.push_gap(
+                                disc.first_sequence,
+                                disc.last_sequence,
                                 host_unix_ns,
                                 host_unix_ns,
                                 RtpUdpGapReason::TruncatedNalDiscard,
                             );
-                            Ok(RtpUdpPoll::Gap(gap))
+                            return Ok(RtpUdpPoll::Gap(witness));
+                        }
+                        Ok(RtpUdpPoll::Ended)
+                    }
+                }
+            }
+            CodecReceiver::H265(rx) => {
+                match rx.poll(now_monotonic_ns).map_err(RtpUdpError::H265)? {
+                    H265ReceivePoll::Packet {
+                        source,
+                        reconstruction,
+                    } => {
+                        let seq = source.sequence();
+                        match reconstruction {
+                            Ok(H265Output {
+                                nals, discarded, ..
+                            }) => {
+                                if let Some(disc) = discarded {
+                                    self.stats.truncated_nal_discards =
+                                        self.stats.truncated_nal_discards.saturating_add(1);
+                                    self.push_gap(
+                                        disc.first_sequence,
+                                        disc.last_sequence,
+                                        host_unix_ns,
+                                        host_unix_ns,
+                                        RtpUdpGapReason::TruncatedNalDiscard,
+                                    );
+                                }
+                                if nals.is_empty() {
+                                    Ok(RtpUdpPoll::FragmentPending { sequence: seq })
+                                } else {
+                                    let out: Vec<RtpUdpNalUnit> = nals
+                                        .into_iter()
+                                        .map(|nal| {
+                                            let rtp_ts = nal.timestamp();
+                                            let (interval, basis) =
+                                                self.derive_capture_interval(rtp_ts, host_interval);
+                                            let bytes = nal.bytes().to_vec();
+                                            let source_digest = ContentDigest::sha256(&bytes);
+                                            RtpUdpNalUnit {
+                                                stream_key: nal.key(),
+                                                rtp_timestamp: rtp_ts,
+                                                marker: nal.marker(),
+                                                bytes,
+                                                source_digest,
+                                                capture_interval: interval,
+                                                clock_basis: basis,
+                                            }
+                                        })
+                                        .collect();
+                                    self.stats.nals_emitted =
+                                        self.stats.nals_emitted.saturating_add(out.len() as u64);
+                                    Ok(RtpUdpPoll::Nals {
+                                        sequence: seq,
+                                        nals: out,
+                                    })
+                                }
+                            }
+                            Err(_) => {
+                                self.stats.truncated_nal_discards =
+                                    self.stats.truncated_nal_discards.saturating_add(1);
+                                let gap = self.push_gap(
+                                    seq,
+                                    seq,
+                                    host_unix_ns,
+                                    host_unix_ns,
+                                    RtpUdpGapReason::TruncatedNalDiscard,
+                                );
+                                Ok(RtpUdpPoll::Gap(gap))
+                            }
                         }
                     }
-                }
-                H265ReceivePoll::Gap { gap, discarded } => {
-                    if discarded.is_some() {
-                        self.stats.truncated_nal_discards =
-                            self.stats.truncated_nal_discards.saturating_add(1);
+                    H265ReceivePoll::Gap { gap, discarded } => {
+                        if discarded.is_some() {
+                            self.stats.truncated_nal_discards =
+                                self.stats.truncated_nal_discards.saturating_add(1);
+                        }
+                        let witness = self.push_gap(
+                            gap.first_sequence,
+                            gap.last_sequence,
+                            host_unix_ns,
+                            host_unix_ns,
+                            RtpUdpGapReason::PacketLossHole,
+                        );
+                        Ok(RtpUdpPoll::Gap(witness))
                     }
-                    let witness = self.push_gap(
-                        gap.first_sequence,
-                        gap.last_sequence,
-                        host_unix_ns,
-                        host_unix_ns,
-                        RtpUdpGapReason::PacketLossHole,
-                    );
-                    Ok(RtpUdpPoll::Gap(witness))
-                }
-                H265ReceivePoll::FragmentDiscarded(disc) => {
-                    self.stats.truncated_nal_discards =
-                        self.stats.truncated_nal_discards.saturating_add(1);
-                    let witness = self.push_gap(
-                        disc.first_sequence,
-                        disc.last_sequence,
-                        host_unix_ns,
-                        host_unix_ns,
-                        RtpUdpGapReason::TruncatedNalDiscard,
-                    );
-                    Ok(RtpUdpPoll::Gap(witness))
-                }
-                H265ReceivePoll::Pending { wake_at_ns } => Ok(RtpUdpPoll::Pending { wake_at_ns }),
-                H265ReceivePoll::Ended { discarded } => {
-                    if let Some(disc) = discarded {
+                    H265ReceivePoll::FragmentDiscarded(disc) => {
                         self.stats.truncated_nal_discards =
                             self.stats.truncated_nal_discards.saturating_add(1);
                         let witness = self.push_gap(
@@ -854,11 +845,28 @@ impl RtpUdpReceiver {
                             host_unix_ns,
                             RtpUdpGapReason::TruncatedNalDiscard,
                         );
-                        return Ok(RtpUdpPoll::Gap(witness));
+                        Ok(RtpUdpPoll::Gap(witness))
                     }
-                    Ok(RtpUdpPoll::Ended)
+                    H265ReceivePoll::Pending { wake_at_ns } => {
+                        Ok(RtpUdpPoll::Pending { wake_at_ns })
+                    }
+                    H265ReceivePoll::Ended { discarded } => {
+                        if let Some(disc) = discarded {
+                            self.stats.truncated_nal_discards =
+                                self.stats.truncated_nal_discards.saturating_add(1);
+                            let witness = self.push_gap(
+                                disc.first_sequence,
+                                disc.last_sequence,
+                                host_unix_ns,
+                                host_unix_ns,
+                                RtpUdpGapReason::TruncatedNalDiscard,
+                            );
+                            return Ok(RtpUdpPoll::Gap(witness));
+                        }
+                        Ok(RtpUdpPoll::Ended)
+                    }
                 }
-            },
+            }
         }
     }
 
@@ -903,7 +911,8 @@ impl RtpUdpReceiver {
             .saturating_mul(256)
             .checked_div(expected_interval)
             .map_or(0_u8, |scaled| u8::try_from(scaled.min(255)).unwrap_or(255));
-        let cumulative_lost = i32::try_from(seq_stats.missing.min(0x007f_ffff)).unwrap_or(0x007f_ffff);
+        let cumulative_lost =
+            i32::try_from(seq_stats.missing.min(0x007f_ffff)).unwrap_or(0x007f_ffff);
         let (lsr, dlsr) = self
             .sr_clock
             .and_then(|clk| clk.report_delay(now_monotonic_ns).ok())
@@ -1048,7 +1057,8 @@ impl RtpUdpReceiver {
                 .latest_ntp_ns
                 .saturating_sub(NTP_UNIX_EPOCH_OFFSET_SECS * 1_000_000_000);
             let mid = (unix_earliest / 2).saturating_add(unix_latest / 2);
-            let host_mid = (host_fallback.earliest.0 / 2).saturating_add(host_fallback.latest.0 / 2);
+            let host_mid =
+                (host_fallback.earliest.0 / 2).saturating_add(host_fallback.latest.0 / 2);
             if mid.abs_diff(host_mid) <= u128::from(self.config.max_sr_clock_skew_ns) {
                 return (
                     CaptureInterval {

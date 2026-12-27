@@ -288,7 +288,9 @@ fn rc_t10a_world_envelope_emits_real_collapse_affordances_dominated_count_and_pr
         },
     );
     let parsed = parse_json(&rendered)?;
-    let obj = parsed.object().ok_or("world_envelope must be JSON object")?;
+    let obj = parsed
+        .object()
+        .ok_or("world_envelope must be JSON object")?;
 
     let collapse: Vec<&str> = obj
         .get("collapseAffordanceIds")
@@ -308,7 +310,9 @@ fn rc_t10a_world_envelope_emits_real_collapse_affordances_dominated_count_and_pr
     let cand = witness.get("candidateWorldCount").and_then(Value::integer);
     let ret = witness.get("retainedWorldCount").and_then(Value::integer);
     let dom = witness.get("dominatedWorldCount").and_then(Value::integer);
-    let prot = witness.get("protectedResidualCount").and_then(Value::integer);
+    let prot = witness
+        .get("protectedResidualCount")
+        .and_then(Value::integer);
     if (cand, ret, dom, prot) != (Some(5), Some(2), Some(3), Some(2)) {
         return Err(format!(
             "unexpected selectionWitness counts: cand={cand:?} ret={ret:?} dom={dom:?} prot={prot:?}"
@@ -322,7 +326,11 @@ fn rc_t10a_world_envelope_emits_real_collapse_affordances_dominated_count_and_pr
         .and_then(Value::array)
         .ok_or("missing adversarialResiduals")?;
     if residuals.len() != 2 {
-        return Err(format!("expected 2 protected adversarial residuals, got {}", residuals.len()).into());
+        return Err(format!(
+            "expected 2 protected adversarial residuals, got {}",
+            residuals.len()
+        )
+        .into());
     }
 
     // Both unresolved dimensions MUST carry their exact disambiguating probe affordance IDs.

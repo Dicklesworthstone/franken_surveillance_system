@@ -12,16 +12,15 @@ use fss_core::{
     ContentDigest, HypothesisDisposition, KnowledgeState, ProvenanceClass, ResourcePressure,
 };
 use fss_reference::adapter_compatibility::{
-    ADAPTER_COMPAT_CERT_SCHEMA_V1, ADAPTER_COMPAT_CERT_SCHEMA_V2,
-    AdapterCompatibilityCertificate, CAP_COMPAT_EVALUATE, CAP_COMPAT_READ, CAP_COMPAT_RECOVER,
-    CAP_COMPAT_REGISTER, CAP_COMPAT_REVOKE, CAP_COMPAT_ROLLBACK, CAP_COMPAT_UPGRADE,
-    CertificateFormatVersion, CertificateStatus, CompatibilityAccessLevel,
-    CompatibilityAccessTransform, CompatibilityAuthority, CompatibilityBudget,
-    CompatibilityCancelStage, CompatibilityEffectOutcome, CompatibilityLifecycleState,
-    CompatibilityStore, CoverageValidityImpact, DegradedModeContract, ERR_AUTH_DENIED,
-    ERR_COMPAT_BUDGET_EXHAUSTED, ERR_COMPAT_CANCELLED, ERR_COMPAT_EXPIRED,
-    ERR_COMPAT_IDEMPOTENCY_CONFLICT, ERR_COMPAT_INPUT, ERR_COMPAT_LIMIT,
-    ERR_COMPAT_NOT_YET_VALID, ERR_COMPAT_PROMOTION_REFUSED, ERR_COMPAT_REVOKED,
+    ADAPTER_COMPAT_CERT_SCHEMA_V1, ADAPTER_COMPAT_CERT_SCHEMA_V2, AdapterCompatibilityCertificate,
+    CAP_COMPAT_EVALUATE, CAP_COMPAT_READ, CAP_COMPAT_RECOVER, CAP_COMPAT_REGISTER,
+    CAP_COMPAT_REVOKE, CAP_COMPAT_ROLLBACK, CAP_COMPAT_UPGRADE, CertificateFormatVersion,
+    CertificateStatus, CompatibilityAccessLevel, CompatibilityAccessTransform,
+    CompatibilityAuthority, CompatibilityBudget, CompatibilityCancelStage,
+    CompatibilityEffectOutcome, CompatibilityLifecycleState, CompatibilityStore,
+    CoverageValidityImpact, DegradedModeContract, ERR_AUTH_DENIED, ERR_COMPAT_BUDGET_EXHAUSTED,
+    ERR_COMPAT_CANCELLED, ERR_COMPAT_EXPIRED, ERR_COMPAT_IDEMPOTENCY_CONFLICT, ERR_COMPAT_INPUT,
+    ERR_COMPAT_LIMIT, ERR_COMPAT_NOT_YET_VALID, ERR_COMPAT_PROMOTION_REFUSED, ERR_COMPAT_REVOKED,
     ERR_COMPAT_ROLLBACK_REFUSED, ERR_COMPAT_SCHEMA_UNSUPPORTED, ERR_COMPAT_SENSITIVE,
     ERR_COMPAT_STALE_GENERATION, ERR_COMPAT_STORE_CORRUPT, ERR_COMPAT_STORE_LOCKED,
     ERR_DEVICE_UNSUPPORTED, ERR_FIRMWARE_DRIFT, ExactCompatibilityTuple, GenerationValidity,
@@ -41,10 +40,8 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let id = NEXT_DIR_ID.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "fss-doc028-{label}-{}-{id}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("fss-doc028-{label}-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir)?;
         Ok(Self(dir))
@@ -150,7 +147,9 @@ fn sample_cert(cert_id: &str, with_degraded: bool) -> AdapterCompatibilityCertif
             mode_id: "import_only_recorded_media".to_owned(),
             tolerated_drift_dimensions: tolerated,
             permitted_capabilities: permitted,
-            limitation_notice: "live streaming and timestamp-certified coverage disabled on crop/timestamp drift".to_owned(),
+            limitation_notice:
+                "live streaming and timestamp-certified coverage disabled on crop/timestamp drift"
+                    .to_owned(),
         })
     } else {
         None
@@ -213,12 +212,21 @@ fn doc028_registry_parity_exact_tuple_admission_and_orthogonality() -> Test {
     let mut budget = CompatibilityBudget::nominal(100);
 
     let receipt = evaluate_exact_tuple(&cert, &obs, &auth, &mut budget)?;
-    assert_eq!(receipt.lifecycle_state, CompatibilityLifecycleState::QualifiedActive);
+    assert_eq!(
+        receipt.lifecycle_state,
+        CompatibilityLifecycleState::QualifiedActive
+    );
     assert_eq!(receipt.knowledge_state, KnowledgeState::Known);
     assert_eq!(receipt.provenance_class, ProvenanceClass::Observed);
-    assert_eq!(receipt.hypothesis_disposition, HypothesisDisposition::Supported);
+    assert_eq!(
+        receipt.hypothesis_disposition,
+        HypothesisDisposition::Supported
+    );
     assert_eq!(receipt.effect_outcome, CompatibilityEffectOutcome::Admitted);
-    assert_eq!(receipt.access_transform, CompatibilityAccessTransform::UnredactedOwner);
+    assert_eq!(
+        receipt.access_transform,
+        CompatibilityAccessTransform::UnredactedOwner
+    );
     assert_eq!(receipt.generation_validity, GenerationValidity::Current);
     assert_eq!(receipt.coverage_impact, CoverageValidityImpact::Unchanged);
     assert!(receipt.contradictions.is_empty());
@@ -273,14 +281,25 @@ fn doc028_drift_quarantine_declared_degraded_expiry_and_standards_alternatives()
     assert_eq!(q.lifecycle_state, CompatibilityLifecycleState::Quarantined);
     assert_eq!(q.effect_outcome, CompatibilityEffectOutcome::Quarantined);
     assert_eq!(q.knowledge_state, KnowledgeState::Conflicted);
-    assert_eq!(q.coverage_impact, CoverageValidityImpact::UncoveredQuarantined);
+    assert_eq!(
+        q.coverage_impact,
+        CoverageValidityImpact::UncoveredQuarantined
+    );
     assert_eq!(q.error_id.as_deref(), Some(ERR_FIRMWARE_DRIFT));
     assert!(q.allowed_capabilities.is_empty());
     assert_eq!(q.denied_capabilities, strict_cert.capabilities);
     assert_eq!(q.retained_evidence_roots.len(), 2);
     assert!(!q.rewrites_retained_evidence);
-    assert!(q.standards_alternatives.iter().any(|a| a.adapter_id == "ADP-RTSP-001"));
-    assert!(q.standards_alternatives.iter().any(|a| a.adapter_id == "ADP-ONVIF-T-001"));
+    assert!(
+        q.standards_alternatives
+            .iter()
+            .any(|a| a.adapter_id == "ADP-RTSP-001")
+    );
+    assert!(
+        q.standards_alternatives
+            .iter()
+            .any(|a| a.adapter_id == "ADP-ONVIF-T-001")
+    );
 
     let deg_cert = sample_cert("cert:wyze-degraded:v1", true);
     let mut drifted_time = sample_wyze_tuple();
@@ -289,10 +308,22 @@ fn doc028_drift_quarantine_declared_degraded_expiry_and_standards_alternatives()
     let obs_time = sample_observation(drifted_time, BASE_NS + DAY_NS);
     let mut b2 = CompatibilityBudget::nominal(100);
     let d = evaluate_exact_tuple(&deg_cert, &obs_time, &auth, &mut b2)?;
-    assert_eq!(d.lifecycle_state, CompatibilityLifecycleState::DeclaredDegraded);
-    assert_eq!(d.effect_outcome, CompatibilityEffectOutcome::EnteredDeclaredDegraded);
-    assert_eq!(d.active_degraded_mode.as_deref(), Some("import_only_recorded_media"));
-    assert_eq!(d.coverage_impact, CoverageValidityImpact::DowngradedTimestampUncertain);
+    assert_eq!(
+        d.lifecycle_state,
+        CompatibilityLifecycleState::DeclaredDegraded
+    );
+    assert_eq!(
+        d.effect_outcome,
+        CompatibilityEffectOutcome::EnteredDeclaredDegraded
+    );
+    assert_eq!(
+        d.active_degraded_mode.as_deref(),
+        Some("import_only_recorded_media")
+    );
+    assert_eq!(
+        d.coverage_impact,
+        CoverageValidityImpact::DowngradedTimestampUncertain
+    );
     assert!(d.allowed_capabilities.contains("recorded_import_only"));
     assert!(!d.allowed_capabilities.contains("streaming"));
     assert!(d.denied_capabilities.contains("streaming"));
@@ -304,41 +335,65 @@ fn doc028_drift_quarantine_declared_degraded_expiry_and_standards_alternatives()
     let obs_auth = sample_observation(drifted_auth, BASE_NS + DAY_NS);
     let mut b3 = CompatibilityBudget::nominal(100);
     let q_auth = evaluate_exact_tuple(&deg_cert, &obs_auth, &auth, &mut b3)?;
-    assert_eq!(q_auth.lifecycle_state, CompatibilityLifecycleState::Quarantined);
+    assert_eq!(
+        q_auth.lifecycle_state,
+        CompatibilityLifecycleState::Quarantined
+    );
     assert!(q_auth.allowed_capabilities.is_empty());
 
     let mut obs_ambig = sample_observation(sample_wyze_tuple(), BASE_NS + DAY_NS);
     obs_ambig.ambiguous_version_reported = true;
     let mut b4 = CompatibilityBudget::nominal(100);
     let r_ambig = evaluate_exact_tuple(&deg_cert, &obs_ambig, &auth, &mut b4)?;
-    assert_eq!(r_ambig.lifecycle_state, CompatibilityLifecycleState::Quarantined);
+    assert_eq!(
+        r_ambig.lifecycle_state,
+        CompatibilityLifecycleState::Quarantined
+    );
     assert!(r_ambig.uncertainty.ambiguous_version_reported);
 
     let mut obs_cred = sample_observation(sample_wyze_tuple(), BASE_NS + DAY_NS);
     obs_cred.credential_revoked = true;
     let mut b5 = CompatibilityBudget::nominal(100);
     let r_cred = evaluate_exact_tuple(&deg_cert, &obs_cred, &auth, &mut b5)?;
-    assert_eq!(r_cred.lifecycle_state, CompatibilityLifecycleState::Quarantined);
+    assert_eq!(
+        r_cred.lifecycle_state,
+        CompatibilityLifecycleState::Quarantined
+    );
     assert_eq!(r_cred.error_id.as_deref(), Some(ERR_AUTH_DENIED));
 
     let mut obs_cache = sample_observation(sample_wyze_tuple(), BASE_NS + DAY_NS);
     obs_cache.cached_certificate_digest = Some(ContentDigest::sha256(b"stale-cache-cert"));
     let mut b6 = CompatibilityBudget::nominal(100);
     let r_cache = evaluate_exact_tuple(&deg_cert, &obs_cache, &auth, &mut b6)?;
-    assert_eq!(r_cache.lifecycle_state, CompatibilityLifecycleState::Quarantined);
-    assert_eq!(r_cache.error_id.as_deref(), Some(ERR_COMPAT_STALE_GENERATION));
+    assert_eq!(
+        r_cache.lifecycle_state,
+        CompatibilityLifecycleState::Quarantined
+    );
+    assert_eq!(
+        r_cache.error_id.as_deref(),
+        Some(ERR_COMPAT_STALE_GENERATION)
+    );
 
     let mut obs_mix = sample_observation(sample_wyze_tuple(), BASE_NS + DAY_NS);
     obs_mix.reconnect_generation = Some("gen:fw:4.52.16.00".to_owned());
     let mut b7 = CompatibilityBudget::nominal(100);
     let r_mix = evaluate_exact_tuple(&deg_cert, &obs_mix, &auth, &mut b7)?;
-    assert_eq!(r_mix.lifecycle_state, CompatibilityLifecycleState::Quarantined);
-    assert_eq!(r_mix.generation_validity, GenerationValidity::MixedGenerations);
+    assert_eq!(
+        r_mix.lifecycle_state,
+        CompatibilityLifecycleState::Quarantined
+    );
+    assert_eq!(
+        r_mix.generation_validity,
+        GenerationValidity::MixedGenerations
+    );
 
     let obs_early = sample_observation(sample_wyze_tuple(), BASE_NS - 1);
     let mut b8 = CompatibilityBudget::nominal(100);
     let r_early = evaluate_exact_tuple(&strict_cert, &obs_early, &auth, &mut b8)?;
-    assert_eq!(r_early.lifecycle_state, CompatibilityLifecycleState::NotYetValid);
+    assert_eq!(
+        r_early.lifecycle_state,
+        CompatibilityLifecycleState::NotYetValid
+    );
     assert_eq!(r_early.error_id.as_deref(), Some(ERR_COMPAT_NOT_YET_VALID));
 
     let obs_exp = sample_observation(sample_wyze_tuple(), strict_cert.valid_until_ns);
@@ -422,11 +477,21 @@ fn doc028_bounds_malformed_wildcards_aliases_privacy_and_zero_cred_echo() -> Tes
     let canary_pan = "4532-0151-1283-0366";
     let canary_pan_colon = "4532015112830366";
     for payload in [
-        format!("{{\"schema\":\"{ADAPTER_COMPAT_CERT_SCHEMA_V2}\",\"limitations\":[\"password={canary_pw}\"]}}"),
-        format!("{{\"schema\":\"{ADAPTER_COMPAT_CERT_SCHEMA_V2}\",\"limitations\":[\"{canary_uri}\"]}}"),
-        format!("{{\"schema\":\"{ADAPTER_COMPAT_CERT_SCHEMA_V2}\",\"limitations\":[\"-----BEGIN PRIVATE KEY-----\"]}}"),
-        format!("{{\"schema\":\"{ADAPTER_COMPAT_CERT_SCHEMA_V2}\",\"limitations\":[\"card {canary_pan}\"]}}"),
-        format!("{{\"schema\":\"{ADAPTER_COMPAT_CERT_SCHEMA_V2}\",\"limitations\":[\"card:{canary_pan_colon}\"]}}"),
+        format!(
+            "{{\"schema\":\"{ADAPTER_COMPAT_CERT_SCHEMA_V2}\",\"limitations\":[\"password={canary_pw}\"]}}"
+        ),
+        format!(
+            "{{\"schema\":\"{ADAPTER_COMPAT_CERT_SCHEMA_V2}\",\"limitations\":[\"{canary_uri}\"]}}"
+        ),
+        format!(
+            "{{\"schema\":\"{ADAPTER_COMPAT_CERT_SCHEMA_V2}\",\"limitations\":[\"-----BEGIN PRIVATE KEY-----\"]}}"
+        ),
+        format!(
+            "{{\"schema\":\"{ADAPTER_COMPAT_CERT_SCHEMA_V2}\",\"limitations\":[\"card {canary_pan}\"]}}"
+        ),
+        format!(
+            "{{\"schema\":\"{ADAPTER_COMPAT_CERT_SCHEMA_V2}\",\"limitations\":[\"card:{canary_pan_colon}\"]}}"
+        ),
     ] {
         let err = parse_certificate_json(&payload)
             .err()
@@ -454,7 +519,10 @@ fn doc028_bounds_malformed_wildcards_aliases_privacy_and_zero_cred_echo() -> Tes
     let op_auth = full_authority(CompatibilityAccessLevel::Operator);
     let mut b_op = CompatibilityBudget::nominal(100);
     let op_rec = evaluate_exact_tuple(&cert, &obs, &op_auth, &mut b_op)?;
-    assert_eq!(op_rec.access_transform, CompatibilityAccessTransform::RedactedOperator);
+    assert_eq!(
+        op_rec.access_transform,
+        CompatibilityAccessTransform::RedactedOperator
+    );
     let projected = op_rec.projected_account_generation.as_deref().unwrap_or("");
     assert!(projected.starts_with("redacted:sha256:"));
     assert!(!op_rec.to_json().contains("gen:acct:owner-lab-usw-1"));
@@ -608,14 +676,28 @@ fn doc028_durable_store_shadow_promote_rollback_idempotency_and_migration() -> T
     cert_v2.tuple.firmware_generation = "gen:fw:4.52.18.01".to_owned();
     assert_eq!(
         store
-            .register_certificate(&cert_v2, &auth, "idem:reg:gen1", None, BASE_NS + DAY_NS, &mut budget)
+            .register_certificate(
+                &cert_v2,
+                &auth,
+                "idem:reg:gen1",
+                None,
+                BASE_NS + DAY_NS,
+                &mut budget
+            )
             .err()
             .map(|e| e.error_id),
         Some(ERR_COMPAT_IDEMPOTENCY_CONFLICT)
     );
     assert_eq!(
         store
-            .register_certificate(&cert_v2, &auth, "idem:reg:gen2", Some(0), BASE_NS + DAY_NS, &mut budget)
+            .register_certificate(
+                &cert_v2,
+                &auth,
+                "idem:reg:gen2",
+                Some(0),
+                BASE_NS + DAY_NS,
+                &mut budget
+            )
             .err()
             .map(|e| e.error_id),
         Some(ERR_COMPAT_STALE_GENERATION)
@@ -632,13 +714,29 @@ fn doc028_durable_store_shadow_promote_rollback_idempotency_and_migration() -> T
     let soak = ContentDigest::sha256(b"soak:wyze-v4:gen2:24h-pass");
     assert_eq!(
         store
-            .promote_from_shadow("cert:wyze-v4:gen2", soak, &auth, "idem:prom:early", BASE_NS + 2 * DAY_NS, &mut budget)
+            .promote_from_shadow(
+                "cert:wyze-v4:gen2",
+                soak,
+                &auth,
+                "idem:prom:early",
+                BASE_NS + 2 * DAY_NS,
+                &mut budget
+            )
             .err()
             .map(|e| e.error_id),
         Some(ERR_COMPAT_PROMOTION_REFUSED)
     );
-    let r_shadow = store.enter_shadow("cert:wyze-v4:gen2", &auth, "idem:shadow:gen2", BASE_NS + 2 * DAY_NS, &mut budget)?;
-    assert_eq!(r_shadow.lifecycle_state, CompatibilityLifecycleState::Shadow);
+    let r_shadow = store.enter_shadow(
+        "cert:wyze-v4:gen2",
+        &auth,
+        "idem:shadow:gen2",
+        BASE_NS + 2 * DAY_NS,
+        &mut budget,
+    )?;
+    assert_eq!(
+        r_shadow.lifecycle_state,
+        CompatibilityLifecycleState::Shadow
+    );
     assert!(r_shadow.allowed_capabilities.is_empty());
 
     // Evaluating an exact matching observation while in Shadow MUST NOT bypass promote_from_shadow!
@@ -651,12 +749,25 @@ fn doc028_durable_store_shadow_promote_rollback_idempotency_and_migration() -> T
         None,
         &mut budget,
     )?;
-    assert_eq!(r_shadow_eval.lifecycle_state, CompatibilityLifecycleState::Shadow);
+    assert_eq!(
+        r_shadow_eval.lifecycle_state,
+        CompatibilityLifecycleState::Shadow
+    );
     assert!(r_shadow_eval.allowed_capabilities.is_empty());
     assert!(r_shadow_eval.error_id.is_none());
 
-    let r_prom = store.promote_from_shadow("cert:wyze-v4:gen2", soak, &auth, "idem:prom:gen2", BASE_NS + 2 * DAY_NS, &mut budget)?;
-    assert_eq!(r_prom.lifecycle_state, CompatibilityLifecycleState::QualifiedActive);
+    let r_prom = store.promote_from_shadow(
+        "cert:wyze-v4:gen2",
+        soak,
+        &auth,
+        "idem:prom:gen2",
+        BASE_NS + 2 * DAY_NS,
+        &mut budget,
+    )?;
+    assert_eq!(
+        r_prom.lifecycle_state,
+        CompatibilityLifecycleState::QualifiedActive
+    );
     assert_eq!(r_prom.effect_outcome, CompatibilityEffectOutcome::Promoted);
 
     let mut drifted = cert_v2.tuple.clone();
@@ -671,7 +782,10 @@ fn doc028_durable_store_shadow_promote_rollback_idempotency_and_migration() -> T
         None,
         &mut budget,
     )?;
-    assert_eq!(r_q.lifecycle_state, CompatibilityLifecycleState::Quarantined);
+    assert_eq!(
+        r_q.lifecycle_state,
+        CompatibilityLifecycleState::Quarantined
+    );
     assert_eq!(r_q.retained_evidence_roots.len(), 2);
 
     // Anti-auto-heal latch: re-evaluating a Quarantined cert with a matching tuple MUST stay Quarantined!
@@ -684,7 +798,10 @@ fn doc028_durable_store_shadow_promote_rollback_idempotency_and_migration() -> T
         None,
         &mut budget,
     )?;
-    assert_eq!(r_still_q.lifecycle_state, CompatibilityLifecycleState::Quarantined);
+    assert_eq!(
+        r_still_q.lifecycle_state,
+        CompatibilityLifecycleState::Quarantined
+    );
     assert!(r_still_q.allowed_capabilities.is_empty());
     assert!(
         r_still_q
@@ -731,14 +848,28 @@ fn doc028_durable_store_shadow_promote_rollback_idempotency_and_migration() -> T
     assert_eq!(r_rev.lifecycle_state, CompatibilityLifecycleState::Revoked);
     assert_eq!(
         store
-            .rollback_to_certificate("cert:wyze-v4:gen2", "cert:wyze-v4:gen1", &auth, "idem:rb:revoked", BASE_NS + 4 * DAY_NS, &mut budget)
+            .rollback_to_certificate(
+                "cert:wyze-v4:gen2",
+                "cert:wyze-v4:gen1",
+                &auth,
+                "idem:rb:revoked",
+                BASE_NS + 4 * DAY_NS,
+                &mut budget
+            )
             .err()
             .map(|e| e.error_id),
         Some(ERR_COMPAT_ROLLBACK_REFUSED)
     );
     assert_eq!(
         store
-            .register_certificate(&cert_v1, &auth, "idem:reg:resurrect", None, BASE_NS + 4 * DAY_NS, &mut budget)
+            .register_certificate(
+                &cert_v1,
+                &auth,
+                "idem:reg:resurrect",
+                None,
+                BASE_NS + 4 * DAY_NS,
+                &mut budget
+            )
             .err()
             .map(|e| e.error_id),
         Some(ERR_COMPAT_REVOKED)
@@ -772,15 +903,30 @@ fn doc028_cancellation_cutpoints_torn_tail_and_crash_restart_recovery() -> Test 
     {
         let mut store = CompatibilityStore::open_or_init(&dir.0)?;
         let mut b = CompatibilityBudget::nominal(200);
-        let _ = store.register_certificate(&cert1, &auth, "idem:c1", Some(0), BASE_NS + DAY_NS, &mut b)?;
+        let _ = store.register_certificate(
+            &cert1,
+            &auth,
+            "idem:c1",
+            Some(0),
+            BASE_NS + DAY_NS,
+            &mut b,
+        )?;
         let obs = sample_observation(sample_wyze_tuple(), BASE_NS + DAY_NS);
-        let _ = store.evaluate_and_record("cert:crash:gen1", &obs, &auth, "idem:e1", None, &mut b)?;
+        let _ =
+            store.evaluate_and_record("cert:crash:gen1", &obs, &auth, "idem:e1", None, &mut b)?;
 
         let mut b_cancel_pre = CompatibilityBudget::nominal(200);
         b_cancel_pre.cancelled = true;
         b_cancel_pre.cancel_stage = Some(CompatibilityCancelStage::BeforeJournalAppend);
         let err_pre = store
-            .register_certificate(&cert2, &auth, "idem:c2:pre", None, BASE_NS + DAY_NS, &mut b_cancel_pre)
+            .register_certificate(
+                &cert2,
+                &auth,
+                "idem:c2:pre",
+                None,
+                BASE_NS + DAY_NS,
+                &mut b_cancel_pre,
+            )
             .err()
             .ok_or("expected cancellation before journal append")?;
         assert_eq!(err_pre.error_id, ERR_COMPAT_CANCELLED);
@@ -791,7 +937,14 @@ fn doc028_cancellation_cutpoints_torn_tail_and_crash_restart_recovery() -> Test 
         b_cancel_root.cancelled = true;
         b_cancel_root.cancel_stage = Some(CompatibilityCancelStage::BeforeRootPublish);
         let err_root = store
-            .register_certificate(&cert2, &auth, "idem:c2:root", None, BASE_NS + DAY_NS, &mut b_cancel_root)
+            .register_certificate(
+                &cert2,
+                &auth,
+                "idem:c2:root",
+                None,
+                BASE_NS + DAY_NS,
+                &mut b_cancel_root,
+            )
             .err()
             .ok_or("expected cancellation before root publish")?;
         assert_eq!(err_root.error_id, ERR_COMPAT_CANCELLED);

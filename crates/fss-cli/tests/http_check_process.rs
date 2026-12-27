@@ -82,7 +82,10 @@ fn invoke_with(
     privacy: Option<&std::path::Path>,
 ) -> Test<Output> {
     let r = f.request;
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-archive",
+    ));
     command.arg("check-http").arg("--root").arg(root);
     if let Some(deployment) = privacy {
         command.arg("--privacy-root").arg(deployment).args([
@@ -199,12 +202,15 @@ fn malformed_options_never_echo_secrets_or_create_an_archive() -> Test {
     let _serial = serial();
     let d = Directory::new()?;
     let missing = d.0.join("missing");
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
-        .arg("check-http")
-        .arg("--root")
-        .arg(&missing)
-        .args(["--unknown", "CANARY-SECRET-NEVER-ECHO"])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-archive",
+    ))
+    .arg("check-http")
+    .arg("--root")
+    .arg(&missing)
+    .args(["--unknown", "CANARY-SECRET-NEVER-ECHO"])
+    .output()?;
     assert!(!output.status.success());
     assert!(!missing.exists());
     assert!(output.stdout.is_empty());

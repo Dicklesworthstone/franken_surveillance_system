@@ -22,8 +22,8 @@ use std::time::Instant;
 use fss_core::{
     CanonicalDecode, CanonicalDecoder, CaptureInterval, ContentDigest, CoverageContinuity,
     CoverageWitness, EffectState, EventHypothesis, EventId, EventState, EvidenceDelta,
-    LedgerAnchor, ObjectId, Obligation, ObligationId, OperationReceipt,
-    SensorId, SensorTamperStatus, StreamId, TimestampNs,
+    LedgerAnchor, ObjectId, Obligation, ObligationId, OperationReceipt, SensorId,
+    SensorTamperStatus, StreamId, TimestampNs,
 };
 use fss_ledger::{DurableLedgerStatus, MerkleEpochLedger, inspect_durable};
 use fss_object::ObjectManifest;

@@ -31,7 +31,7 @@ use std::path::{Component, Path, PathBuf};
 use fss_core::effect::EffectAuthority;
 use fss_core::{CaptureInterval, KnowledgeState, ResourcePressure, TimestampNs};
 
-use crate::adapter_uvc::{UvcPixelFormat, enumerate_sysfs_video4linux, UvcEnumerationReceipt};
+use crate::adapter_uvc::{UvcEnumerationReceipt, UvcPixelFormat, enumerate_sysfs_video4linux};
 use crate::adapter_uvc_mode::{
     UvcModeNegotiationReceipt, UvcModePolicy, UvcProbeStageResult, stage_uvc_mode_probe,
 };
@@ -47,10 +47,9 @@ pub use crate::adapter_uvc_v4l2_kernel::{
     V4L2_CAP_DEVICE_CAPS, V4L2_CAP_READWRITE, V4L2_CAP_STREAMING, V4L2_CAP_VIDEO_CAPTURE,
     V4l2Capabilities, V4l2DequeuedFrame, V4l2FixtureStep, V4l2FixtureTransport, V4l2FormatRequest,
     V4l2HealthDelta, V4l2IoctlOp, V4l2KernelTransport, V4l2NegotiatedFormat, V4l2NegotiatedSession,
-    V4l2PixelFormatDesc, V4l2SessionStep, V4l2TransportError, V4l2ValidatedFrame,
-    VIDIOC_DQBUF, VIDIOC_ENUM_FMT, VIDIOC_QBUF, VIDIOC_QUERYCAP, VIDIOC_REQBUFS, VIDIOC_S_FMT,
-    VIDIOC_STREAMOFF, VIDIOC_STREAMON, fourcc_to_string, uvc_format_to_fourcc,
-    verify_open_v4l2_char_device,
+    V4l2PixelFormatDesc, V4l2SessionStep, V4l2TransportError, V4l2ValidatedFrame, VIDIOC_DQBUF,
+    VIDIOC_ENUM_FMT, VIDIOC_QBUF, VIDIOC_QUERYCAP, VIDIOC_REQBUFS, VIDIOC_S_FMT, VIDIOC_STREAMOFF,
+    VIDIOC_STREAMON, fourcc_to_string, uvc_format_to_fourcc, verify_open_v4l2_char_device,
 };
 
 /// Linux `O_NONBLOCK` open flag (`0o4000` on x86_64/aarch64/arm/riscv64 Linux).
@@ -525,8 +524,12 @@ impl LinuxV4l2CaptureDriver {
             )));
         }
 
-        self.session
-            .reconnect_after_replug(new_negotiation, active_policy_generation, at, pressure)?;
+        self.session.reconnect_after_replug(
+            new_negotiation,
+            active_policy_generation,
+            at,
+            pressure,
+        )?;
         let selected_mode = new_negotiation
             .selected_mode
             .ok_or_else(|| V4l2CaptureError::Negotiation("missing selected_mode".to_owned()))?;
@@ -633,7 +636,10 @@ impl LinuxV4l2CaptureDriver {
             latest: TimestampNs(now.0.saturating_add(u)),
         };
         let seq = self.next_sequence;
-        match self.session.ingest_raw_frame(seq, interval, &raw_bytes, pressure) {
+        match self
+            .session
+            .ingest_raw_frame(seq, interval, &raw_bytes, pressure)
+        {
             Ok(custody) => {
                 self.next_sequence = self.next_sequence.saturating_add(1);
                 Ok(V4l2PollOutcome::Frame { custody, raw_bytes })

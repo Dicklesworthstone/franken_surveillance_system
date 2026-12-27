@@ -500,7 +500,10 @@ fn render_setting_json(s: &ExplainedSetting) -> String {
 
 fn render_report_human(report: &ConfigExplainReport) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "FSS Configuration Explanation (read-only, pre-redacted)");
+    let _ = writeln!(
+        out,
+        "FSS Configuration Explanation (read-only, pre-redacted)"
+    );
     let _ = writeln!(out, "  target:               {}", report.target);
     if let Some(alias) = &report.query_alias_resolved_from {
         let _ = writeln!(out, "  alias_resolved_from:  {alias}");

@@ -49,9 +49,12 @@ fn args(f: &Fixture, command: &str) -> Test<Vec<OsString>> {
     Ok(result)
 }
 fn run(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-archive",
+    ))
+    .args(args)
+    .output()?)
 }
 fn success(output: Output) -> Test<String> {
     assert!(

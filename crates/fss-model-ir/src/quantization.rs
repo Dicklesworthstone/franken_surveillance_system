@@ -843,7 +843,8 @@ pub fn quantized_matmul_simd(
                 while col < n {
                     let mut acc = 0_i32;
                     for (kk, &xq) in row_q.iter().enumerate() {
-                        acc += i32::from(xq) * i32::from(rhs_quant.packed_bytes[kk * n + col] as i8);
+                        acc +=
+                            i32::from(xq) * i32::from(rhs_quant.packed_bytes[kk * n + col] as i8);
                     }
                     let sw = f32::from_bits(if per_channel {
                         rhs_quant.scales_f32_bits[col]

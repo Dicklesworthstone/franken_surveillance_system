@@ -104,12 +104,54 @@ fn rc_t14_mondrian_per_slice_coverage_unseen_fallback_and_bocpd_freeze() -> Test
     // 6 distinct hard-negative slices with markedly different nonconformity scales:
     // proves Mondrian adapts each slice's threshold rather than averaging away night/rain/glare!
     let slice_specs = [
-        ("cam:porch", IlluminationRegime::Day, WeatherRegime::Clear, "porch", 120_000_u32, 220_000_u32),
-        ("cam:porch", IlluminationRegime::NightIr, WeatherRegime::Clear, "porch", 250_000, 520_000),
-        ("cam:driveway", IlluminationRegime::NightIr, WeatherRegime::Rain, "driveway", 380_000, 760_000),
-        ("cam:driveway", IlluminationRegime::HeadlightsGlare, WeatherRegime::Rain, "driveway", 450_000, 880_000),
-        ("cam:yard", IlluminationRegime::Day, WeatherRegime::WindFoliage, "yard", 300_000, 640_000),
-        ("cam:perimeter", IlluminationRegime::Twilight, WeatherRegime::Fog, "perimeter", 350_000, 700_000),
+        (
+            "cam:porch",
+            IlluminationRegime::Day,
+            WeatherRegime::Clear,
+            "porch",
+            120_000_u32,
+            220_000_u32,
+        ),
+        (
+            "cam:porch",
+            IlluminationRegime::NightIr,
+            WeatherRegime::Clear,
+            "porch",
+            250_000,
+            520_000,
+        ),
+        (
+            "cam:driveway",
+            IlluminationRegime::NightIr,
+            WeatherRegime::Rain,
+            "driveway",
+            380_000,
+            760_000,
+        ),
+        (
+            "cam:driveway",
+            IlluminationRegime::HeadlightsGlare,
+            WeatherRegime::Rain,
+            "driveway",
+            450_000,
+            880_000,
+        ),
+        (
+            "cam:yard",
+            IlluminationRegime::Day,
+            WeatherRegime::WindFoliage,
+            "yard",
+            300_000,
+            640_000,
+        ),
+        (
+            "cam:perimeter",
+            IlluminationRegime::Twilight,
+            WeatherRegime::Fog,
+            "perimeter",
+            350_000,
+            700_000,
+        ),
     ];
 
     let mut cal_samples = Vec::new();
@@ -265,7 +307,8 @@ fn rc_t14_mondrian_per_slice_coverage_unseen_fallback_and_bocpd_freeze() -> Test
         plane: "cognition",
         latency_ms: u64::try_from(t0.elapsed().as_millis()).unwrap_or(0),
         input_digest: &calibrator.digest().to_text(),
-        output_digest: &ContentDigest::sha256(format!("slices={}", reports.len()).as_bytes()).to_text(),
+        output_digest: &ContentDigest::sha256(format!("slices={}", reports.len()).as_bytes())
+            .to_text(),
         outcome: "pass",
         error_code: "",
         detail: "verified 6/6 Mondrian slices within finite-sample binomial coverage of 0.90, unseen (n=0) & sparse (n=5) Indeterminate fallback + AFF-RECALIBRATE-SLICE-001, and BOCPD regime-shift freeze",
@@ -405,9 +448,10 @@ fn rc_t14_off_policy_ips_dr_oracle_and_inv074_human_gate() -> TestResult {
         map_run_length: 3,
         reason: "active_weather_shift".to_owned(),
     };
-    let freeze_err = PolicyPromotionGate::attempt_activate(&proposal, Some(&good_sig), Some(&shift))
-        .err()
-        .ok_or("expected BOCPD shift to freeze promotion")?;
+    let freeze_err =
+        PolicyPromotionGate::attempt_activate(&proposal, Some(&good_sig), Some(&shift))
+            .err()
+            .ok_or("expected BOCPD shift to freeze promotion")?;
     assert_eq!(freeze_err.code(), ERR_CONFORMAL_REGIME_FROZEN);
 
     // 4. Valid operator-signed approval under nominal BOCPD regime -> succeeds cleanly!

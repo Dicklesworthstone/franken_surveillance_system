@@ -527,7 +527,11 @@ fn laboratory_output_cannot_be_served_at_a_production_level_in_either_registrati
     let handle = descriptor(HandleAvailability::Available, TimestampNs(10_000))?;
     let h4 = h4_artifact(&handle, HydrationPurpose::Qualification)?;
     let req = request(
-        &handle, HydrationLevel::H2, false, ample_budget()?, &["capability:hydrate:H2"],
+        &handle,
+        HydrationLevel::H2,
+        false,
+        ample_budget()?,
+        &["capability:hydrate:H2"],
         HydrationPurpose::IncidentAdjudication,
     )?;
     let production = HydrationArtifact::publish(
@@ -542,13 +546,24 @@ fn laboratory_output_cannot_be_served_at_a_production_level_in_either_registrati
         let mut catalog = ReferenceHydrationCatalog::new();
         catalog.register_descriptor(handle.clone())?;
         if !laboratory_first {
-            catalog.register_artifact(&handle.handle_id, handle.descriptor_digest, production.clone())?;
+            catalog.register_artifact(
+                &handle.handle_id,
+                handle.descriptor_digest,
+                production.clone(),
+            )?;
         }
         catalog.register_artifact(&handle.handle_id, handle.descriptor_digest, h4.clone())?;
         let expected = HydrationError::Contract(ContractError::ProhibitedEvidencePromotion);
         if laboratory_first {
             let before = catalog.stored_payload_bytes();
-            assert_eq!(catalog.register_artifact(&handle.handle_id, handle.descriptor_digest, production.clone()), Err(expected));
+            assert_eq!(
+                catalog.register_artifact(
+                    &handle.handle_id,
+                    handle.descriptor_digest,
+                    production.clone()
+                ),
+                Err(expected)
+            );
             assert_eq!(catalog.stored_payload_bytes(), before);
         } else {
             assert_eq!(catalog.hydrate(&req, TimestampNs(101)), Err(expected));

@@ -149,9 +149,13 @@ impl NetworkAdapterDriver {
         })?;
 
         let bind_addr: SocketAddr = if peer.is_ipv6() {
-            "[::]:0".parse().map_err(|_| SensorDisconnectReason::NetworkDrop)?
+            "[::]:0"
+                .parse()
+                .map_err(|_| SensorDisconnectReason::NetworkDrop)?
         } else {
-            "0.0.0.0:0".parse().map_err(|_| SensorDisconnectReason::NetworkDrop)?
+            "0.0.0.0:0"
+                .parse()
+                .map_err(|_| SensorDisconnectReason::NetworkDrop)?
         };
         let sock = UdpSocket::bind(bind_addr).map_err(|_| SensorDisconnectReason::NetworkDrop)?;
         sock.connect(peer)
@@ -358,11 +362,9 @@ impl NetworkAdapterDriver {
                 }
             }
 
-            let is_keyframe = assembled
-                .info
-                .as_ref()
-                .is_some_and(|fi| fi.is_keyframe)
-                || annex_b_nal_units(&assembled.au).any(|nal| !nal.is_empty() && (nal[0] & 0x1f) == 5);
+            let is_keyframe = assembled.info.as_ref().is_some_and(|fi| fi.is_keyframe)
+                || annex_b_nal_units(&assembled.au)
+                    .any(|nal| !nal.is_empty() && (nal[0] & 0x1f) == 5);
             let media_pts_ns = assembled
                 .info
                 .as_ref()

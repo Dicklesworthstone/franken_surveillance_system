@@ -177,10 +177,11 @@ fn gate_080_rejects_all_17_quality_floor_tamper_drift_and_overclaim_classes() ->
     m3.statistics.mean_candidate_auprc = 0.50;
     let v3 = verify_gate_080_slo_quality_001(&m3, &expected, VERIFY_NOW_NS);
     assert!(!v3.is_qualified());
-    assert!(v3
-        .rejections
-        .iter()
-        .any(|r| matches!(r, Gate080QualityRejection::StatisticsMismatch(_))));
+    assert!(
+        v3.rejections
+            .iter()
+            .any(|r| matches!(r, Gate080QualityRejection::StatisticsMismatch(_)))
+    );
 
     // 4. Candidate AUPRC regressed below baseline.
     let mut reg_trials = base.raw_trials.clone();
@@ -194,9 +195,10 @@ fn gate_080_rejects_all_17_quality_floor_tamper_drift_and_overclaim_classes() ->
     .map_err(std::io::Error::other)?;
     let v4 = verify_gate_080_slo_quality_001(&m4, &expected, VERIFY_NOW_NS);
     assert!(!v4.is_qualified());
-    assert!(v4
-        .rejections
-        .contains(&Gate080QualityRejection::AuprcTargetOrBaselineBreach));
+    assert!(
+        v4.rejections
+            .contains(&Gate080QualityRejection::AuprcTargetOrBaselineBreach)
+    );
 
     // 5. Recall Wilson 95% LCB floor breach despite high AUPRC.
     let mut rec_trials = base.raw_trials.clone();
@@ -274,12 +276,13 @@ fn gate_080_rejects_all_17_quality_floor_tamper_drift_and_overclaim_classes() ->
     .map_err(std::io::Error::other)?;
     let v8 = verify_gate_080_slo_quality_001(&m8, &expected, VERIFY_NOW_NS);
     assert!(!v8.is_qualified());
-    assert!(v8.rejections.contains(
-        &Gate080QualityRejection::InsufficientSamples {
-            observed: 4,
-            required: MIN_NOMINAL_QUALITY_TRIALS,
-        }
-    ));
+    assert!(
+        v8.rejections
+            .contains(&Gate080QualityRejection::InsufficientSamples {
+                observed: 4,
+                required: MIN_NOMINAL_QUALITY_TRIALS,
+            })
+    );
 
     // 9. Missing required fault regime (dropping DevSplitClipLeakageRefused).
     let no_leak: Vec<_> = base
@@ -296,16 +299,19 @@ fn gate_080_rejects_all_17_quality_floor_tamper_drift_and_overclaim_classes() ->
     .map_err(std::io::Error::other)?;
     let v9 = verify_gate_080_slo_quality_001(&m9, &expected, VERIFY_NOW_NS);
     assert!(!v9.is_qualified());
-    assert!(v9.rejections.contains(
-        &Gate080QualityRejection::MissingRequiredFaultRegime(
-            QualityTrialRegime::DevSplitClipLeakageRefused
-        )
-    ));
+    assert!(
+        v9.rejections
+            .contains(&Gate080QualityRejection::MissingRequiredFaultRegime(
+                QualityTrialRegime::DevSplitClipLeakageRefused
+            ))
+    );
 
     // 10. Laboratory digest in trial report root refused (INV-032).
     let mut lab_trials = base.raw_trials.clone();
-    lab_trials[0].eval_report_root_digest =
-        Some(ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [5u8; 32]));
+    lab_trials[0].eval_report_root_digest = Some(ContentDigest::new_laboratory(
+        DigestAlgorithm::Sha256,
+        [5u8; 32],
+    ));
     lab_trials[0].trial_digest = lab_trials[0].compute_digest();
     let m10 = SloQuality001QualificationManifest::seal(
         spec.clone(),
@@ -315,9 +321,10 @@ fn gate_080_rejects_all_17_quality_floor_tamper_drift_and_overclaim_classes() ->
     .map_err(std::io::Error::other)?;
     let v10 = verify_gate_080_slo_quality_001(&m10, &expected, VERIFY_NOW_NS);
     assert!(!v10.is_qualified());
-    assert!(v10
-        .rejections
-        .contains(&Gate080QualityRejection::LabDigestRefused));
+    assert!(
+        v10.rejections
+            .contains(&Gate080QualityRejection::LabDigestRefused)
+    );
 
     // 11. Plane lock violation (authorizes_deployment_promotion == true).
     let mut m11 = base.clone();
@@ -325,10 +332,11 @@ fn gate_080_rejects_all_17_quality_floor_tamper_drift_and_overclaim_classes() ->
     m11.manifest_digest = m11.compute_manifest_digest();
     let v11 = verify_gate_080_slo_quality_001(&m11, &expected, VERIFY_NOW_NS);
     assert!(!v11.is_qualified());
-    assert!(v11
-        .rejections
-        .iter()
-        .any(|r| matches!(r, Gate080QualityRejection::PlaneLockViolated(_))));
+    assert!(
+        v11.rejections
+            .iter()
+            .any(|r| matches!(r, Gate080QualityRejection::PlaneLockViolated(_)))
+    );
 
     // 12. Expired proof.
     let v12 = verify_gate_080_slo_quality_001(
@@ -337,10 +345,11 @@ fn gate_080_rejects_all_17_quality_floor_tamper_drift_and_overclaim_classes() ->
         ISSUED_AT_NS + spec.validity_window_ns + 1,
     );
     assert!(!v12.is_qualified());
-    assert!(v12
-        .rejections
-        .iter()
-        .any(|r| matches!(r, Gate080QualityRejection::ExpiredProof { .. })));
+    assert!(
+        v12.rejections
+            .iter()
+            .any(|r| matches!(r, Gate080QualityRejection::ExpiredProof { .. }))
+    );
 
     // 13. Scope / corpus / release-floor weakening drift.
     let mut weak_spec = spec.clone();
@@ -353,11 +362,12 @@ fn gate_080_rejects_all_17_quality_floor_tamper_drift_and_overclaim_classes() ->
     .map_err(std::io::Error::other)?;
     let v13 = verify_gate_080_slo_quality_001(&m13, &expected, VERIFY_NOW_NS);
     assert!(!v13.is_qualified());
-    assert!(v13.rejections.contains(
-        &Gate080QualityRejection::ScopeOrGenerationDrift(
-            "release_floors_weakened_or_non_finite".to_owned()
-        )
-    ));
+    assert!(
+        v13.rejections
+            .contains(&Gate080QualityRejection::ScopeOrGenerationDrift(
+                "release_floors_weakened_or_non_finite".to_owned()
+            ))
+    );
 
     // 14. Overclaim: GlobalAchievedOverclaim refused.
     let m14 = SloQuality001QualificationManifest::seal(
@@ -368,10 +378,11 @@ fn gate_080_rejects_all_17_quality_floor_tamper_drift_and_overclaim_classes() ->
     .map_err(std::io::Error::other)?;
     let v14 = verify_gate_080_slo_quality_001(&m14, &expected, VERIFY_NOW_NS);
     assert!(!v14.is_qualified());
-    assert!(v14
-        .rejections
-        .iter()
-        .any(|r| matches!(r, Gate080QualityRejection::UnqualifiedScopeOverclaim(_))));
+    assert!(
+        v14.rejections
+            .iter()
+            .any(|r| matches!(r, Gate080QualityRejection::UnqualifiedScopeOverclaim(_)))
+    );
 
     // 15. Overclaim: UniversalWorldGeneralizationOverclaim refused.
     let m15 = SloQuality001QualificationManifest::seal(
@@ -382,10 +393,11 @@ fn gate_080_rejects_all_17_quality_floor_tamper_drift_and_overclaim_classes() ->
     .map_err(std::io::Error::other)?;
     let v15 = verify_gate_080_slo_quality_001(&m15, &expected, VERIFY_NOW_NS);
     assert!(!v15.is_qualified());
-    assert!(v15
-        .rejections
-        .iter()
-        .any(|r| matches!(r, Gate080QualityRejection::UnqualifiedScopeOverclaim(_))));
+    assert!(
+        v15.rejections
+            .iter()
+            .any(|r| matches!(r, Gate080QualityRejection::UnqualifiedScopeOverclaim(_)))
+    );
 
     // 16. Self-declared NotQualified cannot be upgraded & NaN Wilson floor cannot bypass.
     let m16 = SloQuality001QualificationManifest::seal(
@@ -396,11 +408,12 @@ fn gate_080_rejects_all_17_quality_floor_tamper_drift_and_overclaim_classes() ->
     .map_err(std::io::Error::other)?;
     let v16 = verify_gate_080_slo_quality_001(&m16, &expected, VERIFY_NOW_NS);
     assert!(!v16.is_qualified());
-    assert!(v16
-        .rejections
-        .contains(&Gate080QualityRejection::MetadataMismatch(
-            "declared_public_status_not_qualified".to_owned()
-        )));
+    assert!(
+        v16.rejections
+            .contains(&Gate080QualityRejection::MetadataMismatch(
+                "declared_public_status_not_qualified".to_owned()
+            ))
+    );
 
     let mut nan_spec = spec.clone();
     nan_spec.min_wilson_lcb_95 = f64::NAN;
@@ -412,11 +425,13 @@ fn gate_080_rejects_all_17_quality_floor_tamper_drift_and_overclaim_classes() ->
     .map_err(std::io::Error::other)?;
     let v_nan = verify_gate_080_slo_quality_001(&m_nan, &expected, VERIFY_NOW_NS);
     assert!(!v_nan.is_qualified());
-    assert!(v_nan
-        .rejections
-        .contains(&Gate080QualityRejection::MetadataMismatch(
-            "min_wilson_lcb_95_out_of_bounds".to_owned()
-        )));
+    assert!(
+        v_nan
+            .rejections
+            .contains(&Gate080QualityRejection::MetadataMismatch(
+                "min_wilson_lcb_95_out_of_bounds".to_owned()
+            ))
+    );
 
     // 17. Duplicate trial_id inflation refused.
     let mut dup_trials = base.raw_trials.clone();
@@ -510,9 +525,11 @@ fn slo_quality_001_never_drops_nominal_breaches_from_denominator() -> TestResult
     .map_err(std::io::Error::other)?;
     let verdict = verify_gate_080_slo_quality_001(&manifest, &expected, VERIFY_NOW_NS);
     assert!(!verdict.is_qualified());
-    assert!(verdict
-        .rejections
-        .contains(&Gate080QualityRejection::WilsonLowerBoundBelowFloor));
+    assert!(
+        verdict
+            .rejections
+            .contains(&Gate080QualityRejection::WilsonLowerBoundBelowFloor)
+    );
 
     println!(
         "CAPLOG {{\"step\":\"slo_quality_001_never_drops_nominal_breaches_from_denominator\",\"beadId\":\"{}\",\"sloId\":\"{}\",\"nominalTotal\":{},\"nominalQualified\":{},\"wilsonLcb95\":{:.6},\"gateStatus\":\"{}\",\"outcome\":\"pass\"}}",

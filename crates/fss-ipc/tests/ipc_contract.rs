@@ -389,7 +389,6 @@ fn stale_socket_recovery_and_live_duplicate_bind_refusal() -> TestResult {
     Ok(())
 }
 
-
 #[test]
 fn unsupported_keyed_controls_refuse_without_falling_back_to_legacy_dispatch() -> TestResult {
     let tmp = TempDeployment::new("keyed-unsupported")?;
@@ -455,7 +454,6 @@ fn unsupported_keyed_controls_refuse_without_falling_back_to_legacy_dispatch() -
     Ok(())
 }
 
-
 /// Sends a well-formed control receipt for a different request to exercise client correlation.
 struct MismatchedControlHandler {
     baseline: SimpleHandler,
@@ -480,7 +478,8 @@ impl DaemonIpcHandler for MismatchedControlHandler {
         include_cameras: bool,
         include_ring: bool,
     ) -> IpcResponse {
-        self.baseline.query_live_status(ctx, include_cameras, include_ring)
+        self.baseline
+            .query_live_status(ctx, include_cameras, include_ring)
     }
 
     fn subscribe_deltas(
@@ -500,7 +499,8 @@ impl DaemonIpcHandler for MismatchedControlHandler {
         target: Option<&str>,
         approval: ContentDigest,
     ) -> IpcResponse {
-        self.baseline.submit_bounded_control(ctx, op, target, approval)
+        self.baseline
+            .submit_bounded_control(ctx, op, target, approval)
     }
 
     fn submit_idempotent_control(
@@ -517,7 +517,8 @@ impl DaemonIpcHandler for MismatchedControlHandler {
 }
 
 #[test]
-fn unary_client_refuses_mismatched_admission_and_replay_receipts_without_resubmission() -> TestResult {
+fn unary_client_refuses_mismatched_admission_and_replay_receipts_without_resubmission() -> TestResult
+{
     let other_operation = OperationId::parse("op:control:another-request")?;
     for response in [
         IpcResponse::ControlAccepted {
@@ -572,7 +573,8 @@ fn unary_client_refuses_mismatched_admission_and_replay_receipts_without_resubmi
             Ok(response) => {
                 return Err(format!(
                     "another request's receipt acknowledged this key: {response:?}"
-                ).into());
+                )
+                .into());
             }
         };
         assert!(matches!(
@@ -583,7 +585,10 @@ fn unary_client_refuses_mismatched_admission_and_replay_receipts_without_resubmi
         ));
         assert_eq!(error.error_id(), fss_ipc::ERR_IPC_WIRE_CORRUPT_001);
         assert_eq!(handler.calls.load(Ordering::Acquire), 1);
-        let trace = client.trace_events().last().ok_or("missing request trace")?;
+        let trace = client
+            .trace_events()
+            .last()
+            .ok_or("missing request trace")?;
         assert_eq!(trace.req_id, 41);
         assert_eq!(trace.op, "submit_idempotent_control");
         assert_eq!(trace.outcome, fss_ipc::ERR_IPC_WIRE_CORRUPT_001);

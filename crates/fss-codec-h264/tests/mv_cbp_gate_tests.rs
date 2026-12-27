@@ -56,7 +56,11 @@ fn static_clip_achieves_80pct_skip_100_fps_and_0_lsb_heartbeat_parity() -> TestR
     let mut ref_dec = Decoder::new(DecoderLimits::default())?;
     let mut ref_pics = ref_dec.decode_annex_b(STATIC_120F)?;
     ref_pics.extend(ref_dec.finish()?);
-    assert_eq!(ref_pics.len(), 120, "expected 120 frames in static_120f.h264");
+    assert_eq!(
+        ref_pics.len(),
+        120,
+        "expected 120 frames in static_120f.h264"
+    );
 
     // Gated decode with 2.0 s mandatory heartbeat.
     let cfg = MvCbpGateConfig {
@@ -72,12 +76,17 @@ fn static_clip_achieves_80pct_skip_100_fps_and_0_lsb_heartbeat_parity() -> TestR
     let mut gated_dec = Decoder::new(DecoderLimits::default())?;
 
     let started = Instant::now();
-    let outputs = gated_dec.decode_annex_b_gated(STATIC_120F, FRAME_INTERVAL_30FPS_NS, &mut gate)?;
+    let outputs =
+        gated_dec.decode_annex_b_gated(STATIC_120F, FRAME_INTERVAL_30FPS_NS, &mut gate)?;
     let elapsed = started.elapsed();
     let elapsed_ms = elapsed.as_secs_f64() * 1e3;
     let effective_fps = (outputs.len() as f64) / elapsed.as_secs_f64().max(1e-9);
 
-    assert_eq!(outputs.len(), 120, "gated decode must account for all 120 frames");
+    assert_eq!(
+        outputs.len(),
+        120,
+        "gated decode must account for all 120 frames"
+    );
     let witness = gate.coverage_witness();
 
     // 1. Static skip rate >= 80% (800_000 ppm) and compressed-domain P_Skip bypass proved.
@@ -103,7 +112,8 @@ fn static_clip_achieves_80pct_skip_100_fps_and_0_lsb_heartbeat_parity() -> TestR
         witness.heartbeat_forced_frames
     );
     assert!(
-        witness.max_observed_heartbeat_gap_ns <= MAX_ALLOWED_HEARTBEAT_INTERVAL_NS + FRAME_INTERVAL_30FPS_NS,
+        witness.max_observed_heartbeat_gap_ns
+            <= MAX_ALLOWED_HEARTBEAT_INTERVAL_NS + FRAME_INTERVAL_30FPS_NS,
         "heartbeat gap exceeded 2.0 s bound: {} ns",
         witness.max_observed_heartbeat_gap_ns
     );
@@ -122,7 +132,8 @@ fn static_clip_achieves_80pct_skip_100_fps_and_0_lsb_heartbeat_parity() -> TestR
                     "SkipStatic frame {idx} must not materialize cropped Picture"
                 );
             }
-            GateDisposition::RunFullFrameHeartbeat { .. } | GateDisposition::RunActiveRoi { .. } => {
+            GateDisposition::RunFullFrameHeartbeat { .. }
+            | GateDisposition::RunActiveRoi { .. } => {
                 let pic = out
                     .picture
                     .as_ref()
@@ -146,7 +157,10 @@ fn static_clip_achieves_80pct_skip_100_fps_and_0_lsb_heartbeat_parity() -> TestR
             }
         }
     }
-    assert!(verified_pictures >= 2, "must verify >= 2 heartbeat pictures");
+    assert!(
+        verified_pictures >= 2,
+        "must verify >= 2 heartbeat pictures"
+    );
 
     let in_digest = ContentDigest::sha256(STATIC_120F);
     let out_digest = ContentDigest::sha256(ref_pics[0].luma());
@@ -194,7 +208,11 @@ fn slow_crawling_target_under_2px_per_frame_is_caught_within_2s_by_heartbeat() -
     let outputs = dec.decode_annex_b_gated(SLOW_CRAWL_90F, FRAME_INTERVAL_30FPS_NS, &mut gate)?;
     let elapsed_ms = started.elapsed().as_secs_f64() * 1e3;
 
-    assert_eq!(outputs.len(), 90, "expected 90 frames in slow_crawl_90f.h264");
+    assert_eq!(
+        outputs.len(),
+        90,
+        "expected 90 frames in slow_crawl_90f.h264"
+    );
 
     // Verify a post-initial mandatory heartbeat forced full-frame decode within <= 2.0 s (+1 frame
     // quantization) AND detected the crawling bright silhouette (Y > 180) at its advanced x position!
@@ -241,7 +259,10 @@ fn slow_crawling_target_under_2px_per_frame_is_caught_within_2s_by_heartbeat() -
         ContentDigest::sha256(&hb_pts_ns.to_le_bytes()),
         "pass",
         f64::from(witness.mv_skip_ratio_ppm) / 1_000_000.0,
-        &format!("caught_at_frame={hb_frame} pts_ms={:.1} target_bright_px={bright_px} misses=0", hb_pts_ns as f64 / 1e6),
+        &format!(
+            "caught_at_frame={hb_frame} pts_ms={:.1} target_bright_px={bright_px} misses=0",
+            hb_pts_ns as f64 / 1e6
+        ),
     );
     Ok(())
 }
@@ -261,7 +282,8 @@ fn active_motion_triggers_bounded_roi_crops_enclosing_moving_object() -> TestRes
     let mut dec = Decoder::new(DecoderLimits::default())?;
 
     let started = Instant::now();
-    let outputs = dec.decode_annex_b_gated(ACTIVE_MOTION_30F, FRAME_INTERVAL_30FPS_NS, &mut gate)?;
+    let outputs =
+        dec.decode_annex_b_gated(ACTIVE_MOTION_30F, FRAME_INTERVAL_30FPS_NS, &mut gate)?;
     let elapsed_ms = started.elapsed().as_secs_f64() * 1e3;
 
     assert_eq!(outputs.len(), 30);
@@ -296,7 +318,10 @@ fn active_motion_triggers_bounded_roi_crops_enclosing_moving_object() -> TestRes
             }
         }
     }
-    assert!(peak_mv >= 16, "expected peak MV >= 16 qpel (4 px), got {peak_mv}");
+    assert!(
+        peak_mv >= 16,
+        "expected peak MV >= 16 qpel (4 px), got {peak_mv}"
+    );
     assert!(
         tight_roi_count >= 15,
         "expected ROI crops strictly smaller than full frame on >= 15 frames, got {tight_roi_count}"

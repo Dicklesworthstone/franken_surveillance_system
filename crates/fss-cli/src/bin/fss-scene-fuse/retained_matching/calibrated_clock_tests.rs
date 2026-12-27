@@ -13,7 +13,9 @@ pub(in crate::legacy_bins::fss_scene_fuse::retained_matching) fn fixture(
     let mut f = if radial {
         rectification::fixture(label, rectification::Mode::Temporal)?
     } else {
-        let base = crate::legacy_bins::fss_scene_fuse::retained_matching::temporal::tests::fixture(label, false)?;
+        let base = crate::legacy_bins::fss_scene_fuse::retained_matching::temporal::tests::fixture(
+            label, false,
+        )?;
         AdoptedFixture::from_source(base, true)?
     };
     let rig_bytes = fs::read(&f.base.options.rig)?;

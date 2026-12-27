@@ -358,8 +358,9 @@ impl LocalFmpkObserver {
             || config.expected_package_digest.is_laboratory()
         {
             return Err(ObserverTransportError::InvalidInput {
-                detail: "local fmpk expected_package_digest must be a non-laboratory SHA-256 digest"
-                    .to_owned(),
+                detail:
+                    "local fmpk expected_package_digest must be a non-laboratory SHA-256 digest"
+                        .to_owned(),
             });
         }
         if ContentDigest::sha256(package_bytes) != config.expected_package_digest {
@@ -393,8 +394,9 @@ impl LocalFmpkObserver {
             let needle = target.trim().to_ascii_lowercase();
             let Some(pos) = labels_lower.iter().position(|lbl| lbl == &needle) else {
                 return Err(ObserverTransportError::InvalidInput {
-                    detail: "local fmpk concept_map references class absent from package vocabulary"
-                        .to_owned(),
+                    detail:
+                        "local fmpk concept_map references class absent from package vocabulary"
+                            .to_owned(),
                 });
             };
             let _ = canonical_map.insert(qid, labels[pos].clone());
@@ -829,11 +831,12 @@ fn answer_question(
                     detail: "matched detection count exceeds i64 range".to_owned(),
                 }
             })?;
-            let value_milli = count.checked_mul(1_000).ok_or_else(|| {
-                ObserverTransportError::ProtocolError {
-                    detail: "matched detection count_milli overflow".to_owned(),
-                }
-            })?;
+            let value_milli =
+                count
+                    .checked_mul(1_000)
+                    .ok_or_else(|| ObserverTransportError::ProtocolError {
+                        detail: "matched detection count_milli overflow".to_owned(),
+                    })?;
             if value_milli < *min_milli || value_milli > *max_milli {
                 return abstain_or_refuse(
                     question,
@@ -993,7 +996,8 @@ fn question_instructions(spec: &QuestionSpec) -> &str {
 }
 
 fn contains_non_ascii_alphanumeric(text: &str) -> bool {
-    text.chars().any(|ch| !ch.is_ascii() && ch.is_alphanumeric())
+    text.chars()
+        .any(|ch| !ch.is_ascii() && ch.is_alphanumeric())
 }
 
 fn normalize_ascii_words(text: &str) -> String {
@@ -1086,21 +1090,21 @@ mod tests {
     fn test_replay_cx() -> TestResult<ReplayCx> {
         let authority =
             fss_core::region::ContextAuthority::new_root(fss_core::region::RootAuthoritySpec {
-            trace_id: "trace:local-fmpk-unit".to_owned(),
-            operation_id: OperationId::parse("op:local-fmpk-unit")?,
-            principal: "principal:local-fmpk-unit".to_owned(),
-            capabilities: vec!["ADP-REPLAY-001".to_owned()],
-            deadline: None,
-            priority: 1,
-            budgets: BudgetVector::builder()
-                .bytes(64 * 1024 * 1024)
-                .model_calls(1024)
-                .build()?,
-            privacy_scope: "privacy:test".to_owned(),
-            retention_scope: "retention:test".to_owned(),
-            anchor_universe: ContentDigest::sha256(b"local-fmpk-unit-universe"),
-            generation: 1,
-        })?;
+                trace_id: "trace:local-fmpk-unit".to_owned(),
+                operation_id: OperationId::parse("op:local-fmpk-unit")?,
+                principal: "principal:local-fmpk-unit".to_owned(),
+                capabilities: vec!["ADP-REPLAY-001".to_owned()],
+                deadline: None,
+                priority: 1,
+                budgets: BudgetVector::builder()
+                    .bytes(64 * 1024 * 1024)
+                    .model_calls(1024)
+                    .build()?,
+                privacy_scope: "privacy:test".to_owned(),
+                retention_scope: "retention:test".to_owned(),
+                anchor_universe: ContentDigest::sha256(b"local-fmpk-unit-universe"),
+                generation: 1,
+            })?;
         Ok(ReplayCx::from_context_authority(
             &authority,
             std::env::temp_dir(),
@@ -1298,7 +1302,10 @@ mod tests {
             ProviderRetentionClass::LocalInProcessNone
         );
         assert!(r1.plane_locks.validate().is_ok());
-        assert!(matches!(r1.answers[0].value, ObserverAnswerValue::Noul { .. }));
+        assert!(matches!(
+            r1.answers[0].value,
+            ObserverAnswerValue::Noul { .. }
+        ));
         assert!(matches!(
             r1.answers[1].value,
             ObserverAnswerValue::Number { tainted: false, .. }

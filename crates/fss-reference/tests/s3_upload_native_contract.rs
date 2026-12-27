@@ -1346,7 +1346,10 @@ mod durable {
         assert_eq!(locked_ep.object_lock(), Some(&lock));
         // Replacing an already-bound distinct lock policy must fail closed.
         assert_eq!(
-            locked_ep.clone().with_object_lock(alt_lock.clone()).unwrap_err(),
+            locked_ep
+                .clone()
+                .with_object_lock(alt_lock.clone())
+                .unwrap_err(),
             S3Error::Configuration
         );
         // Conflicting NativeS3Transport::with_object_lock must fail closed.
@@ -1808,7 +1811,13 @@ mod durable {
             .unwrap_err(),
             S3Error::Configuration
         );
-        for bad_host in ["[s3.example.com]", "[127.0.0.1]", "0.0.0.0", "::", "224.0.0.1"] {
+        for bad_host in [
+            "[s3.example.com]",
+            "[127.0.0.1]",
+            "0.0.0.0",
+            "::",
+            "224.0.0.1",
+        ] {
             assert_eq!(
                 S3Endpoint::new_https(
                     None,

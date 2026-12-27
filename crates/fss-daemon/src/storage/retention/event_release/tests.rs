@@ -11,8 +11,8 @@ use fss_pack::{MediaCodec, PACK_RECORD_HEADER_LEN};
 use fss_reference::ingest::model_pool::FramePixelInput;
 use fss_reference::{ReferencePolicyAction, policy_decision_path};
 
-use super::*;
 use super::super::tests::{TestDirectory, manifest, selected_batch};
+use super::*;
 use crate::regions::DaemonRegionTree;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -44,27 +44,39 @@ fn ingest(storage: &mut StorageEngine, regions: &DaemonRegionTree, sequence: u64
         zone_id: "driveway".to_owned(),
         synthetic_detections: Vec::new(),
     };
-    assert!(storage.ingest_frame(
-        Arc::new(frame), CameraAdapterKind::Synthetic, 1,
-        regions.storage_ledger_cx(), regions.region_tree(),
-    )?.is_some());
+    assert!(
+        storage
+            .ingest_frame(
+                Arc::new(frame),
+                CameraAdapterKind::Synthetic,
+                1,
+                regions.storage_ledger_cx(),
+                regions.region_tree(),
+            )?
+            .is_some()
+    );
     Ok(())
 }
 
 fn event(id: &str, state: EventState) -> Result<EventHypothesis, Box<dyn std::error::Error>> {
     let event_id = EventId::parse(id)?;
-    let evidence = ["power:a", "power:b"].into_iter().map(|domain| EventEvidence {
-        digest: ContentDigest::sha256(format!("{id}:{domain}").as_bytes()),
-        class: EvidenceClass::Derived,
-        failure_domain: domain.to_owned(),
-        supports: true,
-        relation: EvidenceEdgeRelation::Supports,
-        capsule_digest: None,
-        identity_digest: None,
-    }).collect::<Vec<_>>();
+    let evidence = ["power:a", "power:b"]
+        .into_iter()
+        .map(|domain| EventEvidence {
+            digest: ContentDigest::sha256(format!("{id}:{domain}").as_bytes()),
+            class: EvidenceClass::Derived,
+            failure_domain: domain.to_owned(),
+            supports: true,
+            relation: EvidenceEdgeRelation::Supports,
+            capsule_digest: None,
+            identity_digest: None,
+        })
+        .collect::<Vec<_>>();
     let action = if state == EventState::Corroborated {
         ReferencePolicyAction::PrepareAlert
-    } else { ReferencePolicyAction::Hold };
+    } else {
+        ReferencePolicyAction::Hold
+    };
     let decision_path = policy_decision_path(&event_id, &evidence, state, action);
     Ok(EventHypothesis {
         schema: EventHypothesis::SCHEMA.to_owned(),
@@ -90,24 +102,53 @@ fn successor(prior: &EventHypothesis, state: EventState) -> EventHypothesis {
     next.supersedes = Some(prior.revision_digest());
     next.state = state;
     next.decision_path = policy_decision_path(
-        &next.event_id, &next.evidence, state, ReferencePolicyAction::Hold,
+        &next.event_id,
+        &next.evidence,
+        state,
+        ReferencePolicyAction::Hold,
     );
     next
 }
 
-fn commit(storage: &mut StorageEngine, regions: &DaemonRegionTree, event: &EventHypothesis) -> Result<StorageCommitReceipt, DaemonError> {
-    storage.commit_event_hypothesis(event, vec![SensorId::parse(SENSOR)?], regions.storage_ledger_cx(), regions.region_tree())
+fn commit(
+    storage: &mut StorageEngine,
+    regions: &DaemonRegionTree,
+    event: &EventHypothesis,
+) -> Result<StorageCommitReceipt, DaemonError> {
+    storage.commit_event_hypothesis(
+        event,
+        vec![SensorId::parse(SENSOR)?],
+        regions.storage_ledger_cx(),
+        regions.region_tree(),
+    )
 }
 
-fn preview(storage: &StorageEngine, regions: &DaemonRegionTree, event: &EventId) -> Result<EventHoldReleasePreview, DaemonError> {
+fn preview(
+    storage: &StorageEngine,
+    regions: &DaemonRegionTree,
+    event: &EventId,
+) -> Result<EventHoldReleasePreview, DaemonError> {
     storage.preview_event_hold_release(event, regions.storage_ledger_cx(), regions.region_tree())
 }
 
-fn release(storage: &mut StorageEngine, regions: &DaemonRegionTree, plan: &EventHoldReleasePreview) -> Result<EventHoldReleaseReport, DaemonError> {
-    storage.release_event_holds(&plan.event_id, plan.approval_digest, regions.storage_ledger_cx(), regions.region_tree())
+fn release(
+    storage: &mut StorageEngine,
+    regions: &DaemonRegionTree,
+    plan: &EventHoldReleasePreview,
+) -> Result<EventHoldReleaseReport, DaemonError> {
+    storage.release_event_holds(
+        &plan.event_id,
+        plan.approval_digest,
+        regions.storage_ledger_cx(),
+        regions.region_tree(),
+    )
 }
 
-fn rejected(storage: &mut StorageEngine, regions: &DaemonRegionTree, id: &str) -> Result<EventHypothesis, Box<dyn std::error::Error>> {
+fn rejected(
+    storage: &mut StorageEngine,
+    regions: &DaemonRegionTree,
+    id: &str,
+) -> Result<EventHypothesis, Box<dyn std::error::Error>> {
     let first = event(id, EventState::Corroborated)?;
     commit(storage, regions, &first)?;
     let last = successor(&first, EventState::Rejected);
@@ -127,8 +168,15 @@ fn release_is_atomic_retains_bytes_and_reopens_as_an_honest_empty_closure() -> T
     let plan = preview(&storage, &regions, &last.event_id)?;
     assert_eq!(plan.holds.len(), 2);
     assert_eq!(plan.event_digest, last.revision_digest());
-    assert_eq!(storage.head_snapshot()?.commit_sequence, plan.head.commit_sequence);
-    assert!(plan.holds.windows(2).all(|pair| pair[0].hold_id < pair[1].hold_id));
+    assert_eq!(
+        storage.head_snapshot()?.commit_sequence,
+        plan.head.commit_sequence
+    );
+    assert!(
+        plan.holds
+            .windows(2)
+            .all(|pair| pair[0].hold_id < pair[1].hold_id)
+    );
     let report = release(&mut storage, &regions, &plan)?;
     assert_eq!(report.preview, plan);
     assert_eq!(report.released_holds, 2);
@@ -137,14 +185,24 @@ fn release_is_atomic_retains_bytes_and_reopens_as_an_honest_empty_closure() -> T
     assert_eq!(receipt.commit_sequence, plan.head.commit_sequence + 1);
     let snapshot = storage.projection.try_snapshot_latest()?;
     for pin in &plan.holds {
-        let hold = snapshot.get_hold(&pin.hold_id).ok_or("hold history disappeared")?;
+        let hold = snapshot
+            .get_hold(&pin.hold_id)
+            .ok_or("hold history disappeared")?;
         assert!(!hold.active);
         assert_eq!(hold.committed_sequence, receipt.commit_sequence);
         assert!(storage.pack_store.lookup(&pin.target_digest)?.is_some());
-        assert!(storage.pack_store.object_tombstone(&pin.target_digest)?.is_none());
+        assert!(
+            storage
+                .pack_store
+                .object_tombstone(&pin.target_digest)?
+                .is_none()
+        );
     }
     let head = snapshot.anchor();
-    assert!(release(&mut storage, &regions, &plan).is_err(), "successful approval must not authorize a second operation");
+    assert!(
+        release(&mut storage, &regions, &plan).is_err(),
+        "successful approval must not authorize a second operation"
+    );
     assert_eq!(storage.projection.head_anchor(), head);
     storage.shutdown_and_flush()?;
     let mut storage = StorageEngine::open(&config, Some(&dir.0))?;
@@ -166,13 +224,28 @@ fn releasing_one_incident_preserves_other_incident_and_operator_holds() -> TestR
     let regions = DaemonRegionTree::initialize(&config, "principal:release-test", TimestampNs(0))?;
     let mut storage = StorageEngine::open(&config, Some(&dir.0))?;
     ingest(&mut storage, &regions, 1)?;
-    let root = storage.retention_candidates().keys().next().ok_or("missing recording")?.clone();
+    let root = storage
+        .retention_candidates()
+        .keys()
+        .next()
+        .ok_or("missing recording")?
+        .clone();
     let first = rejected(&mut storage, &regions, "event:release-a")?;
     let second = event("event:release-b", EventState::Corroborated)?;
     commit(&mut storage, &regions, &second)?;
-    storage.set_candidate_hold(&root, "hold:operator:legal", true, regions.storage_ledger_cx(), regions.region_tree())?;
+    storage.set_candidate_hold(
+        &root,
+        "hold:operator:legal",
+        true,
+        regions.storage_ledger_cx(),
+        regions.region_tree(),
+    )?;
     let snapshot = storage.projection.try_snapshot_latest()?;
-    let remaining: Vec<_> = snapshot.holds().filter(|hold| hold.scope != format!("{EVENT_HOLD_SCOPE}{}", first.event_id)).cloned().collect();
+    let remaining: Vec<_> = snapshot
+        .holds()
+        .filter(|hold| hold.scope != format!("{EVENT_HOLD_SCOPE}{}", first.event_id))
+        .cloned()
+        .collect();
     assert_eq!(remaining.len(), 2);
     let plan = preview(&storage, &regions, &first.event_id)?;
     release(&mut storage, &regions, &plan)?;
@@ -180,7 +253,12 @@ fn releasing_one_incident_preserves_other_incident_and_operator_holds() -> TestR
     for hold in remaining {
         assert_eq!(snapshot.get_hold(&hold.hold_id), Some(&hold));
     }
-    let report = storage.run_maintenance_tick(regions.storage_ledger_cx(), regions.region_tree(), TimestampNs(10_000), false)?;
+    let report = storage.run_maintenance_tick(
+        regions.storage_ledger_cx(),
+        regions.region_tree(),
+        TimestampNs(10_000),
+        false,
+    )?;
     assert_eq!(report.evicted_imports, 0);
     assert!(storage.retention_candidates().contains_key(&root));
     Ok(())
@@ -197,7 +275,16 @@ fn unresolved_events_never_release_and_resolved_lineage_is_supported() -> TestRe
     commit(&mut storage, &regions, &first)?;
     let head = storage.projection.head_anchor();
     assert!(preview(&storage, &regions, &first.event_id).is_err());
-    assert!(storage.release_event_holds(&first.event_id, ContentDigest::sha256(b"not approval"), regions.storage_ledger_cx(), regions.region_tree()).is_err());
+    assert!(
+        storage
+            .release_event_holds(
+                &first.event_id,
+                ContentDigest::sha256(b"not approval"),
+                regions.storage_ledger_cx(),
+                regions.region_tree()
+            )
+            .is_err()
+    );
     assert_eq!(storage.projection.head_anchor(), head);
     let uncertain = successor(&first, EventState::Indeterminate);
     commit(&mut storage, &regions, &uncertain)?;
@@ -221,7 +308,11 @@ fn any_canonical_advance_or_principal_change_invalidates_approval() -> TestResul
     ingest(&mut storage, &regions, 1)?;
     let last = rejected(&mut storage, &regions, "event:stale")?;
     let original = preview(&storage, &regions, &last.event_id)?;
-    commit(&mut storage, &regions, &event("event:unrelated", EventState::Indeterminate)?)?;
+    commit(
+        &mut storage,
+        &regions,
+        &event("event:unrelated", EventState::Indeterminate)?,
+    )?;
     let changed = storage.projection.head_anchor();
     assert!(release(&mut storage, &regions, &original).is_err());
     assert_eq!(storage.projection.head_anchor(), changed);
@@ -237,21 +328,36 @@ fn any_canonical_advance_or_principal_change_invalidates_approval() -> TestResul
     Ok(())
 }
 
-fn authority(grants: &[RuntimeGrant]) -> Result<(AuthorityCx, RegionTree), Box<dyn std::error::Error>> {
-    let budget = BudgetVector::builder().bytes(1_u64 << 32).storage_operations(10_000).cpu_millis(100_000).build()?;
-    Ok(AuthorityCx::root(RootAuthoritySpec {
-        trace_id: "trace:release-authority".to_owned(),
-        operation_id: OperationId::parse("op:release-authority")?,
-        principal: "principal:release-test".to_owned(),
-        capabilities: grants.iter().map(|grant| grant.as_str().to_owned()).collect(),
-        deadline: None,
-        priority: 0,
-        budgets: budget,
-        privacy_scope: "privacy:site-local".to_owned(),
-        retention_scope: "retention:site-ring".to_owned(),
-        anchor_universe: ContentDigest::sha256(b"release test authority"),
-        generation: 1,
-    }, RegionId::new("region:release-authority")?, RegionKind::Process, budget, TimestampNs(0))?)
+fn authority(
+    grants: &[RuntimeGrant],
+) -> Result<(AuthorityCx, RegionTree), Box<dyn std::error::Error>> {
+    let budget = BudgetVector::builder()
+        .bytes(1_u64 << 32)
+        .storage_operations(10_000)
+        .cpu_millis(100_000)
+        .build()?;
+    Ok(AuthorityCx::root(
+        RootAuthoritySpec {
+            trace_id: "trace:release-authority".to_owned(),
+            operation_id: OperationId::parse("op:release-authority")?,
+            principal: "principal:release-test".to_owned(),
+            capabilities: grants
+                .iter()
+                .map(|grant| grant.as_str().to_owned())
+                .collect(),
+            deadline: None,
+            priority: 0,
+            budgets: budget,
+            privacy_scope: "privacy:site-local".to_owned(),
+            retention_scope: "retention:site-ring".to_owned(),
+            anchor_universe: ContentDigest::sha256(b"release test authority"),
+            generation: 1,
+        },
+        RegionId::new("region:release-authority")?,
+        RegionKind::Process,
+        budget,
+        TimestampNs(0),
+    )?)
 }
 
 #[test]
@@ -265,28 +371,85 @@ fn prepare_commit_grants_resource_scopes_and_cancellation_are_independent() -> T
     let plan = preview(&storage, &regions, &last.event_id)?;
     let head = storage.projection.head_anchor();
     let (none, none_tree) = authority(&[])?;
-    assert!(matches!(storage.preview_event_hold_release(&last.event_id, &none, &none_tree), Err(DaemonError::Authority(_))));
+    assert!(matches!(
+        storage.preview_event_hold_release(&last.event_id, &none, &none_tree),
+        Err(DaemonError::Authority(_))
+    ));
     let (prepare, prepare_tree) = authority(&[RuntimeGrant::RetentionPrepare])?;
-    assert_eq!(storage.preview_event_hold_release(&last.event_id, &prepare, &prepare_tree)?.approval_digest, plan.approval_digest);
-    assert!(matches!(storage.release_event_holds(&last.event_id, plan.approval_digest, &prepare, &prepare_tree), Err(DaemonError::Authority(_))));
-    let grants = [RuntimeGrant::RetentionPrepare, RuntimeGrant::RetentionCommit, RuntimeGrant::LedgerAppend, RuntimeGrant::ObjectStage, RuntimeGrant::ObjectPublish];
+    assert_eq!(
+        storage
+            .preview_event_hold_release(&last.event_id, &prepare, &prepare_tree)?
+            .approval_digest,
+        plan.approval_digest
+    );
+    assert!(matches!(
+        storage.release_event_holds(
+            &last.event_id,
+            plan.approval_digest,
+            &prepare,
+            &prepare_tree
+        ),
+        Err(DaemonError::Authority(_))
+    ));
+    let grants = [
+        RuntimeGrant::RetentionPrepare,
+        RuntimeGrant::RetentionCommit,
+        RuntimeGrant::LedgerAppend,
+        RuntimeGrant::ObjectStage,
+        RuntimeGrant::ObjectPublish,
+    ];
     let (mut scoped, scoped_tree) = authority(&grants)?;
-    let restricted = scoped.grants().clone().with_scope(RuntimeGrant::RetentionPrepare, BTreeSet::from(["event:another".to_owned()]));
+    let restricted = scoped.grants().clone().with_scope(
+        RuntimeGrant::RetentionPrepare,
+        BTreeSet::from(["event:another".to_owned()]),
+    );
     scoped.narrow_grants(restricted)?;
-    assert!(matches!(storage.preview_event_hold_release(&last.event_id, &scoped, &scoped_tree), Err(DaemonError::Authority(_))));
-    assert!(storage.preview_event_hold_release(&last.event_id, &prepare, &none_tree).is_err(), "equal labels cannot exchange region tree ownership");
+    assert!(matches!(
+        storage.preview_event_hold_release(&last.event_id, &scoped, &scoped_tree),
+        Err(DaemonError::Authority(_))
+    ));
+    assert!(
+        storage
+            .preview_event_hold_release(&last.event_id, &prepare, &none_tree)
+            .is_err(),
+        "equal labels cannot exchange region tree ownership"
+    );
     let (cancelled, mut cancelled_tree) = authority(&grants)?;
     cancelled.request_cancellation(&mut cancelled_tree, TimestampNs(20))?;
-    assert!(matches!(storage.release_event_holds(&last.event_id, plan.approval_digest, &cancelled, &cancelled_tree), Err(DaemonError::Combiner(CombinerError::Cancelled))));
+    assert!(matches!(
+        storage.release_event_holds(
+            &last.event_id,
+            plan.approval_digest,
+            &cancelled,
+            &cancelled_tree
+        ),
+        Err(DaemonError::Combiner(CombinerError::Cancelled))
+    ));
     assert_eq!(storage.projection.head_anchor(), head);
-    assert!(storage.projection.snapshot_latest().holds().all(|hold| hold.active));
+    assert!(
+        storage
+            .projection
+            .snapshot_latest()
+            .holds()
+            .all(|hold| hold.active)
+    );
     Ok(())
 }
 
 fn corrupt_metadata(storage: &StorageEngine, digest: ContentDigest) -> TestResult {
-    let location = storage.pack_store.lookup(&digest)?.ok_or("missing metadata fixture")?;
-    let mut file = OpenOptions::new().write(true).open(storage.pack_store.packs_dir().join(location.pack_id.file_name()))?;
-    file.seek(SeekFrom::Start(location.offset + PACK_RECORD_HEADER_LEN as u64))?;
+    let location = storage
+        .pack_store
+        .lookup(&digest)?
+        .ok_or("missing metadata fixture")?;
+    let mut file = OpenOptions::new().write(true).open(
+        storage
+            .pack_store
+            .packs_dir()
+            .join(location.pack_id.file_name()),
+    )?;
+    file.seek(SeekFrom::Start(
+        location.offset + PACK_RECORD_HEADER_LEN as u64,
+    ))?;
     file.write_all(&[0xff])?;
     file.sync_all()?;
     Ok(())
@@ -297,7 +460,8 @@ fn corrupt_current_event_prior_event_or_hold_metadata_never_releases() -> TestRe
     for subject in 0..3 {
         let dir = TestDirectory::new()?;
         let config = manifest()?;
-        let regions = DaemonRegionTree::initialize(&config, "principal:release-test", TimestampNs(0))?;
+        let regions =
+            DaemonRegionTree::initialize(&config, "principal:release-test", TimestampNs(0))?;
         let mut storage = StorageEngine::open(&config, Some(&dir.0))?;
         ingest(&mut storage, &regions, 1)?;
         let first = event("event:corrupt", EventState::Corroborated)?;
@@ -308,23 +472,41 @@ fn corrupt_current_event_prior_event_or_hold_metadata_never_releases() -> TestRe
         let digest = match subject {
             0 => last.revision_digest(),
             1 => first.revision_digest(),
-            _ => ContentDigest::sha256(&ProjectionRecordPayload::EvidenceHold(EvidenceHoldPayload {
-                hold_id: plan.holds[0].hold_id.clone(),
-                scope: format!("{EVENT_HOLD_SCOPE}{}", last.event_id),
-                target_digest: plan.holds[0].target_digest,
-                active: true,
-            }).encode_bytes()?),
+            _ => ContentDigest::sha256(
+                &ProjectionRecordPayload::EvidenceHold(EvidenceHoldPayload {
+                    hold_id: plan.holds[0].hold_id.clone(),
+                    scope: format!("{EVENT_HOLD_SCOPE}{}", last.event_id),
+                    target_digest: plan.holds[0].target_digest,
+                    active: true,
+                })
+                .encode_bytes()?,
+            ),
         };
         corrupt_metadata(&storage, digest)?;
         assert!(release(&mut storage, &regions, &plan).is_err());
         assert_eq!(storage.projection.head_anchor(), plan.head);
-        assert!(storage.projection.snapshot_latest().holds().all(|hold| hold.active));
-        assert!(storage.pack_store.lookup(&plan.holds[0].target_digest)?.is_some());
+        assert!(
+            storage
+                .projection
+                .snapshot_latest()
+                .holds()
+                .all(|hold| hold.active)
+        );
+        assert!(
+            storage
+                .pack_store
+                .lookup(&plan.holds[0].target_digest)?
+                .is_some()
+        );
     }
     Ok(())
 }
 
-fn publish_hold_fixture(storage: &mut StorageEngine, regions: &DaemonRegionTree, rows: Vec<(String, String, ContentDigest, bool)>) -> TestResult {
+fn publish_hold_fixture(
+    storage: &mut StorageEngine,
+    regions: &DaemonRegionTree,
+    rows: Vec<(String, String, ContentDigest, bool)>,
+) -> TestResult {
     let mut objects = Vec::new();
     let mut deltas = Vec::new();
     let mut generations = Vec::new();
@@ -334,14 +516,20 @@ fn publish_hold_fixture(storage: &mut StorageEngine, regions: &DaemonRegionTree,
         objects.push(object);
         deltas.push(delta);
     }
-    storage.combiner.submit_with_authority(regions.storage_ledger_cx(), regions.region_tree(), CommitProposal {
-        request_digest: ContentDigest::sha256(b"hold fixture mutation"),
-        sensor_scope: "retention:fixture".to_owned(),
-        objects,
-        deltas,
-        batch_id_prefix: "hold-fixture".to_owned(),
-    })?;
-    for (id, generation) in generations { storage.record_object_generation(id, generation)?; }
+    storage.combiner.submit_with_authority(
+        regions.storage_ledger_cx(),
+        regions.region_tree(),
+        CommitProposal {
+            request_digest: ContentDigest::sha256(b"hold fixture mutation"),
+            sensor_scope: "retention:fixture".to_owned(),
+            objects,
+            deltas,
+            batch_id_prefix: "hold-fixture".to_owned(),
+        },
+    )?;
+    for (id, generation) in generations {
+        storage.record_object_generation(id, generation)?;
+    }
     Ok(())
 }
 
@@ -355,7 +543,16 @@ fn changed_hold_generation_invalidates_old_approval_without_reactivation() -> Te
     let last = rejected(&mut storage, &regions, "event:external-release")?;
     let original = preview(&storage, &regions, &last.event_id)?;
     let pin = &original.holds[0];
-    publish_hold_fixture(&mut storage, &regions, vec![(pin.hold_id.clone(), format!("{EVENT_HOLD_SCOPE}{}", last.event_id), pin.target_digest, false)])?;
+    publish_hold_fixture(
+        &mut storage,
+        &regions,
+        vec![(
+            pin.hold_id.clone(),
+            format!("{EVENT_HOLD_SCOPE}{}", last.event_id),
+            pin.target_digest,
+            false,
+        )],
+    )?;
     let head = storage.projection.head_anchor();
     assert!(release(&mut storage, &regions, &original).is_err());
     let current = preview(&storage, &regions, &last.event_id)?;
@@ -370,14 +567,28 @@ fn invented_or_retargeted_incident_pin_is_not_a_native_release_closure() -> Test
     for retarget in [false, true] {
         let dir = TestDirectory::new()?;
         let config = manifest()?;
-        let regions = DaemonRegionTree::initialize(&config, "principal:release-test", TimestampNs(0))?;
+        let regions =
+            DaemonRegionTree::initialize(&config, "principal:release-test", TimestampNs(0))?;
         let mut storage = StorageEngine::open(&config, Some(&dir.0))?;
         ingest(&mut storage, &regions, 1)?;
         let last = rejected(&mut storage, &regions, "event:changed-pin")?;
         let original = preview(&storage, &regions, &last.event_id)?;
         let target = ContentDigest::sha256(b"unrelated canonical target");
-        let hold = if retarget { original.holds[0].hold_id.clone() } else { native_hold_id(&last.event_id, target) };
-        publish_hold_fixture(&mut storage, &regions, vec![(hold, format!("{EVENT_HOLD_SCOPE}{}", last.event_id), target, true)])?;
+        let hold = if retarget {
+            original.holds[0].hold_id.clone()
+        } else {
+            native_hold_id(&last.event_id, target)
+        };
+        publish_hold_fixture(
+            &mut storage,
+            &regions,
+            vec![(
+                hold,
+                format!("{EVENT_HOLD_SCOPE}{}", last.event_id),
+                target,
+                true,
+            )],
+        )?;
         let head = storage.projection.head_anchor();
         assert!(preview(&storage, &regions, &last.event_id).is_err());
         assert!(release(&mut storage, &regions, &original).is_err());
@@ -395,16 +606,33 @@ fn oversized_atomic_closure_refuses_before_any_release() -> TestResult {
     let last = event("event:bounded-release", EventState::Rejected)?;
     commit(&mut storage, &regions, &last)?;
     let scope = format!("{EVENT_HOLD_SCOPE}{}", last.event_id);
-    let rows = (0..=MAX_RELEASE_HOLDS).map(|index| {
-        let target = ContentDigest::sha256(format!("retained fixture {index}").as_bytes());
-        (native_hold_id(&last.event_id, target), scope.clone(), target, true)
-    }).collect();
+    let rows = (0..=MAX_RELEASE_HOLDS)
+        .map(|index| {
+            let target = ContentDigest::sha256(format!("retained fixture {index}").as_bytes());
+            (
+                native_hold_id(&last.event_id, target),
+                scope.clone(),
+                target,
+                true,
+            )
+        })
+        .collect();
     publish_hold_fixture(&mut storage, &regions, rows)?;
     let head = storage.projection.head_anchor();
-    let error = preview(&storage, &regions, &last.event_id).err().ok_or("oversized closure must refuse")?;
+    let error = preview(&storage, &regions, &last.event_id)
+        .err()
+        .ok_or("oversized closure must refuse")?;
     assert!(error.to_string().contains("atomic incident pin bound"));
     assert_eq!(storage.projection.head_anchor(), head);
-    assert_eq!(storage.projection.snapshot_latest().holds().filter(|hold| hold.active).count(), MAX_RELEASE_HOLDS + 1);
+    assert_eq!(
+        storage
+            .projection
+            .snapshot_latest()
+            .holds()
+            .filter(|hold| hold.active)
+            .count(),
+        MAX_RELEASE_HOLDS + 1
+    );
     Ok(())
 }
 
@@ -418,15 +646,31 @@ fn terminal_release_allows_retention_to_unblock_recording_capacity() -> TestResu
     ingest(&mut storage, &regions, 1)?;
     let last = rejected(&mut storage, &regions, "event:capacity")?;
     assert!(storage.is_camera_quota_pinned(&SensorId::parse(SENSOR)?));
-    storage.run_maintenance_tick(regions.storage_ledger_cx(), regions.region_tree(), TimestampNs(20), false)?;
+    storage.run_maintenance_tick(
+        regions.storage_ledger_cx(),
+        regions.region_tree(),
+        TimestampNs(20),
+        false,
+    )?;
     let sensor = SensorId::parse(SENSOR)?;
     assert!(storage.is_camera_quota_pinned(&sensor));
     assert!(ingest(&mut storage, &regions, 2).is_err());
     let plan = preview(&storage, &regions, &last.event_id)?;
     assert_eq!(release(&mut storage, &regions, &plan)?.released_holds, 1);
     assert!(!storage.is_camera_quota_pinned(&sensor));
-    assert!(storage.pack_store.lookup(&plan.holds[0].target_digest)?.is_some(), "release itself must retain source bytes");
-    let maintenance = storage.run_maintenance_tick(regions.storage_ledger_cx(), regions.region_tree(), TimestampNs(10_000), false)?;
+    assert!(
+        storage
+            .pack_store
+            .lookup(&plan.holds[0].target_digest)?
+            .is_some(),
+        "release itself must retain source bytes"
+    );
+    let maintenance = storage.run_maintenance_tick(
+        regions.storage_ledger_cx(),
+        regions.region_tree(),
+        TimestampNs(10_000),
+        false,
+    )?;
     assert_eq!(maintenance.evicted_imports, 1);
     assert!(!storage.is_camera_quota_pinned(&sensor));
     ingest(&mut storage, &regions, 3)?;
@@ -444,10 +688,19 @@ fn definitely_precommit_failure_leaves_all_pins_active_and_owner_unfenced() -> T
     let last = rejected(&mut storage, &regions, "event:shutdown")?;
     let plan = preview(&storage, &regions, &last.event_id)?;
     storage.combiner.shutdown()?;
-    assert!(matches!(release(&mut storage, &regions, &plan), Err(DaemonError::Combiner(CombinerError::Shutdown))));
+    assert!(matches!(
+        release(&mut storage, &regions, &plan),
+        Err(DaemonError::Combiner(CombinerError::Shutdown))
+    ));
     assert!(!storage.retention_reopen_required);
     assert_eq!(storage.projection.head_anchor(), plan.head);
-    assert!(storage.projection.snapshot_latest().holds().all(|hold| hold.active));
+    assert!(
+        storage
+            .projection
+            .snapshot_latest()
+            .holds()
+            .all(|hold| hold.active)
+    );
     Ok(())
 }
 
@@ -461,9 +714,14 @@ fn maximum_event_lineage_remains_inspectable_after_release_adds_a_batch() -> Tes
     let mut current = event("event:long-release", EventState::Corroborated)?;
     commit(&mut storage, &regions, &current)?;
     for revision in 2..=MAX_LINEAGE_DEPTH {
-        current = successor(&current, if revision == MAX_LINEAGE_DEPTH {
-            EventState::Rejected
-        } else { EventState::Corroborated });
+        current = successor(
+            &current,
+            if revision == MAX_LINEAGE_DEPTH {
+                EventState::Rejected
+            } else {
+                EventState::Corroborated
+            },
+        );
         commit(&mut storage, &regions, &current)?;
     }
     let plan = preview(&storage, &regions, &current.event_id)?;
@@ -494,12 +752,24 @@ fn identical_canonical_history_in_another_root_cannot_reuse_approval() -> TestRe
     let second_plan = preview(&second, &regions, &id)?;
     assert_eq!(first_plan.head, second_plan.head);
     assert_eq!(first_plan.holds, second_plan.holds);
-    assert_ne!(first_plan.deployment_root_digest, second_plan.deployment_root_digest);
+    assert_ne!(
+        first_plan.deployment_root_digest,
+        second_plan.deployment_root_digest
+    );
     assert_ne!(first_plan.approval_digest, second_plan.approval_digest);
     assert!(release(&mut second, &regions, &first_plan).is_err());
     assert_eq!(second.projection.head_anchor(), second_plan.head);
-    assert_eq!(release(&mut second, &regions, &second_plan)?.released_holds, 1);
-    assert!(first.projection.snapshot_latest().holds().all(|hold| hold.active));
+    assert_eq!(
+        release(&mut second, &regions, &second_plan)?.released_holds,
+        1
+    );
+    assert!(
+        first
+            .projection
+            .snapshot_latest()
+            .holds()
+            .all(|hold| hold.active)
+    );
     Ok(())
 }
 
@@ -508,15 +778,16 @@ fn hold_management_defers_pending_retirement_until_normal_daemon_recovery() -> T
     for root_already_retired in [false, true] {
         let dir = TestDirectory::new()?;
         let config = manifest()?;
-        let regions = DaemonRegionTree::initialize(
-            &config,
-            "principal:release-test",
-            TimestampNs(0),
-        )?;
+        let regions =
+            DaemonRegionTree::initialize(&config, "principal:release-test", TimestampNs(0))?;
         let mut storage = StorageEngine::open(&config, Some(&dir.0))?;
         ingest(&mut storage, &regions, 1)?;
         let retirement = selected_batch(&storage)?;
-        let pending = retirement.tombstones.first().ok_or("missing retirement")?.clone();
+        let pending = retirement
+            .tombstones
+            .first()
+            .ok_or("missing retirement")?
+            .clone();
         let source = pending.object_digests[0];
         storage.commit_retention_deletions(
             &retirement,
@@ -524,7 +795,9 @@ fn hold_management_defers_pending_retirement_until_normal_daemon_recovery() -> T
             regions.region_tree(),
         )?;
         if root_already_retired {
-            storage.pack_store.tombstone_root(&pending.import_id, pending.reason_digest)?;
+            storage
+                .pack_store
+                .tombstone_root(&pending.import_id, pending.reason_digest)?;
         }
 
         // A separate source interval belongs to the incident being reviewed. The already
@@ -535,7 +808,9 @@ fn hold_management_defers_pending_retirement_until_normal_daemon_recovery() -> T
         commit(&mut storage, &regions, &current)?;
         let terminal = successor(&current, EventState::Rejected);
         commit(&mut storage, &regions, &terminal)?;
-        let before = storage.pack_store.get_root(&pending.import_id)?
+        let before = storage
+            .pack_store
+            .get_root(&pending.import_id)?
             .ok_or("missing pending root")?;
         let head = storage.projection.head_anchor();
         assert!(storage.pack_store.object_tombstone(&source)?.is_none());
@@ -547,14 +822,19 @@ fn hold_management_defers_pending_retirement_until_normal_daemon_recovery() -> T
         assert_eq!(plan.holds.len(), 1);
         assert_ne!(plan.holds[0].target_digest, source);
         assert_eq!(release(&mut management, &regions, &plan)?.released_holds, 1);
-        let after = management.pack_store.get_root(&pending.import_id)?
+        let after = management
+            .pack_store
+            .get_root(&pending.import_id)?
             .ok_or("management removed pending root")?;
         assert_eq!(after.record, before.record);
         assert_eq!(after.status, before.status);
         assert!(management.pack_store.object_tombstone(&source)?.is_none());
-        assert!(!management.pack_store.read_verified_with_budget(
-            &source, &PackReadBudget::new(64 * 1024),
-        )?.is_empty());
+        assert!(
+            !management
+                .pack_store
+                .read_verified_with_budget(&source, &PackReadBudget::new(64 * 1024),)?
+                .is_empty()
+        );
         let released_head = management.projection.head_anchor();
         management.shutdown_and_flush()?;
 
@@ -566,8 +846,15 @@ fn hold_management_defers_pending_retirement_until_normal_daemon_recovery() -> T
             reopened.pack_store.get_root(&pending.import_id)?.ok_or("lost retired root")?.status,
             RootStatus::Tombstoned { reason_digest, .. } if reason_digest == pending.reason_digest
         ));
-        assert_eq!(reopened.pack_store.object_tombstone(&source)?, Some(pending.reason_digest));
-        assert!(preview(&reopened, &regions, &terminal.event_id)?.holds.is_empty());
+        assert_eq!(
+            reopened.pack_store.object_tombstone(&source)?,
+            Some(pending.reason_digest)
+        );
+        assert!(
+            preview(&reopened, &regions, &terminal.event_id)?
+                .holds
+                .is_empty()
+        );
         reopened.shutdown_and_flush()?;
     }
     Ok(())

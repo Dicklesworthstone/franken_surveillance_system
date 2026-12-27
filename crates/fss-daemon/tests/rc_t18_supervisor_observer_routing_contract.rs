@@ -71,10 +71,8 @@ struct TempDir {
 impl TempDir {
     fn new(tag: &str) -> TestResult<Self> {
         let seq = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "fss-rc-t18-{tag}-{}-{seq}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("fss-rc-t18-{tag}-{}-{seq}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path)?;
         Ok(Self { path })
@@ -356,11 +354,7 @@ fn inspect_systemone_request(raw_http: &[u8]) -> Result<CapturedSubmission, Stri
     })
 }
 
-fn encode_canary_masked_test_jpeg(
-    width: u32,
-    height: u32,
-    bg_rgb: [u8; 3],
-) -> TestResult<Vec<u8>> {
+fn encode_canary_masked_test_jpeg(width: u32, height: u32, bg_rgb: [u8; 3]) -> TestResult<Vec<u8>> {
     let mut rgb = Vec::with_capacity((width * height * 3) as usize);
     for y in 0..height {
         for x in 0..width {
@@ -472,7 +466,8 @@ fn make_stream_handle(
     sensor_held: bool,
     stream_generation: u64,
 ) -> TestResult<ObserverMaskedFrameHandle> {
-    let source_digest = ContentDigest::sha256(format!("rc-t18-frame:{}:{seq}", sensor.as_str()).as_bytes());
+    let source_digest =
+        ContentDigest::sha256(format!("rc-t18-frame:{}:{seq}", sensor.as_str()).as_bytes());
     let raw = SealedRawFrame::from_luma(
         sensor.clone(),
         source_digest,
@@ -1096,7 +1091,8 @@ fn test_01_refusals_before_positive_path_zero_unauthorized_bytes_and_no_stale_ha
         );
         assert_eq!(mgr.local_session_observations(sensor.as_str()).len(), 1);
         let h_exp = make_sealed_handle(&sensor, &binding_policy, 1, 5, receipt_digest, false)?;
-        let disp = mgr.admit_masked_frame_nonblocking(&h_exp, BASE_UNIX_NS + 15 * NS_PER_SEC, false);
+        let disp =
+            mgr.admit_masked_frame_nonblocking(&h_exp, BASE_UNIX_NS + 15 * NS_PER_SEC, false);
         assert_eq!(disp, ObserverAdmissionDisposition::ExpiredLease);
         assert!(
             mgr.local_session_observations(sensor.as_str()).is_empty(),
@@ -1159,8 +1155,7 @@ fn test_01_refusals_before_positive_path_zero_unauthorized_bytes_and_no_stale_ha
         let mut bm_none = BTreeMap::new();
         bm_none.insert(sensor.clone(), MaskBinding::NoPolicy);
         mgr.on_privacy_bindings_resolved(&bm_none, BASE_UNIX_NS);
-        let h_no_policy =
-            make_sealed_handle(&sensor, &MaskBinding::NoPolicy, 1, 6, None, false)?;
+        let h_no_policy = make_sealed_handle(&sensor, &MaskBinding::NoPolicy, 1, 6, None, false)?;
         let disp = mgr.admit_masked_frame_nonblocking(&h_no_policy, BASE_UNIX_NS, false);
         assert_eq!(disp, ObserverAdmissionDisposition::MissingRedactionReceipt);
         // Also verify Policy binding with omitted privacy_receipt_digest refuses!
@@ -1231,7 +1226,8 @@ fn test_01_refusals_before_positive_path_zero_unauthorized_bytes_and_no_stale_ha
         // Frame sealed at epoch 1, then epoch rotates to 2 before admission!
         let handle = make_sealed_handle(&sensor, &binding_policy, 1, 8, receipt_digest, false)?;
         let reset = mgr.reset_handle();
-        let rotated = reset.trigger_camera_reset(sensor.as_str(), ObserverResetReason::PrivacyMaskChanged);
+        let rotated =
+            reset.trigger_camera_reset(sensor.as_str(), ObserverResetReason::PrivacyMaskChanged);
         assert!(rotated.is_some());
         let disp = mgr.admit_masked_frame_nonblocking(&handle, BASE_UNIX_NS, false);
         assert_eq!(disp, ObserverAdmissionDisposition::StaleMaskEpoch);
@@ -1295,10 +1291,16 @@ fn test_01_refusals_before_positive_path_zero_unauthorized_bytes_and_no_stale_ha
         )?;
         let h_held = make_sealed_handle(&sensor, &binding_policy, 1, 9, receipt_digest, true)?;
         let disp_held = mgr.admit_masked_frame_nonblocking(&h_held, BASE_UNIX_NS, true);
-        assert_eq!(disp_held, ObserverAdmissionDisposition::HeldOrScheduleClosed);
+        assert_eq!(
+            disp_held,
+            ObserverAdmissionDisposition::HeldOrScheduleClosed
+        );
         let h_sched = make_sealed_handle(&sensor, &binding_policy, 1, 10, receipt_digest, false)?;
         let disp_sched = mgr.admit_masked_frame_nonblocking(&h_sched, BASE_UNIX_NS, true);
-        assert_eq!(disp_sched, ObserverAdmissionDisposition::HeldOrScheduleClosed);
+        assert_eq!(
+            disp_sched,
+            ObserverAdmissionDisposition::HeldOrScheduleClosed
+        );
         assert_eq!(mgr.status_snapshot(7, false, None).total_bytes_sent, 0);
         logger.emit(&StageRecord {
             case: "refusal_held_or_schedule_closed",
@@ -1361,7 +1363,10 @@ fn test_01_refusals_before_positive_path_zero_unauthorized_bytes_and_no_stale_ha
         mgr.on_privacy_bindings_resolved(&bm, BASE_UNIX_NS);
         let handle = make_sealed_handle(&sensor, &binding_policy, 1, 11, receipt_digest, false)?;
         let disp = mgr.admit_masked_frame_nonblocking(&handle, BASE_UNIX_NS, false);
-        assert_eq!(disp, ObserverAdmissionDisposition::UnpricedOrBudgetExhausted);
+        assert_eq!(
+            disp,
+            ObserverAdmissionDisposition::UnpricedOrBudgetExhausted
+        );
         assert_eq!(mgr.status_snapshot(8, false, None).total_bytes_sent, 0);
         logger.emit(&StageRecord {
             case: "refusal_unpriced_or_budget_exhausted",
@@ -1624,7 +1629,9 @@ fn test_02_local_only_one_tick_reaches_one_session_and_preserves_base_ingest_and
     let expected_source_digest = obs[0].source_digest;
     assert_eq!(obs[0].mask_binding_digest, binding_digest(None));
     assert_eq!(
-        sup_local.observer_status_snapshot(1, false, None).total_bytes_sent,
+        sup_local
+            .observer_status_snapshot(1, false, None)
+            .total_bytes_sent,
         0
     );
 
@@ -1905,7 +1912,10 @@ fn test_03_loopback_mjpeg_stream_into_ordinary_daemon_reaches_tls13_receiver_wit
             .map_err(|_| "observer server panicked")?
             .map_err(|e| format!("observer server error: {e}"))?;
 
-        let subs = captured.lock().map_err(|_| "captured mutex poisoned")?.clone();
+        let subs = captured
+            .lock()
+            .map_err(|_| "captured mutex poisoned")?
+            .clone();
         assert!(
             subs.len() >= 2,
             "expected >= 2 masked submissions at TLS 1.3 receiver via ordinary daemon ticks, saw {}",
@@ -1946,7 +1956,10 @@ fn test_03_loopback_mjpeg_stream_into_ordinary_daemon_reaches_tls13_receiver_wit
         assert!(metrics.peak_queued_bytes > 0);
         assert_eq!(report.active_tasks, 0);
         assert_eq!(report.leaked_obligations, 0);
-        let cam_snap = snap.cameras.first().ok_or("missing camera status snapshot")?;
+        let cam_snap = snap
+            .cameras
+            .first()
+            .ok_or("missing camera status snapshot")?;
 
         logger.emit(&StageRecord {
             case: "loopback_stream_source_digest_match",
@@ -2275,7 +2288,9 @@ fn test_04_two_camera_queue_isolation_and_preroll_plus_inflight_revocation_sink_
                     .last_disposition
                     .map_or("none", ObserverAdmissionDisposition::as_str),
                 wall_time_ms: t0.elapsed().as_millis() as u64,
-                peak_bytes: slow_metrics.peak_queued_bytes.max(fast_metrics.peak_queued_bytes),
+                peak_bytes: slow_metrics
+                    .peak_queued_bytes
+                    .max(fast_metrics.peak_queued_bytes),
                 delivery_age_ns: fast_metrics.max_delivery_age_ns,
                 frames_dropped_queue: slow_metrics.frames_dropped_queue,
                 frames_dropped_stale_mask: slow_metrics.frames_dropped_stale_mask,
@@ -2514,7 +2529,10 @@ fn test_04_two_camera_queue_isolation_and_preroll_plus_inflight_revocation_sink_
                     "revoked pre-roll frame #2 must never reach receiver"
                 );
             }
-            let cam_snap = snap.cameras.first().ok_or("missing preroll camera snapshot")?;
+            let cam_snap = snap
+                .cameras
+                .first()
+                .ok_or("missing preroll camera snapshot")?;
             assert!(cam_snap.mask_epoch >= 2);
             assert!(cam_snap.memory_epoch >= 2);
             assert_eq!(report.active_tasks, 0);
@@ -2749,7 +2767,10 @@ fn test_04_two_camera_queue_isolation_and_preroll_plus_inflight_revocation_sink_
                 metrics.frames_dropped_stale_mask, 2,
                 "expected exactly one in-flight and one queued rejection, withhold_reply={withhold_reply}"
             );
-            let cam_snap = snap.cameras.first().ok_or("missing inflight camera snapshot")?;
+            let cam_snap = snap
+                .cameras
+                .first()
+                .ok_or("missing inflight camera snapshot")?;
             assert_eq!(
                 cam_snap.beats_received, 0,
                 "revoked in-flight frame #1 beat must be rejected by sink epoch fence"

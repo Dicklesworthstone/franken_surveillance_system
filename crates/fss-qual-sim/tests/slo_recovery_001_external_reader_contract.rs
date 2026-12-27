@@ -31,12 +31,12 @@ use fss_daemon::{
     DaemonStartConfig, DaemonSupervisor, SiteManifest, SyntheticCameraControl,
     SyntheticCameraDriver, SyntheticFrameSpec, escape_json,
 };
-use fss_qual_sim::slo_recovery_001::{
-    IndependentPrefixOracle, RECOVERY_RECEIPT_FORMAT_V2, RecoveryReceiptRecord,
-};
 use fss_ledger::{
     EpochLedgerConfig, IncompleteTailPolicy, MerkleEpochLedger, checkpoint_file_path,
     epoch_file_path, inspect_epochs_readonly,
+};
+use fss_qual_sim::slo_recovery_001::{
+    IndependentPrefixOracle, RECOVERY_RECEIPT_FORMAT_V2, RecoveryReceiptRecord,
 };
 use fss_reference::ingest::osd_mask::ImageRect;
 use fss_reference::ingest::privacy_mask::PrivacyMaskPolicy;
@@ -57,10 +57,8 @@ struct TempDir {
 impl TempDir {
     fn new(tag: &str) -> TestResult<Self> {
         let seq = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "fss-rc-t35-ext-{tag}-{}-{seq}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("fss-rc-t35-ext-{tag}-{}-{seq}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path)?;
         Ok(Self { path })
@@ -173,7 +171,9 @@ impl Drop for McpClient {
 
 fn run_fss_cli_checked(args: &[&str]) -> TestResult<(i32, String, u64)> {
     let t0 = Instant::now();
-    let out = Command::new(fss_qual_sim::resolve_workspace_bin("fss")).args(args).output()?;
+    let out = Command::new(fss_qual_sim::resolve_workspace_bin("fss"))
+        .args(args)
+        .output()?;
     let elapsed_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
     let stdout = String::from_utf8(out.stdout)?;
     let stderr = String::from_utf8(out.stderr)?;
@@ -446,7 +446,12 @@ fn slo_recovery_001_blind_external_reader_matches_prefix_oracle_across_fences_an
         assert_eq!(recovered.commit_sequence(), fence.committed_ordinal);
         assert_eq!(recovered.state_root(), fence.state_root);
         assert_eq!(recovered.history_root(), fence.history_root);
-        assert!(recovered.recovery_summary().truncated_tail_quarantine.is_some());
+        assert!(
+            recovered
+                .recovery_summary()
+                .truncated_tail_quarantine
+                .is_some()
+        );
         assert_eq!(
             recovered
                 .recovery_summary()
@@ -637,7 +642,10 @@ fn slo_recovery_001_blind_external_reader_matches_prefix_oracle_across_fences_an
             EpochLedgerConfig::default(),
             IncompleteTailPolicy::Reject,
         )?;
-        assert_eq!(recovered.recovery_summary().quarantined_checkpoints.len(), 1);
+        assert_eq!(
+            recovered.recovery_summary().quarantined_checkpoints.len(),
+            1
+        );
         assert_eq!(recovered.commit_sequence(), fence.committed_ordinal);
         assert_eq!(recovered.state_root(), fence.state_root);
         assert_eq!(recovered.history_root(), fence.history_root);
@@ -693,7 +701,9 @@ fn slo_recovery_001_blind_external_reader_matches_prefix_oracle_across_fences_an
     let (corrupt_doc_code, corrupt_doc_out, _) =
         run_fss_cli_checked(&["doctor", "--json", "--root", root_s])?;
     assert!(
-        corrupt_doc_code != 0 || corrupt_doc_out.contains("attention_required") || corrupt_doc_out.contains("epoch_ledger_corrupt"),
+        corrupt_doc_code != 0
+            || corrupt_doc_out.contains("attention_required")
+            || corrupt_doc_out.contains("epoch_ledger_corrupt"),
         "corrupt authority root MUST NOT produce a false healthy doctor verdict: code={corrupt_doc_code} out={corrupt_doc_out}"
     );
     let (corrupt_orient_code, _corrupt_orient_out, _) = run_fss_cli_checked(&[

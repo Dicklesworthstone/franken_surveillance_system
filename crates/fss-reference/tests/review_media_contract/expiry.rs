@@ -304,7 +304,11 @@ fn fresh_grants_after_completed_expiry_preserve_terminal_old_grants_and_future_c
 fn completed_expiry_retry_refuses_unowned_restored_payloads() -> TestResult {
     let mut f = Fixture::new("review-expiry-unowned-payload", "indexed_avc.mp4")?;
     let (_, old) = f.publish()?;
-    let path = f.deployment.publisher().spool().object_path(old.media_digest());
+    let path = f
+        .deployment
+        .publisher()
+        .spool()
+        .object_path(old.media_digest());
     let media = fs::read(&path)?;
     let first = expire_reviews(&mut f, 100)?;
     // A name restored outside any new issuance is not a current custody owner, even when

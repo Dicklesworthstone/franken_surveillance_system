@@ -611,10 +611,11 @@ impl Span03LoopbackFixture {
             &ca_sk,
         );
         let trust_policy = TlsTrustPolicy::from_ca_certs_der(vec![ca_der.clone()]);
-        let listener = TcpListener::bind("127.0.0.1:0").map_err(|err| ObserverTransportError::Io {
-            kind: err.kind(),
-            detail: "failed to bind span-03 loopback fixture listener".to_owned(),
-        })?;
+        let listener =
+            TcpListener::bind("127.0.0.1:0").map_err(|err| ObserverTransportError::Io {
+                kind: err.kind(),
+                detail: "failed to bind span-03 loopback fixture listener".to_owned(),
+            })?;
         listener
             .set_nonblocking(true)
             .map_err(|err| ObserverTransportError::Io {
@@ -834,8 +835,10 @@ impl Span03LoopbackFixture {
                                 .and_then(JsonVal::as_str)
                                 .unwrap_or("")
                                 .to_owned();
-                            state.memory_epoch =
-                                root.get("memory_epoch").and_then(JsonVal::as_u64).unwrap_or(1);
+                            state.memory_epoch = root
+                                .get("memory_epoch")
+                                .and_then(JsonVal::as_u64)
+                                .unwrap_or(1);
                             state.question_epoch = root
                                 .get("question_epoch")
                                 .and_then(JsonVal::as_u64)
@@ -1162,7 +1165,10 @@ fn render_noul_beat(
         out.push_str(r#"{"question_id":"#);
         push_json_string(&mut out, &q.id);
         if q.kind == "noul" {
-            let _ = write!(&mut out, r#","kind":"noul","yes_ppm":{yes},"no_ppm":{no}}}"#);
+            let _ = write!(
+                &mut out,
+                r#","kind":"noul","yes_ppm":{yes},"no_ppm":{no}}}"#
+            );
         } else {
             out.push_str(r#","kind":"abstained","reason_code":"not_noul"}"#);
         }
@@ -1699,11 +1705,7 @@ mod tests {
 
     const SECRET_CANARY: &str = "TEST-CANARY-SPAN03-994411";
 
-    fn bound_q(
-        id: &str,
-        spec: QuestionSpec,
-        proj: HypothesisTargetProjection,
-    ) -> BoundQuestion {
+    fn bound_q(id: &str, spec: QuestionSpec, proj: HypothesisTargetProjection) -> BoundQuestion {
         BoundQuestion {
             question_id: id.to_owned(),
             spec,
@@ -1932,22 +1934,34 @@ mod tests {
         std::thread::scope(|scope| -> TestResult {
             let server = scope.spawn(|| fixture.serve_n_sessions(2));
 
-            let mut sess1 = driver.open_session(&make_session_cfg(
-                s1.clone(),
-                1,
-                all_six_contract(),
-            ))?;
+            let mut sess1 =
+                driver.open_session(&make_session_cfg(s1.clone(), 1, all_six_contract()))?;
             sess1.push_frame(&frame1, cap, TimestampNs(20_000), 1)?;
             let beat1 = wait_for_beat(&mut sess1)?.ok_or("missing beat 1")?;
             assert_eq!(beat1.provenance, ProvenanceClass::VendorClaimed);
             assert!(beat1.plane_locks.is_all_locked());
             assert_eq!(beat1.question_epoch, 1);
             assert_eq!(beat1.answers.len(), 7);
-            assert!(matches!(beat1.answers[0].value, ObserverAnswerValue::Noul { .. }));
-            assert!(matches!(beat1.answers[1].value, ObserverAnswerValue::Choice { .. }));
-            assert!(matches!(beat1.answers[2].value, ObserverAnswerValue::Score { .. }));
-            assert!(matches!(beat1.answers[3].value, ObserverAnswerValue::Number { .. }));
-            assert!(matches!(beat1.answers[4].value, ObserverAnswerValue::Boxes2d { .. }));
+            assert!(matches!(
+                beat1.answers[0].value,
+                ObserverAnswerValue::Noul { .. }
+            ));
+            assert!(matches!(
+                beat1.answers[1].value,
+                ObserverAnswerValue::Choice { .. }
+            ));
+            assert!(matches!(
+                beat1.answers[2].value,
+                ObserverAnswerValue::Score { .. }
+            ));
+            assert!(matches!(
+                beat1.answers[3].value,
+                ObserverAnswerValue::Number { .. }
+            ));
+            assert!(matches!(
+                beat1.answers[4].value,
+                ObserverAnswerValue::Boxes2d { .. }
+            ));
             match &beat1.answers[5].value {
                 ObserverAnswerValue::Heatmap2d(hm) => {
                     assert_eq!((hm.width, hm.height), (16, 16));
@@ -1967,18 +1981,17 @@ mod tests {
             sess1.teardown(ObserverResetReason::PrivacyMaskChanged)?;
             sess1.teardown(ObserverResetReason::PrivacyMaskChanged)?;
 
-            let mut sess2 = driver.open_session(&make_session_cfg(
-                s2.clone(),
-                2,
-                single_noul_contract(),
-            ))?;
+            let mut sess2 =
+                driver.open_session(&make_session_cfg(s2.clone(), 2, single_noul_contract()))?;
             sess2.push_frame(&frame2, cap, TimestampNs(40_000), 2)?;
             let beat3 = wait_for_beat(&mut sess2)?.ok_or("missing session 2 beat")?;
             assert_eq!(beat3.session_id, s2);
             assert_eq!(beat3.memory_epoch, 2);
             sess2.teardown(ObserverResetReason::SessionClosed)?;
 
-            server.join().map_err(|_| "fixture server thread panicked")??;
+            server
+                .join()
+                .map_err(|_| "fixture server thread panicked")??;
             Ok(())
         })?;
 
@@ -2053,7 +2066,11 @@ mod tests {
             s_lag.push_frame(&frame, cap, TimestampNs(2_000), 1)?;
             let b_lag = wait_for_beat(&mut s_lag)?.ok_or("missing lag beat")?;
             assert_eq!(b_lag.observation_lag_ns, 2_000_000_000);
-            let _ = writeln!(&mut audit_jsonl, "{{\"scenario\":\"lag\",\"lag_ns\":{}}}", b_lag.observation_lag_ns);
+            let _ = writeln!(
+                &mut audit_jsonl,
+                "{{\"scenario\":\"lag\",\"lag_ns\":{}}}",
+                b_lag.observation_lag_ns
+            );
             s_lag.teardown(ObserverResetReason::SessionClosed)?;
 
             // 2. DroidAbstention -> Unknown (KSTATE-003)
@@ -2106,9 +2123,16 @@ mod tests {
             let ping_err = wait_for_beat(&mut s_ping)
                 .err()
                 .ok_or("expected ping storm 1002 failure")?;
-            assert!(matches!(ping_err, ObserverTransportError::ProtocolError { .. }));
+            assert!(matches!(
+                ping_err,
+                ObserverTransportError::ProtocolError { .. }
+            ));
             assert!(ping_err.to_string().contains("1002"));
-            let _ = writeln!(&mut audit_jsonl, "{{\"scenario\":\"ping\",\"err\":\"{}\"}}", ping_err);
+            let _ = writeln!(
+                &mut audit_jsonl,
+                "{{\"scenario\":\"ping\",\"err\":\"{}\"}}",
+                ping_err
+            );
 
             // 5-7. HTTP upgrade errors 402 / 429 / 504
             let err_402 = driver.open_session(&make_session_cfg(
@@ -2116,21 +2140,30 @@ mod tests {
                 5,
                 single_noul_contract(),
             ));
-            assert!(matches!(err_402, Err(ObserverTransportError::CreditsExhausted { .. })));
+            assert!(matches!(
+                err_402,
+                Err(ObserverTransportError::CreditsExhausted { .. })
+            ));
 
             let err_429 = driver.open_session(&make_session_cfg(
                 mint_fresh_span03_session_id(&mut entropy)?,
                 6,
                 single_noul_contract(),
             ));
-            assert!(matches!(err_429, Err(ObserverTransportError::RateLimited { .. })));
+            assert!(matches!(
+                err_429,
+                Err(ObserverTransportError::RateLimited { .. })
+            ));
 
             let err_504 = driver.open_session(&make_session_cfg(
                 mint_fresh_span03_session_id(&mut entropy)?,
                 7,
                 single_noul_contract(),
             ));
-            assert!(matches!(err_504, Err(ObserverTransportError::Timeout { .. })));
+            assert!(matches!(
+                err_504,
+                Err(ObserverTransportError::Timeout { .. })
+            ));
 
             // 8. Abrupt MidStreamDisconnect (EOF without Close)
             let mut s_drop = driver.open_session(&make_session_cfg(
@@ -2141,15 +2174,21 @@ mod tests {
             s_drop.push_frame(&frame, cap, TimestampNs(8_000), 1)?;
             assert!(matches!(
                 wait_for_beat(&mut s_drop),
-                Err(ObserverTransportError::Io { .. } | ObserverTransportError::ProtocolError { .. })
+                Err(ObserverTransportError::Io { .. }
+                    | ObserverTransportError::ProtocolError { .. })
             ));
 
-            server.join().map_err(|_| "fixture server thread panicked")??;
+            server
+                .join()
+                .map_err(|_| "fixture server thread panicked")??;
             Ok(())
         })?;
 
         let trace = fixture.trace().snapshot()?;
-        let _ = writeln!(&mut audit_jsonl, "{{\"trace\":{trace:?},\"driver\":{driver:?}}}");
+        let _ = writeln!(
+            &mut audit_jsonl,
+            "{{\"trace\":{trace:?},\"driver\":{driver:?}}}"
+        );
         assert!(!audit_jsonl.contains(SECRET_CANARY));
         assert!(!audit_jsonl.contains(&raw_frame_b64));
         Ok(())
@@ -2170,7 +2209,9 @@ mod tests {
             let server = scope.spawn(|| fixture.serve_n_sessions(2));
             let first = TcpStream::connect(addr)?;
             drop(first);
-            let res = server.join().map_err(|_| "fixture server thread panicked")?;
+            let res = server
+                .join()
+                .map_err(|_| "fixture server thread panicked")?;
             assert!(matches!(res, Err(ObserverTransportError::Timeout { .. })));
             Ok(())
         })?;
@@ -2198,7 +2239,9 @@ mod tests {
             let overlapping_tcp = TcpStream::connect(addr)?;
             sess1.teardown(ObserverResetReason::SessionClosed)?;
             drop(overlapping_tcp);
-            server.join().map_err(|_| "fixture server thread panicked")??;
+            server
+                .join()
+                .map_err(|_| "fixture server thread panicked")??;
             Ok(())
         })?;
 
@@ -2269,7 +2312,9 @@ mod tests {
             let _ = client.read_to_end(&mut close_reply)?;
             assert_eq!(close_reply, vec![0x88, 0x02, code_bytes[0], code_bytes[1]]);
 
-            server.join().map_err(|_| "fixture server thread panicked")??;
+            server
+                .join()
+                .map_err(|_| "fixture server thread panicked")??;
             Ok(())
         })?;
 

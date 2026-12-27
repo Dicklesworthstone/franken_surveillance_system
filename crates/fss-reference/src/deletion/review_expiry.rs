@@ -457,7 +457,11 @@ pub(super) fn verify_reissued_payloads(
                 _ => DeletionError::RecordMismatch,
             },
         )?;
-        verified.extend(payloads.into_iter().filter(|digest| present.contains(digest)));
+        verified.extend(
+            payloads
+                .into_iter()
+                .filter(|digest| present.contains(digest)),
+        );
     }
     Ok(verified)
 }

@@ -21,7 +21,10 @@ fn native_explanation_requires_one_exact_non_supporting_marker() -> Test {
     let digest = ContentDigest::sha256(b"native-proof");
     let good = marker(digest);
     assert_eq!(explanation_marker(std::slice::from_ref(&good))?, digest);
-    assert!(explanation_marker(&[]).is_err(), "native absence must not become file fallback");
+    assert!(
+        explanation_marker(&[]).is_err(),
+        "native absence must not become file fallback"
+    );
     assert!(explanation_marker(&[good.clone(), good.clone()]).is_err());
     for case in 0..5 {
         let mut bad = good.clone();
@@ -43,17 +46,28 @@ fn native_explanation_proof_reads_share_one_decreasing_byte_allowance() -> Test 
     let header_digest = ContentDigest::sha256(&header);
     let a = vec![3_u8; 17];
     let b = vec![9_u8; 29];
-    let objects = BTreeMap::from([(ContentDigest::sha256(&a), a), (ContentDigest::sha256(&b), b)]);
+    let objects = BTreeMap::from([
+        (ContentDigest::sha256(&a), a),
+        (ContentDigest::sha256(&b), b),
+    ]);
     let dependencies: Vec<_> = objects.keys().rev().copied().collect();
     let mut allowance = MAX_LIVE_EXPLANATION_BYTES - header.len();
     let mut reads = Vec::new();
-    let result = read_dependencies(header_digest, header.clone(), &dependencies, &mut |digest, maximum| {
-        assert_eq!(maximum, allowance);
-        let bytes = objects.get(&digest).ok_or(RecordedDecodeError::Unavailable)?.clone();
-        allowance -= bytes.len();
-        reads.push(digest);
-        Ok(bytes)
-    })?;
+    let result = read_dependencies(
+        header_digest,
+        header.clone(),
+        &dependencies,
+        &mut |digest, maximum| {
+            assert_eq!(maximum, allowance);
+            let bytes = objects
+                .get(&digest)
+                .ok_or(RecordedDecodeError::Unavailable)?
+                .clone();
+            allowance -= bytes.len();
+            reads.push(digest);
+            Ok(bytes)
+        },
+    )?;
     assert_eq!(reads, objects.keys().copied().collect::<Vec<_>>());
     assert_eq!(result.len(), 3);
     assert_eq!(result[0], (header_digest, header));
@@ -67,14 +81,18 @@ fn native_explanation_dependency_identity_and_object_bounds_precede_io() {
     let one = ContentDigest::sha256(b"one");
     for dependencies in [vec![one, one], vec![header_digest]] {
         let mut calls = 0;
-        assert!(read_dependencies(header_digest, header.clone(), &dependencies, &mut |_, _| {
-            calls += 1;
-            Err(RecordedDecodeError::Unavailable)
-        }).is_err());
+        assert!(
+            read_dependencies(header_digest, header.clone(), &dependencies, &mut |_, _| {
+                calls += 1;
+                Err(RecordedDecodeError::Unavailable)
+            })
+            .is_err()
+        );
         assert_eq!(calls, 0);
     }
     let too_many: Vec<_> = (0..MAX_LIVE_EXPLANATION_OBJECTS)
-        .map(|index| ContentDigest::sha256(format!("dependency-{index}").as_bytes())).collect();
+        .map(|index| ContentDigest::sha256(format!("dependency-{index}").as_bytes()))
+        .collect();
     let mut calls = 0;
     assert!(matches!(
         read_dependencies(header_digest, header, &too_many, &mut |_, _| {
@@ -92,11 +110,19 @@ fn native_explanation_aggregate_byte_boundary_is_exact() -> Test {
     let digest = ContentDigest::sha256(&header);
     let dependency = vec![11_u8; 4];
     let dependency_digest = ContentDigest::sha256(&dependency);
-    let good = read_dependencies(digest, header.clone(), &[dependency_digest], &mut |_, maximum| {
-        assert_eq!(maximum, 4);
-        Ok(dependency.clone())
-    })?;
-    assert_eq!(good.iter().map(|(_, bytes)| bytes.len()).sum::<usize>(), MAX_LIVE_EXPLANATION_BYTES);
+    let good = read_dependencies(
+        digest,
+        header.clone(),
+        &[dependency_digest],
+        &mut |_, maximum| {
+            assert_eq!(maximum, 4);
+            Ok(dependency.clone())
+        },
+    )?;
+    assert_eq!(
+        good.iter().map(|(_, bytes)| bytes.len()).sum::<usize>(),
+        MAX_LIVE_EXPLANATION_BYTES
+    );
     assert!(matches!(
         read_dependencies(digest, header, &[dependency_digest], &mut |_, maximum| {
             assert_eq!(maximum, 4);
@@ -118,9 +144,12 @@ fn native_explanation_missing_changed_and_cancelled_proof_never_succeeds() {
         }),
         Err(RecordedDecodeError::Unavailable)
     ));
-    assert!(read_dependencies(digest, header.clone(), &[dependency], &mut |_, _| {
-        Ok(b"changed".to_vec())
-    }).is_err());
+    assert!(
+        read_dependencies(digest, header.clone(), &[dependency], &mut |_, _| {
+            Ok(b"changed".to_vec())
+        })
+        .is_err()
+    );
     assert!(matches!(
         read_dependencies(digest, header, &[dependency], &mut |_, _| {
             Err(RecordedDecodeError::Cancelled)
@@ -144,7 +173,9 @@ fn native_explanation_projection_binds_full_bytes_privacy_and_both_revisions() -
         binding_digest: ContentDigest::sha256(b"binding"),
     }];
     let pointers = vec![proof];
-    let base = seal_projection(&anchor, current, producer, proof, &objects, &privacy, &pointers)?;
+    let base = seal_projection(
+        &anchor, current, producer, proof, &objects, &privacy, &pointers,
+    )?;
     for case in 0..8 {
         let mut a = anchor.clone();
         let mut c = current;
@@ -163,7 +194,11 @@ fn native_explanation_projection_binds_full_bytes_privacy_and_both_revisions() -
             6 => m[0].sensor_id = SensorId::parse("sensor:b")?,
             _ => refs.push(ContentDigest::sha256(b"another-proof")),
         }
-        assert_ne!(seal_projection(&a, c, p, h, &o, &m, &refs)?, base, "projection case {case}");
+        assert_ne!(
+            seal_projection(&a, c, p, h, &o, &m, &refs)?,
+            base,
+            "projection case {case}"
+        );
     }
     Ok(())
 }

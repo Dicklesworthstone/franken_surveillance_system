@@ -240,13 +240,12 @@ pub const fn is_rfc9110_tchar(byte: u8) -> bool {
 }
 
 fn validate_header_name(name: &str) -> Result<(), ObserverTransportError> {
-    if name.is_empty()
-        || name.len() > MAX_HEADER_NAME_BYTES
-        || !name.bytes().all(is_rfc9110_tchar)
+    if name.is_empty() || name.len() > MAX_HEADER_NAME_BYTES || !name.bytes().all(is_rfc9110_tchar)
     {
         return Err(ObserverTransportError::InvalidInput {
-            detail: "HTTP header name must be 1..=128 RFC 9110 tchar bytes (no whitespace/CR/LF/NUL)"
-                .to_owned(),
+            detail:
+                "HTTP header name must be 1..=128 RFC 9110 tchar bytes (no whitespace/CR/LF/NUL)"
+                    .to_owned(),
         });
     }
     Ok(())
@@ -1170,9 +1169,10 @@ fn parse_chunk_size_line(line: &[u8]) -> Result<(u64, usize), ObserverTransportE
         std::str::from_utf8(size_bytes).map_err(|_| ObserverTransportError::ProtocolError {
             detail: "invalid UTF-8 in HTTP chunk size".to_owned(),
         })?;
-    let size = u64::from_str_radix(size_str, 16).map_err(|_| ObserverTransportError::ProtocolError {
-        detail: "HTTP chunk size integer overflow".to_owned(),
-    })?;
+    let size =
+        u64::from_str_radix(size_str, 16).map_err(|_| ObserverTransportError::ProtocolError {
+            detail: "HTTP chunk size integer overflow".to_owned(),
+        })?;
     Ok((size, ext_len))
 }
 
@@ -1255,7 +1255,12 @@ fn parse_http11_response_incremental<R: ResponseChunkReader>(
                             },
                         ));
                     }
-                    let n = pull_more_bytes(reader, &mut raw_buf, &mut total_bytes_received, &mut scratch)?;
+                    let n = pull_more_bytes(
+                        reader,
+                        &mut raw_buf,
+                        &mut total_bytes_received,
+                        &mut scratch,
+                    )?;
                     if n == 0 {
                         let err = ObserverTransportError::Io {
                             kind: io::ErrorKind::UnexpectedEof,
@@ -1277,8 +1282,8 @@ fn parse_http11_response_incremental<R: ResponseChunkReader>(
             }
         };
 
-        let head = parse_response_head(&raw_buf[..head_end], max_headers)
-            .map_err(WireReadError::Fatal)?;
+        let head =
+            parse_response_head(&raw_buf[..head_end], max_headers).map_err(WireReadError::Fatal)?;
         let consumed = head_end + 4;
         raw_buf.drain(..consumed);
         total_head_bytes = total_head_bytes.saturating_add(consumed);
@@ -1443,9 +1448,10 @@ fn parse_http11_response_incremental<R: ResponseChunkReader>(
 
     let has_conn_close = parsed_head.headers.iter().any(|(name, val)| {
         name == "connection"
-            && val
-                .split(',')
-                .any(|tok| tok.trim_matches(|c| c == ' ' || c == '\t').eq_ignore_ascii_case("close"))
+            && val.split(',').any(|tok| {
+                tok.trim_matches(|c| c == ' ' || c == '\t')
+                    .eq_ignore_ascii_case("close")
+            })
     });
 
     // RFC 9112 §6.3: HEAD responses and 204 carry no message body.
@@ -1562,8 +1568,9 @@ fn parse_http11_response_incremental<R: ResponseChunkReader>(
                     if FORBIDDEN_TRAILER_HEADERS.contains(&tname.as_str()) {
                         return Err(WireReadError::Fatal(
                             ObserverTransportError::ProtocolError {
-                                detail: "forbidden framing/security header inside HTTP chunked trailer"
-                                    .to_owned(),
+                                detail:
+                                    "forbidden framing/security header inside HTTP chunked trailer"
+                                        .to_owned(),
                             },
                         ));
                     }
@@ -1687,7 +1694,12 @@ fn parse_http11_response_incremental<R: ResponseChunkReader>(
         body.extend_from_slice(&raw_buf);
         raw_buf.clear();
         loop {
-            let n = pull_more_bytes(reader, &mut raw_buf, &mut total_bytes_received, &mut scratch)?;
+            let n = pull_more_bytes(
+                reader,
+                &mut raw_buf,
+                &mut total_bytes_received,
+                &mut scratch,
+            )?;
             if n == 0 {
                 break;
             }
@@ -1704,7 +1716,8 @@ fn parse_http11_response_incremental<R: ResponseChunkReader>(
         }
     }
 
-    let reusable = parsed_head.is_http_11 && explicit_framing && !has_conn_close && raw_buf.is_empty();
+    let reusable =
+        parsed_head.is_http_11 && explicit_framing && !has_conn_close && raw_buf.is_empty();
     Ok(ParsedWireResponse {
         status: parsed_head.status,
         headers: parsed_head.headers,
@@ -1912,10 +1925,16 @@ fn map_tls_error(err: Tls13Error, stage: &'static str) -> ObserverTransportError
     match err {
         Tls13Error::Certificate(x509) => ObserverTransportError::EgressDenied {
             zone_error_id: None,
-            detail: format!("TLS 1.3 certificate verification failed ({stage}): {}", x509.error_code()),
+            detail: format!(
+                "TLS 1.3 certificate verification failed ({stage}): {}",
+                x509.error_code()
+            ),
         },
         Tls13Error::Io(io_err) => {
-            if matches!(io_err.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) {
+            if matches!(
+                io_err.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ) {
                 ObserverTransportError::Timeout {
                     detail: format!("TLS 1.3 I/O timeout during {stage}"),
                 }
@@ -1936,7 +1955,10 @@ fn map_tls_error(err: Tls13Error, stage: &'static str) -> ObserverTransportError
             detail: format!("TLS 1.3 budget exceeded during {stage}: {why}"),
         },
         Tls13Error::Protocol(why) => ObserverTransportError::ProtocolError {
-            detail: format!("TLS 1.3 protocol error during {stage}: {}", redact_error_snippet(&why, 120)),
+            detail: format!(
+                "TLS 1.3 protocol error during {stage}: {}",
+                redact_error_snippet(&why, 120)
+            ),
         },
     }
 }
@@ -2109,8 +2131,9 @@ impl ObserverHttpPool {
         }
         if !matches!(endpoint.scheme(), "https" | "http") {
             return Err(ObserverTransportError::InvalidInput {
-                detail: "ObserverHttpPool only supports https:// or loopback-only http:// endpoints"
-                    .to_owned(),
+                detail:
+                    "ObserverHttpPool only supports https:// or loopback-only http:// endpoints"
+                        .to_owned(),
             });
         }
         if !endpoint.is_tls()
@@ -2518,8 +2541,9 @@ impl ObserverHttpPool {
             {
                 return Err(ObserverTransportError::EgressDenied {
                     zone_error_id: None,
-                    detail: "plaintext http:// connection refused outside authorized loopback sidecar"
-                        .to_owned(),
+                    detail:
+                        "plaintext http:// connection refused outside authorized loopback sidecar"
+                            .to_owned(),
                 });
             }
             self.total_connections_opened = self.total_connections_opened.saturating_add(1);
@@ -2688,7 +2712,10 @@ fn parse_normalized_decimal(
         let mut exp_abs = 0_i128;
         while pos < bytes.len() && bytes[pos].is_ascii_digit() {
             let d = i128::from(bytes[pos] - b'0');
-            exp_abs = exp_abs.saturating_mul(10).saturating_add(d).min(DECIMAL_EXP_CLAMP);
+            exp_abs = exp_abs
+                .saturating_mul(10)
+                .saturating_add(d)
+                .min(DECIMAL_EXP_CLAMP);
             pos += 1;
         }
         if pos == exp_start {
@@ -3194,16 +3221,17 @@ impl<'a> JsonParser<'a> {
                                 ));
                             }
                             let cp = 0x10000_u32
-                                + ((u32::from(code_unit - 0xD800) << 10)
-                                    | u32::from(low - 0xDC00));
-                            let ch = char::from_u32(cp)
-                                .ok_or_else(|| Self::err("invalid Unicode scalar in JSON escape"))?;
+                                + ((u32::from(code_unit - 0xD800) << 10) | u32::from(low - 0xDC00));
+                            let ch = char::from_u32(cp).ok_or_else(|| {
+                                Self::err("invalid Unicode scalar in JSON escape")
+                            })?;
                             out.push(ch);
                         } else if (0xDC00..=0xDFFF).contains(&code_unit) {
                             return Err(Self::err("unpaired UTF-16 low surrogate in JSON string"));
                         } else {
-                            let ch = char::from_u32(u32::from(code_unit))
-                                .ok_or_else(|| Self::err("invalid Unicode scalar in JSON escape"))?;
+                            let ch = char::from_u32(u32::from(code_unit)).ok_or_else(|| {
+                                Self::err("invalid Unicode scalar in JSON escape")
+                            })?;
                             out.push(ch);
                         }
                     }
@@ -3514,7 +3542,10 @@ fn scrub_secret_variant(cleaned: &mut Zeroizing<String>, secret: &str, was_trunc
 fn is_sensitive_kv_label(lower: &str) -> bool {
     matches!(
         lower.trim_matches(|c: char| {
-            matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';')
+            matches!(
+                c,
+                '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';'
+            )
         }),
         "authorization"
             | "api_key"
@@ -3540,7 +3571,10 @@ fn is_sensitive_kv_label(lower: &str) -> bool {
 }
 
 const fn is_kv_segment_delim(ch: char) -> bool {
-    matches!(ch, '?' | '&' | ';' | ',' | '{' | '}' | '(' | ')' | '[' | ']' | '#')
+    matches!(
+        ch,
+        '?' | '&' | ';' | ',' | '{' | '}' | '(' | ')' | '[' | ']' | '#'
+    )
 }
 
 fn scrub_single_kv_segment(seg: &str, is_final: bool) -> (String, bool, bool) {
@@ -4135,7 +4169,10 @@ mod tests {
         // 302 redirect refused fail-closed without echoing Location query/credentials
         let redirect_302 = b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data?token=CANARY_LOC\r\nContent-Length: 0\r\n\r\n";
         let err = parse_wire_with_step(redirect_302, 4096, 16_384, 1024);
-        assert!(matches!(err, Err(ObserverTransportError::EgressDenied { .. })));
+        assert!(matches!(
+            err,
+            Err(ObserverTransportError::EgressDenied { .. })
+        ));
         if let Err(e) = err {
             assert!(!e.to_string().contains("169.254.169.254"));
             assert!(!e.to_string().contains("CANARY_LOC"));
@@ -4269,8 +4306,14 @@ mod tests {
         assert_eq!(parse_json_decimal_to_milli("0.0015")?, 2);
         assert_eq!(parse_json_decimal_to_milli("-0.0015")?, -2);
         assert_eq!(parse_json_decimal_to_milli("1.25e2")?, 125_000);
-        assert_eq!(parse_json_decimal_to_milli("9223372036854775.807")?, i64::MAX);
-        assert_eq!(parse_json_decimal_to_milli("-9223372036854775.808")?, i64::MIN);
+        assert_eq!(
+            parse_json_decimal_to_milli("9223372036854775.807")?,
+            i64::MAX
+        );
+        assert_eq!(
+            parse_json_decimal_to_milli("-9223372036854775.808")?,
+            i64::MIN
+        );
         assert!(parse_json_decimal_to_milli("9223372036854775.808").is_err());
         assert!(parse_json_decimal_to_milli("-9223372036854775.809").is_err());
 
@@ -4293,8 +4336,14 @@ mod tests {
     fn json_parser_handles_surrogates_raw_numbers_and_rejects_duplicates_or_depth() -> TestResult {
         let doc = br#"{"emoji":"\uD83D\uDE00","p":0.9999995,"n":0,"nested":[true,false,null]}"#;
         let val = parse_json_bounded(doc, 4096)?;
-        assert_eq!(val.get("emoji").and_then(JsonVal::as_str), Some("\u{1F600}"));
-        assert_eq!(val.get("p").and_then(JsonVal::as_number_raw), Some("0.9999995"));
+        assert_eq!(
+            val.get("emoji").and_then(JsonVal::as_str),
+            Some("\u{1F600}")
+        );
+        assert_eq!(
+            val.get("p").and_then(JsonVal::as_number_raw),
+            Some("0.9999995")
+        );
         assert_eq!(val.get("n").and_then(JsonVal::as_u64), Some(0));
 
         // Duplicate keys rejected
@@ -4318,7 +4367,8 @@ mod tests {
 
         // Error snippet redacts echoed canary and bearer tokens (both with and without active_secret).
         let canary = "TEST-CANARY-OBSERVER-KEY-998877";
-        let leaked = format!("Authorization: Bearer {canary} api_key=abc123456789 sk-secret1234567890");
+        let leaked =
+            format!("Authorization: Bearer {canary} api_key=abc123456789 sk-secret1234567890");
         let redacted = redact_error_snippet_with_secret(&leaked, 200, Some(canary));
         assert!(!redacted.contains(canary));
         assert!(!redacted.contains("abc123456789"));
@@ -4344,8 +4394,10 @@ mod tests {
 
         // Confirm extra_resolved_addrs STILL enforces ExternalCloudApi SSRF blocklist.
         let mut ssrf_cfg = HttpPoolConfig::with_tls_trust(fixture.trust_policy.clone());
-        ssrf_cfg.extra_resolved_addrs =
-            Some(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)), addr.port())]);
+        ssrf_cfg.extra_resolved_addrs = Some(vec![SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+            addr.port(),
+        )]);
         let mut ssrf_pool = ObserverHttpPool::new(endpoint.clone(), policy, ssrf_cfg)?;
         let ssrf_err = ssrf_pool.send_request(
             "POST",
@@ -4356,7 +4408,10 @@ mod tests {
             TEST_TLS_NOW_UNIX_NS,
             &|| false,
         );
-        assert!(matches!(ssrf_err, Err(ObserverTransportError::DnsBlocked { .. })));
+        assert!(matches!(
+            ssrf_err,
+            Err(ObserverTransportError::DnsBlocked { .. })
+        ));
 
         let cfg = HttpPoolConfig::with_tls_trust(fixture.trust_policy.clone())
             .with_loopback_test_addr(addr);
@@ -4374,8 +4429,8 @@ mod tests {
             });
 
             let mut entropy = LabEntropy::from_seed([0x3C; 32]);
-            let ct = HttpHeader::new("Content-Type", "application/json")
-                .map_err(|e| e.to_string())?;
+            let ct =
+                HttpHeader::new("Content-Type", "application/json").map_err(|e| e.to_string())?;
             let r1 = pool
                 .send_request_with_entropy(
                     "POST",
@@ -4426,7 +4481,8 @@ mod tests {
         let addr = listener.local_addr()?;
 
         let policy = ObserverDnsPolicy::lan_sidecar_default().with_insecure_loopback_sidecar(true);
-        let endpoint = policy.validate_endpoint(&format!("http://127.0.0.1:{}/v1/systemone", addr.port()))?;
+        let endpoint =
+            policy.validate_endpoint(&format!("http://127.0.0.1:{}/v1/systemone", addr.port()))?;
         let mut pool = ObserverHttpPool::new(endpoint.clone(), policy, HttpPoolConfig::default())?;
 
         // Cancelled probe fails closed before any socket I/O.
@@ -4439,7 +4495,10 @@ mod tests {
             TEST_TLS_NOW_UNIX_NS,
             &|| true,
         );
-        assert!(matches!(cancelled, Err(ObserverTransportError::Cancelled { .. })));
+        assert!(matches!(
+            cancelled,
+            Err(ObserverTransportError::Cancelled { .. })
+        ));
 
         let server_res: Result<Vec<_>, String> = std::thread::scope(|s| {
             let handle = s.spawn(|| {
@@ -4457,7 +4516,10 @@ mod tests {
                 TEST_TLS_NOW_UNIX_NS,
                 &|| false,
             );
-            assert!(matches!(res, Err(ObserverTransportError::EgressDenied { .. })));
+            assert!(matches!(
+                res,
+                Err(ObserverTransportError::EgressDenied { .. })
+            ));
             if let Err(err) = res {
                 assert!(!err.to_string().contains("169.254.169.254"));
             }
@@ -4478,7 +4540,8 @@ mod tests {
         let addr = listener.local_addr()?;
 
         let policy = ObserverDnsPolicy::lan_sidecar_default().with_insecure_loopback_sidecar(true);
-        let endpoint = policy.validate_endpoint(&format!("http://127.0.0.1:{}/health", addr.port()))?;
+        let endpoint =
+            policy.validate_endpoint(&format!("http://127.0.0.1:{}/health", addr.port()))?;
         let mut pool = ObserverHttpPool::new(endpoint, policy, HttpPoolConfig::default())?;
         let (cached_tx, cached_rx) = mpsc::channel::<()>();
 
@@ -4509,7 +4572,15 @@ mod tests {
                 Ok(())
             });
             let r1 = pool
-                .send_request("GET", "/health", &[], &[], b"", TEST_TLS_NOW_UNIX_NS, &|| false)
+                .send_request(
+                    "GET",
+                    "/health",
+                    &[],
+                    &[],
+                    b"",
+                    TEST_TLS_NOW_UNIX_NS,
+                    &|| false,
+                )
                 .map_err(|e| e.to_string())?;
             assert_eq!(r1.body, br#"{"conn":0}"#);
             assert!(!r1.reused_connection);
@@ -4517,7 +4588,15 @@ mod tests {
             let _ = cached_tx.send(());
 
             let r2 = pool
-                .send_request("GET", "/health", &[], &[], b"", TEST_TLS_NOW_UNIX_NS, &|| false)
+                .send_request(
+                    "GET",
+                    "/health",
+                    &[],
+                    &[],
+                    b"",
+                    TEST_TLS_NOW_UNIX_NS,
+                    &|| false,
+                )
                 .map_err(|e| e.to_string())?;
             assert_eq!(r2.body, br#"{"conn":1}"#);
             assert!(!r2.reused_connection);
@@ -4540,7 +4619,8 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let addr = listener.local_addr()?;
         let policy = ObserverDnsPolicy::lan_sidecar_default().with_insecure_loopback_sidecar(true);
-        let endpoint = policy.validate_endpoint(&format!("http://127.0.0.1:{}/submit", addr.port()))?;
+        let endpoint =
+            policy.validate_endpoint(&format!("http://127.0.0.1:{}/submit", addr.port()))?;
         let mut pool = ObserverHttpPool::new(endpoint.clone(), policy, HttpPoolConfig::default())?;
         let (cached_tx, cached_rx) = mpsc::channel::<()>();
 
@@ -4563,13 +4643,29 @@ mod tests {
                 Ok(())
             });
             let r1 = pool
-                .send_request("POST", "/submit", &[], &[], b"{}", TEST_TLS_NOW_UNIX_NS, &|| false)
+                .send_request(
+                    "POST",
+                    "/submit",
+                    &[],
+                    &[],
+                    b"{}",
+                    TEST_TLS_NOW_UNIX_NS,
+                    &|| false,
+                )
                 .map_err(|e| e.to_string())?;
             assert_eq!(r1.body, br#"{"n":1}"#);
             assert_eq!(pool.idle_connection_count(), 1);
             let _ = cached_tx.send(());
 
-            let r2 = pool.send_request("POST", "/submit", &[], &[], b"{}", TEST_TLS_NOW_UNIX_NS, &|| false);
+            let r2 = pool.send_request(
+                "POST",
+                "/submit",
+                &[],
+                &[],
+                b"{}",
+                TEST_TLS_NOW_UNIX_NS,
+                &|| false,
+            );
             assert!(matches!(r2, Err(ObserverTransportError::Io { .. })));
             assert_eq!(pool.total_connections_opened(), 1);
             handle
@@ -4649,7 +4745,8 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let addr = listener.local_addr()?;
         let policy = ObserverDnsPolicy::lan_sidecar_default().with_insecure_loopback_sidecar(true);
-        let endpoint = policy.validate_endpoint(&format!("http://127.0.0.1:{}/status", addr.port()))?;
+        let endpoint =
+            policy.validate_endpoint(&format!("http://127.0.0.1:{}/status", addr.port()))?;
         let mut pool = ObserverHttpPool::new(endpoint, policy, HttpPoolConfig::default())?;
         let (cached_tx, cached_rx) = mpsc::channel::<()>();
         let (poison_tx, poison_rx) = mpsc::channel::<()>();
@@ -4684,7 +4781,15 @@ mod tests {
                 Ok(())
             });
             let r1 = pool
-                .send_request("GET", "/status", &[], &[], b"", TEST_TLS_NOW_UNIX_NS, &|| false)
+                .send_request(
+                    "GET",
+                    "/status",
+                    &[],
+                    &[],
+                    b"",
+                    TEST_TLS_NOW_UNIX_NS,
+                    &|| false,
+                )
                 .map_err(|e| e.to_string())?;
             assert_eq!(r1.body, b"FIRST");
             assert_eq!(pool.idle_connection_count(), 1);
@@ -4693,7 +4798,15 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
 
             let r2 = pool
-                .send_request("GET", "/status", &[], &[], b"", TEST_TLS_NOW_UNIX_NS, &|| false)
+                .send_request(
+                    "GET",
+                    "/status",
+                    &[],
+                    &[],
+                    b"",
+                    TEST_TLS_NOW_UNIX_NS,
+                    &|| false,
+                )
                 .map_err(|e| e.to_string())?;
             assert_eq!(r2.body, b"CLEAN");
             assert!(!r2.reused_connection);
@@ -4722,7 +4835,11 @@ mod tests {
         assert!(!get_text.to_ascii_lowercase().contains("content-length:"));
         let head_wire =
             serialize_http11_request("HEAD", "/v1/health", "example.test", &[], &[], b"")?;
-        assert!(!std::str::from_utf8(&head_wire)?.to_ascii_lowercase().contains("content-length:"));
+        assert!(
+            !std::str::from_utf8(&head_wire)?
+                .to_ascii_lowercase()
+                .contains("content-length:")
+        );
         let post_wire =
             serialize_http11_request("POST", "/v1/eval", "example.test", &[], &[], b"")?;
         assert!(std::str::from_utf8(&post_wire)?.contains("Content-Length: 0\r\n"));
@@ -4747,10 +4864,13 @@ mod tests {
                     .is_err()
             );
         }
-        for bad_host in ["user@example.test", "example.test/evil", "example.test?a=1", "example.test#f"] {
-            assert!(
-                serialize_http11_request("GET", "/v1/test", bad_host, &[], &[], b"").is_err()
-            );
+        for bad_host in [
+            "user@example.test",
+            "example.test/evil",
+            "example.test?a=1",
+            "example.test#f",
+        ] {
+            assert!(serialize_http11_request("GET", "/v1/test", bad_host, &[], &[], b"").is_err());
         }
         let oversized_target = format!("/{}", "a".repeat(MAX_REQUEST_TARGET_BYTES));
         assert!(
@@ -4798,12 +4918,22 @@ mod tests {
 
         // Leading-zero Content-Length rejected; canonical zero accepted.
         assert!(matches!(
-            parse_wire_with_step(b"HTTP/1.1 200 OK\r\nContent-Length: 02\r\n\r\n{}", 4096, 1024, 1024),
+            parse_wire_with_step(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 02\r\n\r\n{}",
+                4096,
+                1024,
+                1024
+            ),
             Err(ObserverTransportError::ProtocolError { .. })
         ));
         assert!(
-            parse_wire_with_step(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", 4096, 1024, 1024)
-                .is_ok()
+            parse_wire_with_step(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+                4096,
+                1024,
+                1024
+            )
+            .is_ok()
         );
 
         // RFC 9112 §7.1.1 chunk extension syntax & cumulative amplification cap.
@@ -4819,10 +4949,12 @@ mod tests {
             ));
         }
         let quoted_ext = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;ext=\"a\\\"b\xc3\xa9\";flag\r\nx\r\n0\r\n\r\n";
-        assert_eq!(parse_wire_with_step(quoted_ext, 4096, 1024, 1024)?.body, b"x");
+        assert_eq!(
+            parse_wire_with_step(quoted_ext, 4096, 1024, 1024)?.body,
+            b"x"
+        );
 
-        let mut ext_flood =
-            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        let mut ext_flood = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
         let noisy_chunk = format!("1;e={}\r\na\r\n", "z".repeat(200));
         for _ in 0..8 {
             ext_flood.extend_from_slice(noisy_chunk.as_bytes());
@@ -4882,10 +5014,14 @@ mod tests {
         );
         assert!(!pre_trunc.contains("secret_canary"));
         assert_eq!(pre_trunc, "[REDACTED]");
-        let spaced_kv = redact_error_snippet("api_key : MYTOK_SP1 authorization = Bearer MYTOK_SP2", 200);
+        let spaced_kv =
+            redact_error_snippet("api_key : MYTOK_SP1 authorization = Bearer MYTOK_SP2", 200);
         assert!(!spaced_kv.contains("MYTOK_SP1"));
         assert!(!spaced_kv.contains("MYTOK_SP2"));
-        let wrapped_bearer = redact_error_snippet("(bearer) MYTOK_BR1 (api_key=MYTOK_BR2) [token=MYTOK_BR3]", 200);
+        let wrapped_bearer = redact_error_snippet(
+            "(bearer) MYTOK_BR1 (api_key=MYTOK_BR2) [token=MYTOK_BR3]",
+            200,
+        );
         assert!(!wrapped_bearer.contains("MYTOK_BR1"));
         assert!(!wrapped_bearer.contains("MYTOK_BR2"));
         assert!(!wrapped_bearer.contains("MYTOK_BR3"));

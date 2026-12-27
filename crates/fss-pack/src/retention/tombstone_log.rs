@@ -146,9 +146,7 @@ impl ObjectTombstoneLog {
 
     /// Verify already bounded deletion-log bytes without opening, creating, or repairing files.
     /// A partial tail refuses the observation because its deletion outcome is not known.
-    pub fn decode_readonly(
-        raw: &[u8],
-    ) -> Result<HashMap<[u8; 32], ContentDigest>, PackError> {
+    pub fn decode_readonly(raw: &[u8]) -> Result<HashMap<[u8; 32], ContentDigest>, PackError> {
         if !raw.len().is_multiple_of(OBJECT_TOMBSTONE_RECORD_LEN) {
             return Err(PackError::CorruptCatalog {
                 detail: "object tombstone log has an incomplete tail".to_owned(),
@@ -286,17 +284,13 @@ fn decode_tombstone_record(
     let version = u16::from_be_bytes([record[4], record[5]]);
     if version != OBJECT_TOMBSTONE_VERSION {
         return Err(PackError::CorruptCatalog {
-            detail: format!(
-                "unsupported object tombstone version {version} at offset {offset}"
-            ),
+            detail: format!("unsupported object tombstone version {version} at offset {offset}"),
         });
     }
     let flags = u16::from_be_bytes([record[6], record[7]]);
     if flags != 0 {
         return Err(PackError::CorruptCatalog {
-            detail: format!(
-                "unsupported object tombstone flags {flags} at offset {offset}"
-            ),
+            detail: format!("unsupported object tombstone flags {flags} at offset {offset}"),
         });
     }
     let stored_crc = u32::from_be_bytes([record[72], record[73], record[74], record[75]]);

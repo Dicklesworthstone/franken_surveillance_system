@@ -7,9 +7,9 @@
 
 mod crash_matrix;
 mod decode;
-mod replay_rtsp;
 mod file_activity;
 mod recover;
+mod replay_rtsp;
 mod scenario;
 mod scene;
 mod sim_provider;

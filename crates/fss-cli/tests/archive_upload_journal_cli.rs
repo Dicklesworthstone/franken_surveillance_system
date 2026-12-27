@@ -316,9 +316,12 @@ fn copy_journal(source: &Path, destination: &Path) -> Test {
 }
 
 fn run(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-archive",
+    ))
+    .args(args)
+    .output()?)
 }
 fn field<'a>(value: &'a Value, key: &str) -> Test<&'a Value> {
     value

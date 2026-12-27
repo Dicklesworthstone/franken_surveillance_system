@@ -64,7 +64,9 @@ use fss_core::{
 use fss_ledger::{DurableReferenceLedger, IncompleteTailPolicy};
 use fss_object::{InMemoryObjectStore, ObjectLimits};
 
-use fss_reference::agent_follow::replay::{ReplayBinding, ReplayBoundary, ReplayControl, ReplayDenial};
+use fss_reference::agent_follow::replay::{
+    ReplayBinding, ReplayBoundary, ReplayControl, ReplayDenial,
+};
 use fss_reference::agent_follow::wait::{
     FollowWaitBinding, FollowWaitBoundary, FollowWaitControl, FollowWaitDenial, FollowWaitError,
     FollowWaitWake, follow_deployment_wait,

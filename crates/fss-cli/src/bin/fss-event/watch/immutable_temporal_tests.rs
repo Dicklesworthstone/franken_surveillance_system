@@ -60,7 +60,8 @@ fn temporal_scene(frames: usize, motion_start: Option<usize>) -> Test<Vec<u8>> {
 fn invoke(args: &[OsString], output: &mut Vec<u8>) -> Test {
     let mut args = args.to_vec();
     args.insert(0, "watch".into());
-    let options = crate::legacy_bins::fss_event::parse(&args)?.ok_or("watch unexpectedly parsed as help")?;
+    let options =
+        crate::legacy_bins::fss_event::parse(&args)?.ok_or("watch unexpectedly parsed as help")?;
     crate::legacy_bins::fss_event::run(options, output)
 }
 

@@ -181,31 +181,40 @@ fn run_fss(args: &[&str], root: &Path) -> TestResult<Output> {
 }
 
 fn run_file(subcmd: &str, root: &Path, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg(subcmd)
-        .arg("--root")
-        .arg(root)
-        .args(["--site", SITE])
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg(subcmd)
+    .arg("--root")
+    .arg(root)
+    .args(["--site", SITE])
+    .args(args)
+    .output()?)
 }
 
 fn run_event(subcmd: &str, root: &Path, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg(subcmd)
-        .arg("--root")
-        .arg(root)
-        .args(["--site", SITE])
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg(subcmd)
+    .arg("--root")
+    .arg(root)
+    .args(["--site", SITE])
+    .args(args)
+    .output()?)
 }
 
 fn run_lab(args: &[&str], root: &Path) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
-        .args(args)
-        .arg("--root")
-        .arg(root)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-lab",
+    ))
+    .args(args)
+    .arg("--root")
+    .arg(root)
+    .output()?)
 }
 
 fn tree_snapshot(root: &Path) -> TestResult<BTreeMap<PathBuf, Vec<u8>>> {

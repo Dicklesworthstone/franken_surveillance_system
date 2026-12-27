@@ -102,22 +102,25 @@ fn published(label: &str) -> TestResult<(Directory, PathBuf, String)> {
         media.extend(encode_jpeg(96, 48, &pixels, &config)?);
     }
     fs::write(&source, media)?;
-    let imported = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .args(["import", "--root"])
-        .arg(&root)
-        .args(["--site", SITE, "--input"])
-        .arg(&source)
-        .args([
-            "--sensor",
-            "sensor:explain-test",
-            "--stream",
-            "stream:explain-test",
-            "--receive-time-ns",
-            "1000000000",
-            "--media-format",
-            "mjpeg",
-        ])
-        .output()?;
+    let imported = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .args(["import", "--root"])
+    .arg(&root)
+    .args(["--site", SITE, "--input"])
+    .arg(&source)
+    .args([
+        "--sensor",
+        "sensor:explain-test",
+        "--stream",
+        "stream:explain-test",
+        "--receive-time-ns",
+        "1000000000",
+        "--media-format",
+        "mjpeg",
+    ])
+    .output()?;
     success(&imported);
     let import_id = std::str::from_utf8(&imported.stdout)?
         .lines()
@@ -126,21 +129,24 @@ fn published(label: &str) -> TestResult<(Directory, PathBuf, String)> {
         .to_owned();
     fs::remove_file(&source)?;
     let watch = |extra: &[&str]| -> TestResult<Output> {
-        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-            .args(["watch", "--root"])
-            .arg(&root)
-            .args([
-                "--site",
-                SITE,
-                "--import-id",
-                &import_id,
-                "--interpretation",
-                "gray",
-                "--zone",
-                "door:64,0,32,32",
-            ])
-            .args(extra)
-            .output()?)
+        Ok(Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ))
+        .args(["watch", "--root"])
+        .arg(&root)
+        .args([
+            "--site",
+            SITE,
+            "--import-id",
+            &import_id,
+            "--interpretation",
+            "gray",
+            "--zone",
+            "door:64,0,32,32",
+        ])
+        .args(extra)
+        .output()?)
     };
     let preview = watch(&[])?;
     success(&preview);

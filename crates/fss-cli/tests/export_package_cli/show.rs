@@ -20,9 +20,12 @@ fn args(fixture: &Fixture) -> Vec<OsString> {
 }
 
 fn execute(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-export"))
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-export",
+    ))
+    .args(args)
+    .output()?)
 }
 
 fn report(args: &[OsString]) -> Test<Value> {

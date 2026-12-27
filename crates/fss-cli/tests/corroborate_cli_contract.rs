@@ -129,7 +129,10 @@ fn import(
         .0
         .join(format!("{sensor}.mjpeg").replace(':', "-"));
     fs::write(&input, scene(motion)?)?;
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ));
     command
         .arg("import")
         .arg("--root")
@@ -154,13 +157,16 @@ fn import(
 }
 
 fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg(command)
-        .arg("--root")
-        .arg(root)
-        .args(["--site", SITE])
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg(command)
+    .arg("--root")
+    .arg(root)
+    .args(["--site", SITE])
+    .args(args)
+    .output()?)
 }
 
 struct Pair {
@@ -352,21 +358,24 @@ fn import_hevc(directory: &OwnedDirectory, sensor: &str) -> TestResult<String> {
         &input,
         include_bytes!("../../fss-reference/tests/fixtures/hevc_ingest/watch_96x48_moving.h265"),
     )?;
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(directory.root())
-        .args(["--site", SITE, "--input"])
-        .arg(&input)
-        .args(["--sensor", sensor, "--stream", &format!("stream:{sensor}")])
-        .args(["--receive-time-ns", RECEIVE_NS, "--media-format", "hevc"])
-        .args(["--capture-start-ns", &ON_TIME.start_ns.to_string()])
-        .args([
-            "--capture-uncertainty-ns",
-            &ON_TIME.uncertainty_ns.to_string(),
-        ])
-        .args(["--assumed-fps", "10"])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(directory.root())
+    .args(["--site", SITE, "--input"])
+    .arg(&input)
+    .args(["--sensor", sensor, "--stream", &format!("stream:{sensor}")])
+    .args(["--receive-time-ns", RECEIVE_NS, "--media-format", "hevc"])
+    .args(["--capture-start-ns", &ON_TIME.start_ns.to_string()])
+    .args([
+        "--capture-uncertainty-ns",
+        &ON_TIME.uncertainty_ns.to_string(),
+    ])
+    .args(["--assumed-fps", "10"])
+    .output()?;
     success(&output);
     fs::remove_file(input)?;
     Ok(String::from_utf8(output.stdout)?

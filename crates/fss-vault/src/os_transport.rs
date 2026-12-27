@@ -616,7 +616,8 @@ mod dbus_wire {
             };
             conn.sasl_external_handshake()?;
             // Mandatory D-Bus Hello registration before calling any peer service.
-            let reply = conn.call_method(DBUS_SERVICE, DBUS_PATH, DBUS_SERVICE, "Hello", "", &[])?;
+            let reply =
+                conn.call_method(DBUS_SERVICE, DBUS_PATH, DBUS_SERVICE, "Hello", "", &[])?;
             if reply.msg_type == MSG_TYPE_ERROR {
                 return Err(ConnectErr::Refused(
                     "D-Bus Hello registration rejected by session bus".to_owned(),
@@ -632,7 +633,10 @@ mod dbus_wire {
                     "D-Bus Secret-Service operation exceeded bounded timeout".to_owned(),
                 ));
             }
-            Ok(self.deadline.saturating_duration_since(now).max(Duration::from_millis(1)))
+            Ok(self
+                .deadline
+                .saturating_duration_since(now)
+                .max(Duration::from_millis(1)))
         }
 
         fn refresh_timeouts(&self) -> Result<(), ConnectErr> {
@@ -711,7 +715,9 @@ mod dbus_wire {
                             io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                         ) =>
                     {
-                        return Err(ConnectErr::Timeout("D-Bus socket read timed out".to_owned()));
+                        return Err(ConnectErr::Timeout(
+                            "D-Bus socket read timed out".to_owned(),
+                        ));
                     }
                     Err(err) => {
                         return Err(ConnectErr::Headless(format!(
@@ -1002,7 +1008,10 @@ mod dbus_wire {
             &body,
         )?;
         if reply.msg_type == MSG_TYPE_ERROR {
-            return Err(classify_dbus_error(reply.error_name.as_deref(), "OpenSession"));
+            return Err(classify_dbus_error(
+                reply.error_name.as_deref(),
+                "OpenSession",
+            ));
         }
         let mut cursor = DbusCursor::new(&reply.body, reply.little_endian);
         cursor.skip_variant()?;
@@ -1036,7 +1045,10 @@ mod dbus_wire {
             &body,
         )?;
         if reply.msg_type == MSG_TYPE_ERROR {
-            return Err(classify_dbus_error(reply.error_name.as_deref(), "SearchItems"));
+            return Err(classify_dbus_error(
+                reply.error_name.as_deref(),
+                "SearchItems",
+            ));
         }
         let mut cursor = DbusCursor::new(&reply.body, reply.little_endian);
         cursor.read_object_path_array()
@@ -1050,13 +1062,12 @@ mod dbus_wire {
         account: &str,
         secret: &[u8],
     ) -> Result<(), SecretError> {
-        let mut conn = DbusConn::connect(address_override, timeout)
-            .map_err(ConnectErr::into_secret_error)?;
+        let mut conn =
+            DbusConn::connect(address_override, timeout).map_err(ConnectErr::into_secret_error)?;
         if check_default_collection_locked(&mut conn).map_err(ConnectErr::into_secret_error)? {
             return Err(SecretError::VaultLocked);
         }
-        let session_path =
-            open_plain_session(&mut conn).map_err(ConnectErr::into_secret_error)?;
+        let session_path = open_plain_session(&mut conn).map_err(ConnectErr::into_secret_error)?;
 
         let mut body = Zeroizing::new(Vec::with_capacity(256 + secret.len()));
         // 1. properties: a{sv}
@@ -1075,11 +1086,10 @@ mod dbus_wire {
         write_dbus_string(&mut body, "org.freedesktop.Secret.Item.Attributes");
         write_dbus_signature(&mut body, "a{ss}");
         write_string_dict(&mut body, &[("service", service), ("account", account)]);
-        let props_len = u32::try_from(body.len() - props_start).map_err(|_| {
-            SecretError::InvalidInput {
+        let props_len =
+            u32::try_from(body.len() - props_start).map_err(|_| SecretError::InvalidInput {
                 detail: "D-Bus CreateItem properties exceeded u32 length".to_owned(),
-            }
-        })?;
+            })?;
         body[props_len_pos..props_len_pos + 4].copy_from_slice(&props_len.to_le_bytes());
 
         // 2. secret struct: (oayays)
@@ -1111,8 +1121,12 @@ mod dbus_wire {
             );
         }
         let mut cursor = DbusCursor::new(&reply.body, reply.little_endian);
-        let item_path = cursor.read_string().map_err(ConnectErr::into_secret_error)?;
-        let prompt_path = cursor.read_string().map_err(ConnectErr::into_secret_error)?;
+        let item_path = cursor
+            .read_string()
+            .map_err(ConnectErr::into_secret_error)?;
+        let prompt_path = cursor
+            .read_string()
+            .map_err(ConnectErr::into_secret_error)?;
         if item_path == "/" && prompt_path != "/" {
             return Err(SecretError::VaultLocked);
         }
@@ -1125,8 +1139,8 @@ mod dbus_wire {
         service: &str,
         account: &str,
     ) -> Result<Option<Zeroizing<Vec<u8>>>, SecretError> {
-        let mut conn = DbusConn::connect(address_override, timeout)
-            .map_err(ConnectErr::into_secret_error)?;
+        let mut conn =
+            DbusConn::connect(address_override, timeout).map_err(ConnectErr::into_secret_error)?;
         if check_default_collection_locked(&mut conn).map_err(ConnectErr::into_secret_error)? {
             return Err(SecretError::VaultLocked);
         }
@@ -1135,8 +1149,7 @@ mod dbus_wire {
         let Some(item_path) = items.first() else {
             return Ok(None);
         };
-        let session_path =
-            open_plain_session(&mut conn).map_err(ConnectErr::into_secret_error)?;
+        let session_path = open_plain_session(&mut conn).map_err(ConnectErr::into_secret_error)?;
         let mut body = Vec::new();
         write_dbus_string(&mut body, &session_path);
         let reply_res = conn.call_method(
@@ -1157,7 +1170,9 @@ mod dbus_wire {
         }
         let mut cursor = DbusCursor::new(&reply.body, reply.little_endian);
         cursor.align(8).map_err(ConnectErr::into_secret_error)?;
-        let _session = cursor.read_string().map_err(ConnectErr::into_secret_error)?;
+        let _session = cursor
+            .read_string()
+            .map_err(ConnectErr::into_secret_error)?;
         let _params = cursor
             .read_byte_array()
             .map_err(ConnectErr::into_secret_error)?;
@@ -1173,8 +1188,8 @@ mod dbus_wire {
         service: &str,
         account: &str,
     ) -> Result<bool, SecretError> {
-        let mut conn = DbusConn::connect(address_override, timeout)
-            .map_err(ConnectErr::into_secret_error)?;
+        let mut conn =
+            DbusConn::connect(address_override, timeout).map_err(ConnectErr::into_secret_error)?;
         if check_default_collection_locked(&mut conn).map_err(ConnectErr::into_secret_error)? {
             return Err(SecretError::VaultLocked);
         }
@@ -1185,15 +1200,24 @@ mod dbus_wire {
         }
         for item_path in &items {
             let reply = conn
-                .call_method(SECRETS_SERVICE, item_path, SECRETS_ITEM_IFACE, "Delete", "", &[])
+                .call_method(
+                    SECRETS_SERVICE,
+                    item_path,
+                    SECRETS_ITEM_IFACE,
+                    "Delete",
+                    "",
+                    &[],
+                )
                 .map_err(ConnectErr::into_secret_error)?;
             if reply.msg_type == MSG_TYPE_ERROR {
                 return Err(
-                    classify_dbus_error(reply.error_name.as_deref(), "Delete").into_secret_error(),
+                    classify_dbus_error(reply.error_name.as_deref(), "Delete").into_secret_error()
                 );
             }
             let mut cursor = DbusCursor::new(&reply.body, reply.little_endian);
-            let prompt_path = cursor.read_string().map_err(ConnectErr::into_secret_error)?;
+            let prompt_path = cursor
+                .read_string()
+                .map_err(ConnectErr::into_secret_error)?;
             if prompt_path != "/" {
                 return Err(SecretError::VaultLocked);
             }
@@ -1202,7 +1226,9 @@ mod dbus_wire {
     }
 
     fn is_locked_error(name: Option<&str>) -> bool {
-        name.is_some_and(|n| n == "org.freedesktop.Secret.Error.IsLocked" || n.ends_with(".IsLocked"))
+        name.is_some_and(|n| {
+            n == "org.freedesktop.Secret.Error.IsLocked" || n.ends_with(".IsLocked")
+        })
     }
 
     fn classify_dbus_error(error_name: Option<&str>, op: &str) -> ConnectErr {
@@ -1210,7 +1236,10 @@ mod dbus_wire {
             return ConnectErr::Locked(format!("org.freedesktop.secrets locked during {op}"));
         }
         if error_name.is_some_and(|n| n.contains("AccessDenied") || n.contains("AuthFailed")) {
-            return ConnectErr::Refused(format!("D-Bus {op} refused ({})", error_name.unwrap_or("")));
+            return ConnectErr::Refused(format!(
+                "D-Bus {op} refused ({})",
+                error_name.unwrap_or("")
+            ));
         }
         ConnectErr::Headless(format!(
             "D-Bus {op} returned error ({})",
@@ -1342,9 +1371,8 @@ mod dbus_wire {
         signature: &str,
         body: &[u8],
     ) -> Result<Vec<u8>, ConnectErr> {
-        let body_len = u32::try_from(body.len()).map_err(|_| {
-            ConnectErr::Refused("D-Bus method body exceeds u32 length".to_owned())
-        })?;
+        let body_len = u32::try_from(body.len())
+            .map_err(|_| ConnectErr::Refused("D-Bus method body exceeds u32 length".to_owned()))?;
         let mut out = Vec::with_capacity(128 + body.len());
         out.extend_from_slice(&[b'l', MSG_TYPE_METHOD_CALL, 0, 1]);
         out.extend_from_slice(&body_len.to_le_bytes());
@@ -1359,9 +1387,8 @@ mod dbus_wire {
             out.extend_from_slice(&[8, 1, b'g', 0]);
             write_dbus_signature(&mut out, signature);
         }
-        let fields_len = u32::try_from(out.len() - 16).map_err(|_| {
-            ConnectErr::Refused("D-Bus header fields exceed u32 length".to_owned())
-        })?;
+        let fields_len = u32::try_from(out.len() - 16)
+            .map_err(|_| ConnectErr::Refused("D-Bus header fields exceed u32 length".to_owned()))?;
         out[12..16].copy_from_slice(&fields_len.to_le_bytes());
         pad_vec(&mut out, 8);
         out.extend_from_slice(body);
@@ -1431,7 +1458,9 @@ mod dbus_wire {
         fn align(&mut self, alignment: usize) -> Result<(), ConnectErr> {
             let next = align_up(self.pos, alignment);
             if next > self.bytes.len() {
-                return Err(ConnectErr::Refused("truncated D-Bus alignment padding".to_owned()));
+                return Err(ConnectErr::Refused(
+                    "truncated D-Bus alignment padding".to_owned(),
+                ));
             }
             self.pos = next;
             Ok(())
@@ -1523,7 +1552,9 @@ mod dbus_wire {
                 .pos
                 .checked_add(byte_len)
                 .filter(|&e| e <= self.bytes.len())
-                .ok_or_else(|| ConnectErr::Refused("truncated D-Bus object-path array".to_owned()))?;
+                .ok_or_else(|| {
+                    ConnectErr::Refused("truncated D-Bus object-path array".to_owned())
+                })?;
             let mut out = Vec::new();
             while self.pos < end {
                 out.push(self.read_string()?);

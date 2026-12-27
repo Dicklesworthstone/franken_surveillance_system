@@ -33,9 +33,7 @@ use fss_runtime::execution::TaskCx;
 use fss_vault::EntropySource;
 
 use crate::adapter_replay::ReplayCx;
-use crate::net::tls13::{
-    AsyncTls13Stream, Tls13ClientConfig, TlsTrustPolicy, connect_tls13_tcp,
-};
+use crate::net::tls13::{AsyncTls13Stream, Tls13ClientConfig, TlsTrustPolicy, connect_tls13_tcp};
 use crate::reference_deployment::{FAMILY_SENSOR_CAPSULE, ReferenceDeployment};
 use crate::rtsp::tcp::{
     RtspTcpLink, TcpAuthority, TcpBinding, TcpConnectFailure, TcpLimits, TcpSecurityPolicy,
@@ -277,9 +275,9 @@ impl fmt::Display for ProtectLiveError {
             Self::CameraHttp(e) => write!(f, "UniFi Protect camera HTTP error: {e}"),
             Self::InvalidJpeg => f.write_str("UniFi Protect snapshot is not valid JPEG framing"),
             Self::InvalidMedia => f.write_str("UniFi Protect media segment is invalid"),
-            Self::TlsHandshakeFailed => {
-                f.write_str("UniFi Protect pure-Rust TLS 1.3 handshake or certificate verify failed")
-            }
+            Self::TlsHandshakeFailed => f.write_str(
+                "UniFi Protect pure-Rust TLS 1.3 handshake or certificate verify failed",
+            ),
             Self::Contract(e) => write!(f, "UniFi Protect contract error: {e}"),
             Self::Deployment(e) => write!(f, "UniFi Protect deployment ingest error: {e}"),
         }

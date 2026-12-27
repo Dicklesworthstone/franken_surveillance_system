@@ -414,26 +414,29 @@ fn import(
 ) -> TestResult<String> {
     let input = directory.0.join(format!("{name}.media"));
     fs::write(&input, bytes)?;
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(directory.root())
-        .args(["--site", SITE, "--input"])
-        .arg(&input)
-        .args(["--sensor", sensor, "--stream", &format!("stream:{name}")])
-        .args([
-            "--media-format",
-            format,
-            "--receive-time-ns",
-            "10000000000000",
-            "--capture-start-ns",
-            "1000000000",
-            "--capture-uncertainty-ns",
-            "1000000",
-            "--assumed-fps",
-            "10",
-        ])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(directory.root())
+    .args(["--site", SITE, "--input"])
+    .arg(&input)
+    .args(["--sensor", sensor, "--stream", &format!("stream:{name}")])
+    .args([
+        "--media-format",
+        format,
+        "--receive-time-ns",
+        "10000000000000",
+        "--capture-start-ns",
+        "1000000000",
+        "--capture-uncertainty-ns",
+        "1000000",
+        "--assumed-fps",
+        "10",
+    ])
+    .output()?;
     success(&output);
     fs::remove_file(input)?;
     Ok(String::from_utf8(output.stdout)?
@@ -443,13 +446,16 @@ fn import(
 }
 
 fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg(command)
-        .arg("--root")
-        .arg(root)
-        .args(["--site", SITE])
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg(command)
+    .arg("--root")
+    .arg(root)
+    .args(["--site", SITE])
+    .args(args)
+    .output()?)
 }
 
 fn recordings(directory: &OwnedDirectory) -> TestResult<[String; 2]> {
@@ -779,7 +785,10 @@ fn build_site(directory: &OwnedDirectory, variant: Variant) -> TestResult<Site> 
 }
 
 fn calibrate(site: &Site, out: &Path, extra: &[&str]) -> TestResult<Output> {
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ));
     command
         .arg("calibrate")
         .arg("--twin")
@@ -1524,12 +1533,15 @@ const WEST_BIND: &str = "west:sensor:west";
 
 /// `fss-event calibration <operation> --root ROOT --site SITE ARGS...`.
 fn calibration(root: &Path, operation: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["calibration", operation, "--root"])
-        .arg(root)
-        .args(["--site", SITE])
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["calibration", operation, "--root"])
+    .arg(root)
+    .args(["--site", SITE])
+    .args(args)
+    .output()?)
 }
 
 impl Calibrated {
@@ -2440,18 +2452,21 @@ fn owner_invalidation_withdraws_retained_coverage_and_requires_fresh_newer_recov
                 .is_ok_and(|v| v.contains(&withdrawal_digest)))
     );
     // A cold graph read must keep both sensors and remove only the withdrawn witness edges.
-    let analysis = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["graph", "analyze", "--root"])
-        .arg(&root)
-        .args([
-            "--site",
-            SITE,
-            "--projection",
-            "SensorCoverageGraph",
-            "--algorithm",
-            "ALG-MST-001",
-        ])
-        .output()?;
+    let analysis = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["graph", "analyze", "--root"])
+    .arg(&root)
+    .args([
+        "--site",
+        SITE,
+        "--projection",
+        "SensorCoverageGraph",
+        "--algorithm",
+        "ALG-MST-001",
+    ])
+    .output()?;
     let graph_report = report(&analysis)?;
     let mut expected =
         fss_graph_algorithms::weighted::WeightedGraphBuilder::undirected("retained-witnesses:v1");

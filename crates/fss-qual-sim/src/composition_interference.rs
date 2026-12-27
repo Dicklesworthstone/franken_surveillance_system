@@ -26,8 +26,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use asupersync::{LabConfig, LabRuntime};
 use asupersync::types::Budget as LabBudget;
+use asupersync::{LabConfig, LabRuntime};
 use fss_core::build_provenance::BuildProvenance;
 use fss_core::{AffordanceClass, BudgetVector, ContentDigest, SensorId, TimestampNs, sha256};
 use fss_daemon::remote_agent::{
@@ -61,9 +61,7 @@ use fss_runtime::dpor_lab::{
     ActionFootprint, DporBudget, DporDisposition, DporStep, ScheduleEvent, TraceExecutionOutcome,
     explore_dpor, shrink_failing_schedule,
 };
-use fss_search::dbsp_provenance::{
-    DbspSearchIndex, Monomial, SearchDeltaBatch, SearchDeltaOp,
-};
+use fss_search::dbsp_provenance::{DbspSearchIndex, Monomial, SearchDeltaBatch, SearchDeltaOp};
 use fss_tensor::slab_ring::{PrivacyMaskRect, SlabFramePool, SpscFrameRing};
 use fss_vault::{EntropySource, SecretError};
 
@@ -161,7 +159,9 @@ pub fn run_a1_a10_chaos_storm(seed: u64) -> Result<CompositionInterferenceReport
     for interleaving in TwoConsumerInterleaving::ALL_SIX {
         let race = simulate_two_consumer_race(interleaving, true);
         if race.overspent {
-            return Err(format!("A2 fenced two-consumer race overspent on {interleaving:?}"));
+            return Err(format!(
+                "A2 fenced two-consumer race overspent on {interleaving:?}"
+            ));
         }
     }
     // Leave 100 tokens available for A8 VOI probe selection.
@@ -208,9 +208,12 @@ pub fn run_a1_a10_chaos_storm(seed: u64) -> Result<CompositionInterferenceReport
                 energy_mj: 20,
                 privacy_exposure_bps: 100,
             },
-            information_atoms: [("w_intruder".to_owned(), 1200), ("w_parcel".to_owned(), 600)]
-                .into_iter()
-                .collect(),
+            information_atoms: [
+                ("w_intruder".to_owned(), 1200),
+                ("w_parcel".to_owned(), 600),
+            ]
+            .into_iter()
+            .collect(),
             adversarial_synergy_atoms: BTreeMap::new(),
         },
         CandidateProbe {
@@ -375,12 +378,8 @@ pub fn run_a1_a10_chaos_storm(seed: u64) -> Result<CompositionInterferenceReport
         .query_hybrid(&["intruder"], &[10, 20, 30, 40], None)
         .len();
 
-    let mut twin_tick = LiveTwinSupervisorTick::new(
-        ContentDigest::sha256(b"rc99-twin"),
-        "cal-gen-1",
-        250,
-        2_000,
-    );
+    let mut twin_tick =
+        LiveTwinSupervisorTick::new(ContentDigest::sha256(b"rc99-twin"), "cal-gen-1", 250, 2_000);
     let published = twin_tick.run_supervisor_tick(1, cap_var, "cam-porch", "cam-driveway", 50, 100);
     if !matches!(published, TwinTickOutcome::Published { .. })
         || twin_tick.active_forecasts().len() != 1
@@ -558,10 +557,8 @@ pub fn run_a1_a10_chaos_storm(seed: u64) -> Result<CompositionInterferenceReport
     let p95_idx = ((alert_latencies_ms.len() * 95) / 100).min(alert_latencies_ms.len() - 1);
     let observed_p95_ms = alert_latencies_ms[p95_idx];
 
-    let mut eproc = LogBettingEProcess::new(
-        CascadeSliceId::Weather,
-        BettingEProcessConfig::default(),
-    );
+    let mut eproc =
+        LogBettingEProcess::new(CascadeSliceId::Weather, BettingEProcessConfig::default());
     let _ = eproc.update(1.5, 0.25);
     let mut bocpd = BocpdShiftGuard::new(0.05, 0.1, 0.2, 5.0, 0.7);
     let mut bocpd_shift_detected = false;
@@ -617,8 +614,8 @@ pub fn run_a1_a10_chaos_storm(seed: u64) -> Result<CompositionInterferenceReport
     let never_cancel = || false;
     let lf = execute_leapfrog_join(&problem, LeapfrogBudget::default(), &never_cancel)
         .map_err(|e| format!("leapfrog: {e:?}"))?;
-    let oracle = execute_oracle_join(&problem, &never_cancel)
-        .map_err(|e| format!("oracle: {e:?}"))?;
+    let oracle =
+        execute_oracle_join(&problem, &never_cancel).map_err(|e| format!("oracle: {e:?}"))?;
     let mask_hits = lf
         .rows
         .iter()
@@ -718,7 +715,8 @@ pub fn run_a1_a10_chaos_storm(seed: u64) -> Result<CompositionInterferenceReport
     let chunks: Vec<Vec<u8>> = (0..6)
         .map(|i| vec![(i as u8).wrapping_mul(37).wrapping_add(11); 256])
         .collect();
-    let mut stripe = LrcArchiveStripe::encode(chunks, 3, 2).map_err(|e| format!("LRC encode: {e:?}"))?;
+    let mut stripe =
+        LrcArchiveStripe::encode(chunks, 3, 2).map_err(|e| format!("LRC encode: {e:?}"))?;
     stripe.erase_data_chunk(1);
     let repair = stripe.repair().map_err(|e| format!("LRC repair: {e:?}"))?;
     if repair.tier != RepairTier::LrcLocal || !repair.post_repair_sha256_verified {

@@ -4,9 +4,12 @@
 use std::process::{Command, Output};
 
 fn invoke(args: &[&str]) -> std::io::Result<Output> {
-    Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(args)
-        .output()
+    Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(args)
+    .output()
 }
 
 #[test]

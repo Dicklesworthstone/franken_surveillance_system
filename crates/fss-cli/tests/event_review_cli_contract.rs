@@ -18,7 +18,9 @@ use fss_reference::media_fixture::jpeg::{JpegConfig, Subsampling, encode_jpeg};
 use fss_reference::{ReferenceDeployment, ReplayCx};
 
 type Test<T = ()> = Result<T, Box<dyn Error>>;
-fn review_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-review") }
+fn review_bin() -> std::path::PathBuf {
+    fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-review")
+}
 const SITE: &str = "site:review-cli";
 const REASON: &str = "Owner reviewed this synthetic moving-square candidate";
 struct Directory(PathBuf);

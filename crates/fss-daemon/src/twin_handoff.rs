@@ -57,10 +57,7 @@ pub fn evaluate_daemon_twin_handoff(
     }
 
     let (real_blend, real_disp) = match owner_blend_path {
-        Some(path) if path.is_file() => (
-            true,
-            format!("owner_blend_present:{}", path.display()),
-        ),
+        Some(path) if path.is_file() => (true, format!("owner_blend_present:{}", path.display())),
         Some(path) => (
             false,
             format!("corpus_unavailable:missing_blend:{}", path.display()),

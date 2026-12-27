@@ -58,7 +58,9 @@ Observed motion at 01:23:45Z without unverified claims.";
             "Zone: **Driveway — Café**".to_owned(),
         ])
     );
-    let bullet_slice = src.get(bullets.start..bullets.end).ok_or("bad bullet span")?;
+    let bullet_slice = src
+        .get(bullets.start..bullets.end)
+        .ok_or("bad bullet span")?;
     assert!(bullet_slice.starts_with("- Anchor:"));
     assert!(bullet_slice.contains("Driveway — Café"));
 
@@ -75,7 +77,10 @@ Observed motion at 01:23:45Z without unverified claims.";
     let html = render_html_document(&doc, "Evidence Bundle");
     for block in &doc.blocks {
         let attr = format!("data-span=\"{}:{}\"", block.start, block.end);
-        assert!(html.contains(&attr), "HTML missing exact source span {attr}");
+        assert!(
+            html.contains(&attr),
+            "HTML missing exact source span {attr}"
+        );
     }
     Ok(())
 }

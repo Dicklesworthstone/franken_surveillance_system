@@ -137,7 +137,9 @@ pub(super) fn run(
                 }
                 JpegReplayStep::Media {
                     event, provenance, ..
-                } => media(event, provenance, options, owner, out, report, decode, work, privacy)?,
+                } => media(
+                    event, provenance, options, owner, out, report, decode, work, privacy,
+                )?,
                 JpegReplayStep::ClockAdvanced { .. } => {}
                 JpegReplayStep::PrefixExhausted {
                     retired: retirement,
@@ -159,7 +161,9 @@ pub(super) fn run(
                     ..
                 } => {
                     retired(report, &retirement);
-                    media(event, None, options, owner, out, report, decode, work, privacy)?;
+                    media(
+                        event, None, options, owner, out, report, decode, work, privacy,
+                    )?;
                     return Err(SOURCE);
                 }
                 JpegReplayStep::Ended => return Err(STATE),

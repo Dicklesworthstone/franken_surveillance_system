@@ -14,22 +14,22 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
-use std::simd::cmp::SimdPartialOrd;
-use std::simd::num::{SimdFloat, SimdInt};
 #[cfg(target_feature = "fma")]
 use std::simd::StdFloat;
+use std::simd::cmp::SimdPartialOrd;
+use std::simd::num::{SimdFloat, SimdInt};
 use std::simd::{Select, Simd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use fss_core::{CanonicalEncoder, ContentDigest};
-use fss_runtime::asupersync_ops::{ScopedWorkerGroup, WorkerGroupBounds};
 use fss_model_ir::quantization::{QuantError, QuantizedWeightTensor};
 use fss_model_ir::{
     GraphNode, GraphValidator, ModelIrGraph, OpCode, ProducerId, TensorPort,
     encode_canonical_model_ir, infer_operator_outputs,
 };
+use fss_runtime::asupersync_ops::{ScopedWorkerGroup, WorkerGroupBounds};
 use fss_tensor::Tensor;
 
 use super::egraph_fusion::{
@@ -582,13 +582,15 @@ impl PreparedQuantConv {
                         let packed_digest = ContentDigest::sha256(&packed_nibble_pairs);
                         let packed_fast_tag = fast_tag_bytes(&packed_nibble_pairs);
                         let scales_digest = digest_f32_slice(&group_scales);
-                        let scales_fast_tag = fast_tag_f32_finite_pos(&group_scales).ok_or_else(
-                            || ExecError::ShapeMismatch {
-                                node_id: node.id().to_owned(),
-                                op_id: "OP-CONV2D-001",
-                                reason: "INT4 group scale is non-finite or non-positive".to_owned(),
-                            },
-                        )?;
+                        let scales_fast_tag =
+                            fast_tag_f32_finite_pos(&group_scales).ok_or_else(|| {
+                                ExecError::ShapeMismatch {
+                                    node_id: node.id().to_owned(),
+                                    op_id: "OP-CONV2D-001",
+                                    reason: "INT4 group scale is non-finite or non-positive"
+                                        .to_owned(),
+                                }
+                            })?;
                         let group_shift = group_size
                             .is_power_of_two()
                             .then_some(group_size.trailing_zeros());
@@ -913,7 +915,8 @@ impl PreparedQuantConv {
                                                 if co_g >= self.cpg_out {
                                                     break;
                                                 }
-                                                *slot += xv * packed_f32[w_block_base + k * Q_MR + i];
+                                                *slot +=
+                                                    xv * packed_f32[w_block_base + k * Q_MR + i];
                                             }
                                         }
                                     }
@@ -961,21 +964,8 @@ impl PreparedQuantConv {
                 scales_w,
                 ..
             } => self.emit_interior_tile_int8(
-                g,
-                wg_base,
-                valid_taps,
-                full_seg,
-                rows,
-                seg,
-                width,
-                tile_plane,
-                local_oh,
-                tile_w,
-                local_ow,
-                tile_out,
-                panel_f32,
-                packed_i8,
-                scales_w,
+                g, wg_base, valid_taps, full_seg, rows, seg, width, tile_plane, local_oh, tile_w,
+                local_ow, tile_out, panel_f32, packed_i8, scales_w,
             ),
             QuantWeightStorage::Int4 {
                 packed_nibble_pairs,
@@ -1004,20 +994,8 @@ impl PreparedQuantConv {
                 *group_shift,
             ),
             QuantWeightStorage::F32 { packed_f32 } => self.emit_interior_tile_f32(
-                g,
-                wg_base,
-                valid_taps,
-                full_seg,
-                rows,
-                seg,
-                width,
-                tile_plane,
-                local_oh,
-                tile_w,
-                local_ow,
-                tile_out,
-                panel_f32,
-                packed_f32,
+                g, wg_base, valid_taps, full_seg, rows, seg, width, tile_plane, local_oh, tile_w,
+                local_ow, tile_out, panel_f32, packed_f32,
             ),
         }
     }
@@ -1192,9 +1170,8 @@ impl PreparedQuantConv {
                     let mut g3 = Simd::<f32, Q_NR>::splat(0.0);
                     let tap_start = grp * gs;
                     for tap in tap_start..tap_start + gs {
-                        let xv = Simd::<f32, Q_NR>::from_slice(
-                            &panel_f32[tap * Q_NR..(tap + 1) * Q_NR],
-                        );
+                        let xv =
+                            Simd::<f32, Q_NR>::from_slice(&panel_f32[tap * Q_NR..(tap + 1) * Q_NR]);
                         let w4 = unpack_four_i4(w_pairs[tap * 2], w_pairs[tap * 2 + 1]);
                         g0 = mul_add_simd8(xv, Simd::splat(f32::from(w4[0])), g0);
                         g1 = mul_add_simd8(xv, Simd::splat(f32::from(w4[1])), g1);
@@ -1420,8 +1397,9 @@ impl PreparedQuantConv {
                                 j += 1;
                             }
                         } else {
-                            for (a, xv) in
-                                run.iter_mut().zip(row[start..].iter().step_by(self.stride_w))
+                            for (a, xv) in run
+                                .iter_mut()
+                                .zip(row[start..].iter().step_by(self.stride_w))
                             {
                                 *a += *xv * wv;
                             }
@@ -1730,11 +1708,7 @@ struct PersistentQuantPool {
 }
 
 impl PersistentQuantPool {
-    fn new(
-        worker_count: usize,
-        worker_panels: WorkerPanels,
-        worker_tiles: WorkerTiles,
-    ) -> Self {
+    fn new(worker_count: usize, worker_panels: WorkerPanels, worker_tiles: WorkerTiles) -> Self {
         let shared = Arc::new(QuantPoolShared {
             gen_hint: AtomicU64::new(0),
             mu: Mutex::new(QuantPoolInner {
@@ -1796,7 +1770,10 @@ impl PersistentQuantPool {
                     }
                     let job = {
                         let mut guard = lock_unpoisoned(&worker_shared.mu);
-                        while !cancel.is_cancelled() && !guard.closing && guard.generation == seen_gen {
+                        while !cancel.is_cancelled()
+                            && !guard.closing
+                            && guard.generation == seen_gen
+                        {
                             guard = wait_unpoisoned(&worker_shared.work_cv, guard);
                         }
                         if cancel.is_cancelled() || guard.closing {
@@ -2452,7 +2429,10 @@ impl OptimizedQuantGraph {
                     let mut conv = PreparedQuantConv::prepare(
                         node,
                         &ports[node.inputs()[0].as_str()],
-                        (&ports[node.inputs()[1].as_str()], constants[w_cid].as_slice()),
+                        (
+                            &ports[node.inputs()[1].as_str()],
+                            constants[w_cid].as_slice(),
+                        ),
                         bias_slice,
                         out,
                         mode,
@@ -2548,14 +2528,14 @@ impl OptimizedQuantGraph {
                     }
                     let const_rhs_quant = if let Some(QSource::Const(cid)) = step_sources.get(1) {
                         let q = match mode {
-                            QuantExecMode::SymmetricInt8PerChannel => Some(
-                                QuantizedWeightTensor::calibrate_symmetric_i8_per_channel(
+                            QuantExecMode::SymmetricInt8PerChannel => {
+                                Some(QuantizedWeightTensor::calibrate_symmetric_i8_per_channel(
                                     node.inputs()[1].clone(),
                                     bd.clone(),
                                     1,
                                     &constants[*cid],
-                                ),
-                            ),
+                                ))
+                            }
                             QuantExecMode::GroupWiseInt4WeightOnly { group_size } => {
                                 Some(QuantizedWeightTensor::calibrate_groupwise_i4(
                                     node.inputs()[1].clone(),
@@ -2834,10 +2814,8 @@ impl OptimizedQuantGraph {
         for step in &self.steps {
             cx.checkpoint("quant:step")?;
             let out_slot = step.output;
-            let mut out_arc = std::mem::replace(
-                &mut arena.slots[out_slot],
-                Arc::clone(&arena.empty_slot),
-            );
+            let mut out_arc =
+                std::mem::replace(&mut arena.slots[out_slot], Arc::clone(&arena.empty_slot));
             let out_vec = Arc::make_mut(&mut out_arc);
             let cap_before = out_vec.capacity();
             out_vec.resize(step.output_len, 0.0);
@@ -2956,14 +2934,13 @@ impl OptimizedQuantGraph {
                 } => {
                     let a = borrow_source(step.sources[0], &arena.slots, &self.constants);
                     if let Some(rhs_q) = const_rhs_quant {
-                        let res = fss_model_ir::quantization::quantized_matmul_simd(
-                            a, *m, *k, rhs_q, *n,
-                        )
-                        .map_err(|err| ExecError::ShapeMismatch {
-                            node_id: "quant-matmul".to_owned(),
-                            op_id: "OP-MATMUL-001",
-                            reason: format!("quantized_matmul_simd failed: {err}"),
-                        })?;
+                        let res =
+                            fss_model_ir::quantization::quantized_matmul_simd(a, *m, *k, rhs_q, *n)
+                                .map_err(|err| ExecError::ShapeMismatch {
+                                    node_id: "quant-matmul".to_owned(),
+                                    op_id: "OP-MATMUL-001",
+                                    reason: format!("quantized_matmul_simd failed: {err}"),
+                                })?;
                         out_vec.resize(res.len(), 0.0);
                         out_vec.copy_from_slice(&res);
                     } else {

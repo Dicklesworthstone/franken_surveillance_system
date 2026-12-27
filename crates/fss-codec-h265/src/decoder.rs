@@ -1093,10 +1093,9 @@ fn materialize_h265_gated_slot(
     pts_ns: u64,
     gate: &mut MvCbpPreGate,
 ) -> Result<MvCbpGatedOutput, DecodeError> {
-    let vis_w = (slot.frame.width as u32)
-        .saturating_sub(slot.crop[0].saturating_add(slot.crop[1]));
-    let vis_h = (slot.frame.height as u32)
-        .saturating_sub(slot.crop[2].saturating_add(slot.crop[3]));
+    let vis_w = (slot.frame.width as u32).saturating_sub(slot.crop[0].saturating_add(slot.crop[1]));
+    let vis_h =
+        (slot.frame.height as u32).saturating_sub(slot.crop[2].saturating_add(slot.crop[3]));
     let summary = slot.summary.unwrap_or(RawMvCbpSummary {
         width: vis_w,
         height: vis_h,

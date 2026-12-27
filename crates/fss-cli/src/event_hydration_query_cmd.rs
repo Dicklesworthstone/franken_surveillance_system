@@ -356,7 +356,12 @@ fn parse_extended_args(
         }
     };
     if native_event_h2 {
-        for forbidden in ["--session", "--generation", "--descriptor-digest", "--import-id"] {
+        for forbidden in [
+            "--session",
+            "--generation",
+            "--descriptor-digest",
+            "--import-id",
+        ] {
             if let Some((_, _, index)) = take(values, forbidden) {
                 return Err(malformed(
                     forbidden,
@@ -419,7 +424,11 @@ fn parse_extended_args(
 
     let (target, expected_descriptor) = match (import_opt, event_opt, rev_opt, desc_opt) {
         (None, Some(event_id), Some(revision_digest), None) if native_event_h2 => (
-            HydrationTarget::Event { event_id, revision_digest }, None,
+            HydrationTarget::Event {
+                event_id,
+                revision_digest,
+            },
+            None,
         ),
         (Some(import_id), None, None, None) => (HydrationTarget::Import { import_id }, None),
         (None, Some(event_id), Some(revision_digest), Some(descriptor_digest)) => (
@@ -593,7 +602,9 @@ pub(crate) fn execute_event_hydration_query_with_control(
             }
             _ => (
                 crate::orient_cmd::execution_diagnostic(
-                    "query", &args.root, crate::error::ERR_CLI_MALFORMED_VALUE,
+                    "query",
+                    &args.root,
+                    crate::error::ERR_CLI_MALFORMED_VALUE,
                     ExitIdentity::AGENT_REFUSED,
                 ),
                 ExitIdentity::AGENT_REFUSED,

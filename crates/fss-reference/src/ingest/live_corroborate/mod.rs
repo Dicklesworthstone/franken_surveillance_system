@@ -54,9 +54,9 @@ pub use clock::{
 pub use fusion::LiveFusionConfig;
 pub use incidents::MAX_RETAINED_INCIDENTS;
 pub use proof::{
-    LiveDecisionArtifacts, LiveDecisionOutcomeProof, LiveDecisionProof, LiveExplanationProof,
-    VerifiedLiveExplanation, LIVE_EXPLANATION_DOMAIN, LIVE_EXPLANATION_FAILURE_DOMAIN,
-    MAX_LIVE_EXPLANATION_BYTES, MAX_LIVE_EXPLANATION_OBJECTS, verify_live_explanation,
+    LIVE_EXPLANATION_DOMAIN, LIVE_EXPLANATION_FAILURE_DOMAIN, LiveDecisionArtifacts,
+    LiveDecisionOutcomeProof, LiveDecisionProof, LiveExplanationProof, MAX_LIVE_EXPLANATION_BYTES,
+    MAX_LIVE_EXPLANATION_OBJECTS, VerifiedLiveExplanation, verify_live_explanation,
 };
 pub use receipt::{
     CorroborationOutcome, LIVE_CORROBORATE_DECISION_DOMAIN, LiveCorroborationDecision,
@@ -91,7 +91,8 @@ fn admit_decision_bytes(
         return Ok(used);
     };
     proof.objects().iter().try_fold(used, |total, (_, bytes)| {
-        total.checked_add(bytes.len())
+        total
+            .checked_add(bytes.len())
             .filter(|next| *next <= MAX_LIVE_DECISION_BATCH_BYTES)
             .ok_or(LiveCorroborateError::InvalidObservation(
                 "matched decisions exceed the retained explanation byte limit",

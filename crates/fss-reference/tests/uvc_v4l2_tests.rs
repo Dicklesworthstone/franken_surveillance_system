@@ -91,11 +91,8 @@ fn temp_test_dir(tag: &str) -> TestResult<PathBuf> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "fss_rc_t07_{tag}_{}_{}",
-        std::process::id(),
-        nanos
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("fss_rc_t07_{tag}_{}_{}", std::process::id(), nanos));
     fs::create_dir_all(&dir)?;
     Ok(dir)
 }
@@ -249,7 +246,8 @@ fn rc_t07_linux_v4l2_uvc_capture_hot_unplug_replug_and_inv008_zero_audio_audit()
         assert!(
             matches!(
                 err,
-                V4l2CaptureError::AudioEndpointForbidden(_) | V4l2CaptureError::InvalidDevicePath(_)
+                V4l2CaptureError::AudioEndpointForbidden(_)
+                    | V4l2CaptureError::InvalidDevicePath(_)
             ),
             "expected audio/path refusal for {}, got {err:?}",
             bad.display()
@@ -322,7 +320,10 @@ fn rc_t07_linux_v4l2_uvc_capture_hot_unplug_replug_and_inv008_zero_audio_audit()
     );
 
     // Poll frame 1 -> FirstFramePending -> Streaming
-    let f1 = driver.poll_frame(TimestampNs(t_start.0 + 33_000_000), ResourcePressure::Nominal)?;
+    let f1 = driver.poll_frame(
+        TimestampNs(t_start.0 + 33_000_000),
+        ResourcePressure::Nominal,
+    )?;
     match f1 {
         V4l2PollOutcome::Frame { custody, raw_bytes } => {
             assert_eq!(custody.stream_generation, 1);
@@ -336,11 +337,17 @@ fn rc_t07_linux_v4l2_uvc_capture_hot_unplug_replug_and_inv008_zero_audio_audit()
     assert_eq!(driver.state(), UvcSessionState::Streaming);
 
     // Poll frame 2
-    let f2 = driver.poll_frame(TimestampNs(t_start.0 + 66_000_000), ResourcePressure::Nominal)?;
+    let f2 = driver.poll_frame(
+        TimestampNs(t_start.0 + 66_000_000),
+        ResourcePressure::Nominal,
+    )?;
     assert!(matches!(f2, V4l2PollOutcome::Frame { .. }));
 
     // Poll 3 hits EOF -> hot-unplug NotObservable gap!
-    let unplug = driver.poll_frame(TimestampNs(t_start.0 + 100_000_000), ResourcePressure::Nominal)?;
+    let unplug = driver.poll_frame(
+        TimestampNs(t_start.0 + 100_000_000),
+        ResourcePressure::Nominal,
+    )?;
     match unplug {
         V4l2PollOutcome::Unplugged {
             knowledge_state,
@@ -348,7 +355,10 @@ fn rc_t07_linux_v4l2_uvc_capture_hot_unplug_replug_and_inv008_zero_audio_audit()
             ..
         } => {
             assert_eq!(knowledge_state, KnowledgeState::NotObservable);
-            assert!(!absence_certifiable, "hot-unplug gap can NEVER certify absence");
+            assert!(
+                !absence_certifiable,
+                "hot-unplug gap can NEVER certify absence"
+            );
         }
         other => return Err(format!("expected hot-unplug gap, got {other:?}").into()),
     }
@@ -392,7 +402,10 @@ fn rc_t07_linux_v4l2_uvc_capture_hot_unplug_replug_and_inv008_zero_audio_audit()
     assert_eq!(driver.state(), UvcSessionState::FirstFramePending);
     assert_eq!(driver.stream_generation(), 2);
 
-    let f3 = driver.poll_frame(TimestampNs(t_start.0 + 240_000_000), ResourcePressure::Nominal)?;
+    let f3 = driver.poll_frame(
+        TimestampNs(t_start.0 + 240_000_000),
+        ResourcePressure::Nominal,
+    )?;
     match f3 {
         V4l2PollOutcome::Frame { custody, .. } => {
             assert_eq!(custody.stream_generation, 2);
@@ -531,22 +544,53 @@ fn rc_t07_bt601_vs_bt709_limited_and_full_range_ffmpeg_oracle_1lsb_differential(
         .is_ok_and(|s| s.success());
 
     let cases = [
-        (VideoColorMatrix::Bt601Limited, "bt601", "tv", 1.402, 0.344_136_286, 0.714_136_286, 1.772, false),
-        (VideoColorMatrix::Bt601Full, "bt601", "pc", 1.402, 0.344_136_286, 0.714_136_286, 1.772, true),
-        (VideoColorMatrix::Bt709Limited, "bt709", "tv", 1.5748, 0.187_324_273, 0.468_124_273, 1.8556, false),
-        (VideoColorMatrix::Bt709Full, "bt709", "pc", 1.5748, 0.187_324_273, 0.468_124_273, 1.8556, true),
+        (
+            VideoColorMatrix::Bt601Limited,
+            "bt601",
+            "tv",
+            1.402,
+            0.344_136_286,
+            0.714_136_286,
+            1.772,
+            false,
+        ),
+        (
+            VideoColorMatrix::Bt601Full,
+            "bt601",
+            "pc",
+            1.402,
+            0.344_136_286,
+            0.714_136_286,
+            1.772,
+            true,
+        ),
+        (
+            VideoColorMatrix::Bt709Limited,
+            "bt709",
+            "tv",
+            1.5748,
+            0.187_324_273,
+            0.468_124_273,
+            1.8556,
+            false,
+        ),
+        (
+            VideoColorMatrix::Bt709Full,
+            "bt709",
+            "pc",
+            1.5748,
+            0.187_324_273,
+            0.468_124_273,
+            1.8556,
+            true,
+        ),
     ];
 
     let mut max_math_err = 0_u8;
     let mut max_ffmpeg_err = 0_u8;
     for (matrix, ff_mat, ff_range, k_r_cr, k_g_cb, k_g_cr, k_b_cb, is_full) in cases {
-        let rust_rgb = i420_to_rgb_with_matrix(
-            &y_plane,
-            &cb_plane,
-            &cr_plane,
-            [w as u32, h as u32],
-            matrix,
-        )?;
+        let rust_rgb =
+            i420_to_rgb_with_matrix(&y_plane, &cb_plane, &cr_plane, [w as u32, h as u32], matrix)?;
 
         // 1. Exact IEEE-754 f64 ITU-R reference check (must be <= 1 LSB!).
         for py in 0..h {
@@ -557,12 +601,14 @@ fn rc_t07_bt601_vs_bt709_limited_and_full_range_ffmpeg_oracle_1lsb_differential(
                 let (yf, cbf, crf) = if is_full {
                     (y, cb, cr)
                 } else {
-                    ((y - 16.0) * (255.0 / 219.0), cb * (255.0 / 224.0), cr * (255.0 / 224.0))
+                    (
+                        (y - 16.0) * (255.0 / 219.0),
+                        cb * (255.0 / 224.0),
+                        cr * (255.0 / 224.0),
+                    )
                 };
                 let ref_r = (yf + k_r_cr * crf).round().clamp(0.0, 255.0) as u8;
-                let ref_g = (yf - k_g_cb * cbf - k_g_cr * crf)
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
+                let ref_g = (yf - k_g_cb * cbf - k_g_cr * crf).round().clamp(0.0, 255.0) as u8;
                 let ref_b = (yf + k_b_cb * cbf).round().clamp(0.0, 255.0) as u8;
                 let base = (py * w + px) * 3;
                 let er = rust_rgb[base].abs_diff(ref_r);

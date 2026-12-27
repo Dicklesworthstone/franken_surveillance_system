@@ -25,7 +25,10 @@ fn interlaced_paff_mbaff_and_422_fail_closed_with_degraded_coverage_witness() ->
         (
             "high_422",
             include_bytes!("fixtures/decode/unsupported_422.h264"),
-            &[UnsupportedFeature::Profile, UnsupportedFeature::SampleFormat],
+            &[
+                UnsupportedFeature::Profile,
+                UnsupportedFeature::SampleFormat,
+            ],
         ),
     ];
 

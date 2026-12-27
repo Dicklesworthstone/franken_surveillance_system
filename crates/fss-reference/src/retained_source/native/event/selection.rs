@@ -9,7 +9,10 @@ use super::RecordedDecodeError;
 
 const MAX_EVENT_FRAMES: usize = 4;
 
-pub(super) fn validate_selection(maximum: usize, indices: &[usize]) -> Result<(), RecordedDecodeError> {
+pub(super) fn validate_selection(
+    maximum: usize,
+    indices: &[usize],
+) -> Result<(), RecordedDecodeError> {
     if maximum == 0 || maximum > MAX_EVENT_FRAMES || indices.len() > maximum {
         return Err(RecordedDecodeError::Limit);
     }
@@ -19,7 +22,10 @@ pub(super) fn validate_selection(maximum: usize, indices: &[usize]) -> Result<()
     Ok(())
 }
 
-pub(super) fn cited_for_sensor(event: &EventHypothesis, sensor: &SensorId) -> BTreeSet<ContentDigest> {
+pub(super) fn cited_for_sensor(
+    event: &EventHypothesis,
+    sensor: &SensorId,
+) -> BTreeSet<ContentDigest> {
     let sensor_digest = ContentDigest::sha256(sensor.as_str().as_bytes());
     event
         .evidence

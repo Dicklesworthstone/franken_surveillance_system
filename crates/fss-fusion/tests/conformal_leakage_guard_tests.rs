@@ -253,7 +253,12 @@ fn rc_t14_inv055_refuses_cross_generation_score_and_llr_mixing() -> TestResult {
 
     let mut cal_samples = Vec::new();
     for i in 0..30 {
-        cal_samples.push(make_sample(i, CalibrationFoldSource::CalibrationUniform, gen1, "cg")?);
+        cal_samples.push(make_sample(
+            i,
+            CalibrationFoldSource::CalibrationUniform,
+            gen1,
+            "cg",
+        )?);
     }
     let heldout = HeldoutIdentityManifest::default();
 

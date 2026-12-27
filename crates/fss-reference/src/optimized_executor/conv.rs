@@ -202,87 +202,88 @@ impl<'scope, 'a: 'scope> ScopedConvPool<'scope, 'a> {
             // `ASYNC-GUARD-003` without touching the concurrency guard allowlist.
             let spawned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 scope.spawn(move || {
-                let mut panel: Vec<f32> = Vec::new();
-                let mut seen_gen = 0_u64;
-                loop {
-                    let (job, should_panic) = {
-                        let mut guard = lock_unpoisoned(&worker_shared.mu);
-                        while !guard.shutdown && guard.generation == seen_gen {
-                            guard = wait_unpoisoned(&worker_shared.work_cv, guard);
-                        }
-                        if guard.shutdown {
-                            if guard.generation != seen_gen {
-                                guard.busy = guard.busy.saturating_sub(1);
-                            }
-                            guard.alive_workers = guard.alive_workers.saturating_sub(1);
-                            worker_shared.done_cv.notify_all();
-                            return;
-                        }
-                        seen_gen = guard.generation;
-                        #[cfg(test)]
-                        let panic_here = if guard.inject_panic_worker == Some(worker_id) {
-                            guard.inject_panic_worker = None;
-                            true
-                        } else {
-                            false
-                        };
-                        #[cfg(not(test))]
-                        let panic_here = false;
-                        (guard.job.clone(), panic_here)
-                    };
-                    let _done = WorkerDoneGuard {
-                        shared: &worker_shared,
-                        job: job.as_ref(),
-                    };
-                    let Some(job) = job.as_ref() else {
-                        continue;
-                    };
-                    if worker_id >= job.active_workers {
-                        continue;
-                    }
-                    #[cfg(test)]
-                    if should_panic {
-                        std::panic::resume_unwind(Box::new(
-                            "injected persistent Conv2d worker panic",
-                        ));
-                    }
-                    #[cfg(not(test))]
-                    let _ = should_panic;
-                    let need = job.conv.scratch_floats();
-                    panel.clear();
-                    panel.resize(need, 0.0);
-                    let x = job.input.as_slice();
-                    let mut local_results: Vec<(usize, Vec<f32>)> = Vec::new();
+                    let mut panel: Vec<f32> = Vec::new();
+                    let mut seen_gen = 0_u64;
                     loop {
-                        if job.failed.load(Ordering::Acquire) {
-                            break;
-                        }
-                        let idx = job.next_chunk.fetch_add(1, Ordering::Relaxed);
-                        let Some((range, base, len)) = job.chunks.get(idx) else {
-                            break;
-                        };
-                        let mut buf = vec![0.0_f32; *len];
-                        let mut slab = Slab {
-                            values: &mut buf,
-                            base: *base,
-                        };
-                        if let Err(err) =
-                            job.conv.run_units(x, &mut slab, range.clone(), &mut panel, cx)
-                        {
-                            job.failed.store(true, Ordering::Release);
-                            let mut slot = lock_unpoisoned(&job.first_err);
-                            if slot.is_none() {
-                                *slot = Some(err);
+                        let (job, should_panic) = {
+                            let mut guard = lock_unpoisoned(&worker_shared.mu);
+                            while !guard.shutdown && guard.generation == seen_gen {
+                                guard = wait_unpoisoned(&worker_shared.work_cv, guard);
                             }
-                            break;
+                            if guard.shutdown {
+                                if guard.generation != seen_gen {
+                                    guard.busy = guard.busy.saturating_sub(1);
+                                }
+                                guard.alive_workers = guard.alive_workers.saturating_sub(1);
+                                worker_shared.done_cv.notify_all();
+                                return;
+                            }
+                            seen_gen = guard.generation;
+                            #[cfg(test)]
+                            let panic_here = if guard.inject_panic_worker == Some(worker_id) {
+                                guard.inject_panic_worker = None;
+                                true
+                            } else {
+                                false
+                            };
+                            #[cfg(not(test))]
+                            let panic_here = false;
+                            (guard.job.clone(), panic_here)
+                        };
+                        let _done = WorkerDoneGuard {
+                            shared: &worker_shared,
+                            job: job.as_ref(),
+                        };
+                        let Some(job) = job.as_ref() else {
+                            continue;
+                        };
+                        if worker_id >= job.active_workers {
+                            continue;
                         }
-                        local_results.push((*base, buf));
+                        #[cfg(test)]
+                        if should_panic {
+                            std::panic::resume_unwind(Box::new(
+                                "injected persistent Conv2d worker panic",
+                            ));
+                        }
+                        #[cfg(not(test))]
+                        let _ = should_panic;
+                        let need = job.conv.scratch_floats();
+                        panel.clear();
+                        panel.resize(need, 0.0);
+                        let x = job.input.as_slice();
+                        let mut local_results: Vec<(usize, Vec<f32>)> = Vec::new();
+                        loop {
+                            if job.failed.load(Ordering::Acquire) {
+                                break;
+                            }
+                            let idx = job.next_chunk.fetch_add(1, Ordering::Relaxed);
+                            let Some((range, base, len)) = job.chunks.get(idx) else {
+                                break;
+                            };
+                            let mut buf = vec![0.0_f32; *len];
+                            let mut slab = Slab {
+                                values: &mut buf,
+                                base: *base,
+                            };
+                            if let Err(err) =
+                                job.conv
+                                    .run_units(x, &mut slab, range.clone(), &mut panel, cx)
+                            {
+                                job.failed.store(true, Ordering::Release);
+                                let mut slot = lock_unpoisoned(&job.first_err);
+                                if slot.is_none() {
+                                    *slot = Some(err);
+                                }
+                                break;
+                            }
+                            local_results.push((*base, buf));
+                        }
+                        if !local_results.is_empty() && !job.failed.load(Ordering::Acquire) {
+                            let mut out_slot = lock_unpoisoned(&job.results);
+                            out_slot.extend(local_results);
+                        }
                     }
-                    if !local_results.is_empty() && !job.failed.load(Ordering::Acquire) {
-                        let mut out_slot = lock_unpoisoned(&job.results);
-                        out_slot.extend(local_results);
-                    }
-                }
                 })
             }));
             match spawned {
@@ -334,7 +335,13 @@ impl<'scope, 'a: 'scope> ScopedConvPool<'scope, 'a> {
                 values: out,
                 base: 0,
             };
-            conv.run_units(input.as_slice(), &mut slab, 0..conv.unit_count(), scratch, cx)?;
+            conv.run_units(
+                input.as_slice(),
+                &mut slab,
+                0..conv.unit_count(),
+                scratch,
+                cx,
+            )?;
             return Ok((1, 0));
         }
         let used_threads = active_workers + 1;
@@ -1191,7 +1198,9 @@ mod pool_tests {
             AttributeMap::new(),
         )?;
         let weights: Vec<f32> = (0..16 * 4).map(|i| ((i % 7) as f32) * 0.25 + 0.1).collect();
-        let input: Vec<f32> = (0..4 * 8 * 8).map(|i| ((i % 11) as f32) * 0.5 - 1.0).collect();
+        let input: Vec<f32> = (0..4 * 8 * 8)
+            .map(|i| ((i % 11) as f32) * 0.5 - 1.0)
+            .collect();
         let conv = PreparedConv::prepare(&node, &x_port, (&w_port, &weights), None, &y_port)?
             .ok_or("expected prepared pointwise conv")?;
         Ok((conv, input))

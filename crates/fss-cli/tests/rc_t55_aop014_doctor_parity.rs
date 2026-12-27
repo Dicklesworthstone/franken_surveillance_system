@@ -21,9 +21,7 @@ use fss_cli::compact_wire_client::{
     ParsedAgentWireReply, WireClientPolicy, classify_and_validate_agent_reply,
 };
 use fss_core::json_input::{Value, parse};
-use fss_core::{
-    BudgetVector, ContentDigest, ContextAuthority, OperationId, RootAuthoritySpec,
-};
+use fss_core::{BudgetVector, ContentDigest, ContextAuthority, OperationId, RootAuthoritySpec};
 use fss_reference::doctor::{DoctorVerdict, inspect_deployment};
 use fss_reference::{ADP_REPLAY_ROW_ID, ReferenceDeployment, ReplayCx, ReplayIoAuthority};
 
@@ -42,7 +40,8 @@ impl TempDir {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let p = std::env::temp_dir().join(format!("fss-rc-t55-{tag}-{}-{nanos}", std::process::id()));
+        let p =
+            std::env::temp_dir().join(format!("fss-rc-t55-{tag}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&p)?;
         Ok(Self(p))
     }
@@ -146,16 +145,18 @@ fn case_1_blank_healthy_and_corrupt_gap_parity_across_library_cli_and_mcp_with_z
 
         // 2. CLI legacy (`fss.doctor.v1`), CLI compatibility `--envelope`, and registered `--agent` (`AOP-014`).
         let (rc_legacy, legacy_json, legacy_us) = run_fss_doctor(root, &[])?;
-        let (rc_compat, compat_json, _compat_us) = run_fss_doctor(
-            root,
-            &["--envelope", &format!("--principal={PRINCIPAL}")],
-        )?;
-        let (rc_agent, agent_json, agent_us) = run_fss_doctor(
-            root,
-            &["--agent", &format!("--principal={PRINCIPAL}")],
-        )?;
-        assert_eq!(rc_legacy, rc_compat, "legacy vs --envelope exit mismatch on {label}");
-        assert_eq!(rc_legacy, rc_agent, "legacy vs --agent exit mismatch on {label}");
+        let (rc_compat, compat_json, _compat_us) =
+            run_fss_doctor(root, &["--envelope", &format!("--principal={PRINCIPAL}")])?;
+        let (rc_agent, agent_json, agent_us) =
+            run_fss_doctor(root, &["--agent", &format!("--principal={PRINCIPAL}")])?;
+        assert_eq!(
+            rc_legacy, rc_compat,
+            "legacy vs --envelope exit mismatch on {label}"
+        );
+        assert_eq!(
+            rc_legacy, rc_agent,
+            "legacy vs --agent exit mismatch on {label}"
+        );
 
         // Cold-reader validation: BOTH `--envelope` and `--agent` MUST validate as strict 40-field
         // `fss.agent_response_envelope.v1` with zero extra fields and exact principal!
@@ -185,9 +186,7 @@ fn case_1_blank_healthy_and_corrupt_gap_parity_across_library_cli_and_mcp_with_z
         // 3. MCP discovery (both URI-referenced and `--inline-schemas`) + structured replies + repair refusal!
         for inline in [false, true] {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_fss-mcp"));
-            cmd.arg("--root")
-                .arg(root)
-                .args(["--principal", PRINCIPAL]);
+            cmd.arg("--root").arg(root).args(["--principal", PRINCIPAL]);
             if inline {
                 cmd.arg("--inline-schemas");
             }
@@ -195,20 +194,42 @@ fn case_1_blank_healthy_and_corrupt_gap_parity_across_library_cli_and_mcp_with_z
             let mut stdin = child.stdin.take().ok_or("missing mcp stdin")?;
             writeln!(stdin, "{MCP_INIT}")?;
             writeln!(stdin, "{MCP_READY}")?;
-            writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{}}}}"#)?;
-            writeln!(stdin, r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"doctor","arguments":{{}}}}}}"#)?;
-            writeln!(stdin, r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"doctor","arguments":{{"envelope":true}}}}}}"#)?;
+            writeln!(
+                stdin,
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{}}}}"#
+            )?;
+            writeln!(
+                stdin,
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"doctor","arguments":{{}}}}}}"#
+            )?;
+            writeln!(
+                stdin,
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"doctor","arguments":{{"envelope":true}}}}}}"#
+            )?;
             // Reject unauthorized transport repair / principal escalation attempts!
-            writeln!(stdin, r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"doctor","arguments":{{"envelope":true,"repair":true}}}}}}"#)?;
-            writeln!(stdin, r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"doctor","arguments":{{"envelope":true,"principal":"principal:escalated"}}}}}}"#)?;
+            writeln!(
+                stdin,
+                r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"doctor","arguments":{{"envelope":true,"repair":true}}}}}}"#
+            )?;
+            writeln!(
+                stdin,
+                r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"doctor","arguments":{{"envelope":true,"principal":"principal:escalated"}}}}}}"#
+            )?;
             drop(stdin);
             let out = child.wait_with_output()?;
-            assert!(out.status.success(), "mcp exit non-zero on {label} inline={inline}");
+            assert!(
+                out.status.success(),
+                "mcp exit non-zero on {label} inline={inline}"
+            );
             let stdout = String::from_utf8(out.stdout)?;
             let mut by_id: BTreeMap<u64, Value> = BTreeMap::new();
             for line in stdout.lines() {
                 let v = parse(line)?;
-                if let Some(id) = v.object().and_then(|o| o.get("id")).and_then(Value::integer) {
+                if let Some(id) = v
+                    .object()
+                    .and_then(|o| o.get("id"))
+                    .and_then(Value::integer)
+                {
                     by_id.insert(u64::try_from(id)?, v);
                 }
             }
@@ -249,7 +270,10 @@ fn case_1_blank_healthy_and_corrupt_gap_parity_across_library_cli_and_mcp_with_z
             else {
                 return Err("mcp doctor envelope=true was not strict Full".into());
             };
-            assert_eq!(mcp_full.decision_fingerprint, agent_full.decision_fingerprint);
+            assert_eq!(
+                mcp_full.decision_fingerprint,
+                agent_full.decision_fingerprint
+            );
             assert_eq!(mcp_full.payload_digest, agent_full.payload_digest);
 
             // Repair/principal override attempts MUST fail closed with JSON-RPC -32602!
@@ -261,12 +285,20 @@ fn case_1_blank_healthy_and_corrupt_gap_parity_across_library_cli_and_mcp_with_z
                     .and_then(Value::object)
                     .and_then(|o| o.get("code"))
                     .and_then(Value::integer);
-                assert_eq!(err_code, Some(-32602), "expected -32602 refusal for id={bad_id}");
+                assert_eq!(
+                    err_code,
+                    Some(-32602),
+                    "expected -32602 refusal for id={bad_id}"
+                );
             }
         }
 
         // Byte-snapshot before == after: ZERO mutations on inspection!
-        assert_eq!(byte_snapshot(root)?, before, "doctor mutated files on {label}");
+        assert_eq!(
+            byte_snapshot(root)?,
+            before,
+            "doctor mutated files on {label}"
+        );
     }
     Ok(())
 }
@@ -314,7 +346,10 @@ fn case_2_stale_writer_sets_resnapshot_required_and_refresh_and_retry_without_gr
     assert!(qs_out.status.success(), "quickstart failed");
     let effects_dir = qs_root.join("effects");
     fs::create_dir_all(&effects_dir)?;
-    fs::write(effects_dir.join("standing_alerts.fssj"), b"corrupt-standing")?;
+    fs::write(
+        effects_dir.join("standing_alerts.fssj"),
+        b"corrupt-standing",
+    )?;
     let before = byte_snapshot(&qs_root)?;
     let (rc_agent, out_agent, _) =
         run_fss_doctor(&qs_root, &["--agent", &format!("--principal={PRINCIPAL}")])?;

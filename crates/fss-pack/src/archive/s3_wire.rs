@@ -502,17 +502,15 @@ fn read_chunked_body_incremental<R: Read + ?Sized>(
                 detail: "HTTP chunk size line exceeded limit".to_owned(),
             });
         }
-        let size_line =
-            std::str::from_utf8(&wire[pos..pos + rel_crlf]).map_err(|_| {
-                PackError::ArchiveTransport {
-                    detail: "invalid UTF-8 in HTTP chunk size".to_owned(),
-                }
-            })?;
+        let size_line = std::str::from_utf8(&wire[pos..pos + rel_crlf]).map_err(|_| {
+            PackError::ArchiveTransport {
+                detail: "invalid UTF-8 in HTTP chunk size".to_owned(),
+            }
+        })?;
         let (size_str, chunk_ext) = match size_line.split_once(';') {
-            Some((size_part, ext_part)) => (
-                size_part.trim_end_matches([' ', '\t']),
-                Some(ext_part),
-            ),
+            Some((size_part, ext_part)) => {
+                (size_part.trim_end_matches([' ', '\t']), Some(ext_part))
+            }
             None => (size_line, None),
         };
         if size_str.is_empty() || !size_str.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -561,9 +559,7 @@ fn read_chunked_body_incremental<R: Read + ?Sized>(
                     }
                     return Ok(out);
                 }
-                trailer_bytes = trailer_bytes
-                    .saturating_add(trailer_crlf)
-                    .saturating_add(2);
+                trailer_bytes = trailer_bytes.saturating_add(trailer_crlf).saturating_add(2);
                 if trailer_bytes > max_header_bytes {
                     return Err(PackError::ArchiveTransport {
                         detail: "HTTP chunked trailers exceeded header limit".to_owned(),
@@ -897,12 +893,12 @@ fn decode_xml_text(value: &str) -> Result<String, PackError> {
     while let Some(index) = rest.find('&') {
         out.push_str(&rest[..index]);
         rest = &rest[index + 1..];
-        let end = rest
-            .find(';')
-            .filter(|end| *end <= 12)
-            .ok_or_else(|| PackError::ArchiveTransport {
-                detail: "unterminated or bare XML entity reference refused".to_owned(),
-            })?;
+        let end =
+            rest.find(';')
+                .filter(|end| *end <= 12)
+                .ok_or_else(|| PackError::ArchiveTransport {
+                    detail: "unterminated or bare XML entity reference refused".to_owned(),
+                })?;
         let entity = &rest[..end];
         let ch = match entity {
             "amp" => '&',
@@ -933,10 +929,11 @@ fn decode_xml_text(value: &str) -> Result<String, PackError> {
                         detail: "invalid numeric XML character reference".to_owned(),
                     });
                 }
-                let code =
-                    u32::from_str_radix(digits, radix).map_err(|_| PackError::ArchiveTransport {
+                let code = u32::from_str_radix(digits, radix).map_err(|_| {
+                    PackError::ArchiveTransport {
                         detail: "invalid numeric XML character reference".to_owned(),
-                    })?;
+                    }
+                })?;
                 char::from_u32(code)
                     .filter(|c| is_valid_xml_char(*c))
                     .ok_or_else(|| PackError::ArchiveTransport {
@@ -1029,10 +1026,7 @@ pub(super) fn parse_flat_s3_xml(
         })?;
         let raw_tag = &rest[..gt];
         let (tag, self_closing) = match raw_tag.strip_suffix('/') {
-            Some(stripped) => (
-                stripped.trim_end_matches([' ', '\t', '\r', '\n']),
-                true,
-            ),
+            Some(stripped) => (stripped.trim_end_matches([' ', '\t', '\r', '\n']), true),
             None => (raw_tag, false),
         };
         if tag.is_empty()

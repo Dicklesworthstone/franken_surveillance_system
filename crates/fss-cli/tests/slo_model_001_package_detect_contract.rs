@@ -148,23 +148,26 @@ fn import_colorbars(directory: &OwnedDirectory) -> TestResult<(PathBuf, String)>
     let root = directory.0.join("deployment");
     let input = directory.0.join("colorbars.jpg");
     fs::write(&input, JPEG)?;
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(&root)
-        .args(["--site", SITE])
-        .arg("--input")
-        .arg(&input)
-        .args([
-            "--sensor",
-            "sensor:rc-t34-colorbars",
-            "--stream",
-            "stream:rc-t34-colorbars",
-            "--receive-time-ns",
-            "1000000000",
-        ])
-        .env("FSS_OPERATOR_NOTE_REDACTED", SECRET_CANARY)
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(&root)
+    .args(["--site", SITE])
+    .arg("--input")
+    .arg(&input)
+    .args([
+        "--sensor",
+        "sensor:rc-t34-colorbars",
+        "--stream",
+        "stream:rc-t34-colorbars",
+        "--receive-time-ns",
+        "1000000000",
+    ])
+    .env("FSS_OPERATOR_NOTE_REDACTED", SECRET_CANARY)
+    .output()?;
     assert!(
         output.status.success(),
         "fss-file import failed: stdout={} stderr={}",
@@ -187,7 +190,10 @@ fn detect_with(
     report: Option<&Path>,
     extra: &[&str],
 ) -> TestResult<Output> {
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-infer",
+    ));
     command
         .arg("package-detect")
         .arg("--root")
@@ -264,8 +270,7 @@ fn refusal_first_and_separately_timed_kernel_selections_on_colorbars() -> TestRe
         let tampered_path = dir.0.join("tampered.fmpk");
         fs::write(&tampered_path, &tampered_bytes)?;
         let no_report_tampered = dir.0.join("must_not_exist_tampered.json");
-        let out_tampered =
-            detect_with(&root, &id, &tampered_path, Some(&no_report_tampered), &[])?;
+        let out_tampered = detect_with(&root, &id, &tampered_path, Some(&no_report_tampered), &[])?;
         assert!(!out_tampered.status.success());
         assert!(out_tampered.stdout.is_empty());
         assert!(!no_report_tampered.exists());

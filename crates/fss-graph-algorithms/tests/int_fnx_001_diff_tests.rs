@@ -29,9 +29,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use common::{Rng, TestResult, assert_registered, certify, generate, node_id, registered};
 use fss_core::{ContentDigest, Generation};
-use fss_graph_algorithms::assignment::{
-    self, AssignmentProblemBuilder, NonAssignment,
-};
+use fss_graph_algorithms::assignment::{self, AssignmentProblemBuilder, NonAssignment};
 use fss_graph_algorithms::bridges::{GraphBudget, analyse_bridges};
 use fss_graph_algorithms::cds::{self, CdsBackboneConfig, compute_resilient_cds_backbone};
 use fss_graph_algorithms::centrality::{self, centrality_family};
@@ -477,7 +475,8 @@ fn int_fnx_001_sibling_franken_networkx_conformance_and_cgse_parity() -> TestRes
     let mut verified_cases: usize = 0;
 
     // 1. Load & verify real CGSE adversarial tie-break corpus from franken_networkx.
-    let (cgse_doc, cgse_digest) = load_json(&fixtures.join("cgse_adversarial_tiebreak_corpus_v1.json"))?;
+    let (cgse_doc, cgse_digest) =
+        load_json(&fixtures.join("cgse_adversarial_tiebreak_corpus_v1.json"))?;
     let test_cases = cgse_doc.field("test_cases")?.as_arr()?;
     assert!(
         test_cases.len() >= 10,
@@ -516,29 +515,30 @@ fn int_fnx_001_sibling_franken_networkx_conformance_and_cgse_parity() -> TestRes
             })
             .collect::<Result<_, _>>()?;
 
-        let build_wg = |reverse: bool| -> Result<fss_graph_algorithms::weighted::WeightedGraph, GraphError> {
-            let mut b = WeightedGraphBuilder::new(orientation, "fnx-cgse");
-            if reverse {
-                for n in nodes.iter().rev() {
-                    b.add_node(n.clone());
-                }
-                for (u, v, w) in edges.iter().rev() {
-                    if directed {
+        let build_wg =
+            |reverse: bool| -> Result<fss_graph_algorithms::weighted::WeightedGraph, GraphError> {
+                let mut b = WeightedGraphBuilder::new(orientation, "fnx-cgse");
+                if reverse {
+                    for n in nodes.iter().rev() {
+                        b.add_node(n.clone());
+                    }
+                    for (u, v, w) in edges.iter().rev() {
+                        if directed {
+                            b.add_arc(u.clone(), v.clone(), *w);
+                        } else {
+                            b.add_arc(v.clone(), u.clone(), *w);
+                        }
+                    }
+                } else {
+                    for n in &nodes {
+                        b.add_node(n.clone());
+                    }
+                    for (u, v, w) in &edges {
                         b.add_arc(u.clone(), v.clone(), *w);
-                    } else {
-                        b.add_arc(v.clone(), u.clone(), *w);
                     }
                 }
-            } else {
-                for n in &nodes {
-                    b.add_node(n.clone());
-                }
-                for (u, v, w) in &edges {
-                    b.add_arc(u.clone(), v.clone(), *w);
-                }
-            }
-            b.build()
-        };
+                b.build()
+            };
 
         let g_fwd = build_wg(false)?;
         let g_rev = build_wg(true)?;
@@ -579,7 +579,10 @@ fn int_fnx_001_sibling_franken_networkx_conformance_and_cgse_parity() -> TestRes
                 let bound = scc::bound(n64, m64);
                 let r1 = scc::strongly_connected_components(&g_fwd, registered(&bound))?;
                 let r2 = scc::strongly_connected_components(&g_rev, registered(&bound))?;
-                assert_eq!(r1.output, r2.output, "SCC CGSE invariance failed on {case_id}");
+                assert_eq!(
+                    r1.output, r2.output,
+                    "SCC CGSE invariance failed on {case_id}"
+                );
                 assert_eq!(r1.decision_path_digest, r2.decision_path_digest);
                 let exp_comps: BTreeSet<Vec<String>> = case
                     .field("expected_components")?
@@ -612,7 +615,10 @@ fn int_fnx_001_sibling_franken_networkx_conformance_and_cgse_parity() -> TestRes
                 let bound = spanning::bound(n64, m64);
                 let r1 = spanning::minimum_spanning_forest(&g_fwd, registered(&bound))?;
                 let r2 = spanning::minimum_spanning_forest(&g_rev, registered(&bound))?;
-                assert_eq!(r1.output, r2.output, "MST CGSE invariance failed on {case_id}");
+                assert_eq!(
+                    r1.output, r2.output,
+                    "MST CGSE invariance failed on {case_id}"
+                );
                 assert_eq!(r1.decision_path_digest, r2.decision_path_digest);
                 if let Some(exp_w) = case.as_obj()?.get("expected_mst_weight") {
                     assert_eq!(
@@ -627,7 +633,10 @@ fn int_fnx_001_sibling_franken_networkx_conformance_and_cgse_parity() -> TestRes
                 let bound = topo::bound(n64, m64);
                 let r1 = topo::topological_schedule(&g_fwd, registered(&bound))?;
                 let r2 = topo::topological_schedule(&g_rev, registered(&bound))?;
-                assert_eq!(r1.output, r2.output, "Topo CGSE invariance failed on {case_id}");
+                assert_eq!(
+                    r1.output, r2.output,
+                    "Topo CGSE invariance failed on {case_id}"
+                );
                 assert_eq!(r1.decision_path_digest, r2.decision_path_digest);
                 let pos: BTreeMap<&str, usize> = r1
                     .output
@@ -648,7 +657,10 @@ fn int_fnx_001_sibling_franken_networkx_conformance_and_cgse_parity() -> TestRes
                 let bound = spanning::bound(n64, m64);
                 let r1 = spanning::minimum_spanning_forest(&g_fwd, registered(&bound))?;
                 let exp_comps = case.field("expected_components")?.as_arr()?.len() as u64;
-                assert_eq!(r1.output.components, exp_comps, "component count mismatch on {case_id}");
+                assert_eq!(
+                    r1.output.components, exp_comps,
+                    "component count mismatch on {case_id}"
+                );
                 verified_cases += 1;
             }
             _ => {}
@@ -713,7 +725,10 @@ fn int_fnx_001_sibling_franken_networkx_conformance_and_cgse_parity() -> TestRes
                 .iter()
                 .cloned()
                 .collect();
-            assert_eq!(act_ap, exp_ap, "articulation points parity failed on {fname}");
+            assert_eq!(
+                act_ap, exp_ap,
+                "articulation points parity failed on {fname}"
+            );
         }
         verified_cases += 1;
     }
@@ -789,7 +804,11 @@ fn int_fnx_001_sibling_franken_networkx_conformance_and_cgse_parity() -> TestRes
             wb.add_arc(u.clone(), v.clone(), *w);
         }
         let g = wb.build()?;
-        let bound = paths::sp_bound(Orientation::Undirected, g.node_count() as u64, g.arc_count() as u64);
+        let bound = paths::sp_bound(
+            Orientation::Undirected,
+            g.node_count() as u64,
+            g.arc_count() as u64,
+        );
         let run = paths::shortest_paths(&g, "a", Some("d"), registered(&bound))?;
         let exp_path: Vec<String> = doc
             .field("expected")?
@@ -803,7 +822,8 @@ fn int_fnx_001_sibling_franken_networkx_conformance_and_cgse_parity() -> TestRes
         verified_cases += 1;
     }
     {
-        let (doc, _) = load_json(&generated.join("shortest_path_multi_source_dijkstra_strict.json"))?;
+        let (doc, _) =
+            load_json(&generated.join("shortest_path_multi_source_dijkstra_strict.json"))?;
         let (nodes, edges) = parse_generated_graph_edges(&doc)?;
         let mut wb = WeightedGraphBuilder::new(Orientation::Undirected, "weight");
         for n in &nodes {
@@ -813,7 +833,11 @@ fn int_fnx_001_sibling_franken_networkx_conformance_and_cgse_parity() -> TestRes
             wb.add_arc(u.clone(), v.clone(), *w);
         }
         let g = wb.build()?;
-        let bound = paths::msd_bound(Orientation::Undirected, g.node_count() as u64, g.arc_count() as u64);
+        let bound = paths::msd_bound(
+            Orientation::Undirected,
+            g.node_count() as u64,
+            g.arc_count() as u64,
+        );
         let run = paths::multi_source_distances(&g, &["a", "d"], registered(&bound))?;
         let dist_map: BTreeMap<&str, u64> = run
             .output
@@ -848,7 +872,9 @@ fn int_fnx_001_sibling_franken_networkx_conformance_and_cgse_parity() -> TestRes
         let ops = doc.field("operations")?.as_arr()?;
         let iso_op = ops
             .iter()
-            .find(|o| o.field("op").ok().and_then(|v| v.as_str().ok()) == Some("is_isomorphic_query"))
+            .find(|o| {
+                o.field("op").ok().and_then(|v| v.as_str().ok()) == Some("is_isomorphic_query")
+            })
             .ok_or("missing is_isomorphic_query op")?;
         let nodes2: Vec<String> = iso_op
             .field("nodes2")?
@@ -894,7 +920,10 @@ fn int_fnx_001_sibling_franken_networkx_conformance_and_cgse_parity() -> TestRes
         let run = compare_and_verify_isomorphism(&g1, &g2, 4, 2_000, registered(&b), &|| false)?;
         let expected_iso = doc.field("expected")?.field("is_isomorphic")?.as_bool()?;
         let actual_iso = matches!(run.output.verdict, IsomorphismVerdict::Isomorphic { .. });
-        assert_eq!(actual_iso, expected_iso, "isomorphism parity failed on {fname}");
+        assert_eq!(
+            actual_iso, expected_iso,
+            "isomorphism parity failed on {fname}"
+        );
         verified_cases += 1;
     }
 
@@ -940,7 +969,9 @@ fn int_fnx_001_sibling_franken_networkx_conformance_and_cgse_parity() -> TestRes
         )),
         "pass",
         None,
-        &format!("verified {verified_cases} real franken_networkx CGSE + strict conformance fixtures"),
+        &format!(
+            "verified {verified_cases} real franken_networkx CGSE + strict conformance fixtures"
+        ),
     )?;
     Ok(())
 }
@@ -952,8 +983,8 @@ fn int_fnx_001_sibling_franken_networkx_conformance_and_cgse_parity() -> TestRes
 #[test]
 fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() -> TestResult {
     let logger = JsonlLogger::open("RC-T11_int_fnx_001.jsonl")?;
-    let registry_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../architecture/graph_algorithms.json");
+    let registry_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../architecture/graph_algorithms.json");
     let (reg_doc, reg_digest) = load_json(&registry_path)?;
     let expected_ids: BTreeSet<String> = reg_doc
         .field("algorithms")?
@@ -968,21 +999,22 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
     );
 
     let mut certified_ids: BTreeSet<String> = BTreeSet::new();
-    let mut record = |alg_id: &str, out_digest: &ContentDigest, latency_ms: u64, detail: &str| -> TestResult {
-        certified_ids.insert(alg_id.to_owned());
-        logger.emit(
-            "int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses",
-            alg_id,
-            &format!("corr:int-fnx-001:{alg_id}"),
-            36,
-            latency_ms,
-            &hex_digest(&reg_digest),
-            &hex_digest(out_digest),
-            "pass",
-            None,
-            detail,
-        )
-    };
+    let mut record =
+        |alg_id: &str, out_digest: &ContentDigest, latency_ms: u64, detail: &str| -> TestResult {
+            certified_ids.insert(alg_id.to_owned());
+            logger.emit(
+                "int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses",
+                alg_id,
+                &format!("corr:int-fnx-001:{alg_id}"),
+                36,
+                latency_ms,
+                &hex_digest(&reg_digest),
+                &hex_digest(out_digest),
+                "pass",
+                None,
+                detail,
+            )
+        };
 
     // Representative topologies spanning dense, sparse, disconnected, multi-component, and tie-heavy!
     let seeds: [u64; 10] = [1, 7, 13, 29, 42, 77, 105, 188, 256, 512];
@@ -1008,12 +1040,8 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
             vec![EdgeUpdate::Delete("b".to_owned(), "c".to_owned())],
             vec![EdgeUpdate::Insert("c".to_owned(), "d".to_owned())],
         ];
-        let queries: Vec<(u32, &str, &str)> = vec![
-            (1, "a", "c"),
-            (2, "a", "c"),
-            (4, "a", "c"),
-            (5, "c", "e"),
-        ];
+        let queries: Vec<(u32, &str, &str)> =
+            vec![(1, "a", "c"), (2, "a", "c"), (4, "a", "c"), (5, "c", "e")];
         let b = dynconn::bound(5, 4, 6, 4);
         let run = dynconn::dynamic_connectivity(&g1, &batches, &queries, registered(&b))?;
         let run_rev = dynconn::dynamic_connectivity(&g2, &batches, &queries, registered(&b))?;
@@ -1022,7 +1050,12 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         certify(&run, &dynconn::IDENTITY, &b, |short| {
             dynconn::dynamic_connectivity(&g1, &batches, &queries, short)
         })?;
-        record("ALG-DYNCONN-001", &run.output_digest, t0.elapsed().as_millis() as u64, "oracle+cgse+witness")?;
+        record(
+            "ALG-DYNCONN-001",
+            &run.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "oracle+cgse+witness",
+        )?;
     }
 
     // 2. ALG-BRIDGE-001
@@ -1055,8 +1088,16 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
             assert_eq!(a1.decision_path_digest, a2.decision_path_digest);
             last_digest = a1.output_digest;
         }
-        assert_eq!(fss_graph_algorithms::registry::ALGORITHM_ID, "ALG-BRIDGE-001");
-        record("ALG-BRIDGE-001", &last_digest, t0.elapsed().as_millis() as u64, "10-seed cgse+bridges")?;
+        assert_eq!(
+            fss_graph_algorithms::registry::ALGORITHM_ID,
+            "ALG-BRIDGE-001"
+        );
+        record(
+            "ALG-BRIDGE-001",
+            &last_digest,
+            t0.elapsed().as_millis() as u64,
+            "10-seed cgse+bridges",
+        )?;
     }
 
     // 3. ALG-SCC-001
@@ -1078,7 +1119,12 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
             })?;
             last_digest = r1.output_digest;
         }
-        record("ALG-SCC-001", &last_digest, t0.elapsed().as_millis() as u64, "10-seed oracle+cgse+witness")?;
+        record(
+            "ALG-SCC-001",
+            &last_digest,
+            t0.elapsed().as_millis() as u64,
+            "10-seed oracle+cgse+witness",
+        )?;
     }
 
     // 4. ALG-TOPO-001 (exercises both cyclic refusal invariance and DAG schedule certification)
@@ -1138,15 +1184,22 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
             let g2 = spec.build(Some(seed ^ 0x3333))?;
             let entry = g1.id(0);
             let b = dominators::bound(g1.node_count() as u64, g1.arc_count() as u64);
-            let r1 = dominators::dominators(&g1, entry, DominanceDirection::Dominators, registered(&b))?;
-            let r2 = dominators::dominators(&g2, entry, DominanceDirection::Dominators, registered(&b))?;
+            let r1 =
+                dominators::dominators(&g1, entry, DominanceDirection::Dominators, registered(&b))?;
+            let r2 =
+                dominators::dominators(&g2, entry, DominanceDirection::Dominators, registered(&b))?;
             assert_eq!(r1, r2);
             certify(&r1, &dominators::IDENTITY, &b, |short| {
                 dominators::dominators(&g1, entry, DominanceDirection::Dominators, short)
             })?;
             last_digest = r1.output_digest;
         }
-        record("ALG-DOM-001", &last_digest, t0.elapsed().as_millis() as u64, "10-seed cgse+witness")?;
+        record(
+            "ALG-DOM-001",
+            &last_digest,
+            t0.elapsed().as_millis() as u64,
+            "10-seed cgse+witness",
+        )?;
     }
 
     // 6. ALG-SP-001 & 9. ALG-MSD-001
@@ -1184,8 +1237,18 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
             })?;
             msd_digest = msd1.output_digest;
         }
-        record("ALG-SP-001", &sp_digest, t0.elapsed().as_millis() as u64, "10-seed cgse+witness")?;
-        record("ALG-MSD-001", &msd_digest, t0.elapsed().as_millis() as u64, "10-seed cgse+witness")?;
+        record(
+            "ALG-SP-001",
+            &sp_digest,
+            t0.elapsed().as_millis() as u64,
+            "10-seed cgse+witness",
+        )?;
+        record(
+            "ALG-MSD-001",
+            &msd_digest,
+            t0.elapsed().as_millis() as u64,
+            "10-seed cgse+witness",
+        )?;
     }
 
     // 7. ALG-KSP-001
@@ -1197,14 +1260,25 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         let g2 = spec.build(Some(0x5555))?;
         let s = g1.id(0);
         let t = g1.id(1);
-        let b = ksp::bound(Orientation::Undirected, g1.node_count() as u64, g1.arc_count() as u64, 3, 6);
+        let b = ksp::bound(
+            Orientation::Undirected,
+            g1.node_count() as u64,
+            g1.arc_count() as u64,
+            3,
+            6,
+        );
         let r1 = ksp::k_shortest_paths(&g1, s, t, 3, 1, 6, registered(&b))?;
         let r2 = ksp::k_shortest_paths(&g2, s, t, 3, 1, 6, registered(&b))?;
         assert_eq!(r1, r2);
         certify(&r1, &ksp::IDENTITY, &b, |short| {
             ksp::k_shortest_paths(&g1, s, t, 3, 1, 6, short)
         })?;
-        record("ALG-KSP-001", &r1.output_digest, t0.elapsed().as_millis() as u64, "cgse+witness")?;
+        record(
+            "ALG-KSP-001",
+            &r1.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "cgse+witness",
+        )?;
     }
 
     // 8. ALG-TREACH-001
@@ -1248,7 +1322,12 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         certify(&run, &temporal::IDENTITY, &b, |short| {
             temporal::temporal_reachability(&net, "driveway", (0, 5), 8, short)
         })?;
-        record("ALG-TREACH-001", &run.output_digest, t0.elapsed().as_millis() as u64, "oracle+witness")?;
+        record(
+            "ALG-TREACH-001",
+            &run.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "oracle+witness",
+        )?;
     }
 
     // 10. ALG-FLOW-001
@@ -1267,7 +1346,12 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         certify(&r1, &flow::IDENTITY, &b, |short| {
             flow::max_flow_min_cut(&g1, s, t, CutMode::Arcs, short)
         })?;
-        record("ALG-FLOW-001", &r1.output_digest, t0.elapsed().as_millis() as u64, "cgse+witness")?;
+        record(
+            "ALG-FLOW-001",
+            &r1.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "cgse+witness",
+        )?;
     }
 
     // 11. ALG-GH-001
@@ -1284,7 +1368,12 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         certify(&r1, &gomory_hu::IDENTITY, &b, |short| {
             gomory_hu::gomory_hu_tree(&g1, short)
         })?;
-        record("ALG-GH-001", &r1.output_digest, t0.elapsed().as_millis() as u64, "cgse+witness")?;
+        record(
+            "ALG-GH-001",
+            &r1.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "cgse+witness",
+        )?;
     }
 
     // 12. ALG-MCF-001
@@ -1315,7 +1404,12 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         certify(&run, &min_cost_flow::IDENTITY, &b, |short| {
             min_cost_flow::min_cost_flow(&costs, &caps, "s", "t", 4, short)
         })?;
-        record("ALG-MCF-001", &run.output_digest, t0.elapsed().as_millis() as u64, "witness")?;
+        record(
+            "ALG-MCF-001",
+            &run.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "witness",
+        )?;
     }
 
     // 13. ALG-MATCH-001 & 14. ALG-MULTIMATCH-001
@@ -1333,26 +1427,44 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
             .allow("t2", "d0", 3)
             .allow("t2", "d2", 2);
         let prob = ab.build()?;
-        let policy = NonAssignment::Priced { left: 10, right: 10 };
+        let policy = NonAssignment::Priced {
+            left: 10,
+            right: 10,
+        };
         let b1 = assignment::match_bound(6, 6);
         let r1 = assignment::optimal_assignment(&prob, policy, registered(&b1))?;
         certify(&r1, &assignment::MATCH_IDENTITY, &b1, |short| {
             assignment::optimal_assignment(&prob, policy, short)
         })?;
-        record("ALG-MATCH-001", &r1.output_digest, t0.elapsed().as_millis() as u64, "tie-heavy+witness")?;
+        record(
+            "ALG-MATCH-001",
+            &r1.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "tie-heavy+witness",
+        )?;
 
         let b2 = assignment::multimatch_bound(6, 6, 3);
         let r2 = assignment::k_best_assignments(&prob, policy, 3, registered(&b2))?;
         certify(&r2, &assignment::MULTIMATCH_IDENTITY, &b2, |short| {
             assignment::k_best_assignments(&prob, policy, 3, short)
         })?;
-        record("ALG-MULTIMATCH-001", &r2.output_digest, t0.elapsed().as_millis() as u64, "k-best+witness")?;
+        record(
+            "ALG-MULTIMATCH-001",
+            &r2.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "k-best+witness",
+        )?;
     }
 
     // 15. ALG-SETCOVER-001 & 16. ALG-SUBMOD-001
     {
         let t0 = Instant::now();
-        let elements = vec!["z0".to_owned(), "z1".to_owned(), "z2".to_owned(), "z3".to_owned()];
+        let elements = vec![
+            "z0".to_owned(),
+            "z1".to_owned(),
+            "z2".to_owned(),
+            "z3".to_owned(),
+        ];
         let sets = vec![
             CoverSet::new("c0", &["z0".to_owned(), "z1".to_owned()])?,
             CoverSet::new("c1", &["z1".to_owned(), "z2".to_owned()])?,
@@ -1370,8 +1482,7 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
             "exact-small tie-heavy",
         )?;
 
-        let utilities: BTreeMap<String, u64> =
-            elements.iter().map(|e| (e.clone(), 10)).collect();
+        let utilities: BTreeMap<String, u64> = elements.iter().map(|e| (e.clone(), 10)).collect();
         let costs: BTreeMap<String, u64> = sets.iter().map(|s| (s.id().to_owned(), 5)).collect();
         let sub = SubmodularProblem::new(sc, &utilities, &costs, 10)?;
         let sub_ans = sub.solve(CoverBudget::default())?;
@@ -1395,12 +1506,20 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         let r1 = spanning::minimum_spanning_forest(&g1, registered(&b))?;
         let r2 = spanning::minimum_spanning_forest(&g2, registered(&b))?;
         let (_, total, comps) = oracles::minimum_spanning_forest(&g1);
-        assert_eq!((r1.output.total_weight, r1.output.components), (total, comps));
+        assert_eq!(
+            (r1.output.total_weight, r1.output.components),
+            (total, comps)
+        );
         assert_eq!(r1, r2);
         certify(&r1, &spanning::IDENTITY, &b, |short| {
             spanning::minimum_spanning_forest(&g1, short)
         })?;
-        record("ALG-MST-001", &r1.output_digest, t0.elapsed().as_millis() as u64, "oracle+cgse+witness")?;
+        record(
+            "ALG-MST-001",
+            &r1.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "oracle+cgse+witness",
+        )?;
     }
 
     // 18. ALG-STEINER-001
@@ -1411,7 +1530,13 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         for id in ["a", "b", "c", "d", "e"] {
             wb.add_node(id);
         }
-        for (u, v, w) in [("a", "b", 2), ("b", "c", 2), ("c", "d", 2), ("d", "e", 2), ("a", "e", 5)] {
+        for (u, v, w) in [
+            ("a", "b", 2),
+            ("b", "c", 2),
+            ("c", "d", 2),
+            ("d", "e", 2),
+            ("a", "e", 5),
+        ] {
             wb.add_arc(u, v, w);
         }
         let g = wb.build()?;
@@ -1421,7 +1546,12 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         certify(&run, &steiner::IDENTITY, &b, |short| {
             steiner_tree_approximation(&g, &terms, short)
         })?;
-        record("ALG-STEINER-001", &run.output_digest, t0.elapsed().as_millis() as u64, "witness")?;
+        record(
+            "ALG-STEINER-001",
+            &run.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "witness",
+        )?;
     }
 
     // 19. ALG-PPR-001 & 20. ALG-HITS-001 & 21. ALG-CENTRAL-001
@@ -1435,7 +1565,11 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         let g2 = spec.build(Some(0x9999))?;
         let (n64, m64) = (g1.node_count() as u64, g1.arc_count() as u64);
 
-        let ppr_cfg = PprConfig { alpha_ppm: 150_000, max_iterations: 20, tolerance_ppb: 1_000 };
+        let ppr_cfg = PprConfig {
+            alpha_ppm: 150_000,
+            max_iterations: 20,
+            tolerance_ppb: 1_000,
+        };
         let ppr_b = ppr::bound(n64, m64, 20);
         let s0 = g1.id(0);
         let p1 = personalized_pagerank(&g1, &[(s0, 1)], &ppr_cfg, registered(&ppr_b))?;
@@ -1444,22 +1578,44 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         certify(&p1, &ppr::IDENTITY, &ppr_b, |short| {
             personalized_pagerank(&g1, &[(s0, 1)], &ppr_cfg, short)
         })?;
-        record("ALG-PPR-001", &p1.output_digest, t0.elapsed().as_millis() as u64, "cgse+witness")?;
+        record(
+            "ALG-PPR-001",
+            &p1.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "cgse+witness",
+        )?;
 
-        let hits_cfg = HitsConfig { max_iterations: 20, tolerance_ppb: 1_000 };
+        let hits_cfg = HitsConfig {
+            max_iterations: 20,
+            tolerance_ppb: 1_000,
+        };
         let hits_b = hits::bound(n64, m64, 20);
         let h1 = hits(&g1, &hits_cfg, registered(&hits_b))?;
         let h2 = hits(&g2, &hits_cfg, registered(&hits_b))?;
         assert_eq!(h1, h2);
-        certify(&h1, &hits::IDENTITY, &hits_b, |short| hits(&g1, &hits_cfg, short))?;
-        record("ALG-HITS-001", &h1.output_digest, t0.elapsed().as_millis() as u64, "cgse+witness")?;
+        certify(&h1, &hits::IDENTITY, &hits_b, |short| {
+            hits(&g1, &hits_cfg, short)
+        })?;
+        record(
+            "ALG-HITS-001",
+            &h1.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "cgse+witness",
+        )?;
 
         let cen_b = centrality::bound(n64, m64);
         let c1 = centrality_family(&g1, registered(&cen_b))?;
         let c2 = centrality_family(&g2, registered(&cen_b))?;
         assert_eq!(c1, c2);
-        certify(&c1, &centrality::IDENTITY, &cen_b, |short| centrality_family(&g1, short))?;
-        record("ALG-CENTRAL-001", &c1.output_digest, t0.elapsed().as_millis() as u64, "cgse+witness")?;
+        certify(&c1, &centrality::IDENTITY, &cen_b, |short| {
+            centrality_family(&g1, short)
+        })?;
+        record(
+            "ALG-CENTRAL-001",
+            &c1.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "cgse+witness",
+        )?;
     }
 
     // 22. ALG-COMM-001 & 23. ALG-SPECTRAL-001
@@ -1476,8 +1632,15 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         let cm1 = community_detection(&g1, 8, registered(&comm_b))?;
         let cm2 = community_detection(&g2, 8, registered(&comm_b))?;
         assert_eq!(cm1, cm2);
-        certify(&cm1, &community::IDENTITY, &comm_b, |short| community_detection(&g1, 8, short))?;
-        record("ALG-COMM-001", &cm1.output_digest, t0.elapsed().as_millis() as u64, "cgse+witness")?;
+        certify(&cm1, &community::IDENTITY, &comm_b, |short| {
+            community_detection(&g1, 8, short)
+        })?;
+        record(
+            "ALG-COMM-001",
+            &cm1.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "cgse+witness",
+        )?;
 
         let sp_cfg = SpectralConfig {
             max_iterations: 25,
@@ -1491,7 +1654,12 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         certify(&sp1, &spectral::IDENTITY, &sp_b, |short| {
             spectral_change_detection(&g1, &sp_cfg, short)
         })?;
-        record("ALG-SPECTRAL-001", &sp1.output_digest, t0.elapsed().as_millis() as u64, "cgse+witness")?;
+        record(
+            "ALG-SPECTRAL-001",
+            &sp1.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "cgse+witness",
+        )?;
     }
 
     // 24. ALG-INTERDICT-001 & 25. ALG-RELIABILITY-001
@@ -1506,10 +1674,7 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         wb.add_arc("entry", "hall", 1).add_arc("hall", "vault", 1);
         let g = wb.build()?;
         let query = InterdictionQuery {
-            observers: BTreeMap::from([(
-                "hall".to_owned(),
-                BTreeSet::from(["cam-1".to_owned()]),
-            )]),
+            observers: BTreeMap::from([("hall".to_owned(), BTreeSet::from(["cam-1".to_owned()]))]),
             costs: BTreeMap::from([("cam-1".to_owned(), 5)]),
             entries: BTreeSet::from(["entry".to_owned()]),
             targets: BTreeSet::from(["vault".to_owned()]),
@@ -1519,24 +1684,35 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         certify(&ir, &interdiction::IDENTITY, &ib, |short| {
             interdiction::interdiction(&g, &query, short)
         })?;
-        record("ALG-INTERDICT-001", &ir.output_digest, t0.elapsed().as_millis() as u64, "witness")?;
+        record(
+            "ALG-INTERDICT-001",
+            &ir.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "witness",
+        )?;
 
-        let zones = vec![("porch".to_owned(), vec!["cam-a".to_owned(), "cam-b".to_owned()])];
-        let domains = vec![
-            DomainSpec {
-                id: "pwr:poe".to_owned(),
-                lo_ppm: 10_000,
-                hi_ppm: 50_000,
-                members: BTreeSet::from(["cam-a".to_owned(), "cam-b".to_owned()]),
-            },
-        ];
+        let zones = vec![(
+            "porch".to_owned(),
+            vec!["cam-a".to_owned(), "cam-b".to_owned()],
+        )];
+        let domains = vec![DomainSpec {
+            id: "pwr:poe".to_owned(),
+            lo_ppm: 10_000,
+            hi_ppm: 50_000,
+            members: BTreeSet::from(["cam-a".to_owned(), "cam-b".to_owned()]),
+        }];
         let model = ReliabilityModel::new(&zones, &domains)?;
         let rb = reliability::bound(1, 2, 1);
         let rr = reliability::reliability_bounds(&model, registered(&rb))?;
         certify(&rr, &reliability::IDENTITY, &rb, |short| {
             reliability::reliability_bounds(&model, short)
         })?;
-        record("ALG-RELIABILITY-001", &rr.output_digest, t0.elapsed().as_millis() as u64, "shared-domain+witness")?;
+        record(
+            "ALG-RELIABILITY-001",
+            &rr.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "shared-domain+witness",
+        )?;
     }
 
     // 26. ALG-FACTOR-001 & 27. ALG-ZSET-001
@@ -1545,16 +1721,37 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         assert_registered(&factorized_join::IDENTITY)?;
         assert_registered(&zset::IDENTITY)?;
         let domain: Vec<String> = (0..4).map(node_id).collect();
-        let pairs01 = vec![(domain[0].clone(), domain[1].clone()), (domain[1].clone(), domain[2].clone())];
-        let pairs12 = vec![(domain[1].clone(), domain[2].clone()), (domain[2].clone(), domain[0].clone())];
+        let pairs01 = vec![
+            (domain[0].clone(), domain[1].clone()),
+            (domain[1].clone(), domain[2].clone()),
+        ];
+        let pairs12 = vec![
+            (domain[1].clone(), domain[2].clone()),
+            (domain[2].clone(), domain[0].clone()),
+        ];
         let pairs02 = vec![(domain[0].clone(), domain[2].clone())];
         let prob = FactorJoinProblem {
             variables: vec!["v0".to_owned(), "v1".to_owned(), "v2".to_owned()],
             domain: domain.clone(),
             relations: vec![
-                PatternRelation { name: "R01".to_owned(), left_var: 0, right_var: 1, pairs: pairs01 },
-                PatternRelation { name: "R12".to_owned(), left_var: 1, right_var: 2, pairs: pairs12 },
-                PatternRelation { name: "R02".to_owned(), left_var: 0, right_var: 2, pairs: pairs02 },
+                PatternRelation {
+                    name: "R01".to_owned(),
+                    left_var: 0,
+                    right_var: 1,
+                    pairs: pairs01,
+                },
+                PatternRelation {
+                    name: "R12".to_owned(),
+                    left_var: 1,
+                    right_var: 2,
+                    pairs: pairs12,
+                },
+                PatternRelation {
+                    name: "R02".to_owned(),
+                    left_var: 0,
+                    right_var: 2,
+                    pairs: pairs02,
+                },
             ],
         };
         let fb = factorized_join::bound(4, 5, 3);
@@ -1562,7 +1759,12 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         certify(&fr, &factorized_join::IDENTITY, &fb, |short| {
             factorized_free_join(&prob, short)
         })?;
-        record("ALG-FACTOR-001", &fr.output_digest, t0.elapsed().as_millis() as u64, "triangle-join+witness")?;
+        record(
+            "ALG-FACTOR-001",
+            &fr.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "triangle-join+witness",
+        )?;
 
         let state = ZSetGraphState {
             nodes: ZSet::from_iter_checked([("a".to_owned(), 1), ("b".to_owned(), 1)])?,
@@ -1578,7 +1780,12 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         certify(&zr, &zset::IDENTITY, &zb, |short| {
             zset_incremental_maintenance(&state, &delta, short)
         })?;
-        record("ALG-ZSET-001", &zr.output_digest, t0.elapsed().as_millis() as u64, "dbsp+witness")?;
+        record(
+            "ALG-ZSET-001",
+            &zr.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "dbsp+witness",
+        )?;
     }
 
     // 28..36: The 9 gap families (`FACILITY`, `ISO`, `MOTIF`, `SUBISO`, `KCORE`, `PLANAR`, `LINKPRED`, `CDS`, `HYPER`)
@@ -1591,12 +1798,30 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
             max_facilities: 2,
             min_distinct_failure_domains: 2,
             candidates: vec![
-                FacilityCandidate { facility_id: "f0".to_owned(), opening_cost: 10, capacity: 5, failure_domain: "p0".to_owned(), privacy_excluded: false },
-                FacilityCandidate { facility_id: "f1".to_owned(), opening_cost: 10, capacity: 5, failure_domain: "p1".to_owned(), privacy_excluded: false },
+                FacilityCandidate {
+                    facility_id: "f0".to_owned(),
+                    opening_cost: 10,
+                    capacity: 5,
+                    failure_domain: "p0".to_owned(),
+                    privacy_excluded: false,
+                },
+                FacilityCandidate {
+                    facility_id: "f1".to_owned(),
+                    opening_cost: 10,
+                    capacity: 5,
+                    failure_domain: "p1".to_owned(),
+                    privacy_excluded: false,
+                },
             ],
             demands: vec![
-                DemandPoint { demand_id: "d0".to_owned(), weight: 2 },
-                DemandPoint { demand_id: "d1".to_owned(), weight: 2 },
+                DemandPoint {
+                    demand_id: "d0".to_owned(),
+                    weight: 2,
+                },
+                DemandPoint {
+                    demand_id: "d1".to_owned(),
+                    weight: 2,
+                },
             ],
             distances: BTreeMap::from([
                 (("f0".to_owned(), "d0".to_owned()), 1),
@@ -1610,17 +1835,28 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         certify(&run, &facility::IDENTITY, &b, |short| {
             solve_facility_placement(&prob, short, &|| false)
         })?;
-        record("ALG-FACILITY-001", &run.output_digest, t0.elapsed().as_millis() as u64, "exact+witness")?;
+        record(
+            "ALG-FACILITY-001",
+            &run.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "exact+witness",
+        )?;
 
         // 29. ALG-ISO-001
         let t0 = Instant::now();
         assert_registered(&isomorphism::IDENTITY)?;
         let g1 = LabeledMultigraph {
-            nodes: BTreeMap::from([("a".to_owned(), "X".to_owned()), ("b".to_owned(), "Y".to_owned())]),
+            nodes: BTreeMap::from([
+                ("a".to_owned(), "X".to_owned()),
+                ("b".to_owned(), "Y".to_owned()),
+            ]),
             edges: vec![("a".to_owned(), "b".to_owned(), "e".to_owned())],
         };
         let g2 = LabeledMultigraph {
-            nodes: BTreeMap::from([("p".to_owned(), "X".to_owned()), ("q".to_owned(), "Y".to_owned())]),
+            nodes: BTreeMap::from([
+                ("p".to_owned(), "X".to_owned()),
+                ("q".to_owned(), "Y".to_owned()),
+            ]),
             edges: vec![("p".to_owned(), "q".to_owned(), "e".to_owned())],
         };
         let b = isomorphism::bound(2, 1, 2, 50);
@@ -1628,7 +1864,12 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         certify(&run, &isomorphism::IDENTITY, &b, |short| {
             compare_and_verify_isomorphism(&g1, &g2, 2, 50, short, &|| false)
         })?;
-        record("ALG-ISO-001", &run.output_digest, t0.elapsed().as_millis() as u64, "exact+witness")?;
+        record(
+            "ALG-ISO-001",
+            &run.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "exact+witness",
+        )?;
 
         // 30. ALG-MOTIF-001
         let t0 = Instant::now();
@@ -1637,14 +1878,21 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         for id in ["n0", "n1", "n2", "n3"] {
             wb.add_node(id);
         }
-        wb.add_arc("n0", "n1", 1).add_arc("n1", "n2", 1).add_arc("n2", "n0", 1);
+        wb.add_arc("n0", "n1", 1)
+            .add_arc("n1", "n2", 1)
+            .add_arc("n2", "n0", 1);
         let g = wb.build()?;
         let b = motif::bound(4);
         let run = triadic_census_and_motifs(&g, registered(&b), &|| false)?;
         certify(&run, &motif::IDENTITY, &b, |short| {
             triadic_census_and_motifs(&g, short, &|| false)
         })?;
-        record("ALG-MOTIF-001", &run.output_digest, t0.elapsed().as_millis() as u64, "man-16+witness")?;
+        record(
+            "ALG-MOTIF-001",
+            &run.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "man-16+witness",
+        )?;
 
         // 31. ALG-SUBISO-001
         let t0 = Instant::now();
@@ -1660,9 +1908,16 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
             &|| false,
         )?;
         certify(&run, &subiso::IDENTITY, &b, |short| {
-            match_subgraph_bounded(&g1, &g2, SubgraphMatchMode::Induced, 5, 100, short, &|| false)
+            match_subgraph_bounded(&g1, &g2, SubgraphMatchMode::Induced, 5, 100, short, &|| {
+                false
+            })
         })?;
-        record("ALG-SUBISO-001", &run.output_digest, t0.elapsed().as_millis() as u64, "vf2+witness")?;
+        record(
+            "ALG-SUBISO-001",
+            &run.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "vf2+witness",
+        )?;
 
         // 32. ALG-KCORE-001
         let t0 = Instant::now();
@@ -1680,7 +1935,12 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         certify(&run, &kcore::IDENTITY, &b, |short| {
             decompose_k_core_and_truss(&ug, &BTreeMap::new(), short, &|| false)
         })?;
-        record("ALG-KCORE-001", &run.output_digest, t0.elapsed().as_millis() as u64, "core+truss+witness")?;
+        record(
+            "ALG-KCORE-001",
+            &run.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "core+truss+witness",
+        )?;
 
         // 33. ALG-PLANAR-001
         let t0 = Instant::now();
@@ -1695,16 +1955,29 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         certify(&run, &planar::IDENTITY, &b, |short| {
             check_declared_layer_planarity(&ug, &layer, short, &|| false)
         })?;
-        record("ALG-PLANAR-001", &run.output_digest, t0.elapsed().as_millis() as u64, "dmp+witness")?;
+        record(
+            "ALG-PLANAR-001",
+            &run.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "dmp+witness",
+        )?;
 
         // 34. ALG-LINKPRED-001
         let t0 = Instant::now();
         assert_registered(&link_pred::IDENTITY)?;
         let ctx = LinkVerifierContext {
             model_generation: Generation(1),
-            evidence_backed_nodes: ["a", "b", "c", "d"].into_iter().map(str::to_owned).collect(),
-            temporally_geometrically_feasible_pairs: [("a".to_owned(), "d".to_owned())].into_iter().collect(),
-            capability_visible_nodes: ["a", "b", "c", "d"].into_iter().map(str::to_owned).collect(),
+            evidence_backed_nodes: ["a", "b", "c", "d"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            temporally_geometrically_feasible_pairs: [("a".to_owned(), "d".to_owned())]
+                .into_iter()
+                .collect(),
+            capability_visible_nodes: ["a", "b", "c", "d"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
             contradicted_pairs: BTreeSet::new(),
             max_suggestions: 5,
         };
@@ -1713,7 +1986,12 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         certify(&run, &link_pred::IDENTITY, &b, |short| {
             predict_and_verify_links(&ug, &ctx, short, &|| false)
         })?;
-        record("ALG-LINKPRED-001", &run.output_digest, t0.elapsed().as_millis() as u64, "advisory+verifier+witness")?;
+        record(
+            "ALG-LINKPRED-001",
+            &run.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "advisory+verifier+witness",
+        )?;
 
         // 35. ALG-CDS-001
         let t0 = Instant::now();
@@ -1729,32 +2007,40 @@ fn int_fnx_001_all_36_registered_algorithms_differential_cgse_and_witnesses() ->
         certify(&run, &cds::IDENTITY, &b, |short| {
             compute_resilient_cds_backbone(&ug, &cds_cfg, short, &|| false)
         })?;
-        record("ALG-CDS-001", &run.output_digest, t0.elapsed().as_millis() as u64, "cds+witness")?;
+        record(
+            "ALG-CDS-001",
+            &run.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "cds+witness",
+        )?;
 
         // 36. ALG-HYPER-001
         let t0 = Instant::now();
         assert_registered(&hypergraph::IDENTITY)?;
         let hg = NativeHypergraph {
             mode: HypergraphMode::NativeHypergraph,
-            factors: vec![
-                HyperFactorSpec {
-                    factor_id: "f0".to_owned(),
-                    members: BTreeSet::from([
-                        ("e0".to_owned(), "obs".to_owned()),
-                        ("e1".to_owned(), "zone".to_owned()),
-                        ("e2".to_owned(), "occ".to_owned()),
-                    ]),
-                    uncertainty_bps: 100,
-                    provenance: "vis".to_owned(),
-                },
-            ],
+            factors: vec![HyperFactorSpec {
+                factor_id: "f0".to_owned(),
+                members: BTreeSet::from([
+                    ("e0".to_owned(), "obs".to_owned()),
+                    ("e1".to_owned(), "zone".to_owned()),
+                    ("e2".to_owned(), "occ".to_owned()),
+                ]),
+                uncertainty_bps: 100,
+                provenance: "vis".to_owned(),
+            }],
         };
         let b = hypergraph::bound(3, 1);
         let run = analyze_native_hypergraph(&hg, 1, registered(&b), &|| false)?;
         certify(&run, &hypergraph::IDENTITY, &b, |short| {
             analyze_native_hypergraph(&hg, 1, short, &|| false)
         })?;
-        record("ALG-HYPER-001", &run.output_digest, t0.elapsed().as_millis() as u64, "s-walk+hitting-set+witness")?;
+        record(
+            "ALG-HYPER-001",
+            &run.output_digest,
+            t0.elapsed().as_millis() as u64,
+            "s-walk+hitting-set+witness",
+        )?;
     }
 
     // Final exact 36/36 registry closure assertion!

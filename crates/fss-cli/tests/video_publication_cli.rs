@@ -166,12 +166,15 @@ fn read_output(reader: impl Read, exceeded: &AtomicBool) -> io::Result<Vec<u8>> 
     Ok(bytes)
 }
 fn run(args: &[OsString]) -> Test<Output> {
-    let mut child = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-video"))
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let mut child = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-video",
+    ))
+    .args(args)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()?;
     let stdout = child.stdout.take().ok_or("stdout")?;
     let stderr = child.stderr.take().ok_or("stderr")?;
     let exceeded = AtomicBool::new(false);

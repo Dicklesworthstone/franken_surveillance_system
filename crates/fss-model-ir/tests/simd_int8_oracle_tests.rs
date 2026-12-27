@@ -87,7 +87,8 @@ fn simd_int8_per_channel_matmul_matches_f32_reference_within_certified_margin() 
     let b = deterministic_matrix(k * n, 0xB0B_002, 1.0);
     let f32_ref = f32_reference_matmul(&a, m, k, &b, n);
 
-    let qwt = QuantizedWeightTensor::calibrate_symmetric_i8_per_channel("rhs_i8", vec![k, n], 1, &b)?;
+    let qwt =
+        QuantizedWeightTensor::calibrate_symmetric_i8_per_channel("rhs_i8", vec![k, n], 1, &b)?;
     assert_eq!(qwt.scheme, QuantScheme::SymmetricInt8PerChannel { axis: 1 });
     assert_eq!(qwt.accumulator_dtype, AccumulatorDType::I32);
     qwt.verify_integrity()?;
@@ -155,7 +156,10 @@ fn simd_groupwise_int4_matmul_matches_dequantized_reference_within_1e5() -> Test
     let b = deterministic_matrix(k * n, 0x0D00_D004, 1.0);
 
     let qwt = QuantizedWeightTensor::calibrate_groupwise_i4("rhs_i4", vec![k, n], 64, &b)?;
-    assert_eq!(qwt.scheme, QuantScheme::GroupWiseInt4WeightOnly { group_size: 64 });
+    assert_eq!(
+        qwt.scheme,
+        QuantScheme::GroupWiseInt4WeightOnly { group_size: 64 }
+    );
     qwt.verify_integrity()?;
     // Verify genuine 4-bit compression (2 weights per byte vs 4 bytes/weight in F32 = 8x smaller!).
     assert_eq!(qwt.packed_bytes.len(), (k * n).div_ceil(2));
@@ -185,7 +189,10 @@ fn simd_groupwise_int4_matmul_matches_dequantized_reference_within_1e5() -> Test
         digest_f32s(&a),
         digest_f32s(&simd_out),
         "pass",
-        &format!("max_abs_dq={max_abs_dq:.7} packed_bytes={}", qwt.packed_bytes.len()),
+        &format!(
+            "max_abs_dq={max_abs_dq:.7} packed_bytes={}",
+            qwt.packed_bytes.len()
+        ),
     );
     Ok(())
 }
@@ -195,7 +202,8 @@ fn simd_quantized_matmul_fails_closed_on_nan_activation_and_corrupt_weights() ->
     let (m, k, n) = (4usize, 64usize, 16usize);
     let a = deterministic_matrix(m * k, 0x0FAC_E005, 1.0);
     let b = deterministic_matrix(k * n, 0x0CAF_E006, 1.0);
-    let mut qwt = QuantizedWeightTensor::calibrate_symmetric_i8_per_channel("rhs", vec![k, n], 1, &b)?;
+    let mut qwt =
+        QuantizedWeightTensor::calibrate_symmetric_i8_per_channel("rhs", vec![k, n], 1, &b)?;
 
     // 1. NaN activation MUST fail closed cleanly so callers trigger automatic ScalarExecutor fallback!
     let mut bad_a = a.clone();

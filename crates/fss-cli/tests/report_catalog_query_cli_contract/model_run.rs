@@ -226,7 +226,10 @@ fn scalar_receipts_expose_real_handles_and_native_run_selection_without_payload_
     let run_identity = field(model_run, "run_identity")?
         .text()
         .ok_or("run identity")?;
-    let mut native_read = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"));
+    let mut native_read = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-infer",
+    ));
     native_read
         .arg("read")
         .arg("--root")

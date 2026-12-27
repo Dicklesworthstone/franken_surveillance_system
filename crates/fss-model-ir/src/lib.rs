@@ -32,12 +32,12 @@ pub mod node;
 /// Bounded offline ONNX conversion; no external execution, downloads or model activation.
 pub mod onnx;
 pub mod op;
+/// Machine-readable operator dtype/layout/alias/numeric semantics and checked resource formulas (`MODEL-OPERATOR-001`).
+pub mod op_semantics;
 /// Bounded, evidence-localized pure-Rust open-vocabulary verification lane (FSS-079).
 pub mod open_vocab_verifier;
 /// Open-set novelty escalation without threat laundering (OPENSET-NOVELTY-001).
 pub mod openset_novelty;
-/// Machine-readable operator dtype/layout/alias/numeric semantics and checked resource formulas (`MODEL-OPERATOR-001`).
-pub mod op_semantics;
 /// Held-out perception cascade evaluation harness (`FSS-080` / `WP-090`).
 pub mod perception_eval_harness;
 pub mod port;
@@ -61,10 +61,9 @@ pub use canonical::{
 };
 pub use decision_card::{
     CANARY_EVIDENCE_DOMAIN, CanaryDisposition, CanaryEvidence, CanaryRollbackThresholds,
-    ClampedModelOption, DominatedModelOption, MAX_CANARY_TRAFFIC_PPM,
-    MAX_MODEL_CARD_INVALIDATORS, MAX_MODEL_CARD_OPTIONS, MAX_MODEL_CARD_TEXT_BYTES,
-    MAX_MODEL_CARD_WIRE_BYTES, MODEL_CARD_MAGIC, MODEL_CARD_VERSION,
-    MODEL_DECISION_CARD_DOMAIN, MODEL_DECISION_CARD_FAMILY_ID,
+    ClampedModelOption, DominatedModelOption, MAX_CANARY_TRAFFIC_PPM, MAX_MODEL_CARD_INVALIDATORS,
+    MAX_MODEL_CARD_OPTIONS, MAX_MODEL_CARD_TEXT_BYTES, MAX_MODEL_CARD_WIRE_BYTES, MODEL_CARD_MAGIC,
+    MODEL_CARD_VERSION, MODEL_DECISION_CARD_DOMAIN, MODEL_DECISION_CARD_FAMILY_ID,
     MODEL_DECISION_CARD_SAFE_FALLBACK, ModelCardError, ModelCardGuidance, ModelDecisionCard,
     ModelDecisionCardBuilder, ModelDecisionContext, ModelFrontierOption, ModelObjectiveVector,
     ModelRolloutCandidate, ModelRolloutPhase, evaluate_canary_health,

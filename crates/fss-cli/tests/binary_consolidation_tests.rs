@@ -105,7 +105,8 @@ fn walk_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> TestResult {
 }
 
 #[test]
-fn rc_t15_workspace_builds_exact_three_production_binaries_and_never_links_qual_sim() -> TestResult {
+fn rc_t15_workspace_builds_exact_three_production_binaries_and_never_links_qual_sim() -> TestResult
+{
     let t0 = Instant::now();
     let root = repo_root()?;
 
@@ -124,7 +125,13 @@ fn rc_t15_workspace_builds_exact_three_production_binaries_and_never_links_qual_
     // 2. Query authoritative `cargo metadata --no-deps --format-version 1 --offline`.
     let meta_out = Command::new("cargo")
         .current_dir(&root)
-        .args(["metadata", "--no-deps", "--format-version", "1", "--offline"])
+        .args([
+            "metadata",
+            "--no-deps",
+            "--format-version",
+            "1",
+            "--offline",
+        ])
         .output()?;
     assert!(
         meta_out.status.success(),

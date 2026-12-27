@@ -8,8 +8,8 @@ use fss_core::{CanonicalEncoder, ContentDigest, ContractError, SensorId, StreamI
 use fss_reference::ingest::live_corroborate::LiveObservation;
 use fss_reference::ingest::model_pool::{FramePixelInput, ModelDetectionSummary, ModelPoolError};
 use fss_reference::ingest::privacy_mask::{
-    ColorimetrySpec, MaskBinding, MaskedFrameView, PrivacyMaskError, SealedRawFrame,
-    lineage_bytes, lineage_digest,
+    ColorimetrySpec, MaskBinding, MaskedFrameView, PrivacyMaskError, SealedRawFrame, lineage_bytes,
+    lineage_digest,
 };
 
 use super::{PerceptionEngine, PerceptionTickOutcome, tracking_error};
@@ -470,7 +470,14 @@ impl PerceptionEngine {
         &self,
         frame: &CameraFrame,
         epoch_override: Option<u64>,
-    ) -> Result<(FramePixelInput, Arc<MaskedFrameView>, Option<PerceptionPrivacyReceipt>), DaemonError> {
+    ) -> Result<
+        (
+            FramePixelInput,
+            Arc<MaskedFrameView>,
+            Option<PerceptionPrivacyReceipt>,
+        ),
+        DaemonError,
+    > {
         let mask_epoch = epoch_override.unwrap_or_else(|| {
             self.privacy_bindings
                 .get(&frame.sensor_id)

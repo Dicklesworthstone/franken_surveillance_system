@@ -419,11 +419,14 @@ mod linux_dbus_t03 {
                         let _ctype = bc.str();
                         let _replace = bc.u32();
                         st.next_item_id += 1;
-                        let item_path =
-                            format!("/org/freedesktop/secrets/collection/default/{}", st.next_item_id);
+                        let item_path = format!(
+                            "/org/freedesktop/secrets/collection/default/{}",
+                            st.next_item_id
+                        );
                         let svc = attrs.get("service").cloned().unwrap_or_default();
                         let acct = attrs.get("account").cloned().unwrap_or_default();
-                        st.items.insert((svc, acct), (item_path.clone(), secret_val));
+                        st.items
+                            .insert((svc, acct), (item_path.clone(), secret_val));
                         let mut b = Vec::new();
                         push_str(&mut b, &item_path);
                         push_str(&mut b, "/");
@@ -746,7 +749,11 @@ mod linux_dbus_t03 {
         lstop.store(true, Ordering::Release);
         let _ = lsrv.join();
         if err.error_id() != ERR_SECRET_VAULT_LOCKED_001 {
-            return Err(format!("expected {ERR_SECRET_VAULT_LOCKED_001}, got {}", err.error_id()).into());
+            return Err(format!(
+                "expected {ERR_SECRET_VAULT_LOCKED_001}, got {}",
+                err.error_id()
+            )
+            .into());
         }
         logger.emit(
             test_name,

@@ -1375,8 +1375,8 @@ pub fn run_reference_slo_agent_robustness_001_campaign(
         let mut aff_bytes = 0u64;
         let mut invalid_aff = 0u32;
         for aff in &affordances {
-            aff_bytes =
-                aff_bytes.saturating_add(fss_core::CanonicalEncode::canonical_bytes(aff).len() as u64);
+            aff_bytes = aff_bytes
+                .saturating_add(fss_core::CanonicalEncode::canonical_bytes(aff).len() as u64);
             if aff.validate_against(&envelope).is_err() {
                 invalid_aff += 1;
             }

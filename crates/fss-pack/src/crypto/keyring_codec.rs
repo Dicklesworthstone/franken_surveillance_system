@@ -320,8 +320,8 @@ pub(super) fn verify_catalog_frame(
 }
 
 pub(super) fn read_catalog_bytes(path: &Path) -> Result<Vec<u8>, PackError> {
-    let meta = fs::symlink_metadata(path)
-        .map_err(|err| PackError::io(PackIoOperation::Metadata, err))?;
+    let meta =
+        fs::symlink_metadata(path).map_err(|err| PackError::io(PackIoOperation::Metadata, err))?;
     if !meta.is_file() || meta.len() > MAX_KEY_CATALOG_BYTES {
         return Err(PackError::CryptoFormat {
             detail: "key catalog must be a bounded regular non-symlink file".to_owned(),
@@ -354,12 +354,12 @@ pub(super) fn lock_catalog_writer(path: &Path) -> Result<File, PackError> {
         detail: "catalog path has no parent directory".to_owned(),
     })?;
     fs::create_dir_all(parent).map_err(|err| PackError::io(PackIoOperation::CreateDir, err))?;
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| PackError::InvalidConfig {
-            detail: "catalog filename must be valid UTF-8".to_owned(),
-        })?;
+    let name =
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| PackError::InvalidConfig {
+                detail: "catalog filename must be valid UTF-8".to_owned(),
+            })?;
     let mut options = OpenOptions::new();
     options.read(true).write(true).create_new(true);
     #[cfg(unix)]

@@ -27,9 +27,7 @@ use fss_core::semantic_observer::{
     ObserverExecutionTier, ObserverLineage, ObserverResetReason, QuestionContract, QuestionSpec,
 };
 use fss_core::text_sanitize::{is_forbidden_control_or_format, reject_secret_in_endpoint};
-use fss_core::{
-    CaptureInterval, ClockBasis, KnowledgeState, SensorId, TimestampNs, validate_id,
-};
+use fss_core::{CaptureInterval, ClockBasis, KnowledgeState, SensorId, TimestampNs, validate_id};
 use fss_runtime::network_zone::{
     ERR_NET_CANCELLED_001, ERR_NET_INVALID_INPUT_001, ERR_NET_SSRF_OR_DNS_PIN_001,
 };
@@ -952,7 +950,11 @@ mod tests {
         };
         assert_eq!(denied.error_code(), ERR_OBSERVER_EGRESS_DENIED_001);
         assert!(!denied.is_retryable());
-        assert!(denied.to_string().contains("ERR-NET-REMOTE-MODEL-PRIVACY-001"));
+        assert!(
+            denied
+                .to_string()
+                .contains("ERR-NET-REMOTE-MODEL-PRIVACY-001")
+        );
 
         let redacted = ObserverTransportError::PrivacyRedacted {
             masked_area_ppm: 980_000,
@@ -972,7 +974,10 @@ mod tests {
             detail: "connect expired".to_owned(),
         };
         assert!(timeout.is_retryable());
-        assert_eq!(timeout.knowledge_state(), Some(KnowledgeState::Indeterminate));
+        assert_eq!(
+            timeout.knowledge_state(),
+            Some(KnowledgeState::Indeterminate)
+        );
 
         let lease = ObserverTransportError::LeaseExpired {
             detail: "ttl reached".to_owned(),

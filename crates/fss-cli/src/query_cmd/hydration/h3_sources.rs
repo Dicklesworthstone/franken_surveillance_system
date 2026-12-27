@@ -15,7 +15,10 @@ use super::{HydrationError, HydrationTarget, is_valid_sha256};
 
 pub(super) enum VisualSource<'owner, 'authority> {
     Native(NativeRetainedImport<'owner, 'authority>),
-    File { retained: RetainedFileImport, event_capsules: Option<BTreeMap<usize, ContentDigest>> },
+    File {
+        retained: RetainedFileImport,
+        event_capsules: Option<BTreeMap<usize, ContentDigest>>,
+    },
 }
 
 pub(super) struct SelectedSource<'owner, 'authority> {
@@ -37,11 +40,19 @@ pub(super) fn prepare_sources<'owner, 'authority>(
     cx: &ReplayCx,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<VisualSources<'owner, 'authority>, HydrationError> {
-    if let HydrationTarget::Event { event_id, revision_digest } = &request.target {
+    if let HydrationTarget::Event {
+        event_id,
+        revision_digest,
+    } = &request.target
+    {
         let native = event_sources(
-            owner, event_id, *revision_digest, request.limits.max_h3_frames,
+            owner,
+            event_id,
+            *revision_digest,
+            request.limits.max_h3_frames,
             &request.segment_indices,
-        ).map_err(native_h3_error)?;
+        )
+        .map_err(native_h3_error)?;
         if !native.is_empty() {
             let mut entries = Vec::with_capacity(native.len());
             let mut proof_pointers = Vec::new();
@@ -67,26 +78,40 @@ pub(super) fn prepare_sources<'owner, 'authority>(
         ));
     };
     if !is_valid_sha256(import_id) {
-        return Err(HydrationError::InvalidRequest("import_id must be a canonical nonzero SHA-256 digest".into()));
+        return Err(HydrationError::InvalidRequest(
+            "import_id must be a canonical nonzero SHA-256 digest".into(),
+        ));
     }
-    let frame_indices = if request.segment_indices.is_empty() { vec![0] } else { request.segment_indices.clone() };
+    let frame_indices = if request.segment_indices.is_empty() {
+        vec![0]
+    } else {
+        request.segment_indices.clone()
+    };
     let target_label = format!("import:{}", import_id.to_text());
     let source = match NativeRetainedImport::open(owner, import_id).map_err(native_h3_error)? {
         Some(native) => VisualSource::Native(native),
         None => {
-            let retained = RetainedFileImport::open(owner, import_id, RetainedReadLimits::default(), cx)
-                .map_err(|err| {
-                    if err.stable_id() == Some("ERR-EVIDENCE-DELETED-001") {
-                        HydrationError::EvidenceDeleted("retained import is deleted".into())
-                    } else {
-                        HydrationError::NotFound(format!("retained import unavailable: {err}"))
-                    }
-                })?;
-            VisualSource::File { retained, event_capsules: None }
+            let retained =
+                RetainedFileImport::open(owner, import_id, RetainedReadLimits::default(), cx)
+                    .map_err(|err| {
+                        if err.stable_id() == Some("ERR-EVIDENCE-DELETED-001") {
+                            HydrationError::EvidenceDeleted("retained import is deleted".into())
+                        } else {
+                            HydrationError::NotFound(format!("retained import unavailable: {err}"))
+                        }
+                    })?;
+            VisualSource::File {
+                retained,
+                event_capsules: None,
+            }
         }
     };
     Ok(VisualSources {
-        entries: vec![SelectedSource { import_id, frame_indices, source }],
+        entries: vec![SelectedSource {
+            import_id,
+            frame_indices,
+            source,
+        }],
         target_label,
         proof_pointers: Vec::new(),
     })

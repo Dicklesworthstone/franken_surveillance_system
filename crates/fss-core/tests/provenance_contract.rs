@@ -3965,14 +3965,7 @@ fn test_prov_002_through_006_complete_row_semantics_laundering_matrix_and_wire_t
         &'a [ProvenanceClass],
     );
     let rows: [ProvRowSpec<'_>; 5] = [
-        (
-            Derived,
-            "PROV-002",
-            "derived",
-            2,
-            false,
-            &[Observed],
-        ),
+        (Derived, "PROV-002", "derived", 2, false, &[Observed]),
         (
             Predicted,
             "PROV-003",
@@ -3996,7 +3989,14 @@ fn test_prov_002_through_006_complete_row_semantics_laundering_matrix_and_wire_t
             false,
             &[Observed, Derived, OperatorAsserted, Policy],
         ),
-        (OperatorAsserted, "PROV-005", "operator_asserted", 5, true, &[]),
+        (
+            OperatorAsserted,
+            "PROV-005",
+            "operator_asserted",
+            5,
+            true,
+            &[],
+        ),
         (
             VendorClaimed,
             "PROV-006",
@@ -4027,7 +4027,11 @@ fn test_prov_002_through_006_complete_row_semantics_laundering_matrix_and_wire_t
         assert_eq!(prov.may_authorize_irreversible_effect(), expected_auth);
 
         // Check every single target in ALL_CLASSES for both the matrix predicate AND live cell check.
-        let prior = class_cell(&format!("claim:matrix:{expected_name}"), prov, vec![shared_evidence])?;
+        let prior = class_cell(
+            &format!("claim:matrix:{expected_name}"),
+            prov,
+            vec![shared_evidence],
+        )?;
         for target in ALL_CLASSES {
             let should_launder = forbidden_targets.contains(&target);
             assert_eq!(

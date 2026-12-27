@@ -262,11 +262,14 @@ fn utc_cli_retains_every_unknown_time_candidate_and_preserves_conditional_clock_
     fs::rename(&archive, directory.0.join("offline archive"))?;
     for identity in imported {
         let verified = good(
-            Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-                .args(["verify", "--root"])
-                .arg(&root)
-                .args(["--site", "site:rtsp-import-cli", "--import-id", &identity])
-                .output()?,
+            Command::new(fss_cli::multicall::test_shim_path(
+                env!("CARGO_BIN_EXE_fss"),
+                "fss-file",
+            ))
+            .args(["verify", "--root"])
+            .arg(&root)
+            .args(["--site", "site:rtsp-import-cli", "--import-id", &identity])
+            .output()?,
         )?;
         assert!(verified.contains("segment_count=4"));
         assert!(verified.contains("capture_time_class=unknown"));

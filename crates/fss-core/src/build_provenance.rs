@@ -346,9 +346,7 @@ pub fn parse_toolchain_channel(toml_text: &str) -> Option<&str> {
 }
 
 fn is_lower_hex(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    !s.is_empty() && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn normalize_hex_40(raw: &str) -> Option<String> {
@@ -420,7 +418,11 @@ mod tests {
         let current = BuildProvenance::current();
         assert_eq!(current.schema, BUILD_PROVENANCE_SCHEMA);
         assert_eq!(current.toolchain_channel, "nightly-2026-12-07");
-        assert!(current.to_json().contains("\"toolchain_channel\":\"nightly-2026-12-07\""));
+        assert!(
+            current
+                .to_json()
+                .contains("\"toolchain_channel\":\"nightly-2026-12-07\"")
+        );
     }
 
     #[test]

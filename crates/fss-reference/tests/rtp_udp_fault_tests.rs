@@ -143,7 +143,10 @@ fn rc_t07_rtp_udp_30pct_packet_loss_bounded_jitter_and_fss049_tcp_fallback() -> 
     let mut nals_seen = 0_u64;
     let mut gaps_seen = 0_u64;
     loop {
-        match rx.poll(now_ns, TimestampNs(TEST_HOST_UNIX_NS.0 + i128::from(now_ns)))? {
+        match rx.poll(
+            now_ns,
+            TimestampNs(TEST_HOST_UNIX_NS.0 + i128::from(now_ns)),
+        )? {
             RtpUdpPoll::Nals { nals, .. } => {
                 nals_seen += nals.len() as u64;
                 for n in nals {
@@ -152,7 +155,10 @@ fn rc_t07_rtp_udp_30pct_packet_loss_bounded_jitter_and_fss049_tcp_fallback() -> 
             }
             RtpUdpPoll::Gap(gap) => {
                 assert_eq!(gap.knowledge_state, KnowledgeState::NotObservable);
-                assert!(!gap.certifies_absence, "loss hole can NEVER certify absence");
+                assert!(
+                    !gap.certifies_absence,
+                    "loss hole can NEVER certify absence"
+                );
                 assert_eq!(gap.reason, RtpUdpGapReason::PacketLossHole);
                 gaps_seen += 1;
             }
@@ -161,10 +167,19 @@ fn rc_t07_rtp_udp_30pct_packet_loss_bounded_jitter_and_fss049_tcp_fallback() -> 
         }
     }
 
-    assert!(nals_seen >= 20, "expected >= 20 decoded NALs, got {nals_seen}");
-    assert!(gaps_seen >= 8, "expected explicit packet-loss gap witnesses, got {gaps_seen}");
+    assert!(
+        nals_seen >= 20,
+        "expected >= 20 decoded NALs, got {nals_seen}"
+    );
+    assert!(
+        gaps_seen >= 8,
+        "expected explicit packet-loss gap witnesses, got {gaps_seen}"
+    );
     let stats = rx.stats();
-    assert!(stats.sequence.missing >= 10, "expected >= 10 missing packets");
+    assert!(
+        stats.sequence.missing >= 10,
+        "expected >= 10 missing packets"
+    );
     assert_eq!(dropped, 12);
     assert_eq!(sent, 28);
 
@@ -194,7 +209,11 @@ fn rc_t07_rtp_udp_30pct_packet_loss_bounded_jitter_and_fss049_tcp_fallback() -> 
             assert!(loss_bps >= 2500, "expected >= 25% loss bps, got {loss_bps}");
             (failure_class, loss_bps)
         }
-        other => return Err(format!("expected FallbackToInterleavedTcp at 30% loss, got {other:?}").into()),
+        other => {
+            return Err(
+                format!("expected FallbackToInterleavedTcp at 30% loss, got {other:?}").into(),
+            );
+        }
     };
 
     // Drive TransportFallbackController from RtspRtpUdp -> RtspInterleavedTcp on gen 1 -> gen 2.
@@ -240,7 +259,10 @@ fn rc_t07_rtp_udp_30pct_packet_loss_bounded_jitter_and_fss049_tcp_fallback() -> 
         false,
     )?;
     assert_eq!(g2.candidate.mode, TransportMode::RtspInterleavedTcp);
-    assert_eq!(g2.stream_generation, 2, "fallback MUST increment stream_generation");
+    assert_eq!(
+        g2.stream_generation, 2,
+        "fallback MUST increment stream_generation"
+    );
     assert_eq!(fallback_gap.knowledge_state, KnowledgeState::NotObservable);
     assert!(!fallback_gap.certifies_absence);
     assert_eq!(fallback_gap.reason, RtpUdpGapReason::FallbackToTcp);
@@ -252,12 +274,18 @@ fn rc_t07_rtp_udp_30pct_packet_loss_bounded_jitter_and_fss049_tcp_fallback() -> 
     )?;
     let receipt = ctrl.finalize_receipt();
     receipt.verify()?;
-    assert_eq!(receipt.terminal_state, FallbackControllerState::TerminalSettled);
+    assert_eq!(
+        receipt.terminal_state,
+        FallbackControllerState::TerminalSettled
+    );
     assert_eq!(receipt.coverage_gaps.len(), 1);
     assert!(RtpUdpAsyncSession::verify_fallback_gap_witness(
         &receipt.coverage_gaps[0]
     ));
-    assert_eq!(receipt.coverage_gaps[0].prior_mode, TransportMode::RtspRtpUdp);
+    assert_eq!(
+        receipt.coverage_gaps[0].prior_mode,
+        TransportMode::RtspRtpUdp
+    );
     assert_eq!(
         receipt.coverage_gaps[0].next_mode,
         TransportMode::RtspInterleavedTcp
@@ -294,8 +322,14 @@ fn rc_t07_rtp_udp_reordered_burst_and_truncated_fua_nal_isolation() -> TestResul
     let mut rx = RtpUdpReceiver::new(cfg)?;
 
     // 1. Establish baseline on seq 500, 501 (single-NAL SPS/PPS).
-    rx.ingest_rtp_datagram(&build_rtp_packet(500, 9000, false, &[0x67, 0x42, 0x00, 0x1e]), 1_000)?;
-    rx.ingest_rtp_datagram(&build_rtp_packet(501, 9000, false, &[0x68, 0xce, 0x3c, 0x80]), 2_000)?;
+    rx.ingest_rtp_datagram(
+        &build_rtp_packet(500, 9000, false, &[0x67, 0x42, 0x00, 0x1e]),
+        1_000,
+    )?;
+    rx.ingest_rtp_datagram(
+        &build_rtp_packet(501, 9000, false, &[0x68, 0xce, 0x3c, 0x80]),
+        2_000,
+    )?;
 
     // 2. Inject reordered burst: seq 504 arrives BEFORE 503 and 502, plus duplicate 503!
     let p504 = build_rtp_packet(504, 18_000, true, &[0x41, 0x04, 0x44]);
@@ -503,15 +537,16 @@ fn rc_t07_asupersync_udp_loopback_rtp_rtcp_and_nat_timeout_fallback() -> TestRes
         let mut rr_rx = [0_u8; 64];
         let (rr_len, _) = sender_rtcp.recv_from(&mut rr_rx).await?;
         assert_eq!(rr_len, 32);
-        let parsed = RtcpCompound::parse(&rr_rx[..rr_len], PacketLimits::default(), RtcpMode::ReducedSize)?;
+        let parsed = RtcpCompound::parse(
+            &rr_rx[..rr_len],
+            PacketLimits::default(),
+            RtcpMode::ReducedSize,
+        )?;
         assert_eq!(parsed.packet_count(), 1);
 
         // Drain emitted NALs and verify RTCP-SR clock alignment.
         let mut nals = 0_u32;
-        while let Ok(step) = session
-            .receiver_mut()
-            .poll(200_000_000, TEST_HOST_UNIX_NS)
-        {
+        while let Ok(step) = session.receiver_mut().poll(200_000_000, TEST_HOST_UNIX_NS) {
             match step {
                 RtpUdpPoll::Nals { nals: list, .. } => {
                     for nal in list {
@@ -526,9 +561,7 @@ fn rc_t07_asupersync_udp_loopback_rtp_rtcp_and_nat_timeout_fallback() -> TestRes
         assert_eq!(nals, 2); // seq 11 and 12 (seq 10 was RFC 3550 probation)
 
         // Verify NAT silence timeout triggers FSS-049 TCP fallback!
-        let nat_decision = session
-            .receiver()
-            .evaluate_fallback(10_000_000_000);
+        let nat_decision = session.receiver().evaluate_fallback(10_000_000_000);
         assert!(matches!(
             nat_decision,
             RtpUdpFallbackDecision::FallbackToInterleavedTcp {

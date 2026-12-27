@@ -254,8 +254,9 @@ pub fn canonicalize_observer_endpoint_scope(url: &str) -> Result<String, SecretE
 
     let Some((raw_scheme, rest)) = url.split_once("://") else {
         return Err(SecretError::InvalidInput {
-            detail: "observer endpoint must include an explicit scheme (`scheme://host[:port]/path`)"
-                .to_string(),
+            detail:
+                "observer endpoint must include an explicit scheme (`scheme://host[:port]/path`)"
+                    .to_string(),
         });
     };
     let lower_scheme = raw_scheme.to_ascii_lowercase();
@@ -414,8 +415,9 @@ fn validate_ascii_hostname(lower_host: &str) -> Result<(), SecretError> {
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'))
     {
         return Err(SecretError::InvalidInput {
-            detail: "observer endpoint hostname must contain only ASCII letters, digits, `-`, and `.`"
-                .to_string(),
+            detail:
+                "observer endpoint hostname must contain only ASCII letters, digits, `-`, and `.`"
+                    .to_string(),
         });
     }
     let mut all_numeric_labels = true;
@@ -805,8 +807,7 @@ mod tests {
         );
 
         // `https` and `wss` remain strictly distinct scopes and scope digests.
-        let wss =
-            canonicalize_observer_endpoint_scope("wss://gateway.respan.ai/api/v1/systemone")?;
+        let wss = canonicalize_observer_endpoint_scope("wss://gateway.respan.ai/api/v1/systemone")?;
         assert_eq!(wss, "wss://gateway.respan.ai:443/api/v1/systemone");
         assert_ne!(https_a, wss);
         let scope_https = SecretScope::new(

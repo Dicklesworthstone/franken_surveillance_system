@@ -829,13 +829,16 @@ fn cli_empty_whitespace_and_invalid_bind_ip_contract() -> TestResult {
             "{{\"uid\":\"{MOCK_UID}\",\"enr\":\"{MOCK_ENR}\",\"mac\":\"{MOCK_MAC}\",\"camera_ip\":\"127.0.0.1\",\"camera_port\":32761,\"bind_ip\":\"not-an-ip\"}}"
         ),
     )?;
-    let bad_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-tutk"))
-        .args(["--root"])
-        .arg(&bad_root)
-        .args(["--cfg"])
-        .arg(&bad_cfg)
-        .args(["--secs", "1", "--site", SITE, "--owner-authorized"])
-        .output()?;
+    let bad_out = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-capture-tutk",
+    ))
+    .args(["--root"])
+    .arg(&bad_root)
+    .args(["--cfg"])
+    .arg(&bad_cfg)
+    .args(["--secs", "1", "--site", SITE, "--owner-authorized"])
+    .output()?;
     assert!(
         !bad_out.status.success(),
         "invalid bind_ip must fail closed"
@@ -868,23 +871,26 @@ fn cli_empty_whitespace_and_invalid_bind_ip_contract() -> TestResult {
             ),
         )?;
 
-        let capture_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-tutk"))
-            .args(["--root"])
-            .arg(&dep_root)
-            .args(["--cfg"])
-            .arg(&cfg_path)
-            .args([
-                "--secs",
-                "1",
-                "--site",
-                SITE,
-                "--sensor-id",
-                "sensor:tutk:porch:01",
-                "--stream-id",
-                "stream:tutk:porch:main",
-                "--owner-authorized",
-            ])
-            .output()?;
+        let capture_out = Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-capture-tutk",
+        ))
+        .args(["--root"])
+        .arg(&dep_root)
+        .args(["--cfg"])
+        .arg(&cfg_path)
+        .args([
+            "--secs",
+            "1",
+            "--site",
+            SITE,
+            "--sensor-id",
+            "sensor:tutk:porch:01",
+            "--stream-id",
+            "stream:tutk:porch:main",
+            "--owner-authorized",
+        ])
+        .output()?;
         let stdout = String::from_utf8(capture_out.stdout)?;
         let stderr = String::from_utf8(capture_out.stderr)?;
         assert!(

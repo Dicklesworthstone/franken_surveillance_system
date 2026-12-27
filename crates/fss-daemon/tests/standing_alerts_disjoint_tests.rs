@@ -232,7 +232,10 @@ fn rc_t02_single_camera_labeling_and_two_sensor_refusal() -> TestResult {
     let single_ev = build_event_with_evidence(
         "evt:t02:single",
         EventState::Witnessed,
-        &[("sensor:front|power:poe-1|net:vlan-1|model:yolox-v1", EvidenceClass::Observed)],
+        &[(
+            "sensor:front|power:poe-1|net:vlan-1|model:yolox-v1",
+            EvidenceClass::Observed,
+        )],
     )?;
     let root = ContentDigest::sha256(b"t02-root-single");
 
@@ -243,12 +246,8 @@ fn rc_t02_single_camera_labeling_and_two_sensor_refusal() -> TestResult {
         4,
         1_000_000_000,
     )?]);
-    let strict_dec = strict_engine.evaluate_and_enqueue(
-        &single_ev,
-        root,
-        single_ev.revision_digest(),
-        1_000,
-    );
+    let strict_dec =
+        strict_engine.evaluate_and_enqueue(&single_ev, root, single_ev.revision_digest(), 1_000);
     let refused = matches!(
         strict_dec.as_slice(),
         [StandingAlertDecision::Suppressed {
@@ -267,12 +266,8 @@ fn rc_t02_single_camera_labeling_and_two_sensor_refusal() -> TestResult {
         4,
         1_000_000_000,
     )?]);
-    let single_dec = single_engine.evaluate_and_enqueue(
-        &single_ev,
-        root,
-        single_ev.revision_digest(),
-        1_000,
-    );
+    let single_dec =
+        single_engine.evaluate_and_enqueue(&single_ev, root, single_ev.revision_digest(), 1_000);
     let [StandingAlertDecision::Dispatch(intent)] = single_dec.as_slice() else {
         return Err(format!("expected Dispatch for single-cam rule, got {single_dec:?}").into());
     };
@@ -315,29 +310,69 @@ fn rc_t02_pairwise_disjoint_failure_domain_hull_adversarial_matrix() -> TestResu
         (
             "shared_power_poe",
             &[
-                &["sensor:cam-0", "power:poe-sw-1", "net:vlan-a", "model:yolox-v1"],
-                &["sensor:cam-1", "power:poe-sw-1", "net:vlan-b", "model:rtdetr-v2"],
+                &[
+                    "sensor:cam-0",
+                    "power:poe-sw-1",
+                    "net:vlan-a",
+                    "model:yolox-v1",
+                ],
+                &[
+                    "sensor:cam-1",
+                    "power:poe-sw-1",
+                    "net:vlan-b",
+                    "model:rtdetr-v2",
+                ],
             ],
         ),
         (
             "shared_network_nvr",
             &[
-                &["sensor:cam-0", "power:ups-a", "net:nvr-proxy-1", "model:yolox-v1"],
-                &["sensor:cam-1", "power:ups-b", "net:nvr-proxy-1", "model:rtdetr-v2"],
+                &[
+                    "sensor:cam-0",
+                    "power:ups-a",
+                    "net:nvr-proxy-1",
+                    "model:yolox-v1",
+                ],
+                &[
+                    "sensor:cam-1",
+                    "power:ups-b",
+                    "net:nvr-proxy-1",
+                    "model:rtdetr-v2",
+                ],
             ],
         ),
         (
             "shared_model_generation",
             &[
-                &["sensor:cam-0", "power:ups-a", "net:vlan-a", "model:yolox-nano-v1"],
-                &["sensor:cam-1", "power:ups-b", "net:vlan-b", "model:yolox-nano-v1"],
+                &[
+                    "sensor:cam-0",
+                    "power:ups-a",
+                    "net:vlan-a",
+                    "model:yolox-nano-v1",
+                ],
+                &[
+                    "sensor:cam-1",
+                    "power:ups-b",
+                    "net:vlan-b",
+                    "model:yolox-nano-v1",
+                ],
             ],
         ),
         (
             "shared_observer_provider",
             &[
-                &["sensor:cam-0", "power:ups-a", "net:vlan-a", "provider:respan-s1"],
-                &["sensor:cam-1", "power:ups-b", "net:vlan-b", "provider:respan-s1"],
+                &[
+                    "sensor:cam-0",
+                    "power:ups-a",
+                    "net:vlan-a",
+                    "provider:respan-s1",
+                ],
+                &[
+                    "sensor:cam-1",
+                    "power:ups-b",
+                    "net:vlan-b",
+                    "provider:respan-s1",
+                ],
             ],
         ),
         (
@@ -357,7 +392,9 @@ fn rc_t02_pairwise_disjoint_failure_domain_hull_adversarial_matrix() -> TestResu
         let event = decision.outcome.event().ok_or("missing event")?;
         let proof = decision.retained_proof().ok_or("missing retained proof")?;
         if event.state == EventState::Corroborated {
-            return Err(format!("case {case_name} falsely reached EventState::Corroborated").into());
+            return Err(
+                format!("case {case_name} falsely reached EventState::Corroborated").into(),
+            );
         }
         let mut engine = StandingAlertEngine::new(vec![build_rule(
             "rule:two-sensor",
@@ -388,20 +425,16 @@ fn rc_t02_pairwise_disjoint_failure_domain_hull_adversarial_matrix() -> TestResu
                     (right_str.as_str(), EvidenceClass::Observed),
                 ],
             )?;
-            let label = AlertPolicyBasis::CorroboratedTwoSensor
-                .corroboration_label_for_event(&forged_ev);
+            let label =
+                AlertPolicyBasis::CorroboratedTwoSensor.corroboration_label_for_event(&forged_ev);
             if label == "multi_sensor" {
                 return Err(format!(
                     "compatibility hull check laundered shared domain in case {case_name}"
                 )
                 .into());
             }
-            let compat_res = engine.evaluate_and_enqueue(
-                &forged_ev,
-                root,
-                forged_ev.revision_digest(),
-                20_000,
-            );
+            let compat_res =
+                engine.evaluate_and_enqueue(&forged_ev, root, forged_ev.revision_digest(), 20_000);
             if !matches!(
                 compat_res.as_slice(),
                 [StandingAlertDecision::Suppressed {
@@ -450,11 +483,24 @@ fn rc_t02_pairwise_disjoint_failure_domain_hull_adversarial_matrix() -> TestResu
     // 3. Strictly pairwise-disjoint 2-camera hulls MUST succeed as `multi_sensor`!
     let started = Instant::now();
     let disjoint_domains: &[&[&str]] = &[
-        &["sensor:cam-0", "power:ups-a", "net:vlan-a", "model:yolox-v1"],
-        &["sensor:cam-1", "power:ups-b", "net:vlan-b", "model:rtdetr-v2"],
+        &[
+            "sensor:cam-0",
+            "power:ups-a",
+            "net:vlan-a",
+            "model:yolox-v1",
+        ],
+        &[
+            "sensor:cam-1",
+            "power:ups-b",
+            "net:vlan-b",
+            "model:rtdetr-v2",
+        ],
     ];
     let disjoint_dec = run_retained_corroboration(disjoint_domains, "disjoint_ok")?;
-    let disjoint_ev = disjoint_dec.outcome.event().ok_or("missing disjoint event")?;
+    let disjoint_ev = disjoint_dec
+        .outcome
+        .event()
+        .ok_or("missing disjoint event")?;
     let disjoint_proof = disjoint_dec
         .retained_proof()
         .ok_or("missing disjoint proof")?;
@@ -475,7 +521,11 @@ fn rc_t02_pairwise_disjoint_failure_domain_hull_adversarial_matrix() -> TestResu
         return Err(format!("expected multi_sensor Dispatch, got {admitted:?}").into());
     };
     if intent.corroboration != "multi_sensor" {
-        return Err(format!("expected corroboration=multi_sensor, got {}", intent.corroboration).into());
+        return Err(format!(
+            "expected corroboration=multi_sensor, got {}",
+            intent.corroboration
+        )
+        .into());
     }
     logger.emit(
         test_name,
@@ -509,9 +559,21 @@ fn rc_t02_storm_rate_limit_saturation_and_lost_ack_indeterminate_pin() -> TestRe
         2,
         1_000_000_000,
     )?]);
-    let ev1 = build_event_with_evidence("evt:t02:storm:1", EventState::Witnessed, &[("power:a", EvidenceClass::Observed)])?;
-    let ev2 = build_event_with_evidence("evt:t02:storm:2", EventState::Witnessed, &[("power:a", EvidenceClass::Observed)])?;
-    let ev3 = build_event_with_evidence("evt:t02:storm:3", EventState::Witnessed, &[("power:a", EvidenceClass::Observed)])?;
+    let ev1 = build_event_with_evidence(
+        "evt:t02:storm:1",
+        EventState::Witnessed,
+        &[("power:a", EvidenceClass::Observed)],
+    )?;
+    let ev2 = build_event_with_evidence(
+        "evt:t02:storm:2",
+        EventState::Witnessed,
+        &[("power:a", EvidenceClass::Observed)],
+    )?;
+    let ev3 = build_event_with_evidence(
+        "evt:t02:storm:3",
+        EventState::Witnessed,
+        &[("power:a", EvidenceClass::Observed)],
+    )?;
 
     let d1 = engine.evaluate_and_enqueue(&ev1, root, ev1.revision_digest(), 1_000_000_000);
     let d2 = engine.evaluate_and_enqueue(&ev2, root, ev2.revision_digest(), 3_000_000_000);
@@ -541,17 +603,15 @@ fn rc_t02_storm_rate_limit_saturation_and_lost_ack_indeterminate_pin() -> TestRe
         StandingDeliveryOutcome::Indeterminate,
         4_000,
     );
-    if !engine.is_indeterminate(&intent1.rule_id, intent1.event_id.as_str(), intent1.event_revision)
-    {
+    if !engine.is_indeterminate(
+        &intent1.rule_id,
+        intent1.event_id.as_str(),
+        intent1.event_revision,
+    ) {
         return Err("intent1 must be permanently recorded as Indeterminate".into());
     }
     // Refill tokens by advancing clock beyond refill_period_ns (60s).
-    let replay = engine.evaluate_and_enqueue(
-        &ev1,
-        root,
-        ev1.revision_digest(),
-        120_000_000_000,
-    );
+    let replay = engine.evaluate_and_enqueue(&ev1, root, ev1.revision_digest(), 120_000_000_000);
     if !matches!(
         replay.as_slice(),
         [StandingAlertDecision::Suppressed {

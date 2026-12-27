@@ -434,13 +434,11 @@ impl AudioAnomalyGate {
                 pcm.fill(0);
                 f
             }
-            AudioCodecKind::AacLc => {
-                extract_aac_lc_adts_features(
-                    packet_bytes,
-                    self.limits.max_frames_per_packet,
-                    self.baseline_rms_milli,
-                )?
-            }
+            AudioCodecKind::AacLc => extract_aac_lc_adts_features(
+                packet_bytes,
+                self.limits.max_frames_per_packet,
+                self.baseline_rms_milli,
+            )?,
         };
 
         // Update exponential moving baseline (alpha = 0.25) when signal is not an extreme spike.
@@ -699,26 +697,126 @@ const AAC_SAMPLE_RATES: [u32; 13] = [
 /// Exact ISO/IEC 14496-3 Table 4.A.1 `hcod_sf` scalefactor Huffman table (121 entries for
 /// delta `-60..=+60`, Kraft-complete `sum(2^(19 - len)) == 2^19`, 100% prefix-free).
 const HCOD_SF: [(u8, u32); 121] = [
-    (18, 0x3ffe8), (18, 0x3ffe6), (18, 0x3ffe7), (18, 0x3ffe5), (19, 0x7fff5), (19, 0x7fff1),
-    (19, 0x7ffed), (19, 0x7fff6), (19, 0x7ffee), (19, 0x7ffef), (19, 0x7fff0), (19, 0x7fffc),
-    (19, 0x7fffd), (19, 0x7ffff), (19, 0x7fffe), (19, 0x7fff7), (19, 0x7fff8), (19, 0x7fffb),
-    (19, 0x7fff9), (18, 0x3ffe4), (19, 0x7fffa), (18, 0x3ffe3), (17, 0x1ffef), (17, 0x1fff0),
-    (16, 0xfff5),  (17, 0x1ffee), (16, 0xfff2),  (16, 0xfff3),  (16, 0xfff4),  (16, 0xfff1),
-    (15, 0x7ff6),  (15, 0x7ff7),  (14, 0x3ff9),  (14, 0x3ff5),  (14, 0x3ff7),  (14, 0x3ff3),
-    (14, 0x3ff6),  (14, 0x3ff2),  (13, 0x1ff7),  (13, 0x1ff5),  (12, 0xff9),   (12, 0xff7),
-    (12, 0xff6),   (11, 0x7f9),   (12, 0xff4),   (11, 0x7f8),   (10, 0x3f9),   (10, 0x3f7),
-    (10, 0x3f5),   (9, 0x1f8),    (9, 0x1f7),    (8, 0xfa),     (8, 0xf8),     (8, 0xf6),
-    (7, 0x79),     (6, 0x3a),     (6, 0x38),     (5, 0x1a),     (4, 0xb),      (3, 0x4),
-    (1, 0x0),      (4, 0xa),      (4, 0xc),      (5, 0x1b),     (6, 0x39),     (6, 0x3b),
-    (7, 0x78),     (7, 0x7a),     (8, 0xf7),     (8, 0xf9),     (9, 0x1f6),    (9, 0x1f9),
-    (10, 0x3f4),   (10, 0x3f6),   (10, 0x3f8),   (11, 0x7f5),   (11, 0x7f4),   (11, 0x7f6),
-    (11, 0x7f7),   (12, 0xff5),   (12, 0xff8),   (13, 0x1ff4),  (13, 0x1ff6),  (13, 0x1ff8),
-    (14, 0x3ff8),  (14, 0x3ff4),  (16, 0xfff0),  (15, 0x7ff4),  (16, 0xfff6),  (15, 0x7ff5),
-    (18, 0x3ffe2), (19, 0x7ffe9), (19, 0x7ffea), (19, 0x7ffeb), (19, 0x7ffec), (19, 0x7ffe8),
-    (19, 0x7ffe7), (19, 0x7ffe6), (19, 0x7ffe5), (19, 0x7ffe4), (19, 0x7ffe3), (19, 0x7ffe2),
-    (19, 0x7ffe1), (19, 0x7ffe0), (19, 0x7ffdf), (19, 0x7ffde), (19, 0x7ffdd), (19, 0x7ffdc),
-    (19, 0x7ffdb), (19, 0x7ffda), (19, 0x7ffd9), (19, 0x7ffd8), (19, 0x7ffd7), (19, 0x7ffd6),
-    (19, 0x7ffd5), (19, 0x7ffd4), (19, 0x7ffd3), (19, 0x7ffd2), (19, 0x7fff2), (19, 0x7fff3),
+    (18, 0x3ffe8),
+    (18, 0x3ffe6),
+    (18, 0x3ffe7),
+    (18, 0x3ffe5),
+    (19, 0x7fff5),
+    (19, 0x7fff1),
+    (19, 0x7ffed),
+    (19, 0x7fff6),
+    (19, 0x7ffee),
+    (19, 0x7ffef),
+    (19, 0x7fff0),
+    (19, 0x7fffc),
+    (19, 0x7fffd),
+    (19, 0x7ffff),
+    (19, 0x7fffe),
+    (19, 0x7fff7),
+    (19, 0x7fff8),
+    (19, 0x7fffb),
+    (19, 0x7fff9),
+    (18, 0x3ffe4),
+    (19, 0x7fffa),
+    (18, 0x3ffe3),
+    (17, 0x1ffef),
+    (17, 0x1fff0),
+    (16, 0xfff5),
+    (17, 0x1ffee),
+    (16, 0xfff2),
+    (16, 0xfff3),
+    (16, 0xfff4),
+    (16, 0xfff1),
+    (15, 0x7ff6),
+    (15, 0x7ff7),
+    (14, 0x3ff9),
+    (14, 0x3ff5),
+    (14, 0x3ff7),
+    (14, 0x3ff3),
+    (14, 0x3ff6),
+    (14, 0x3ff2),
+    (13, 0x1ff7),
+    (13, 0x1ff5),
+    (12, 0xff9),
+    (12, 0xff7),
+    (12, 0xff6),
+    (11, 0x7f9),
+    (12, 0xff4),
+    (11, 0x7f8),
+    (10, 0x3f9),
+    (10, 0x3f7),
+    (10, 0x3f5),
+    (9, 0x1f8),
+    (9, 0x1f7),
+    (8, 0xfa),
+    (8, 0xf8),
+    (8, 0xf6),
+    (7, 0x79),
+    (6, 0x3a),
+    (6, 0x38),
+    (5, 0x1a),
+    (4, 0xb),
+    (3, 0x4),
+    (1, 0x0),
+    (4, 0xa),
+    (4, 0xc),
+    (5, 0x1b),
+    (6, 0x39),
+    (6, 0x3b),
+    (7, 0x78),
+    (7, 0x7a),
+    (8, 0xf7),
+    (8, 0xf9),
+    (9, 0x1f6),
+    (9, 0x1f9),
+    (10, 0x3f4),
+    (10, 0x3f6),
+    (10, 0x3f8),
+    (11, 0x7f5),
+    (11, 0x7f4),
+    (11, 0x7f6),
+    (11, 0x7f7),
+    (12, 0xff5),
+    (12, 0xff8),
+    (13, 0x1ff4),
+    (13, 0x1ff6),
+    (13, 0x1ff8),
+    (14, 0x3ff8),
+    (14, 0x3ff4),
+    (16, 0xfff0),
+    (15, 0x7ff4),
+    (16, 0xfff6),
+    (15, 0x7ff5),
+    (18, 0x3ffe2),
+    (19, 0x7ffe9),
+    (19, 0x7ffea),
+    (19, 0x7ffeb),
+    (19, 0x7ffec),
+    (19, 0x7ffe8),
+    (19, 0x7ffe7),
+    (19, 0x7ffe6),
+    (19, 0x7ffe5),
+    (19, 0x7ffe4),
+    (19, 0x7ffe3),
+    (19, 0x7ffe2),
+    (19, 0x7ffe1),
+    (19, 0x7ffe0),
+    (19, 0x7ffdf),
+    (19, 0x7ffde),
+    (19, 0x7ffdd),
+    (19, 0x7ffdc),
+    (19, 0x7ffdb),
+    (19, 0x7ffda),
+    (19, 0x7ffd9),
+    (19, 0x7ffd8),
+    (19, 0x7ffd7),
+    (19, 0x7ffd6),
+    (19, 0x7ffd5),
+    (19, 0x7ffd4),
+    (19, 0x7ffd3),
+    (19, 0x7ffd2),
+    (19, 0x7fff2),
+    (19, 0x7fff3),
     (19, 0x7fff4),
 ];
 
@@ -1097,15 +1195,13 @@ fn extract_aac_lc_adts_features(
     }
 
     let mean_power = total_power / (band_powers.len() as f64);
-    let log_mean = band_powers.iter().map(|p| (p + 1e-18).ln()).sum::<f64>()
-        / (band_powers.len() as f64);
+    let log_mean =
+        band_powers.iter().map(|p| (p + 1e-18).ln()).sum::<f64>() / (band_powers.len() as f64);
     let geom_mean = log_mean.exp();
     let spectral_flatness_ppm = ((geom_mean / mean_power) * 1_000_000.0)
         .round()
         .clamp(0.0, 1_000_000.0) as u32;
-    let spectral_centroid_hz = (weighted_freq / total_power)
-        .round()
-        .clamp(0.0, nyquist) as u32;
+    let spectral_centroid_hz = (weighted_freq / total_power).round().clamp(0.0, nyquist) as u32;
     let high_freq_energy_ratio_ppm = ((hf_power / total_power) * 1_000_000.0)
         .round()
         .clamp(0.0, 1_000_000.0) as u32;

@@ -49,8 +49,9 @@ impl VaultBackendPolicy {
             "os-keychain" | "os_keychain" => Ok(Self::OsKeychain),
             "local-encrypted" | "local_encrypted" => Ok(Self::LocalEncrypted),
             _ => Err(SecretError::InvalidInput {
-                detail: "invalid vault backend policy (expected auto, os-keychain, or local-encrypted)"
-                    .to_owned(),
+                detail:
+                    "invalid vault backend policy (expected auto, os-keychain, or local-encrypted)"
+                        .to_owned(),
             }),
         }
     }
@@ -300,9 +301,13 @@ impl<E: EntropySource> VaultManager<E> {
         validate_os_label("vault_id", vault_id)?;
         let vault_dir = vault_dir.into();
         match policy {
-            VaultBackendPolicy::LocalEncrypted => {
-                Self::open_local_strict(vault_dir, fallback_passphrase, allow_create, kdf_params, entropy)
-            }
+            VaultBackendPolicy::LocalEncrypted => Self::open_local_strict(
+                vault_dir,
+                fallback_passphrase,
+                allow_create,
+                kdf_params,
+                entropy,
+            ),
             VaultBackendPolicy::OsKeychain => Self::open_with_os_kek_strict(
                 vault_dir,
                 vault_id,
@@ -317,8 +322,9 @@ impl<E: EntropySource> VaultManager<E> {
                     // strictly on BackendUnavailable (never on VaultLocked or AuthFailed).
                     match os_custodian.load_kek(vault_id) {
                         Ok(Some(kek)) => {
-                            let mut vault =
-                                LocalEncryptedVault::open_with_entropy(vault_dir, kdf_params, entropy);
+                            let mut vault = LocalEncryptedVault::open_with_entropy(
+                                vault_dir, kdf_params, entropy,
+                            );
                             vault.set_backend_kind(SecretBackendKind::ComposedOsKekLocalVault);
                             vault.unlock_with_kek(kek)?;
                             Ok(Self {

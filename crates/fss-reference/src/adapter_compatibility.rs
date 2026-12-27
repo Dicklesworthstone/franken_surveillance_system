@@ -337,7 +337,9 @@ pub fn lookup_registered_adapter(adapter_id: &str) -> Option<&'static Registered
 }
 
 /// Verifies that the embedded canonical adapter table matches `architecture/device_adapters.json`.
-pub fn verify_embedded_registry_matches_json(registry_json: &str) -> Result<usize, CompatibilityError> {
+pub fn verify_embedded_registry_matches_json(
+    registry_json: &str,
+) -> Result<usize, CompatibilityError> {
     let root = json_input::parse(registry_json).map_err(|_| {
         CompatibilityError::new(
             ERR_COMPAT_INPUT,
@@ -352,16 +354,13 @@ pub fn verify_embedded_registry_matches_json(registry_json: &str) -> Result<usiz
             "supply a valid fss.device_adapters.v1 registry",
         )
     })?;
-    let adapters = obj
-        .get("adapters")
-        .and_then(Value::array)
-        .ok_or_else(|| {
-            CompatibilityError::new(
-                ERR_COMPAT_INPUT,
-                "device_adapters.json missing adapters array",
-                "supply adapters[] entries matching registries/DEVICE_ADAPTERS.md",
-            )
-        })?;
+    let adapters = obj.get("adapters").and_then(Value::array).ok_or_else(|| {
+        CompatibilityError::new(
+            ERR_COMPAT_INPUT,
+            "device_adapters.json missing adapters array",
+            "supply adapters[] entries matching registries/DEVICE_ADAPTERS.md",
+        )
+    })?;
     let mut json_ids: BTreeSet<String> = BTreeSet::new();
     for item in adapters {
         let row = item.object().ok_or_else(|| {
@@ -740,7 +739,10 @@ impl ExactCompatibilityTuple {
     /// with a non-reversible digest marker (`redacted:sha256:...`) so account metadata is
     /// never over-disclosed.
     #[must_use]
-    pub fn projected_account_generation(&self, access: CompatibilityAccessTransform) -> Option<String> {
+    pub fn projected_account_generation(
+        &self,
+        access: CompatibilityAccessTransform,
+    ) -> Option<String> {
         let acct = self.account_generation.as_deref()?;
         match access {
             CompatibilityAccessTransform::UnredactedOwner => Some(acct.to_owned()),
@@ -775,7 +777,10 @@ impl DegradedModeContract {
     /// Validates the degraded-mode contract against the certificate's proven capabilities.
     pub fn validate(&self, cert_caps: &BTreeSet<String>) -> Result<(), CompatibilityError> {
         validate_exact_field("degradedModePolicy.modeId", &self.mode_id, true)?;
-        validate_free_text("degradedModePolicy.limitationNotice", &self.limitation_notice)?;
+        validate_free_text(
+            "degradedModePolicy.limitationNotice",
+            &self.limitation_notice,
+        )?;
         if self.tolerated_drift_dimensions.is_empty() {
             return Err(CompatibilityError::new(
                 ERR_COMPAT_INPUT,
@@ -873,7 +878,10 @@ pub struct AdapterCompatibilityCertificate {
 impl AdapterCompatibilityCertificate {
     /// Validates every structural, temporal, scope, capability, and hygiene invariant fail-closed.
     pub fn validate(&self) -> Result<&'static RegisteredAdapterRow, CompatibilityError> {
-        if matches!(self.format_version, CertificateFormatVersion::Unsupported(_)) {
+        if matches!(
+            self.format_version,
+            CertificateFormatVersion::Unsupported(_)
+        ) {
             return Err(CompatibilityError::new(
                 ERR_COMPAT_SCHEMA_UNSUPPORTED,
                 "unsupported compatibility certificate schema version",
@@ -917,7 +925,9 @@ impl AdapterCompatibilityCertificate {
                 "supply an explicit future UTC expiry timestamp after validFrom.latestNs",
             ));
         }
-        let lifetime = self.valid_until_ns.saturating_sub(self.valid_from.earliest_ns);
+        let lifetime = self
+            .valid_until_ns
+            .saturating_sub(self.valid_from.earliest_ns);
         if lifetime > MAX_COMPAT_CERT_LIFETIME_NS {
             return Err(CompatibilityError::new(
                 ERR_COMPAT_LIMIT,
@@ -942,7 +952,10 @@ impl AdapterCompatibilityCertificate {
         for inv in &self.invalidators {
             validate_exact_field("invalidators[]", inv, true)?;
         }
-        if row.is_proprietary_lab && self.status == CertificateStatus::Qualified && self.live_evidence_root.is_none() {
+        if row.is_proprietary_lab
+            && self.status == CertificateStatus::Qualified
+            && self.live_evidence_root.is_none()
+        {
             return Err(CompatibilityError::new(
                 ERR_COMPAT_INPUT,
                 "proprietary T3 qualified certificate requires a non-null liveEvidenceRoot",
@@ -1149,7 +1162,9 @@ impl CompatibilityAuthority {
             return Err(CompatibilityError::new(
                 ERR_AUTH_DENIED,
                 format!("principal lacks required capability {required_cap}"),
-                format!("obtain explicit authority granting {required_cap}; do not retry unchanged"),
+                format!(
+                    "obtain explicit authority granting {required_cap}; do not retry unchanged"
+                ),
             ));
         }
         Ok(())
@@ -2363,11 +2378,8 @@ pub fn evaluate_exact_tuple(
                 .all(|m| degraded.tolerated_drift_dimensions.contains(&m.dimension))
         {
             let allowed = degraded.permitted_capabilities.clone();
-            let denied: BTreeSet<String> = cert
-                .capabilities
-                .difference(&allowed)
-                .cloned()
-                .collect();
+            let denied: BTreeSet<String> =
+                cert.capabilities.difference(&allowed).cloned().collect();
             let coverage_impact = if mismatches
                 .iter()
                 .any(|m| m.dimension == "timestamp_profile")
@@ -2530,10 +2542,9 @@ pub fn evaluate_exact_tuple(
         | CompatibilityLifecycleState::LabOnlyActive => {
             (CompatibilityEffectOutcome::Admitted, None)
         }
-        CompatibilityLifecycleState::DeclaredDegraded => (
-            CompatibilityEffectOutcome::EnteredDeclaredDegraded,
-            None,
-        ),
+        CompatibilityLifecycleState::DeclaredDegraded => {
+            (CompatibilityEffectOutcome::EnteredDeclaredDegraded, None)
+        }
         _ => (
             CompatibilityEffectOutcome::Quarantined,
             Some(ERR_COMPAT_INPUT.to_owned()),
@@ -2684,29 +2695,143 @@ fn diff_exact_tuples(
             });
         }
     };
-    cmp("adapter_id", &expected.adapter_id, &observed.adapter_id, "adapter_change", true);
-    cmp("device_manufacturer", &expected.device_manufacturer, &observed.device_manufacturer, "device_change", true);
-    cmp("device_model", &expected.device_model, &observed.device_model, "device_change", true);
-    cmp("hardware_revision", &expected.hardware_revision, &observed.hardware_revision, "hardware_revision_change", true);
-    cmp("device_generation", &expected.device_generation, &observed.device_generation, "device_generation_change", true);
-    cmp("firmware_version", &expected.firmware_version, &observed.firmware_version, "firmware_change", false);
-    cmp("firmware_generation", &expected.firmware_generation, &observed.firmware_generation, "firmware_change", false);
-    cmp("region", &expected.region, &observed.region, "account_region_change", true);
+    cmp(
+        "adapter_id",
+        &expected.adapter_id,
+        &observed.adapter_id,
+        "adapter_change",
+        true,
+    );
+    cmp(
+        "device_manufacturer",
+        &expected.device_manufacturer,
+        &observed.device_manufacturer,
+        "device_change",
+        true,
+    );
+    cmp(
+        "device_model",
+        &expected.device_model,
+        &observed.device_model,
+        "device_change",
+        true,
+    );
+    cmp(
+        "hardware_revision",
+        &expected.hardware_revision,
+        &observed.hardware_revision,
+        "hardware_revision_change",
+        true,
+    );
+    cmp(
+        "device_generation",
+        &expected.device_generation,
+        &observed.device_generation,
+        "device_generation_change",
+        true,
+    );
+    cmp(
+        "firmware_version",
+        &expected.firmware_version,
+        &observed.firmware_version,
+        "firmware_change",
+        false,
+    );
+    cmp(
+        "firmware_generation",
+        &expected.firmware_generation,
+        &observed.firmware_generation,
+        "firmware_change",
+        false,
+    );
+    cmp(
+        "region",
+        &expected.region,
+        &observed.region,
+        "account_region_change",
+        true,
+    );
     let exp_app_ver = expected.application_version.as_deref().unwrap_or("none");
     let obs_app_ver = observed.application_version.as_deref().unwrap_or("none");
-    cmp("application_version", exp_app_ver, obs_app_ver, "app_change", false);
+    cmp(
+        "application_version",
+        exp_app_ver,
+        obs_app_ver,
+        "app_change",
+        false,
+    );
     let exp_app_gen = expected.app_generation.as_deref().unwrap_or("none");
     let obs_app_gen = observed.app_generation.as_deref().unwrap_or("none");
-    cmp("app_generation", exp_app_gen, obs_app_gen, "app_change", false);
-    cmp("platform", &expected.platform, &observed.platform, "platform_change", true);
-    cmp("protocol_profile", &expected.protocol_profile, &observed.protocol_profile, "protocol_profile_change", true);
-    cmp("adapter_generation", &expected.adapter_generation, &observed.adapter_generation, "adapter_generation_change", true);
-    cmp("policy_generation", &expected.policy_generation, &observed.policy_generation, "policy_generation_change", true);
-    cmp("evidence_generation", &expected.evidence_generation, &observed.evidence_generation, "evidence_generation_change", false);
-    cmp("auth_mode", &expected.auth_mode, &observed.auth_mode, "auth_protocol_change", true);
-    cmp("crop_geometry", &expected.crop_geometry, &observed.crop_geometry, "crop_geometry_change", false);
-    cmp("timestamp_profile", &expected.timestamp_profile, &observed.timestamp_profile, "timestamp_buffer_change", false);
-    cmp("stream_format", &expected.stream_format, &observed.stream_format, "stream_format_change", false);
+    cmp(
+        "app_generation",
+        exp_app_gen,
+        obs_app_gen,
+        "app_change",
+        false,
+    );
+    cmp(
+        "platform",
+        &expected.platform,
+        &observed.platform,
+        "platform_change",
+        true,
+    );
+    cmp(
+        "protocol_profile",
+        &expected.protocol_profile,
+        &observed.protocol_profile,
+        "protocol_profile_change",
+        true,
+    );
+    cmp(
+        "adapter_generation",
+        &expected.adapter_generation,
+        &observed.adapter_generation,
+        "adapter_generation_change",
+        true,
+    );
+    cmp(
+        "policy_generation",
+        &expected.policy_generation,
+        &observed.policy_generation,
+        "policy_generation_change",
+        true,
+    );
+    cmp(
+        "evidence_generation",
+        &expected.evidence_generation,
+        &observed.evidence_generation,
+        "evidence_generation_change",
+        false,
+    );
+    cmp(
+        "auth_mode",
+        &expected.auth_mode,
+        &observed.auth_mode,
+        "auth_protocol_change",
+        true,
+    );
+    cmp(
+        "crop_geometry",
+        &expected.crop_geometry,
+        &observed.crop_geometry,
+        "crop_geometry_change",
+        false,
+    );
+    cmp(
+        "timestamp_profile",
+        &expected.timestamp_profile,
+        &observed.timestamp_profile,
+        "timestamp_buffer_change",
+        false,
+    );
+    cmp(
+        "stream_format",
+        &expected.stream_format,
+        &observed.stream_format,
+        "stream_format_change",
+        false,
+    );
 
     if expected.account_generation != observed.account_generation {
         let exp_acct = expected
@@ -2892,7 +3017,9 @@ pub fn migrate_certificate_v1_to_v2(
 
 /// Parses a `v2` compatibility certificate JSON document strictly (rejects unknown fields,
 /// duplicate keys, unsupported versions, wildcards, moving aliases, and secrets/PANs).
-pub fn parse_certificate_json(json_text: &str) -> Result<AdapterCompatibilityCertificate, CompatibilityError> {
+pub fn parse_certificate_json(
+    json_text: &str,
+) -> Result<AdapterCompatibilityCertificate, CompatibilityError> {
     if json_text.len() > MAX_COMPAT_INPUT_BYTES {
         return Err(CompatibilityError::new(
             ERR_COMPAT_LIMIT,
@@ -3921,7 +4048,9 @@ impl CompatibilityStore {
             CertificateStatus::Revoked => CompatibilityLifecycleState::Revoked,
         };
         let active_degraded = if initial_state == CompatibilityLifecycleState::DeclaredDegraded {
-            cert.degraded_mode_policy.as_ref().map(|d| d.mode_id.clone())
+            cert.degraded_mode_policy
+                .as_ref()
+                .map(|d| d.mode_id.clone())
         } else {
             None
         };
@@ -3956,7 +4085,10 @@ impl CompatibilityStore {
             GenerationValidity::Current,
             CoverageValidityImpact::Unchanged,
             CompatibilityUncertainty {
-                clock_uncertainty_ns: cert.valid_from.latest_ns.saturating_sub(cert.valid_from.earliest_ns),
+                clock_uncertainty_ns: cert
+                    .valid_from
+                    .latest_ns
+                    .saturating_sub(cert.valid_from.earliest_ns),
                 clock_basis: cert.valid_from.clock_basis.clone(),
                 ambiguous_version_reported: false,
                 unverified_dimensions: BTreeSet::new(),
@@ -4417,53 +4549,58 @@ impl CompatibilityStore {
             ));
         }
 
-        let (restored_state, restored_degraded_mode, restored_allowed, restored_denied, restored_coverage) =
-            match target.certificate.status {
-                CertificateStatus::Qualified => (
-                    CompatibilityLifecycleState::QualifiedActive,
-                    None,
-                    target.certificate.capabilities.clone(),
-                    BTreeSet::new(),
-                    CoverageValidityImpact::Unchanged,
-                ),
-                CertificateStatus::LabOnly => (
-                    CompatibilityLifecycleState::LabOnlyActive,
-                    None,
-                    target.certificate.capabilities.clone(),
-                    BTreeSet::new(),
-                    CoverageValidityImpact::Unchanged,
-                ),
-                CertificateStatus::Degraded => {
-                    let Some(degraded) = &target.certificate.degraded_mode_policy else {
-                        return Err(CompatibilityError::new(
-                            ERR_COMPAT_ROLLBACK_REFUSED,
-                            "degraded rollback target lacks an explicit degradedModePolicy; refused fail-closed",
-                            "stay quarantined or adopt a standards-first adapter",
-                        ));
-                    };
-                    let allowed = degraded.permitted_capabilities.clone();
-                    let denied = target
-                        .certificate
-                        .capabilities
-                        .difference(&allowed)
-                        .cloned()
-                        .collect();
-                    (
-                        CompatibilityLifecycleState::DeclaredDegraded,
-                        Some(degraded.mode_id.clone()),
-                        allowed,
-                        denied,
-                        CoverageValidityImpact::DowngradedDegradedMode,
-                    )
-                }
-                CertificateStatus::Revoked => {
+        let (
+            restored_state,
+            restored_degraded_mode,
+            restored_allowed,
+            restored_denied,
+            restored_coverage,
+        ) = match target.certificate.status {
+            CertificateStatus::Qualified => (
+                CompatibilityLifecycleState::QualifiedActive,
+                None,
+                target.certificate.capabilities.clone(),
+                BTreeSet::new(),
+                CoverageValidityImpact::Unchanged,
+            ),
+            CertificateStatus::LabOnly => (
+                CompatibilityLifecycleState::LabOnlyActive,
+                None,
+                target.certificate.capabilities.clone(),
+                BTreeSet::new(),
+                CoverageValidityImpact::Unchanged,
+            ),
+            CertificateStatus::Degraded => {
+                let Some(degraded) = &target.certificate.degraded_mode_policy else {
                     return Err(CompatibilityError::new(
                         ERR_COMPAT_ROLLBACK_REFUSED,
-                        "rollback target certificate is revoked",
-                        "stay quarantined and adopt a standards-first adapter",
+                        "degraded rollback target lacks an explicit degradedModePolicy; refused fail-closed",
+                        "stay quarantined or adopt a standards-first adapter",
                     ));
-                }
-            };
+                };
+                let allowed = degraded.permitted_capabilities.clone();
+                let denied = target
+                    .certificate
+                    .capabilities
+                    .difference(&allowed)
+                    .cloned()
+                    .collect();
+                (
+                    CompatibilityLifecycleState::DeclaredDegraded,
+                    Some(degraded.mode_id.clone()),
+                    allowed,
+                    denied,
+                    CoverageValidityImpact::DowngradedDegradedMode,
+                )
+            }
+            CertificateStatus::Revoked => {
+                return Err(CompatibilityError::new(
+                    ERR_COMPAT_ROLLBACK_REFUSED,
+                    "rollback target certificate is revoked",
+                    "stay quarantined and adopt a standards-first adapter",
+                ));
+            }
+        };
         let next_seq = self.root.head_sequence.saturating_add(1);
         let mut receipt = build_receipt(
             "rollback",
@@ -4627,7 +4764,8 @@ impl CompatibilityStore {
             effective_state = CompatibilityLifecycleState::Quarantined;
             gen_validity = GenerationValidity::ContractBasisDrifted;
             error_id = Some(ERR_COMPAT_STALE_GENERATION.to_owned());
-        } else if entry.certificate.tuple.policy_generation != authority.expected_policy_generation {
+        } else if entry.certificate.tuple.policy_generation != authority.expected_policy_generation
+        {
             effective_state = CompatibilityLifecycleState::Quarantined;
             gen_validity = GenerationValidity::StaleGeneration;
             error_id = Some(ERR_COMPAT_STALE_GENERATION.to_owned());
@@ -4662,8 +4800,9 @@ impl CompatibilityStore {
         let coverage = match effective_state {
             CompatibilityLifecycleState::QualifiedActive
             | CompatibilityLifecycleState::LabOnlyActive => CoverageValidityImpact::Unchanged,
-            CompatibilityLifecycleState::DeclaredDegraded
-            | CompatibilityLifecycleState::Shadow => CoverageValidityImpact::DowngradedDegradedMode,
+            CompatibilityLifecycleState::DeclaredDegraded | CompatibilityLifecycleState::Shadow => {
+                CoverageValidityImpact::DowngradedDegradedMode
+            }
             _ => CoverageValidityImpact::UncoveredQuarantined,
         };
         let knowledge = match effective_state {
@@ -4757,7 +4896,8 @@ impl CompatibilityStore {
         key: &str,
         request_digest: ContentDigest,
     ) -> Result<Option<CompatibilityDecisionReceipt>, CompatibilityError> {
-        let Some((recorded_req, _recorded_rec_digest, receipt_json)) = self.idempotency.get(key) else {
+        let Some((recorded_req, _recorded_rec_digest, receipt_json)) = self.idempotency.get(key)
+        else {
             return Ok(None);
         };
         if *recorded_req != request_digest {
@@ -4958,7 +5098,10 @@ fn object_path_for(objects_dir: &Path, digest: ContentDigest) -> PathBuf {
     objects_dir.join(format!("{hex}.json"))
 }
 
-fn append_journal_frame(journal_path: &Path, event: &JournalEventRecord) -> Result<(), CompatibilityError> {
+fn append_journal_frame(
+    journal_path: &Path,
+    event: &JournalEventRecord,
+) -> Result<(), CompatibilityError> {
     let payload = event.to_json_line().into_bytes();
     if payload.len() > MAX_COMPAT_JOURNAL_RECORD_BYTES {
         return Err(CompatibilityError::new(
@@ -4996,7 +5139,9 @@ fn append_journal_frame(journal_path: &Path, event: &JournalEventRecord) -> Resu
 fn parse_journal_prefix(
     raw: &[u8],
 ) -> Result<(Vec<JournalEventRecord>, usize), CompatibilityError> {
-    if raw.len() < COMPAT_JOURNAL_MAGIC.len() || raw[..COMPAT_JOURNAL_MAGIC.len()] != COMPAT_JOURNAL_MAGIC {
+    if raw.len() < COMPAT_JOURNAL_MAGIC.len()
+        || raw[..COMPAT_JOURNAL_MAGIC.len()] != COMPAT_JOURNAL_MAGIC
+    {
         return Err(CompatibilityError::new(
             ERR_COMPAT_STORE_CORRUPT,
             "compat journal magic header invalid or missing",
@@ -5025,7 +5170,10 @@ fn parse_journal_prefix(
             // Torn or corrupt trailing length.
             break;
         }
-        let needed = match 4usize.checked_add(frame_len).and_then(|v| v.checked_add(32)) {
+        let needed = match 4usize
+            .checked_add(frame_len)
+            .and_then(|v| v.checked_add(32))
+        {
             Some(n) => n,
             None => break,
         };
@@ -5112,7 +5260,11 @@ fn rebuild_from_events(
         );
         idem.insert(
             ev.idempotency_key.clone(),
-            (ev.request_digest, ev.receipt_digest, ev.receipt_json.clone()),
+            (
+                ev.request_digest,
+                ev.receipt_digest,
+                ev.receipt_json.clone(),
+            ),
         );
         if ev.set_active_primary {
             active_cert_id = Some(ev.certificate_id.clone());
@@ -5170,20 +5322,22 @@ fn parse_replayed_receipt_json(
         )
     })?;
     let lifecycle_state = CompatibilityLifecycleState::parse(req_str(obj, "lifecycleState")?)?;
-    let knowledge_state = KnowledgeState::from_name(req_str(obj, "knowledgeState")?).map_err(|_| {
-        CompatibilityError::new(
-            ERR_COMPAT_STORE_CORRUPT,
-            "stored receipt has invalid knowledgeState",
-            "run fss adapter-compat recover",
-        )
-    })?;
-    let provenance_class = ProvenanceClass::from_name(req_str(obj, "provenanceClass")?).map_err(|_| {
-        CompatibilityError::new(
-            ERR_COMPAT_STORE_CORRUPT,
-            "stored receipt has invalid provenanceClass",
-            "run fss adapter-compat recover",
-        )
-    })?;
+    let knowledge_state =
+        KnowledgeState::from_name(req_str(obj, "knowledgeState")?).map_err(|_| {
+            CompatibilityError::new(
+                ERR_COMPAT_STORE_CORRUPT,
+                "stored receipt has invalid knowledgeState",
+                "run fss adapter-compat recover",
+            )
+        })?;
+    let provenance_class =
+        ProvenanceClass::from_name(req_str(obj, "provenanceClass")?).map_err(|_| {
+            CompatibilityError::new(
+                ERR_COMPAT_STORE_CORRUPT,
+                "stored receipt has invalid provenanceClass",
+                "run fss adapter-compat recover",
+            )
+        })?;
     let hypothesis_disposition = match req_str(obj, "hypothesisDisposition")? {
         "live" => HypothesisDisposition::Live,
         "supported" => HypothesisDisposition::Supported,
@@ -5579,7 +5733,10 @@ fn validate_free_text(field_name: &'static str, value: &str) -> Result<(), Compa
 
 /// Refuses credentials, bearer tokens, private key blocks, credentialed URIs, raw media data URIs,
 /// and Luhn-valid payment card numbers with ZERO echo of the offending bytes.
-pub fn reject_sensitive_material(field_name: &'static str, text: &str) -> Result<(), CompatibilityError> {
+pub fn reject_sensitive_material(
+    field_name: &'static str,
+    text: &str,
+) -> Result<(), CompatibilityError> {
     let lower = text.to_ascii_lowercase();
     for marker in [
         "-----begin ",
@@ -5713,7 +5870,10 @@ fn parse_valid_from(val: Option<&Value>) -> Result<ValidityInterval, Compatibili
             "supply a valid SCHEMA-ADAPTER-CERT-001 validFrom object",
         )
     })?;
-    reject_unknown_keys(obj, &["earliestNs", "latestNs", "clockBasis", "uncertaintyReason"])?;
+    reject_unknown_keys(
+        obj,
+        &["earliestNs", "latestNs", "clockBasis", "uncertaintyReason"],
+    )?;
     let interval = ValidityInterval {
         earliest_ns: req_u64(obj, "earliestNs")?,
         latest_ns: req_u64(obj, "latestNs")?,

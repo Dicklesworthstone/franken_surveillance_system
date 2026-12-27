@@ -1513,7 +1513,9 @@ pub mod simulator_engine {
                     reason: "object absent during witness probe".to_owned(),
                 });
             };
-            if *state == PublicationState::Retired || state.rank() < PublicationState::Visible.rank() {
+            if *state == PublicationState::Retired
+                || state.rank() < PublicationState::Visible.rank()
+            {
                 return Err(RetrievalBackendError::WitnessFailed {
                     digest,
                     reason: format!("object state {} not retrievable", state.as_str()),
@@ -1586,7 +1588,9 @@ pub mod simulator_engine {
             digest: ContentDigest,
         ) -> Result<FetchedObject, RetrievalBackendError> {
             let state = match self.sim.state(digest) {
-                Ok(PublicationState::Retired) => return Err(RetrievalBackendError::Retired(digest)),
+                Ok(PublicationState::Retired) => {
+                    return Err(RetrievalBackendError::Retired(digest));
+                }
                 Ok(st) => st,
                 Err(ProviderError::UnknownObject(_)) => {
                     return Err(RetrievalBackendError::NotFound(digest));
@@ -1610,7 +1614,9 @@ pub mod simulator_engine {
                         1
                     },
                 }),
-                Err(RemoteObjectError::NotFound { .. }) => Err(RetrievalBackendError::NotFound(digest)),
+                Err(RemoteObjectError::NotFound { .. }) => {
+                    Err(RetrievalBackendError::NotFound(digest))
+                }
                 Err(RemoteObjectError::EventualLagUnavailable {
                     visible_at_epoch,
                     current_epoch,
@@ -2405,7 +2411,9 @@ pub mod simulator_engine {
                         IncidentRetrievalState::Indeterminate,
                         RetrievalRecoveryClass::BackoffAndRetry,
                         true,
-                        format!("backend rate limit persisted after {attempts} retries for {digest}"),
+                        format!(
+                            "backend rate limit persisted after {attempts} retries for {digest}"
+                        ),
                         "back off and retry incident retrieval",
                     ));
                 }
@@ -2597,36 +2605,40 @@ pub mod simulator_engine {
         };
 
         // Fetch, verify, and decode the root manifest.
-        let root_obj =
-            match fetch_with_bounded_retries(backend, request.root_digest, request.budget, &mut cost) {
-                Ok(obj) => obj,
-                Err((code, state, recovery, safe_retry, detail, remediation)) => {
-                    match state {
-                        IncidentRetrievalState::QuarantinedCorrupt => {
-                            corrupt_objects.push(request.root_digest)
-                        }
-                        IncidentRetrievalState::Indeterminate => {
-                            lagging_objects.push(request.root_digest)
-                        }
-                        _ => missing_objects.push(request.root_digest),
+        let root_obj = match fetch_with_bounded_retries(
+            backend,
+            request.root_digest,
+            request.budget,
+            &mut cost,
+        ) {
+            Ok(obj) => obj,
+            Err((code, state, recovery, safe_retry, detail, remediation)) => {
+                match state {
+                    IncidentRetrievalState::QuarantinedCorrupt => {
+                        corrupt_objects.push(request.root_digest)
                     }
-                    return fail_early(
-                        state,
-                        code,
-                        recovery,
-                        safe_retry,
-                        detail,
-                        remediation,
-                        &mut transitions,
-                        &verified_records,
-                        &missing_objects,
-                        &corrupt_objects,
-                        &lagging_objects,
-                        &witnesses,
-                        cost,
-                    );
+                    IncidentRetrievalState::Indeterminate => {
+                        lagging_objects.push(request.root_digest)
+                    }
+                    _ => missing_objects.push(request.root_digest),
                 }
-            };
+                return fail_early(
+                    state,
+                    code,
+                    recovery,
+                    safe_retry,
+                    detail,
+                    remediation,
+                    &mut transitions,
+                    &verified_records,
+                    &missing_objects,
+                    &corrupt_objects,
+                    &lagging_objects,
+                    &witnesses,
+                    cost,
+                );
+            }
+        };
 
         if root_obj.bytes.len() as u64 > request.budget.max_total_bytes {
             return fail_early(
@@ -2873,36 +2885,40 @@ pub mod simulator_engine {
                         );
                     }
 
-                    let obj =
-                        match fetch_with_bounded_retries(backend, digest, request.budget, &mut cost) {
-                            Ok(o) => o,
-                            Err((code, state, recovery, safe_retry, detail, remediation)) => {
-                                match state {
-                                    IncidentRetrievalState::QuarantinedCorrupt => {
-                                        corrupt_objects.push(digest)
-                                    }
-                                    IncidentRetrievalState::Indeterminate => {
-                                        lagging_objects.push(digest)
-                                    }
-                                    _ => missing_objects.push(digest),
+                    let obj = match fetch_with_bounded_retries(
+                        backend,
+                        digest,
+                        request.budget,
+                        &mut cost,
+                    ) {
+                        Ok(o) => o,
+                        Err((code, state, recovery, safe_retry, detail, remediation)) => {
+                            match state {
+                                IncidentRetrievalState::QuarantinedCorrupt => {
+                                    corrupt_objects.push(digest)
                                 }
-                                return fail_early(
-                                    state,
-                                    code,
-                                    recovery,
-                                    safe_retry,
-                                    detail,
-                                    remediation,
-                                    &mut transitions,
-                                    &verified_records,
-                                    &missing_objects,
-                                    &corrupt_objects,
-                                    &lagging_objects,
-                                    &witnesses,
-                                    cost,
-                                );
+                                IncidentRetrievalState::Indeterminate => {
+                                    lagging_objects.push(digest)
+                                }
+                                _ => missing_objects.push(digest),
                             }
-                        };
+                            return fail_early(
+                                state,
+                                code,
+                                recovery,
+                                safe_retry,
+                                detail,
+                                remediation,
+                                &mut transitions,
+                                &verified_records,
+                                &missing_objects,
+                                &corrupt_objects,
+                                &lagging_objects,
+                                &witnesses,
+                                cost,
+                            );
+                        }
+                    };
 
                     let next_verified_bytes =
                         cost.bytes_verified.saturating_add(obj.bytes.len() as u64);
@@ -3472,17 +3488,17 @@ pub mod simulator_engine {
                         ),
                     });
                 }
-                let bytes =
-                    target_store
-                        .read_verified(rec.digest)
-                        .map_err(|e| RetrievalVerificationError {
-                            code: ERR_TAMPER,
-                            detail: format!(
-                                "object {} unreadable/corrupt in target store: {e}",
-                                rec.digest
-                            ),
-                        })?;
-                if bytes.len() as u64 != rec.byte_len || ContentDigest::sha256(bytes) != rec.digest {
+                let bytes = target_store.read_verified(rec.digest).map_err(|e| {
+                    RetrievalVerificationError {
+                        code: ERR_TAMPER,
+                        detail: format!(
+                            "object {} unreadable/corrupt in target store: {e}",
+                            rec.digest
+                        ),
+                    }
+                })?;
+                if bytes.len() as u64 != rec.byte_len || ContentDigest::sha256(bytes) != rec.digest
+                {
                     return Err(RetrievalVerificationError {
                         code: ERR_TAMPER,
                         detail: format!(
@@ -3495,8 +3511,9 @@ pub mod simulator_engine {
             if seen_verified != expected_closure {
                 return Err(RetrievalVerificationError {
                     code: ERR_TAMPER,
-                    detail: "verified_objects set differs from exact published closure of root_digest"
-                        .to_owned(),
+                    detail:
+                        "verified_objects set differs from exact published closure of root_digest"
+                            .to_owned(),
                 });
             }
             let mut seen_witnesses = BTreeSet::new();

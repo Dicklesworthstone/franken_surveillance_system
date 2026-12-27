@@ -581,7 +581,9 @@ mod webpki_tls13 {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use fss_core::{ContentDigest, DigestAlgorithm, Sha256Hasher, TimestampNs, sha256};
-    use fss_vault::{EntropySource, LabEntropy, hkdf_sha256_expand, hkdf_sha256_extract, hmac_sha256};
+    use fss_vault::{
+        EntropySource, LabEntropy, hkdf_sha256_expand, hkdf_sha256_extract, hmac_sha256,
+    };
 
     use super::super::aes_gcm::{Aes128Gcm, Aes256Gcm, aes_sbox_ct};
     use super::super::ecdsa_p256::{P256VerifyingKey, P384VerifyingKey};
@@ -707,7 +709,10 @@ mod webpki_tls13 {
             encode_hex_lower(&okm),
             "9b5097a86038b805309076a44b3a9f38063e25b516dcbf369f394cfab43685f748b6457763e4f0204fc5d95d1da3e62587b22eb8943d0fab6bb631a2fe9df1a6"
         );
-        assert_eq!(*hkdf_sha384_extract(&[], &ikm), *hkdf_sha384_extract(&[0_u8; 48], &ikm));
+        assert_eq!(
+            *hkdf_sha384_extract(&[], &ikm),
+            *hkdf_sha384_extract(&[0_u8; 48], &ikm)
+        );
         assert!(hkdf_sha384_expand(&prk, &info, 0)?.is_empty());
         assert!(hkdf_sha384_expand(&prk, &info, HKDF_SHA384_MAX_OUTPUT_LEN + 1).is_err());
         Ok(())
@@ -729,8 +734,22 @@ mod webpki_tls13 {
 
         // NIST SP 800-38D AES-128-GCM Test Cases 1, 2, 3, 4
         let cases_128 = [
-            ("00000000000000000000000000000000", "000000000000000000000000", "", "", "", "58e2fccefa7e3061367f1d57a4e7455a"),
-            ("00000000000000000000000000000000", "000000000000000000000000", "", "00000000000000000000000000000000", "0388dace60b6a392f328c2b971b2fe78", "ab6e47d42cec13bdf53a67b21257bddf"),
+            (
+                "00000000000000000000000000000000",
+                "000000000000000000000000",
+                "",
+                "",
+                "",
+                "58e2fccefa7e3061367f1d57a4e7455a",
+            ),
+            (
+                "00000000000000000000000000000000",
+                "000000000000000000000000",
+                "",
+                "00000000000000000000000000000000",
+                "0388dace60b6a392f328c2b971b2fe78",
+                "ab6e47d42cec13bdf53a67b21257bddf",
+            ),
             (
                 "feffe9928665731c6d6a8f9467308308",
                 "cafebabefacedbaddecaf888",
@@ -778,8 +797,22 @@ mod webpki_tls13 {
 
         // NIST SP 800-38D AES-256-GCM Test Cases 13, 14, 15, 16
         let cases_256 = [
-            ("0000000000000000000000000000000000000000000000000000000000000000", "000000000000000000000000", "", "", "", "530f8afbc74536b9a963b4f1c4cb738b"),
-            ("0000000000000000000000000000000000000000000000000000000000000000", "000000000000000000000000", "", "00000000000000000000000000000000", "cea7403d4d606b6e074ec5d3baf39d18", "d0d1c8a799996bf0265b98b5d48ab919"),
+            (
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                "000000000000000000000000",
+                "",
+                "",
+                "",
+                "530f8afbc74536b9a963b4f1c4cb738b",
+            ),
+            (
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                "000000000000000000000000",
+                "",
+                "00000000000000000000000000000000",
+                "cea7403d4d606b6e074ec5d3baf39d18",
+                "d0d1c8a799996bf0265b98b5d48ab919",
+            ),
             (
                 "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308",
                 "cafebabefacedbaddecaf888",
@@ -829,7 +862,11 @@ mod webpki_tls13 {
         vk256.verify_sha256(msg, &p256_sig)?;
 
         // Tampered message & flipped signature bits rejected
-        assert!(vk256.verify_sha256(b"fss-rc04-ecdsa-verify-vectoR", &p256_sig).is_err());
+        assert!(
+            vk256
+                .verify_sha256(b"fss-rc04-ecdsa-verify-vectoR", &p256_sig)
+                .is_err()
+        );
         let mut flipped_r = p256_sig.clone();
         flipped_r[10] ^= 0x01;
         assert!(vk256.verify_sha256(msg, &flipped_r).is_err());
@@ -843,9 +880,21 @@ mod webpki_tls13 {
         trailing.push(0x00);
         assert!(vk256.verify_sha256(msg, &trailing).is_err());
         // Zero r/s and non-minimal DER rejected
-        assert!(vk256.verify_sha256(msg, &[0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01]).is_err());
-        assert!(vk256.verify_sha256(msg, &[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x00]).is_err());
-        assert!(vk256.verify_sha256(msg, &[0x30, 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x01]).is_err());
+        assert!(
+            vk256
+                .verify_sha256(msg, &[0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01])
+                .is_err()
+        );
+        assert!(
+            vk256
+                .verify_sha256(msg, &[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x00])
+                .is_err()
+        );
+        assert!(
+            vk256
+                .verify_sha256(msg, &[0x30, 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x01])
+                .is_err()
+        );
         // Weak 20-byte SHA-1 prehash rejected
         assert!(vk256.verify_prehashed(&[0xab; 20], &p256_sig).is_err());
         // Off-curve point, non-canonical coord >= p, compressed point all rejected
@@ -932,16 +981,37 @@ mod webpki_tls13 {
         // Flipped bit & wrong hash & cross-padding negative controls
         let mut bad_pss = pss_256.clone();
         bad_pss[128] ^= 0x10;
-        assert!(rsa.verify_pss(RsaHashAlgorithm::Sha256, msg, &bad_pss).is_err());
-        assert!(rsa.verify_pss(RsaHashAlgorithm::Sha256, b"tampered", &pss_256).is_err());
-        assert!(rsa.verify_pss(RsaHashAlgorithm::Sha384, msg, &pss_256).is_err());
-        assert!(rsa.verify_pss(RsaHashAlgorithm::Sha256, msg, &pkcs1_256).is_err());
+        assert!(
+            rsa.verify_pss(RsaHashAlgorithm::Sha256, msg, &bad_pss)
+                .is_err()
+        );
+        assert!(
+            rsa.verify_pss(RsaHashAlgorithm::Sha256, b"tampered", &pss_256)
+                .is_err()
+        );
+        assert!(
+            rsa.verify_pss(RsaHashAlgorithm::Sha384, msg, &pss_256)
+                .is_err()
+        );
+        assert!(
+            rsa.verify_pss(RsaHashAlgorithm::Sha256, msg, &pkcs1_256)
+                .is_err()
+        );
 
         let mut bad_p1 = pkcs1_256.clone();
         bad_p1[0] ^= 0x01;
-        assert!(rsa.verify_pkcs1_v15(RsaHashAlgorithm::Sha256, msg, &bad_p1).is_err());
-        assert!(rsa.verify_pkcs1_v15(RsaHashAlgorithm::Sha384, msg, &pkcs1_256).is_err());
-        assert!(rsa.verify_pkcs1_v15(RsaHashAlgorithm::Sha256, msg, rsa.modulus_be()).is_err());
+        assert!(
+            rsa.verify_pkcs1_v15(RsaHashAlgorithm::Sha256, msg, &bad_p1)
+                .is_err()
+        );
+        assert!(
+            rsa.verify_pkcs1_v15(RsaHashAlgorithm::Sha384, msg, &pkcs1_256)
+                .is_err()
+        );
+        assert!(
+            rsa.verify_pkcs1_v15(RsaHashAlgorithm::Sha256, msg, rsa.modulus_be())
+                .is_err()
+        );
 
         // RFC 8446 §4.4.3: PKCS#1 v1.5 MUST be forbidden in TLS 1.3 CertificateVerify!
         let pk = PublicKey::Rsa(Box::new(rsa.clone()));
@@ -982,7 +1052,10 @@ mod webpki_tls13 {
     fn wildcard_san_rfc6125_positive_and_negative_controls() {
         assert!(dns_pattern_matches("*.example.com", "sub.example.com"));
         assert!(dns_pattern_matches("*.example.com", "API-1.Example.COM"));
-        assert!(dns_pattern_matches("exact.example.com", "EXACT.example.com"));
+        assert!(dns_pattern_matches(
+            "exact.example.com",
+            "EXACT.example.com"
+        ));
 
         // Strictly refused RFC 6125 cases
         assert!(!dns_pattern_matches("*.example.com", "example.com"));
@@ -994,7 +1067,10 @@ mod webpki_tls13 {
         assert!(!dns_pattern_matches("*.com", "example.com"));
         assert!(!dns_pattern_matches("a*.example.com", "ab.example.com"));
         assert!(!dns_pattern_matches("*a.example.com", "ba.example.com"));
-        assert!(!dns_pattern_matches("sub.*.example.com", "sub.a.example.com"));
+        assert!(!dns_pattern_matches(
+            "sub.*.example.com",
+            "sub.a.example.com"
+        ));
         assert!(!dns_pattern_matches("*.*.example.com", "a.b.example.com"));
         assert!(!dns_pattern_matches("*.0.0.1", "127.0.0.1"));
         assert!(!dns_pattern_matches("127.0.0.1", "127.0.0.1"));
@@ -1115,8 +1191,12 @@ mod webpki_tls13 {
             let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
             sock.set_read_timeout(Some(Duration::from_secs(5)))?;
             let mut ent = LabEntropy::from_seed([0x84; 32]);
-            let mut cli = Tls13Stream::connect_client(sock, "ticket.fss.local", &trust, now, &mut ent)?;
-            assert_eq!(cli.negotiated_cipher_suite(), CipherSuite::ChaCha20Poly1305Sha256);
+            let mut cli =
+                Tls13Stream::connect_client(sock, "ticket.fss.local", &trust, now, &mut ent)?;
+            assert_eq!(
+                cli.negotiated_cipher_suite(),
+                CipherSuite::ChaCha20Poly1305Sha256
+            );
             let mut buf = [0_u8; 64];
             let n = cli.read_application_data(&mut buf)?;
             assert_eq!(&buf[..n], b"after-tickets");
@@ -1190,7 +1270,9 @@ mod webpki_tls13 {
                 tr.update(&sh2);
                 write_raw_hs(&mut sock, &sh2)?;
 
-                let shared = srv_sk.diffie_hellman(&client_pk).map_err(|e| e.to_string())?;
+                let shared = srv_sk
+                    .diffie_hellman(&client_pk)
+                    .map_err(|e| e.to_string())?;
                 let empty = sha256(&[]);
                 let early = hkdf_sha256_extract(&[0_u8; 32], &[0_u8; 32]);
                 let d1 = test_expand_label(&*early, b"derived", &empty, 32)?;
@@ -1210,11 +1292,20 @@ mod webpki_tls13 {
                 let ee = wrap_hs(8, &[0, 0]);
                 tr.update(&ee);
                 let clen = chain_cert.len() as u32;
-                let mut entry = vec![((clen >> 16) & 0xff) as u8, ((clen >> 8) & 0xff) as u8, (clen & 0xff) as u8];
+                let mut entry = vec![
+                    ((clen >> 16) & 0xff) as u8,
+                    ((clen >> 8) & 0xff) as u8,
+                    (clen & 0xff) as u8,
+                ];
                 entry.extend_from_slice(&chain_cert);
                 entry.extend_from_slice(&[0, 0]);
                 let elen = entry.len() as u32;
-                let mut cbody = vec![0, ((elen >> 16) & 0xff) as u8, ((elen >> 8) & 0xff) as u8, (elen & 0xff) as u8];
+                let mut cbody = vec![
+                    0,
+                    ((elen >> 16) & 0xff) as u8,
+                    ((elen >> 8) & 0xff) as u8,
+                    (elen & 0xff) as u8,
+                ];
                 cbody.extend_from_slice(&entry);
                 let cert_msg = wrap_hs(11, &cbody);
                 tr.update(&cert_msg);
@@ -1263,7 +1354,8 @@ mod webpki_tls13 {
             let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
             sock.set_read_timeout(Some(Duration::from_secs(5)))?;
             let mut ent = LabEntropy::from_seed([0x87; 32]);
-            let mut cli = Tls13Stream::connect_client(sock, "ticket.fss.local", &trust, now, &mut ent)?;
+            let mut cli =
+                Tls13Stream::connect_client(sock, "ticket.fss.local", &trust, now, &mut ent)?;
             assert_eq!(cli.negotiated_cipher_suite(), CipherSuite::Aes128GcmSha256);
             let mut buf = [0_u8; 32];
             let n = cli.read_application_data(&mut buf)?;
@@ -1294,7 +1386,8 @@ mod webpki_tls13 {
                 let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
                 sock.set_read_timeout(Some(Duration::from_secs(5)))?;
                 let mut ent = LabEntropy::from_seed([0x88; 32]);
-                let err = Tls13Stream::connect_client(sock, "ticket.fss.local", &trust, now, &mut ent);
+                let err =
+                    Tls13Stream::connect_client(sock, "ticket.fss.local", &trust, now, &mut ent);
                 assert!(matches!(err, Err(Tls13Error::Protocol(_))));
                 h.join().map_err(|_| "server panicked")??;
                 Ok(())
@@ -1313,10 +1406,7 @@ mod webpki_tls13 {
             .is_ok_and(|s| s.success());
         assert!(openssl_ok, "openssl CLI expected for loopback interop test");
         let td = TempDirGuard::new("openssl_tls13")?;
-        let now_s = SystemTime::now()
-            .duration_since(UNIX_EPOCH)?
-            .as_secs() as i128
-            + 3_600;
+        let now_s = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i128 + 3_600;
         let now = TimestampNs(now_s * 1_000_000_000);
 
         // Case 1: ECDSA P-256 CA -> leaf + TLS_AES_128_GCM_SHA256 + ALPN http/1.1
@@ -1406,7 +1496,14 @@ mod webpki_tls13 {
             port,
             &p256_leaf,
             &p256_key,
-            &["-tls1_3", "-ciphersuites", "TLS_AES_128_GCM_SHA256", "-www", "-naccept", "1"],
+            &[
+                "-tls1_3",
+                "-ciphersuites",
+                "TLS_AES_128_GCM_SHA256",
+                "-www",
+                "-naccept",
+                "1",
+            ],
         )?;
         let sock = connect_with_retry(port)?;
         let mut ent = LabEntropy::from_seed([0x91; 32]);
@@ -1464,10 +1561,22 @@ mod webpki_tls13 {
         let p = path.to_str().ok_or("non-utf8 path")?;
         match kind {
             "ec_p256" => run_openssl(&[
-                "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", p,
+                "ecparam",
+                "-name",
+                "prime256v1",
+                "-genkey",
+                "-noout",
+                "-out",
+                p,
             ]),
             "ec_p384" => run_openssl(&[
-                "ecparam", "-name", "secp384r1", "-genkey", "-noout", "-out", p,
+                "ecparam",
+                "-name",
+                "secp384r1",
+                "-genkey",
+                "-noout",
+                "-out",
+                p,
             ]),
             "rsa2048" => run_openssl(&[
                 "genpkey",
@@ -1504,9 +1613,15 @@ mod webpki_tls13 {
         )?;
         std::fs::write(
             &leaf_ext,
-            format!("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName={san}\n"),
+            format!(
+                "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName={san}\n"
+            ),
         )?;
-        let digest_flag = if kind == "ec_p384" { "-sha384" } else { "-sha256" };
+        let digest_flag = if kind == "ec_p384" {
+            "-sha384"
+        } else {
+            "-sha256"
+        };
         let ca_k = ca_key.to_str().ok_or("path")?;
         let ca_p = ca_pem.to_str().ok_or("path")?;
         let ca_e = ca_ext.to_str().ok_or("path")?;
@@ -1516,8 +1631,18 @@ mod webpki_tls13 {
         let l_e = leaf_ext.to_str().ok_or("path")?;
 
         let mut ca_args = vec![
-            "req", "-x509", "-new", "-key", ca_k, digest_flag, "-days", "2", "-config", ca_e,
-            "-out", ca_p,
+            "req",
+            "-x509",
+            "-new",
+            "-key",
+            ca_k,
+            digest_flag,
+            "-days",
+            "2",
+            "-config",
+            ca_e,
+            "-out",
+            ca_p,
         ];
         if use_pss {
             ca_args.extend_from_slice(&[
@@ -1530,10 +1655,33 @@ mod webpki_tls13 {
             ]);
         }
         run_openssl(&ca_args)?;
-        run_openssl(&["req", "-new", "-key", l_k, "-subj", "/CN=leaf.fss.local", "-out", l_c])?;
+        run_openssl(&[
+            "req",
+            "-new",
+            "-key",
+            l_k,
+            "-subj",
+            "/CN=leaf.fss.local",
+            "-out",
+            l_c,
+        ])?;
         let mut sign_args = vec![
-            "x509", "-req", "-in", l_c, "-CA", ca_p, "-CAkey", ca_k, "-CAcreateserial",
-            digest_flag, "-days", "2", "-extfile", l_e, "-out", l_p,
+            "x509",
+            "-req",
+            "-in",
+            l_c,
+            "-CA",
+            ca_p,
+            "-CAkey",
+            ca_k,
+            "-CAcreateserial",
+            digest_flag,
+            "-days",
+            "2",
+            "-extfile",
+            l_e,
+            "-out",
+            l_p,
         ];
         if use_pss {
             sign_args.extend_from_slice(&[
@@ -1579,26 +1727,74 @@ mod webpki_tls13 {
             "basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:deep.fss.local\n",
         )?;
         run_openssl(&[
-            "req", "-x509", "-new", "-key", r_k.to_str().ok_or("p")?, "-sha384", "-days", "2",
-            "-config", r_e.to_str().ok_or("p")?, "-out", r_p.to_str().ok_or("p")?,
+            "req",
+            "-x509",
+            "-new",
+            "-key",
+            r_k.to_str().ok_or("p")?,
+            "-sha384",
+            "-days",
+            "2",
+            "-config",
+            r_e.to_str().ok_or("p")?,
+            "-out",
+            r_p.to_str().ok_or("p")?,
         ])?;
         run_openssl(&[
-            "req", "-new", "-key", i_k.to_str().ok_or("p")?, "-subj", "/CN=FSS Inter 3",
-            "-out", i_c.to_str().ok_or("p")?,
+            "req",
+            "-new",
+            "-key",
+            i_k.to_str().ok_or("p")?,
+            "-subj",
+            "/CN=FSS Inter 3",
+            "-out",
+            i_c.to_str().ok_or("p")?,
         ])?;
         run_openssl(&[
-            "x509", "-req", "-in", i_c.to_str().ok_or("p")?, "-CA", r_p.to_str().ok_or("p")?,
-            "-CAkey", r_k.to_str().ok_or("p")?, "-CAcreateserial", "-sha384", "-days", "2",
-            "-extfile", i_e.to_str().ok_or("p")?, "-out", i_p.to_str().ok_or("p")?,
+            "x509",
+            "-req",
+            "-in",
+            i_c.to_str().ok_or("p")?,
+            "-CA",
+            r_p.to_str().ok_or("p")?,
+            "-CAkey",
+            r_k.to_str().ok_or("p")?,
+            "-CAcreateserial",
+            "-sha384",
+            "-days",
+            "2",
+            "-extfile",
+            i_e.to_str().ok_or("p")?,
+            "-out",
+            i_p.to_str().ok_or("p")?,
         ])?;
         run_openssl(&[
-            "req", "-new", "-key", l_k.to_str().ok_or("p")?, "-subj", "/CN=deep.fss.local",
-            "-out", l_c.to_str().ok_or("p")?,
+            "req",
+            "-new",
+            "-key",
+            l_k.to_str().ok_or("p")?,
+            "-subj",
+            "/CN=deep.fss.local",
+            "-out",
+            l_c.to_str().ok_or("p")?,
         ])?;
         run_openssl(&[
-            "x509", "-req", "-in", l_c.to_str().ok_or("p")?, "-CA", i_p.to_str().ok_or("p")?,
-            "-CAkey", i_k.to_str().ok_or("p")?, "-CAcreateserial", "-sha256", "-days", "2",
-            "-extfile", l_e.to_str().ok_or("p")?, "-out", l_p.to_str().ok_or("p")?,
+            "x509",
+            "-req",
+            "-in",
+            l_c.to_str().ok_or("p")?,
+            "-CA",
+            i_p.to_str().ok_or("p")?,
+            "-CAkey",
+            i_k.to_str().ok_or("p")?,
+            "-CAcreateserial",
+            "-sha256",
+            "-days",
+            "2",
+            "-extfile",
+            l_e.to_str().ok_or("p")?,
+            "-out",
+            l_p.to_str().ok_or("p")?,
         ])?;
         Ok((r_p, i_p, l_p))
     }
@@ -1839,7 +2035,9 @@ mod webpki_tls13 {
         for (slot, b) in nonce[4..12].iter_mut().zip(seq.to_be_bytes()) {
             *slot ^= b;
         }
-        let ct = aead.encrypt(&nonce, &hdr, &inner).map_err(|e| e.to_string())?;
+        let ct = aead
+            .encrypt(&nonce, &hdr, &inner)
+            .map_err(|e| e.to_string())?;
         sock.write_all(&hdr).map_err(|e| e.to_string())?;
         sock.write_all(&ct).map_err(|e| e.to_string())?;
         sock.flush().map_err(|e| e.to_string())
@@ -1952,7 +2150,11 @@ mod webpki_tls13 {
 
         let bc_ca = test_ext_tlv(OID_BC, true, &test_tlv(0x30, &[0x01, 0x01, 0xff]));
         let bc_leaf = test_ext_tlv(OID_BC, true, &test_tlv(0x30, &[]));
-        let san_leaf = test_ext_tlv(OID_SAN, false, &test_tlv(0x30, &test_tlv(0x82, b"leaf.test")));
+        let san_leaf = test_ext_tlv(
+            OID_SAN,
+            false,
+            &test_tlv(0x30, &test_tlv(0x82, b"leaf.test")),
+        );
         let ku_ca = test_ext_tlv(OID_KU, true, &test_tlv(0x03, &[0x02, 0x04]));
         let ku_leaf = test_ext_tlv(OID_KU, true, &test_tlv(0x03, &[0x07, 0x80]));
         let ku_key_enc = test_ext_tlv(OID_KU, true, &test_tlv(0x03, &[0x05, 0x20]));
@@ -2036,7 +2238,11 @@ mod webpki_tls13 {
                 bc_leaf.clone(),
                 san_leaf.clone(),
                 ku_leaf.clone(),
-                test_ext_tlv(OID_EKU, false, &test_tlv(0x30, &test_tlv(0x06, OID_SERVER_AUTH))),
+                test_ext_tlv(
+                    OID_EKU,
+                    false,
+                    &test_tlv(0x30, &test_tlv(0x06, OID_SERVER_AUTH)),
+                ),
             ]
             .concat(),
         );
@@ -2110,7 +2316,11 @@ mod webpki_tls13 {
             &[
                 bc_ca.clone(),
                 ku_ca.clone(),
-                test_ext_tlv(OID_EKU, false, &test_tlv(0x30, &test_tlv(0x06, OID_ANY_EKU))),
+                test_ext_tlv(
+                    OID_EKU,
+                    false,
+                    &test_tlv(0x30, &test_tlv(0x06, OID_ANY_EKU)),
+                ),
             ]
             .concat(),
         );
@@ -2123,7 +2333,11 @@ mod webpki_tls13 {
             &[
                 bc_ca,
                 ku_ca,
-                test_ext_tlv(OID_EKU, false, &test_tlv(0x30, &test_tlv(0x06, OID_CLIENT_AUTH))),
+                test_ext_tlv(
+                    OID_EKU,
+                    false,
+                    &test_tlv(0x30, &test_tlv(0x06, OID_CLIENT_AUTH)),
+                ),
             ]
             .concat(),
         );
@@ -2161,7 +2375,11 @@ mod webpki_tls13 {
             &leaf_sk,
             &[
                 bc_leaf.clone(),
-                test_ext_tlv(OID_SAN, false, &test_tlv(0x30, &test_tlv(0x82, b"self.test"))),
+                test_ext_tlv(
+                    OID_SAN,
+                    false,
+                    &test_tlv(0x30, &test_tlv(0x82, b"self.test")),
+                ),
             ]
             .concat(),
         );
@@ -2173,13 +2391,19 @@ mod webpki_tls13 {
             &leaf_sk,
             &[
                 bc_leaf.clone(),
-                test_ext_tlv(OID_SAN, false, &test_tlv(0x30, &test_tlv(0x82, b"evil.test"))),
+                test_ext_tlv(
+                    OID_SAN,
+                    false,
+                    &test_tlv(0x30, &test_tlv(0x82, b"evil.test")),
+                ),
             ]
             .concat(),
         );
         let leaf_pin_trust = TlsTrustPolicy::from_ca_certs_der(vec![pinned_leaf.clone()]);
         verify_certificate_chain(&[pinned_leaf], &leaf_pin_trust, "self.test", now)?;
-        assert!(verify_certificate_chain(&[resigned_leaf], &leaf_pin_trust, "evil.test", now).is_err());
+        assert!(
+            verify_certificate_chain(&[resigned_leaf], &leaf_pin_trust, "evil.test", now).is_err()
+        );
 
         // 4. Shorter valid chain with trailing expired / unparseable cert accepted
         let expired_trailing = build_ed25519_x509_der(
@@ -2198,13 +2422,22 @@ mod webpki_tls13 {
         );
         let garbage_trailing = vec![0xde, 0xad, 0xbe, 0xef];
         verify_certificate_chain(
-            &[good_leaf.clone(), expired_trailing.clone(), garbage_trailing.clone()],
+            &[
+                good_leaf.clone(),
+                expired_trailing.clone(),
+                garbage_trailing.clone(),
+            ],
             &ca_trust,
             "leaf.test",
             now,
         )?;
         verify_certificate_chain(
-            &[leaf_under_inter, inter_any_eku, expired_trailing, garbage_trailing.clone()],
+            &[
+                leaf_under_inter,
+                inter_any_eku,
+                expired_trailing,
+                garbage_trailing.clone(),
+            ],
             &ca_trust,
             "leaf.test",
             now,
@@ -2237,7 +2470,9 @@ mod webpki_tls13 {
         let parsed_email_san = parse_x509_der(&email_san_leaf)?;
         assert!(parsed_email_san.has_san_extension);
         assert!(parsed_email_san.san_entries.is_empty());
-        assert!(verify_certificate_chain(&[email_san_leaf], &ca_trust, "cn-only.test", now).is_err());
+        assert!(
+            verify_certificate_chain(&[email_san_leaf], &ca_trust, "cn-only.test", now).is_err()
+        );
 
         let empty_san_leaf = build_custom_ed25519_cert(
             31,
@@ -2327,16 +2562,22 @@ mod webpki_tls13 {
 
         // 8. Base64 strict padding + non-UTF-8 comments outside PEM blocks
         assert_eq!(
-            parse_pem_certificates("-----BEGIN CERTIFICATE-----\nAQ==\n-----END CERTIFICATE-----\n")?,
+            parse_pem_certificates(
+                "-----BEGIN CERTIFICATE-----\nAQ==\n-----END CERTIFICATE-----\n"
+            )?,
             vec![vec![0x01]]
         );
         assert!(
-            parse_pem_certificates("-----BEGIN CERTIFICATE-----\nAR==\n-----END CERTIFICATE-----\n")
-                .is_err()
+            parse_pem_certificates(
+                "-----BEGIN CERTIFICATE-----\nAR==\n-----END CERTIFICATE-----\n"
+            )
+            .is_err()
         );
         assert!(
-            parse_pem_certificates("-----BEGIN CERTIFICATE-----\nAQJ=\n-----END CERTIFICATE-----\n")
-                .is_err()
+            parse_pem_certificates(
+                "-----BEGIN CERTIFICATE-----\nAQJ=\n-----END CERTIFICATE-----\n"
+            )
+            .is_err()
         );
         assert!(
             parse_pem_certificates(
@@ -2349,7 +2590,10 @@ mod webpki_tls13 {
         let mut raw_bundle = b"# Cert\xe9 Latin-1 comment\n".to_vec();
         raw_bundle.extend_from_slice(encode_cert_pem(&good_ca).as_bytes());
         std::fs::write(&pem_path, &raw_bundle)?;
-        assert_eq!(load_root_cas_pem_from_path(&pem_path)?, vec![good_ca.clone()]);
+        assert_eq!(
+            load_root_cas_pem_from_path(&pem_path)?,
+            vec![good_ca.clone()]
+        );
 
         // 9. TlsTrustPolicy::digest() is order-insensitive, deduplicating, and domain-separated
         let d_a = ContentDigest::sha256(b"pin-a");
@@ -2374,7 +2618,10 @@ mod webpki_tls13 {
         };
         let p_swapped = TlsTrustPolicy {
             trusted_ca_certs_der: vec![b"pin-a".to_vec(), b"pin-b".to_vec()],
-            pinned_leaf_spki_sha256: vec![ContentDigest::sha256(b"ca-1"), ContentDigest::sha256(b"ca-2")],
+            pinned_leaf_spki_sha256: vec![
+                ContentDigest::sha256(b"ca-1"),
+                ContentDigest::sha256(b"ca-2"),
+            ],
         };
         assert_eq!(p1.digest(), p2.digest());
         assert_ne!(p1.digest(), p_blake.digest());
@@ -2520,7 +2767,9 @@ mod webpki_tls13 {
                 let mut tr = Sha256Hasher::new();
                 tr.update(&ch1);
                 tr.update(&sh);
-                let shared = srv_sk.diffie_hellman(&client_pk).map_err(|e| e.to_string())?;
+                let shared = srv_sk
+                    .diffie_hellman(&client_pk)
+                    .map_err(|e| e.to_string())?;
                 let empty = sha256(&[]);
                 let early = hkdf_sha256_extract(&[0_u8; 32], &[0_u8; 32]);
                 let d1 = test_expand_label(&*early, b"derived", &empty, 32)?;
@@ -2702,7 +2951,10 @@ mod webpki_tls13 {
         // 9. EncryptedExtensions, Certificate, and ClientHello strict parser checks
         // Valid empty server_name when sent_sni=true; rejected when sent_sni=false or non-empty
         let ee_sni_empty = [0x00, 0x04, 0x00, 0x00, 0x00, 0x00];
-        assert_eq!(parse_encrypted_extensions_for_test(&ee_sni_empty, &[], true)?, None);
+        assert_eq!(
+            parse_encrypted_extensions_for_test(&ee_sni_empty, &[], true)?,
+            None
+        );
         assert!(parse_encrypted_extensions_for_test(&ee_sni_empty, &[], false).is_err());
         let ee_sni_nonempty = [0x00, 0x05, 0x00, 0x00, 0x00, 0x01, 0x00];
         assert!(parse_encrypted_extensions_for_test(&ee_sni_nonempty, &[], true).is_err());
@@ -2713,12 +2965,17 @@ mod webpki_tls13 {
         assert!(parse_encrypted_extensions_for_test(&ee_unsolicited, &[], true).is_err());
         // Valid supported_groups in EE accepted
         let ee_groups = [0x00, 0x08, 0x00, 0x0a, 0x00, 0x04, 0x00, 0x02, 0x00, 0x1d];
-        assert_eq!(parse_encrypted_extensions_for_test(&ee_groups, &[], true)?, None);
+        assert_eq!(
+            parse_encrypted_extensions_for_test(&ee_groups, &[], true)?,
+            None
+        );
 
         // Certificate message: empty entry (clen == 0), non-zero extensions, and > MAX_CERT_CHAIN_LEN rejected
         let cert_zero_len = [0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00];
         assert!(parse_certificate_message_for_test(&cert_zero_len).is_err());
-        let cert_with_ext = [0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x01, 0xaa, 0x00, 0x01, 0x00];
+        let cert_with_ext = [
+            0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x01, 0xaa, 0x00, 0x01, 0x00,
+        ];
         assert!(parse_certificate_message_for_test(&cert_with_ext).is_err());
         let mut too_many = vec![0x00, 0x00, 0x00, ((MAX_CERT_CHAIN_LEN + 1) * 6) as u8];
         for _ in 0..=MAX_CERT_CHAIN_LEN {
@@ -2814,10 +3071,14 @@ mod webpki_tls13 {
         // Pre-DATA malformed SMTP replies classify as pre_send; post-DATA as Indeterminate.
         for bad in [&b"250 \xff\r\n"[..], b"XYZ ok\r\n", b"250?ok\r\n"] {
             let pre = try_parse_complete_smtp_reply(bad, false);
-            assert!(pre.is_err_and(|e| e.is_pre_send_failure() && e.code == ERR_NOTIFY_TRANSPORT_001));
+            assert!(
+                pre.is_err_and(|e| e.is_pre_send_failure() && e.code == ERR_NOTIFY_TRANSPORT_001)
+            );
             let post = try_parse_complete_smtp_reply(bad, true);
             assert!(
-                post.is_err_and(|e| !e.is_pre_send_failure() && e.code == ERR_NOTIFY_INDETERMINATE_001)
+                post.is_err_and(
+                    |e| !e.is_pre_send_failure() && e.code == ERR_NOTIFY_INDETERMINATE_001
+                )
             );
         }
         assert_eq!(
@@ -2923,8 +3184,16 @@ mod webpki_tls13 {
             generation: 1,
         })?;
         let secret_cx = SecretAccessCx::new(authority, target.secret_scope.clone(), now)?;
-        vault.store(&secret_cx, &user_sid, SecretBytes::from_slice(b"relay-user")?)?;
-        vault.store(&secret_cx, &pass_sid, SecretBytes::from_slice(b"relay-pass")?)?;
+        vault.store(
+            &secret_cx,
+            &user_sid,
+            SecretBytes::from_slice(b"relay-user")?,
+        )?;
+        vault.store(
+            &secret_cx,
+            &pass_sid,
+            SecretBytes::from_slice(b"relay-pass")?,
+        )?;
 
         let payload = NotifyPayload {
             operation_id: OperationId::parse("op:notify:smtp:pass3:5xx")?,
@@ -3027,10 +3296,18 @@ mod webpki_tls13 {
 
         let bc_ca = test_ext_tlv(OID_BC, true, &test_tlv(0x30, &[0x01, 0x01, 0xff]));
         let bc_leaf = test_ext_tlv(OID_BC, true, &test_tlv(0x30, &[]));
-        let san_leaf = test_ext_tlv(OID_SAN, false, &test_tlv(0x30, &test_tlv(0x82, b"ca-leaf.test")));
+        let san_leaf = test_ext_tlv(
+            OID_SAN,
+            false,
+            &test_tlv(0x30, &test_tlv(0x82, b"ca-leaf.test")),
+        );
         let ku_ca = test_ext_tlv(OID_KU, true, &test_tlv(0x03, &[0x02, 0x04]));
         let ku_ds_and_ca = test_ext_tlv(OID_KU, true, &test_tlv(0x03, &[0x02, 0x84]));
-        let eku_srv = test_ext_tlv(OID_EKU, false, &test_tlv(0x30, &test_tlv(0x06, OID_SERVER_AUTH)));
+        let eku_srv = test_ext_tlv(
+            OID_EKU,
+            false,
+            &test_tlv(0x30, &test_tlv(0x06, OID_SERVER_AUTH)),
+        );
 
         let root_ca = build_custom_ed25519_cert(
             1,
@@ -3049,7 +3326,13 @@ mod webpki_tls13 {
             "ca-leaf.test",
             &leaf_sk,
             &ca_sk,
-            &[bc_ca.clone(), san_leaf.clone(), ku_ds_and_ca.clone(), eku_srv].concat(),
+            &[
+                bc_ca.clone(),
+                san_leaf.clone(),
+                ku_ds_and_ca.clone(),
+                eku_srv,
+            ]
+            .concat(),
         );
         let ca_leaf_spki = parse_x509_der(&ca_flagged_leaf)?.spki_sha256;
         assert!(
@@ -3112,8 +3395,7 @@ mod webpki_tls13 {
             &[san_leaf, ku_ca].concat(),
         );
         assert!(
-            parse_x509_der(&non_ca_no_bc)
-                .is_err_and(|e| e.error_code() == ERR_NOTIFY_TLS_CERT_001)
+            parse_x509_der(&non_ca_no_bc).is_err_and(|e| e.error_code() == ERR_NOTIFY_TLS_CERT_001)
         );
         Ok(())
     }
@@ -3624,7 +3906,11 @@ mod webpki_tls13 {
             generation: 1,
         })?;
         let secret_cx = SecretAccessCx::new(authority, target.secret_scope.clone(), now)?;
-        vault.store(&secret_cx, &wh_sid, SecretBytes::from_slice(b"hmac-secret-pass3")?)?;
+        vault.store(
+            &secret_cx,
+            &wh_sid,
+            SecretBytes::from_slice(b"hmac-secret-pass3")?,
+        )?;
         let deadline = NotifyDeadlineCx::new(now, Duration::from_secs(5))?;
         let mut ent = LabEntropy::from_seed([0xf4; 32]);
         let err = dispatch_https_webhook(

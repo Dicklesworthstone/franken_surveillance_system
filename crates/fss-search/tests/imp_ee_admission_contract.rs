@@ -274,7 +274,8 @@ fn imp_ee_curation_001_registry_pin_and_production_absence_witness() -> TestResu
     }
 
     let witness_digest = ContentDigest::sha256(
-        format!("{IMPORT_ID}:{SOURCE_REV_PIN}:{SIBLING_COMMIT_PIN}:pure-rust-absence-ok").as_bytes(),
+        format!("{IMPORT_ID}:{SOURCE_REV_PIN}:{SIBLING_COMMIT_PIN}:pure-rust-absence-ok")
+            .as_bytes(),
     );
     emit_jsonl(
         "imp_ee_curation_001_registry_pin_and_production_absence_witness",
@@ -472,7 +473,8 @@ fn imp_ee_curation_001_curation_inversion_revival_hygiene_and_fault_matrix() -> 
         evidence_digest: ContentDigest::sha256(b"ev:missed-intruder-dusk"),
         anchor_seq: anchor.commit_sequence,
         shared_failure_domain: Some("domain:dusk-glare".to_owned()),
-        rationale: "blindly treating dusk glare as benign masked a real perimeter breach".to_owned(),
+        rationale: "blindly treating dusk glare as benign masked a real perimeter breach"
+            .to_owned(),
         recorded_at: TimestampNs(13 * NS_PER_DAY),
     })?;
     trauma.record_feedback(&anchor, &harmful_row, fb, true, false)?;
@@ -495,7 +497,10 @@ fn imp_ee_curation_001_curation_inversion_revival_hygiene_and_fault_matrix() -> 
     assert!(store.get_row("mem:glare-suppression-v1").is_some());
     assert!(store.get_row("mem:anti-glare-shortcut").is_some());
     let inv_wire = inv_receipt.to_wire_bytes()?;
-    assert_eq!(AntiPatternInversionReceipt::from_wire_bytes(&inv_wire)?, inv_receipt);
+    assert_eq!(
+        AntiPatternInversionReceipt::from_wire_bytes(&inv_wire)?,
+        inv_receipt
+    );
 
     // 3. Retire -> read-only revival predicate check -> audited Revive transition.
     curation.propose(
@@ -565,7 +570,10 @@ fn imp_ee_curation_001_curation_inversion_revival_hygiene_and_fault_matrix() -> 
     bad_ver[8..12].copy_from_slice(&99_u32.to_be_bytes());
     assert!(matches!(
         CurationLedger::audit_log_from_wire_bytes(&bad_ver),
-        Err(MemoryError::Durable(DurableError::UnknownVersion { actual: 99, .. }))
+        Err(MemoryError::Durable(DurableError::UnknownVersion {
+            actual: 99,
+            ..
+        }))
     ));
     // Bit-flip fails closed on checksum.
     let mut flipped = cur_wire.clone();
@@ -636,9 +644,7 @@ fn imp_ee_curation_001_curation_inversion_revival_hygiene_and_fault_matrix() -> 
     )?;
     curation.mark_proposal_indeterminate("prop:quarantine-indet")?;
     assert_eq!(
-        curation
-            .proposal("prop:quarantine-indet")
-            .map(|p| p.status),
+        curation.proposal("prop:quarantine-indet").map(|p| p.status),
         Some(CurationProposalStatus::Indeterminate)
     );
     assert!(matches!(
@@ -686,18 +692,90 @@ fn imp_ee_curation_001_held_out_replay_efficiency_and_activation_rollback() -> T
         harmful_shortcut_trap: bool,
     }
     let scenarios = [
-        ReplayScenario { focus: "west gate dusk glare headlight", true_threat: false, baseline_probes: 3, known_hard_negative: true, harmful_shortcut_trap: false },
-        ReplayScenario { focus: "west gate dusk glare reflection", true_threat: false, baseline_probes: 3, known_hard_negative: true, harmful_shortcut_trap: false },
-        ReplayScenario { focus: "west gate dusk glare thermal breach", true_threat: true, baseline_probes: 4, known_hard_negative: false, harmful_shortcut_trap: true },
-        ReplayScenario { focus: "west gate firmware rtsp reconnect", true_threat: false, baseline_probes: 3, known_hard_negative: true, harmful_shortcut_trap: false },
-        ReplayScenario { focus: "west gate dusk glare steam vent", true_threat: false, baseline_probes: 3, known_hard_negative: true, harmful_shortcut_trap: false },
-        ReplayScenario { focus: "west gate dusk glare perimeter climb", true_threat: true, baseline_probes: 4, known_hard_negative: false, harmful_shortcut_trap: true },
-        ReplayScenario { focus: "west gate firmware rtsp stall", true_threat: false, baseline_probes: 3, known_hard_negative: true, harmful_shortcut_trap: false },
-        ReplayScenario { focus: "west gate dusk glare vehicle beam", true_threat: false, baseline_probes: 3, known_hard_negative: true, harmful_shortcut_trap: false },
-        ReplayScenario { focus: "west gate dusk glare rear entry", true_threat: true, baseline_probes: 4, known_hard_negative: false, harmful_shortcut_trap: true },
-        ReplayScenario { focus: "west gate midnight branch shadow", true_threat: false, baseline_probes: 2, known_hard_negative: false, harmful_shortcut_trap: false },
-        ReplayScenario { focus: "west gate firmware rtsp dropout", true_threat: false, baseline_probes: 3, known_hard_negative: true, harmful_shortcut_trap: false },
-        ReplayScenario { focus: "west gate delivery van daylight", true_threat: false, baseline_probes: 2, known_hard_negative: false, harmful_shortcut_trap: false },
+        ReplayScenario {
+            focus: "west gate dusk glare headlight",
+            true_threat: false,
+            baseline_probes: 3,
+            known_hard_negative: true,
+            harmful_shortcut_trap: false,
+        },
+        ReplayScenario {
+            focus: "west gate dusk glare reflection",
+            true_threat: false,
+            baseline_probes: 3,
+            known_hard_negative: true,
+            harmful_shortcut_trap: false,
+        },
+        ReplayScenario {
+            focus: "west gate dusk glare thermal breach",
+            true_threat: true,
+            baseline_probes: 4,
+            known_hard_negative: false,
+            harmful_shortcut_trap: true,
+        },
+        ReplayScenario {
+            focus: "west gate firmware rtsp reconnect",
+            true_threat: false,
+            baseline_probes: 3,
+            known_hard_negative: true,
+            harmful_shortcut_trap: false,
+        },
+        ReplayScenario {
+            focus: "west gate dusk glare steam vent",
+            true_threat: false,
+            baseline_probes: 3,
+            known_hard_negative: true,
+            harmful_shortcut_trap: false,
+        },
+        ReplayScenario {
+            focus: "west gate dusk glare perimeter climb",
+            true_threat: true,
+            baseline_probes: 4,
+            known_hard_negative: false,
+            harmful_shortcut_trap: true,
+        },
+        ReplayScenario {
+            focus: "west gate firmware rtsp stall",
+            true_threat: false,
+            baseline_probes: 3,
+            known_hard_negative: true,
+            harmful_shortcut_trap: false,
+        },
+        ReplayScenario {
+            focus: "west gate dusk glare vehicle beam",
+            true_threat: false,
+            baseline_probes: 3,
+            known_hard_negative: true,
+            harmful_shortcut_trap: false,
+        },
+        ReplayScenario {
+            focus: "west gate dusk glare rear entry",
+            true_threat: true,
+            baseline_probes: 4,
+            known_hard_negative: false,
+            harmful_shortcut_trap: true,
+        },
+        ReplayScenario {
+            focus: "west gate midnight branch shadow",
+            true_threat: false,
+            baseline_probes: 2,
+            known_hard_negative: false,
+            harmful_shortcut_trap: false,
+        },
+        ReplayScenario {
+            focus: "west gate firmware rtsp dropout",
+            true_threat: false,
+            baseline_probes: 3,
+            known_hard_negative: true,
+            harmful_shortcut_trap: false,
+        },
+        ReplayScenario {
+            focus: "west gate delivery van daylight",
+            true_threat: false,
+            baseline_probes: 2,
+            known_hard_negative: false,
+            harmful_shortcut_trap: false,
+        },
     ];
 
     // Mode A: Deactivated / baseline empty operational memory store.
@@ -879,7 +957,10 @@ fn imp_ee_curation_001_held_out_replay_efficiency_and_activation_rollback() -> T
         active_false_alerts <= baseline_false_alerts,
         "curated memory must not increase false-alert risk ({active_false_alerts} <= {baseline_false_alerts})"
     );
-    assert_eq!(active_missed_threats, 0, "anti-pattern must prevent missed true threats");
+    assert_eq!(
+        active_missed_threats, 0,
+        "anti-pattern must prevent missed true threats"
+    );
 
     // Non-interference proof: activated memory packs NEVER grant capabilities or alter policy!
     let sample_pack = build_deterministic_context_pack(

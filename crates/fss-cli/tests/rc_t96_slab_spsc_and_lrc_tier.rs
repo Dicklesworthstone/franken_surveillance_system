@@ -16,9 +16,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use fss_object::lrc_tier::{LrcArchiveStripe, LrcError, RepairTier};
-use fss_tensor::slab_ring::{
-    PrivacyMaskRect, SlabFramePool, SlabRingError, SpscFrameRing,
-};
+use fss_tensor::slab_ring::{PrivacyMaskRect, SlabFramePool, SlabRingError, SpscFrameRing};
 
 fn now_ns() -> u128 {
     SystemTime::now()
@@ -188,7 +186,10 @@ fn case_4_lrc_local_o_r_repair_global_fallback_unrecoverable_and_legacy() {
     stripe1.corrupt_data_chunk_byte(5, 123);
     let rep1 = stripe1.repair().expect("local repair");
     assert_eq!(rep1.tier, RepairTier::LrcLocal);
-    assert_eq!(rep1.chunks_read, r, "1-chunk LRC repair must read exactly r=4 chunks");
+    assert_eq!(
+        rep1.chunks_read, r,
+        "1-chunk LRC repair must read exactly r=4 chunks"
+    );
     assert_eq!(rep1.chunks_repaired, 1);
     assert!(rep1.post_repair_sha256_verified);
     assert_eq!(stripe1.data_chunks[5].as_ref(), Some(&original[5]));

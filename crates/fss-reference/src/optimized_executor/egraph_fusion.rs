@@ -216,9 +216,14 @@ pub fn analyze_egraph_fusions(
         if axis != 1 {
             continue;
         }
-        if let Some(matched) =
-            match_focus_2x2(node, sorted, ports, &producer_of, &consumer_count, &output_names)
-        {
+        if let Some(matched) = match_focus_2x2(
+            node,
+            sorted,
+            ports,
+            &producer_of,
+            &consumer_count,
+            &output_names,
+        ) {
             for id in &matched.eliminated_slice_node_ids {
                 eliminated_nodes.insert(id.clone());
             }
@@ -267,7 +272,10 @@ pub fn analyze_egraph_fusions(
 
     // Pass 3: Detect identity layout no-ops (`Transpose([0,1,2,3])`, same-shape `Reshape`).
     for node in sorted {
-        if eliminated_nodes.contains(node.id()) || node.outputs().len() != 1 || node.inputs().len() != 1 {
+        if eliminated_nodes.contains(node.id())
+            || node.outputs().len() != 1
+            || node.inputs().len() != 1
+        {
             continue;
         }
         let out_name = &node.outputs()[0];
@@ -284,7 +292,9 @@ pub fn analyze_egraph_fusions(
                 node.attributes()
                     .get("permutation")
                     .and_then(|a| a.as_usize_list(node.id(), "permutation").ok())
-                    .is_some_and(|perm| perm.len() == rank && perm.iter().enumerate().all(|(i, &p)| i == p))
+                    .is_some_and(|perm| {
+                        perm.len() == rank && perm.iter().enumerate().all(|(i, &p)| i == p)
+                    })
             }
             OpCode::Reshape => in_port.shape().dims() == out_port.shape().dims(),
             _ => false,
@@ -399,7 +409,9 @@ fn match_focus_2x2(
             .filter(|other| {
                 producer_of
                     .get(other.as_str())
-                    .map(|&idx| sorted[idx].inputs().first().map(String::as_str) == Some(mid_tensor))
+                    .map(|&idx| {
+                        sorted[idx].inputs().first().map(String::as_str) == Some(mid_tensor)
+                    })
                     .unwrap_or(false)
             })
             .count();

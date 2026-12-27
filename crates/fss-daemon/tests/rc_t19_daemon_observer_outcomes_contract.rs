@@ -418,7 +418,8 @@ fn synthetic_source_digest(stream_gen: u64, seq: u64, luma: u8) -> ContentDigest
 }
 
 #[test]
-fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_replay() -> TestResult {
+fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_replay() -> TestResult
+{
     let dir = TempDir::new("full")?;
     let sensor = SensorId::parse("sensor:front-entry")?;
     let fixture_digest = ContentDigest::sha256(b"rc-t19-daemon-fixture-v1");
@@ -476,19 +477,21 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
     // -------------------------------------------------------------------------
     let t0 = Instant::now();
     let zero_digest = ContentDigest::new(fss_core::DigestAlgorithm::Sha256, [0_u8; 32]);
-    assert!(!sup.submit_observer_adjudication(ObserverAdjudicationRequest {
-        request_id: "adj:unwitnessed".to_owned(),
-        sensor_id: sensor.as_str().to_owned(),
-        case_id: String::new(),
-        case_witness_digest: zero_digest,
-        world_id: "world:front".to_owned(),
-        deadline_ms: 1_000,
-        reasoning_budget_ms: 100,
-        estimated_cost_micro_usd: 10,
-        high_loss: false,
-        envelope_digest: ContentDigest::sha256(b"env:unwitnessed"),
-        payload_json: "{}".to_owned(),
-    }));
+    assert!(
+        !sup.submit_observer_adjudication(ObserverAdjudicationRequest {
+            request_id: "adj:unwitnessed".to_owned(),
+            sensor_id: sensor.as_str().to_owned(),
+            case_id: String::new(),
+            case_witness_digest: zero_digest,
+            world_id: "world:front".to_owned(),
+            deadline_ms: 1_000,
+            reasoning_budget_ms: 100,
+            estimated_cost_micro_usd: 10,
+            high_loss: false,
+            envelope_digest: ContentDigest::sha256(b"env:unwitnessed"),
+            payload_json: "{}".to_owned(),
+        })
+    );
     let mut forged_observed = build_beat_event(
         &sensor,
         "obs:sess-1",
@@ -571,7 +574,8 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         Some("trigger_siren_immediately"),
         BASE_UNIX_NS + 6 * NS_PER_SEC,
     )?;
-    let persisted_1 = sup.consume_observer_events(vec![beat_1.clone()], BASE_UNIX_NS + 6 * NS_PER_SEC)?;
+    let persisted_1 =
+        sup.consume_observer_events(vec![beat_1.clone()], BASE_UNIX_NS + 6 * NS_PER_SEC)?;
     assert_eq!(persisted_1, 1);
     let beat_rec = sup
         .observer_outcomes()
@@ -608,7 +612,10 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
     let h_after_beat = DeploymentHistory::read_metadata_bounded(dir.path(), &limits)?;
     let s_after_beat = h_after_beat.snapshot_at(h_after_beat.head())?;
     assert!(s_after_beat.operations.is_empty());
-    let linked_ev_id = beat_rec.linked_event_id.clone().ok_or("missing linked event")?;
+    let linked_ev_id = beat_rec
+        .linked_event_id
+        .clone()
+        .ok_or("missing linked event")?;
     let retained_ev = s_after_beat
         .event(&linked_ev_id)
         .ok_or("linked derived event not found in canonical ledger")?;
@@ -668,14 +675,24 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         None,
         BASE_UNIX_NS + 9 * NS_PER_SEC,
     )?;
-    let _ = sup.consume_observer_events(vec![beat_3, beat_2_reordered], BASE_UNIX_NS + 9 * NS_PER_SEC)?;
+    let _ = sup.consume_observer_events(
+        vec![beat_3, beat_2_reordered],
+        BASE_UNIX_NS + 9 * NS_PER_SEC,
+    )?;
     let reordered_rec = sup
         .observer_outcomes()
         .records
         .last()
         .ok_or("missing reordered rejection record")?;
-    assert_eq!(reordered_rec.kind, ObserverOutcomeKind::StaleOrLateOutputRejected);
-    assert!(reordered_rec.summary_tag.contains("reordered_beat_rejected"));
+    assert_eq!(
+        reordered_rec.kind,
+        ObserverOutcomeKind::StaleOrLateOutputRejected
+    );
+    assert!(
+        reordered_rec
+            .summary_tag
+            .contains("reordered_beat_rejected")
+    );
     assert_eq!(sup.leaked_obligations(), baseline_live_obligations_1);
     emit_stage_jsonl(&RcT19StageRow {
         case: "duplicate_and_reordered_beats",
@@ -789,12 +806,20 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         .records
         .last()
         .ok_or("missing late beat rejection")?;
-    assert_eq!(late_rec.kind, ObserverOutcomeKind::StaleOrLateOutputRejected);
-    assert!(late_rec.summary_tag.contains("late_beat_after_terminal_epoch"));
-    assert!(
-        sup.observer_outcomes()
-            .is_epoch_terminally_closed(&sensor, "obs:sess-1", active_mem_epoch)
+    assert_eq!(
+        late_rec.kind,
+        ObserverOutcomeKind::StaleOrLateOutputRejected
     );
+    assert!(
+        late_rec
+            .summary_tag
+            .contains("late_beat_after_terminal_epoch")
+    );
+    assert!(sup.observer_outcomes().is_epoch_terminally_closed(
+        &sensor,
+        "obs:sess-1",
+        active_mem_epoch
+    ));
     assert_eq!(sup.leaked_obligations(), baseline_live_obligations_1);
     emit_stage_jsonl(&RcT19StageRow {
         case: "budget_exhaustion_reset_and_late_beat",
@@ -1003,15 +1028,20 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         "lower-privilege principal MUST NOT receive withheld observer beat detail"
     );
     assert!(
-        viewer_orient.capsule().frame.knowledge_cells.iter().any(|c| {
-            c.knowledge_state() == KnowledgeState::Redacted
-                && c.disclosable_statement() == REDACTED_STATEMENT_MARKER
-                && matches!(
-                    c.state_basis(),
-                    Some(KnowledgeStateBasis::Redaction(m))
-                        if m.reason == RedactionReason::CapabilityProjection
-                )
-        }),
+        viewer_orient
+            .capsule()
+            .frame
+            .knowledge_cells
+            .iter()
+            .any(|c| {
+                c.knowledge_state() == KnowledgeState::Redacted
+                    && c.disclosable_statement() == REDACTED_STATEMENT_MARKER
+                    && matches!(
+                        c.state_basis(),
+                        Some(KnowledgeStateBasis::Redaction(m))
+                            if m.reason == RedactionReason::CapabilityProjection
+                    )
+            }),
         "lower-privilege principal must see explicit CapabilityProjection redaction marker"
     );
     assert_eq!(sup2.leaked_obligations(), baseline_live_obligations_2);
@@ -1054,7 +1084,10 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
     assert!(!decoded_ledger.records.is_empty());
     let hist_final = DeploymentHistory::read_metadata_bounded(dir.path(), &limits)?;
     let snap_final = hist_final.snapshot_at(hist_final.head())?;
-    assert!(snap_final.operations.is_empty(), "ZERO effect requests allowed");
+    assert!(
+        snap_final.operations.is_empty(),
+        "ZERO effect requests allowed"
+    );
 
     let op_final = orient_deployment(
         &snap_final,
@@ -1098,12 +1131,10 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
         },
     )?;
     assert!(!q_res.events.is_empty());
-    assert!(
-        q_res
-            .events
-            .iter()
-            .all(|row| matches!(row.event.state, EventState::Hypothesized | EventState::Indeterminate))
-    );
+    assert!(q_res.events.iter().all(|row| matches!(
+        row.event.state,
+        EventState::Hypothesized | EventState::Indeterminate
+    )));
     let since_tok = fss_reference::agent_follow::AnchorToken::parse(&anchor_0)
         .ok_or("anchor_0 failed parse")?;
     for view in [AgentView::Brief, AgentView::Pulse] {
@@ -1170,7 +1201,10 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
                 envelope_digest: ContentDigest::sha256(format!("env:sat-{submitted}").as_bytes()),
                 payload_json: "{}".to_owned(),
             });
-            assert!(ok, "expected adjudication batch {batch} item {submitted} admitted");
+            assert!(
+                ok,
+                "expected adjudication batch {batch} item {submitted} admitted"
+            );
             submitted = submitted.saturating_add(1);
         }
         assert!(sat_sup.step_observer_worker_only(BASE_UNIX_NS + NS_PER_SEC) > 0);
@@ -1267,7 +1301,8 @@ fn rc_t19_daemon_supervisor_faults_crash_recovery_invalidation_and_reference_rep
             .knowledge_cells
             .iter()
             .any(|c| c.claim_id() == "claim:observer:summary"
-                && c.disclosable_statement().contains("priority_saturation_gap")),
+                && c.disclosable_statement()
+                    .contains("priority_saturation_gap")),
         "Brief orient must surface durable priority_saturation_gap"
     );
     emit_stage_jsonl(&RcT19StageRow {

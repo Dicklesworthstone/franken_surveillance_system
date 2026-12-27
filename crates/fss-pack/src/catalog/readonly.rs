@@ -5,9 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use fss_core::{CanonicalEncoder, ContentDigest};
 
-use super::codec::{
-    JOURNAL_HEADER_LEN, JOURNAL_TRAILER_LEN, apply_journal_op, decode_snapshot,
-};
+use super::codec::{JOURNAL_HEADER_LEN, JOURNAL_TRAILER_LEN, apply_journal_op, decode_snapshot};
 use super::{
     CATALOG_FORMAT_VERSION, CATALOG_JOURNAL_MAGIC, CatalogRootEntry, MAX_JOURNAL_BODY_BYTES,
 };

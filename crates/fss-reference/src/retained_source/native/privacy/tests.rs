@@ -26,7 +26,9 @@ impl Fixture {
             &[[0, 0, 40, 100]],
         )?;
         let binding = MaskBinding::Policy(Box::new(RetainedMaskPolicy {
-            digest: policy.digest(), policy, generation: 7,
+            digest: policy.digest(),
+            policy,
+            generation: 7,
         }));
         let model_base = ContentDigest::sha256(b"exact base model receipt");
         let cascade_base = ContentDigest::sha256(b"exact base cascade receipt");
@@ -39,7 +41,9 @@ impl Fixture {
             class_label: "person".to_owned(),
             score_ppm: 700_000,
             bounded_capture: BoundedCaptureInterval::new(
-                100, 110, ClockBasis::BoundedReceiveEnvelope,
+                100,
+                110,
+                ClockBasis::BoundedReceiveEnvelope,
             )?,
             source_capsule_digest: ContentDigest::sha256(b"original encoded frame"),
             model_receipt_digest: model_base,
@@ -59,7 +63,11 @@ impl Fixture {
             masked_pixels_digest: ContentDigest::sha256(b"privacy projected model input"),
         };
         let mut fixture = Self {
-            observation, binding, frame, model_base, cascade_base,
+            observation,
+            binding,
+            frame,
+            model_base,
+            cascade_base,
             objects: BTreeMap::new(),
         };
         fixture.bind_frame(fixture.frame.encode());
@@ -81,7 +89,10 @@ impl Fixture {
 
     fn verify(&self) -> Result<VerifiedObservationPrivacy, PrivacyMaskError> {
         verify_observation_privacy(&self.observation, &self.binding, |digest, maximum| {
-            let bytes = self.objects.get(&digest).ok_or(PrivacyMaskError::InvalidRecord)?;
+            let bytes = self
+                .objects
+                .get(&digest)
+                .ok_or(PrivacyMaskError::InvalidRecord)?;
             assert!(bytes.len() <= maximum);
             Ok(bytes.clone())
         })
@@ -95,19 +106,34 @@ fn existing_daemon_lineage_binds_current_policy_and_exposes_all_deletion_referen
     assert_eq!(result.binding_digest, fixture.binding.digest());
     assert_eq!(result.policy_digest, fixture.binding.policy_digest());
     assert_eq!(result.policy_generation, Some(7));
-    assert_eq!(result.frame_receipt_digest, Some(ContentDigest::sha256(&fixture.frame.encode())));
+    assert_eq!(
+        result.frame_receipt_digest,
+        Some(ContentDigest::sha256(&fixture.frame.encode()))
+    );
     assert_eq!(result.proof_digests.len(), 3);
     assert!(result.spatial_visible);
     for digest in [
         fixture.observation.source_capsule_digest,
         fixture.observation.model_receipt_digest,
         fixture.observation.cascade_receipt_digest,
-        fixture.model_base, fixture.cascade_base, fixture.frame.masked_pixels_digest,
+        fixture.model_base,
+        fixture.cascade_base,
+        fixture.frame.masked_pixels_digest,
     ] {
         assert!(result.referenced_digests.contains(&digest));
     }
-    assert!(result.proof_digests.windows(2).all(|pair| pair[0] < pair[1]));
-    assert!(result.referenced_digests.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(
+        result
+            .proof_digests
+            .windows(2)
+            .all(|pair| pair[0] < pair[1])
+    );
+    assert!(
+        result
+            .referenced_digests
+            .windows(2)
+            .all(|pair| pair[0] < pair[1])
+    );
     Ok(())
 }
 
@@ -116,10 +142,10 @@ fn no_policy_preserves_logical_references_without_inventing_model_preimages() ->
     let mut fixture = Fixture::new()?;
     fixture.observation.model_receipt_digest = fixture.model_base;
     fixture.observation.cascade_receipt_digest = fixture.cascade_base;
-    let result = verify_observation_privacy(
-        &fixture.observation, &MaskBinding::NoPolicy,
-        |_, _| Err(PrivacyMaskError::InvalidRecord),
-    )?;
+    let result =
+        verify_observation_privacy(&fixture.observation, &MaskBinding::NoPolicy, |_, _| {
+            Err(PrivacyMaskError::InvalidRecord)
+        })?;
     assert!(result.proof_digests.is_empty());
     assert_eq!(result.frame_receipt_digest, None);
     assert_eq!(result.policy_generation, None);
@@ -160,18 +186,31 @@ fn model_and_cascade_require_original_matching_privacy_frame_preimages() -> Test
     let cascade = lineage_bytes("daemon_cascade_receipt", fixture.cascade_base, other_frame);
     fixture.observation.cascade_receipt_digest = ContentDigest::sha256(&cascade);
     fixture.objects.insert(other_frame, other_bytes);
-    fixture.objects.insert(fixture.observation.cascade_receipt_digest, cascade);
-    assert!(fixture.verify().is_err(), "two different masked frames cannot share one observation");
+    fixture
+        .objects
+        .insert(fixture.observation.cascade_receipt_digest, cascade);
+    assert!(
+        fixture.verify().is_err(),
+        "two different masked frames cannot share one observation"
+    );
 
     let mut fixture = Fixture::new()?;
     let frame = ContentDigest::sha256(&fixture.frame.encode());
     fixture.objects.remove(&frame);
-    assert!(fixture.verify().is_err(), "missing frame proof must not be reconstructed");
+    assert!(
+        fixture.verify().is_err(),
+        "missing frame proof must not be reconstructed"
+    );
     let mut fixture = Fixture::new()?;
     let wrong = lineage_bytes("daemon_cascade_receipt", fixture.model_base, frame);
     fixture.observation.model_receipt_digest = ContentDigest::sha256(&wrong);
-    fixture.objects.insert(fixture.observation.model_receipt_digest, wrong);
-    assert!(fixture.verify().is_err(), "lineage labels are distinct proof roles");
+    fixture
+        .objects
+        .insert(fixture.observation.model_receipt_digest, wrong);
+    assert!(
+        fixture.verify().is_err(),
+        "lineage labels are distinct proof roles"
+    );
     Ok(())
 }
 
@@ -192,7 +231,10 @@ fn spatial_projection_is_withheld_for_current_masked_or_outside_coordinates() ->
     if let MaskBinding::Policy(policy) = &mut fixture.binding {
         policy.generation += 1;
     }
-    assert!(fixture.verify().is_err(), "a newer policy epoch cannot inherit old visibility");
+    assert!(
+        fixture.verify().is_err(),
+        "a newer policy epoch cannot inherit old visibility"
+    );
     Ok(())
 }
 
@@ -200,25 +242,47 @@ fn spatial_projection_is_withheld_for_current_masked_or_outside_coordinates() ->
 fn privacy_proof_reads_are_bounded_and_corruption_or_trailing_bytes_refuse() -> Test {
     let fixture = Fixture::new()?;
     let mut limits = Vec::new();
-    let result = verify_observation_privacy(&fixture.observation, &fixture.binding, |digest, maximum| {
-        limits.push(maximum);
-        fixture.objects.get(&digest).cloned().ok_or(PrivacyMaskError::InvalidRecord)
-    })?;
+    let result =
+        verify_observation_privacy(&fixture.observation, &fixture.binding, |digest, maximum| {
+            limits.push(maximum);
+            fixture
+                .objects
+                .get(&digest)
+                .cloned()
+                .ok_or(PrivacyMaskError::InvalidRecord)
+        })?;
     assert!(result.spatial_visible);
-    assert_eq!(limits, vec![MAX_LINEAGE_BYTES, MAX_LINEAGE_BYTES, MAX_FRAME_PROOF_BYTES]);
-    assert!(verify_observation_privacy(&fixture.observation, &fixture.binding, |_, maximum| {
-        Ok(vec![0; maximum + 1])
-    }).is_err());
-    assert!(verify_observation_privacy(&fixture.observation, &fixture.binding, |digest, _| {
-        let mut bytes = fixture.objects.get(&digest).cloned()
-            .ok_or(PrivacyMaskError::InvalidRecord)?;
-        if let Some(byte) = bytes.last_mut() { *byte ^= 1; }
-        Ok(bytes)
-    }).is_err());
+    assert_eq!(
+        limits,
+        vec![MAX_LINEAGE_BYTES, MAX_LINEAGE_BYTES, MAX_FRAME_PROOF_BYTES]
+    );
+    assert!(
+        verify_observation_privacy(&fixture.observation, &fixture.binding, |_, maximum| {
+            Ok(vec![0; maximum + 1])
+        })
+        .is_err()
+    );
+    assert!(
+        verify_observation_privacy(&fixture.observation, &fixture.binding, |digest, _| {
+            let mut bytes = fixture
+                .objects
+                .get(&digest)
+                .cloned()
+                .ok_or(PrivacyMaskError::InvalidRecord)?;
+            if let Some(byte) = bytes.last_mut() {
+                *byte ^= 1;
+            }
+            Ok(bytes)
+        })
+        .is_err()
+    );
     let mut fixture = Fixture::new()?;
     let mut bytes = fixture.frame.encode();
     bytes.push(0);
     fixture.bind_frame(bytes);
-    assert!(fixture.verify().is_err(), "canonical frame parser must consume all bytes");
+    assert!(
+        fixture.verify().is_err(),
+        "canonical frame parser must consume all bytes"
+    );
     Ok(())
 }

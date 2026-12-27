@@ -48,10 +48,10 @@ use fss_daemon::observer_supervisor::{
 };
 use fss_daemon::{DaemonError, ERR_DAEMON_IO_001};
 use fss_ipc::{
-    CAP_AGENT_CAMERA_CONTROL, DAEMON_SOCKET_NAME, ERR_DAEMON_OFFLINE_001,
-    ERR_IPC_WIRE_CORRUPT_001, IpcClient, IpcClientConfig, IpcError,
-    MAX_IPC_OBSERVER_AUDIT_RECORDS, MAX_IPC_OBSERVER_CAMERAS, ObserverCameraStatusSnapshot,
-    ObserverEgressAuditRecord, ObserverStatusSnapshot, RUN_DIR_NAME, validate_reset_request,
+    CAP_AGENT_CAMERA_CONTROL, DAEMON_SOCKET_NAME, ERR_DAEMON_OFFLINE_001, ERR_IPC_WIRE_CORRUPT_001,
+    IpcClient, IpcClientConfig, IpcError, MAX_IPC_OBSERVER_AUDIT_RECORDS, MAX_IPC_OBSERVER_CAMERAS,
+    ObserverCameraStatusSnapshot, ObserverEgressAuditRecord, ObserverStatusSnapshot, RUN_DIR_NAME,
+    validate_reset_request,
 };
 #[cfg(unix)]
 use fss_reference::notify::x509::MAX_PEM_BUNDLE_BYTES;
@@ -446,13 +446,16 @@ pub fn execute_observer_command(
 
 fn matches_normalized_long_flag(flag_name: &str, canonical_snake: &str) -> bool {
     flag_name.len() == canonical_snake.len()
-        && flag_name.bytes().zip(canonical_snake.bytes()).all(|(a, b)| {
-            let normalized = match a.to_ascii_lowercase() {
-                b'-' | b'.' => b'_',
-                other => other,
-            };
-            normalized == b
-        })
+        && flag_name
+            .bytes()
+            .zip(canonical_snake.bytes())
+            .all(|(a, b)| {
+                let normalized = match a.to_ascii_lowercase() {
+                    b'-' | b'.' => b'_',
+                    other => other,
+                };
+                normalized == b
+            })
 }
 
 fn redact_unknown_option(option: &str) -> String {
@@ -711,7 +714,13 @@ fn execute_observer_key(args: &[ArgToken], json: bool) -> (String, ExitIdentity)
                 op_id: action.op_id(),
             }) {
                 Ok((handle, vault_initialized)) => (
-                    render_success(opts.json, action, &opts.provider, &handle, vault_initialized),
+                    render_success(
+                        opts.json,
+                        action,
+                        &opts.provider,
+                        &handle,
+                        vault_initialized,
+                    ),
                     ExitIdentity::SUCCESS,
                 ),
                 Err(err) => vault_err_out(opts.json, err),
@@ -946,9 +955,10 @@ fn validate_provider_id(provider: &str) -> Result<(), String> {
             "`--provider` must start with a lowercase ASCII letter or digit `[a-z0-9]`".to_owned(),
         );
     }
-    if !bytes[1..].iter().all(|b| {
-        b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
-    }) {
+    if !bytes[1..]
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+    {
         return Err("`--provider` must match `[a-z0-9][a-z0-9._-]*`".to_owned());
     }
     Ok(())
@@ -1235,7 +1245,9 @@ fn effective_probe_profile(
                 )
             }
         }
-        ProbeDriverKind::SystemOneLan => (ProviderCapabilities::lan_span02_sidecar(), false, "span"),
+        ProbeDriverKind::SystemOneLan => {
+            (ProviderCapabilities::lan_span02_sidecar(), false, "span")
+        }
         ProbeDriverKind::NonSystemOneCloud => {
             (ProviderCapabilities::default(), false, preset.model_family)
         }
@@ -1247,7 +1259,9 @@ fn validate_model_id(model: &str) -> Result<(), &'static str> {
         || model.len() > MAX_OBSERVER_LINEAGE_FIELD_BYTES
         || !model.bytes().all(|b| b.is_ascii_graphic())
     {
-        return Err("`--model` must be 1..=128 printable graphic ASCII bytes without whitespace or control characters");
+        return Err(
+            "`--model` must be 1..=128 printable graphic ASCII bytes without whitespace or control characters",
+        );
     }
     Ok(())
 }
@@ -1485,7 +1499,10 @@ fn check_vault_presence(vault_dir: &Path) -> Result<bool, VaultOpError> {
     }
 }
 
-fn build_probe_secret_cx(principal: &str, scope: SecretScope) -> Result<SecretAccessCx, VaultOpError> {
+fn build_probe_secret_cx(
+    principal: &str,
+    scope: SecretScope,
+) -> Result<SecretAccessCx, VaultOpError> {
     build_secret_cx(principal, "op:observer:probe", &[CAP_SECRET_READ_001], scope).map_err(
         |(_, exit)| VaultOpError {
             code: ERR_SECRET_INVALID_INPUT_001,
@@ -1941,7 +1958,10 @@ fn execute_observer_probe(
             warnings,
             diagnostic: "offline dry-run validation succeeded (zero network packets sent; pass `--allow-live-probe` for active synthetic probe)".to_owned(),
         };
-        return (render_probe_success(opts.json, &view), ExitIdentity::SUCCESS);
+        return (
+            render_probe_success(opts.json, &view),
+            ExitIdentity::SUCCESS,
+        );
     }
 
     // Live probe (`--allow-live-probe`).
@@ -2113,7 +2133,10 @@ fn execute_observer_probe(
             warnings,
         },
     );
-    (render_probe_success(opts.json, &view), ExitIdentity::SUCCESS)
+    (
+        render_probe_success(opts.json, &view),
+        ExitIdentity::SUCCESS,
+    )
 }
 
 struct ProbeViewContext {
@@ -2838,8 +2861,8 @@ fn parse_audit_window_ns(raw: &str) -> Result<(u64, String), &'static str> {
             "`--last` must contain only ASCII digits before its unit (`s`, `m`, `h`, or `d`)",
         );
     }
-    let digits = core::str::from_utf8(digit_bytes)
-        .map_err(|_| "`--last` duration must be valid ASCII")?;
+    let digits =
+        core::str::from_utf8(digit_bytes).map_err(|_| "`--last` duration must be valid ASCII")?;
     let count = digits
         .parse::<u64>()
         .map_err(|_| "`--last` duration overflows u64")?;
@@ -2980,7 +3003,9 @@ fn parse_status_opts(
                 ExitIdentity::UNEXPECTED_POSITIONAL,
             ));
         }
-        let (flag, inline) = raw.split_once('=').map_or((raw, None), |(k, v)| (k, Some(v)));
+        let (flag, inline) = raw
+            .split_once('=')
+            .map_or((raw, None), |(k, v)| (k, Some(v)));
         match flag {
             "--root" => {
                 if root.is_some() {
@@ -3066,7 +3091,9 @@ fn parse_reset_opts(
                 ExitIdentity::UNEXPECTED_POSITIONAL,
             ));
         }
-        let (flag, inline) = raw.split_once('=').map_or((raw, None), |(k, v)| (k, Some(v)));
+        let (flag, inline) = raw
+            .split_once('=')
+            .map_or((raw, None), |(k, v)| (k, Some(v)));
         match flag {
             "--root" => {
                 if root.is_some() {
@@ -3175,7 +3202,9 @@ fn parse_audit_egress_opts(
                 ExitIdentity::UNEXPECTED_POSITIONAL,
             ));
         }
-        let (flag, inline) = raw.split_once('=').map_or((raw, None), |(k, v)| (k, Some(v)));
+        let (flag, inline) = raw
+            .split_once('=')
+            .map_or((raw, None), |(k, v)| (k, Some(v)));
         match flag {
             "--root" => {
                 if root.is_some() {
@@ -3352,12 +3381,13 @@ fn connect_observer_ipc(
             });
         }
     };
-    let principal =
-        PrincipalId::parse(DEFAULT_OBSERVER_PRINCIPAL).map_err(|_| ObserverIpcConnectError::Fatal {
+    let principal = PrincipalId::parse(DEFAULT_OBSERVER_PRINCIPAL).map_err(|_| {
+        ObserverIpcConnectError::Fatal {
             code: ERR_CLI_MALFORMED_VALUE.to_owned(),
             message: "internal default principal identifier is invalid".to_owned(),
             exit: ExitIdentity::RUNTIME_FAILURE,
-        })?;
+        }
+    })?;
     IpcClient::connect(IpcClientConfig {
         deployment_root: ipc_root,
         deployment_id: descriptor.site_id,
@@ -3516,8 +3546,9 @@ fn load_offline_observer_site_config(
     _root: &Path,
 ) -> Result<Option<ObserverSiteConfig>, DaemonError> {
     Err(DaemonError::InvalidManifest {
-        detail: "offline site.json symlink/identity enforcement requires a Unix target (fail-closed)"
-            .to_owned(),
+        detail:
+            "offline site.json symlink/identity enforcement requires a Unix target (fail-closed)"
+                .to_owned(),
     })
 }
 
@@ -3545,8 +3576,8 @@ fn build_offline_status_snapshot(
                     .iter()
                     .find(|wc| wc.sensor_id == sensor_id)
             });
-            let mode = contract
-                .map_or_else(|| "offline".to_owned(), |wc| wc.mode.as_str().to_owned());
+            let mode =
+                contract.map_or_else(|| "offline".to_owned(), |wc| wc.mode.as_str().to_owned());
             let active_provider_id = contract
                 .and_then(|wc| wc.provider_chain.first())
                 .cloned()
@@ -3628,12 +3659,18 @@ fn render_camera_status_json(cam: &ObserverCameraStatusSnapshot) -> String {
         ("session_id", optional_string(cam.session_id.as_deref())),
         ("memory_epoch", cam.memory_epoch.to_string()),
         ("mask_epoch", cam.mask_epoch.to_string()),
-        ("mask_binding_digest", optional_string(mask_digest.as_deref())),
+        (
+            "mask_binding_digest",
+            optional_string(mask_digest.as_deref()),
+        ),
         ("connected", cam.connected.to_string()),
         ("frames_sent", cam.frames_sent.to_string()),
         ("frames_admitted", cam.frames_admitted.to_string()),
         ("frames_dropped_queue", cam.frames_dropped_queue.to_string()),
-        ("frames_dropped_shaper", cam.frames_dropped_shaper.to_string()),
+        (
+            "frames_dropped_shaper",
+            cam.frames_dropped_shaper.to_string(),
+        ),
         (
             "frames_dropped_stale_mask",
             cam.frames_dropped_stale_mask.to_string(),
@@ -3654,7 +3691,10 @@ fn render_camera_status_json(cam: &ObserverCameraStatusSnapshot) -> String {
         ("pre_roll_len", cam.pre_roll_len.to_string()),
         ("opt_out_frames_sent", cam.opt_out_frames_sent.to_string()),
         ("lease_expires_at_ns", lease_expires),
-        ("last_error_id", optional_string(cam.last_error_id.as_deref())),
+        (
+            "last_error_id",
+            optional_string(cam.last_error_id.as_deref()),
+        ),
     ])
 }
 
@@ -3822,7 +3862,10 @@ fn render_observer_status_output(
 
 fn execute_observer_status(args: &[ArgToken], json: bool) -> (String, ExitIdentity) {
     if has_standalone_help_for_verb("status", args) {
-        return (observer_status_help_text().to_owned(), ExitIdentity::SUCCESS);
+        return (
+            observer_status_help_text().to_owned(),
+            ExitIdentity::SUCCESS,
+        );
     }
     let opts = match parse_status_opts(args, json) {
         Ok(parsed) => parsed,
@@ -3922,7 +3965,13 @@ fn execute_observer_status(args: &[ArgToken], json: bool) -> (String, ExitIdenti
             code,
             message,
             exit,
-        }) => err_out_with_schema(opts.json, OBSERVER_STATUS_CLI_ERROR_SCHEMA, &code, &message, exit),
+        }) => err_out_with_schema(
+            opts.json,
+            OBSERVER_STATUS_CLI_ERROR_SCHEMA,
+            &code,
+            &message,
+            exit,
+        ),
     }
 }
 
@@ -4061,8 +4110,7 @@ fn summarize_audit_egress(
 ) -> AuditEgressReport {
     let records_in_snapshot = records.len();
     let audit_records_truncated = records_in_snapshot >= MAX_IPC_OBSERVER_AUDIT_RECORDS
-        || u64::try_from(records_in_snapshot)
-            .is_ok_and(|count| cumulative.frames_sent > count);
+        || u64::try_from(records_in_snapshot).is_ok_and(|count| cumulative.frames_sent > count);
     let mut frames_sent = 0_u64;
     let mut bytes_sent = 0_u64;
     let mut masked_frames_sent = 0_u64;
@@ -4071,7 +4119,10 @@ fn summarize_audit_egress(
     let mut digests = BTreeSet::new();
     let mut providers: BTreeMap<String, ProviderAuditSummary> = BTreeMap::new();
 
-    for rec in records.iter().filter(|rec| rec.timestamp_ns >= since_unix_ns) {
+    for rec in records
+        .iter()
+        .filter(|rec| rec.timestamp_ns >= since_unix_ns)
+    {
         frames_sent = frames_sent.saturating_add(1);
         bytes_sent = bytes_sent.saturating_add(rec.bytes_sent);
         total_cost_micro_usd = total_cost_micro_usd.saturating_add(rec.cost_micro_usd);
@@ -4172,10 +4223,7 @@ fn render_audit_egress_output(json: bool, report: &AuditEgressReport) -> String 
                 "opt_out_frames_sent",
                 report.opt_out_frames_sent.to_string(),
             ),
-            (
-                "disable_log_opt_out_pct",
-                string(&disable_log_opt_out_pct),
-            ),
+            ("disable_log_opt_out_pct", string(&disable_log_opt_out_pct)),
             (
                 "total_cost_micro_usd",
                 report.total_cost_micro_usd.to_string(),
@@ -4274,7 +4322,10 @@ fn execute_observer_audit_egress(args: &[ArgToken], json: bool) -> (String, Exit
     run_audit_egress_at(&opts, current_timestamp_ns().0)
 }
 
-fn run_audit_egress_at(opts: &ObserverAuditEgressOpts, now_unix_ns: i128) -> (String, ExitIdentity) {
+fn run_audit_egress_at(
+    opts: &ObserverAuditEgressOpts,
+    now_unix_ns: i128,
+) -> (String, ExitIdentity) {
     let (window_ns, canonical_window) = match parse_audit_window_ns(&opts.last) {
         Ok(parsed) => parsed,
         Err(reason) => {
@@ -4359,7 +4410,8 @@ fn run_audit_egress_at(opts: &ObserverAuditEgressOpts, now_unix_ns: i128) -> (St
                     );
                 }
             };
-            let records = match load_offline_observer_egress_audit(&opts.root, Some(since_unix_ns)) {
+            let records = match load_offline_observer_egress_audit(&opts.root, Some(since_unix_ns))
+            {
                 Ok(records) => records,
                 Err(err) => {
                     return err_out_with_schema(
@@ -4564,11 +4616,17 @@ mod portable_tests {
         );
         assert_eq!(
             parse_audit_window_ns("15m"),
-            Ok((15 * SECONDS_PER_MINUTE_U64 * NS_PER_SECOND_U64, "15m".to_owned()))
+            Ok((
+                15 * SECONDS_PER_MINUTE_U64 * NS_PER_SECOND_U64,
+                "15m".to_owned()
+            ))
         );
         assert_eq!(
             parse_audit_window_ns("24h"),
-            Ok((24 * SECONDS_PER_HOUR_U64 * NS_PER_SECOND_U64, "24h".to_owned()))
+            Ok((
+                24 * SECONDS_PER_HOUR_U64 * NS_PER_SECOND_U64,
+                "24h".to_owned()
+            ))
         );
         assert_eq!(
             parse_audit_window_ns("7d"),
@@ -4747,8 +4805,8 @@ mod tests {
     }
 
     #[test]
-    fn full_import_rotate_revoke_cycle_json_and_zero_leak()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn full_import_rotate_revoke_cycle_json_and_zero_leak() -> Result<(), Box<dyn std::error::Error>>
+    {
         let tmp = TempDirGuard::new("json-cycle")?;
         let root = tmp.path().join("deploy");
         fs::create_dir_all(&root)?;
@@ -5260,7 +5318,10 @@ mod tests {
         }
         // Even before selecting `key`, domain-level unknown option diagnostics redact `-kCANARY`
         // while keeping `observer` unredacted.
-        let Err(parse_err) = parse_fss_args([OsString::from("observer"), OsString::from(&short_k_attached)]) else {
+        let Err(parse_err) = parse_fss_args([
+            OsString::from("observer"),
+            OsString::from(&short_k_attached),
+        ]) else {
             return Err("expected domain-level -kCANARY to fail parsing".into());
         };
         let rendered_parse_err = format!("{parse_err} | {}", parse_err.repair_guidance());
@@ -5501,7 +5562,10 @@ mod tests {
         assert_eq!(set_exit, ExitIdentity::SUCCESS, "{set_out}");
         assert_no_canaries(&set_out, "vault set semantic_observer");
         assert!(set_out.contains("\"adapter_family\":\"semantic_observer\""));
-        assert!(set_out.contains("\"endpoint_scope\":\"https://gateway.respan.ai:443/api/v1/systemone\""));
+        assert!(
+            set_out
+                .contains("\"endpoint_scope\":\"https://gateway.respan.ai:443/api/v1/systemone\"")
+        );
         Ok(())
     }
 
@@ -5638,8 +5702,8 @@ mod tests {
     }
 
     #[test]
-    fn probe_offline_dry_run_respan_json_and_text_zero_io()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn probe_offline_dry_run_respan_json_and_text_zero_io() -> Result<(), Box<dyn std::error::Error>>
+    {
         let tmp = TempDirGuard::new("probe-dry-respan")?;
         let root = tmp.path().join("deploy");
         fs::create_dir_all(&root)?;
@@ -6027,7 +6091,12 @@ mod tests {
 
         // Duplicate flags, unknown flags, unexpected positionals, boolean inline values rejected.
         let (_, dup_exit) = run_probe(&[
-            "--root", root_s, "--provider", "respan", "--provider", "respan",
+            "--root",
+            root_s,
+            "--provider",
+            "respan",
+            "--provider",
+            "respan",
         ]);
         assert_eq!(dup_exit, ExitIdentity::DUPLICATE_OPTION);
 
@@ -6419,11 +6488,8 @@ mod tests {
             !unk_probe_out.contains("FOOBAR_999"),
             "probe echoed unknown attached short flag: {unk_probe_out}"
         );
-        let (unk_key_out, unk_key_exit) = execute_observer_command(
-            "key",
-            &make_tokens(&["import", "-vzFOOBAR_999"]),
-            &control,
-        );
+        let (unk_key_out, unk_key_exit) =
+            execute_observer_command("key", &make_tokens(&["import", "-vzFOOBAR_999"]), &control);
         assert_eq!(unk_key_exit, ExitIdentity::UNKNOWN_OPTION);
         assert!(
             !unk_key_out.contains("FOOBAR_999"),
@@ -6473,7 +6539,10 @@ mod tests {
         let benign_help =
             crate::unified::parse_unified_tokens(&make_tokens(&["observer", "probe", "--help"]));
         assert!(
-            matches!(benign_help, Ok(crate::unified::UnifiedParseOutcome::Help(_))),
+            matches!(
+                benign_help,
+                Ok(crate::unified::UnifiedParseOutcome::Help(_))
+            ),
             "expected Help for benign observer probe --help, got {benign_help:?}"
         );
 
@@ -6548,7 +6617,13 @@ mod tests {
         assert!(!contains_forbidden_argv_secret_flag_for_verb(
             "probe",
             &make_tokens(&[
-                "--root", "-tmp", "--provider", "respan", "--model", "-span-02", "--json",
+                "--root",
+                "-tmp",
+                "--provider",
+                "respan",
+                "--model",
+                "-span-02",
+                "--json",
             ]),
         ));
         assert!(!contains_forbidden_argv_secret_flag_for_verb(
@@ -6561,7 +6636,13 @@ mod tests {
         ));
 
         let (missing_dash_out, missing_dash_exit) = run_probe(&[
-            "--root", "-tmp", "--provider", "respan", "--model", "-span-02", "--json",
+            "--root",
+            "-tmp",
+            "--provider",
+            "respan",
+            "--model",
+            "-span-02",
+            "--json",
         ]);
         assert_eq!(
             missing_dash_exit,
@@ -6576,7 +6657,13 @@ mod tests {
         let tmp = TempDirGuard::new("dash-model")?;
         let root_s = tmp.path().to_str().ok_or("utf-8 temp root")?;
         let (ok_out, ok_exit) = run_probe(&[
-            "--root", root_s, "--provider", "respan", "--model", "-span-02", "--json",
+            "--root",
+            root_s,
+            "--provider",
+            "respan",
+            "--model",
+            "-span-02",
+            "--json",
         ]);
         assert_eq!(ok_exit, ExitIdentity::SUCCESS, "{ok_out}");
 
@@ -6604,13 +6691,17 @@ mod tests {
                 out.contains(ERR_SECRET_INVALID_INPUT_001),
                 "{bad_args:?}: {out}"
             );
-            assert!(!out.contains("CANARY"), "leaked canary for {bad_args:?}: {out}");
+            assert!(
+                !out.contains("CANARY"),
+                "leaked canary for {bad_args:?}: {out}"
+            );
         }
 
         // [H2] Forbidden secret flags placed in the `observer` verb slot never echo secret bytes
         // in Display, repair guidance, or Debug formatting.
         for verb_slot in ["-vkCANARY_SECRET", "--api-key=CANARY_SECRET"] {
-            let parsed = crate::unified::parse_unified_tokens(&make_tokens(&["observer", verb_slot]));
+            let parsed =
+                crate::unified::parse_unified_tokens(&make_tokens(&["observer", verb_slot]));
             let rendered_dbg = format!("{parsed:?}");
             assert!(
                 !rendered_dbg.contains(CANARY_P8),
@@ -6621,7 +6712,10 @@ mod tests {
             };
             let rendered = format!("{err} | {}", err.repair_guidance());
             assert!(rendered.contains("observer"), "{rendered}");
-            assert!(rendered.contains(ERR_SECRET_INVALID_INPUT_001), "{rendered}");
+            assert!(
+                rendered.contains(ERR_SECRET_INVALID_INPUT_001),
+                "{rendered}"
+            );
             assert!(
                 !rendered.contains(CANARY_P8),
                 "parse_unified_tokens Display leaked canary for {verb_slot}: {rendered}"
@@ -6697,13 +6791,19 @@ mod tests {
         write_mode_file(&site_path, site_json, 0o600)?;
 
         let control = crate::RequestControl::uncancelled();
-        let (out_ok, exit_ok) =
-            execute_observer_command("status", &make_tokens(&["--root", root_s, "--json"]), &control);
+        let (out_ok, exit_ok) = execute_observer_command(
+            "status",
+            &make_tokens(&["--root", root_s, "--json"]),
+            &control,
+        );
         assert_eq!(exit_ok, ExitIdentity::SUCCESS, "{out_ok}");
         assert_no_canaries(&out_ok, "observer status 0600");
         let parsed = parse_json(&out_ok)?;
         let obj = parsed.object().ok_or("expected JSON object")?;
-        assert_eq!(obj.get("source").and_then(Value::text), Some("offline_state"));
+        assert_eq!(
+            obj.get("source").and_then(Value::text),
+            Some("offline_state")
+        );
         assert_eq!(obj.get("configured").and_then(Value::boolean), Some(true));
         assert_eq!(obj.get("budget_rung").and_then(Value::integer), Some(1));
         assert_eq!(
@@ -6761,7 +6861,10 @@ mod tests {
         assert!(sock_out.contains(ERR_DAEMON_OFFLINE_001), "{sock_out}");
 
         // Corrupt budget binary must fail closed rather than silently zeroing spend.
-        fs::write(tmp.path().join("state").join(OBSERVER_BUDGET_FILENAME), b"CORRUPT")?;
+        fs::write(
+            tmp.path().join("state").join(OBSERVER_BUDGET_FILENAME),
+            b"CORRUPT",
+        )?;
         let (corrupt_out, corrupt_exit) = execute_observer_command(
             "status",
             &make_tokens(&["--root", root_s, "--json"]),
@@ -6846,9 +6949,15 @@ mod tests {
         assert_no_canaries(&out, "observer audit-egress json");
         let parsed = parse_json(&out)?;
         let obj = parsed.object().ok_or("expected JSON object")?;
-        assert_eq!(obj.get("source").and_then(Value::text), Some("offline_state"));
+        assert_eq!(
+            obj.get("source").and_then(Value::text),
+            Some("offline_state")
+        );
         assert_eq!(obj.get("window").and_then(Value::text), Some("24h"));
-        assert_eq!(obj.get("since_unix_ns").and_then(Value::integer), Some(since_ns));
+        assert_eq!(
+            obj.get("since_unix_ns").and_then(Value::integer),
+            Some(since_ns)
+        );
         assert_eq!(obj.get("frames_sent").and_then(Value::integer), Some(2));
         assert_eq!(obj.get("frames_admitted").and_then(Value::integer), Some(4));
         assert_eq!(
@@ -6919,8 +7028,14 @@ mod tests {
         };
         let (text_out, text_exit) = run_audit_egress_at(&opts_text, now_ns);
         assert_eq!(text_exit, ExitIdentity::SUCCESS, "{text_out}");
-        assert!(text_out.contains("100.00% masked under digest(s):"), "{text_out}");
-        assert!(text_out.contains("disable_log opt-out: 50.00%"), "{text_out}");
+        assert!(
+            text_out.contains("100.00% masked under digest(s):"),
+            "{text_out}"
+        );
+        assert!(
+            text_out.contains("disable_log opt-out: 50.00%"),
+            "{text_out}"
+        );
         assert!(text_out.contains("total_usd: $0.125005"), "{text_out}");
         assert!(text_out.contains("0 biometric queries"), "{text_out}");
         assert!(!text_out.contains("cam:stale"), "{text_out}");

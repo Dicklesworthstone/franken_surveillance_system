@@ -405,9 +405,14 @@ impl DaemonSupervisor {
             now_ns,
             is_cancelled,
             visual_provider,
-            |intent, action| storage.with_standing_alert_authority(
-                intent, regions.storage_ledger_cx(), regions.region_tree(), action,
-            ),
+            |intent, action| {
+                storage.with_standing_alert_authority(
+                    intent,
+                    regions.storage_ledger_cx(),
+                    regions.region_tree(),
+                    action,
+                )
+            },
         );
         if let Some(views) = dispatch_delta(&report) {
             self.publish_dispatch(views);
@@ -452,8 +457,7 @@ impl DaemonSupervisor {
             )));
         }
 
-        let cx_origin_ns =
-            i128::from(fss_runtime::asupersync_ops::CxTimerBoundary::now_ns(cx));
+        let cx_origin_ns = i128::from(fss_runtime::asupersync_ops::CxTimerBoundary::now_ns(cx));
         let anchor_origin_ns = self.last_now_ns;
         let step_slice = Duration::from_millis(10);
         #[cfg(unix)]
@@ -608,20 +612,16 @@ impl DaemonSupervisor {
             if !tick_interval.is_zero() {
                 let mut remaining = tick_interval;
                 while !remaining.is_zero() {
-                    if cx.is_cancel_requested()
-                        || cx.is_cancelled()
-                        || self.is_shutdown_requested()
+                    if cx.is_cancel_requested() || cx.is_cancelled() || self.is_shutdown_requested()
                     {
                         break;
                     }
                     let wait = remaining.min(step_slice);
                     #[cfg(unix)]
-                    let got_signal =
-                        sleep_or_os_signal(cx, wait, &mut sigterm, &mut sigint).await;
+                    let got_signal = sleep_or_os_signal(cx, wait, &mut sigterm, &mut sigint).await;
                     #[cfg(not(unix))]
                     let got_signal = {
-                        let _ =
-                            fss_runtime::asupersync_ops::CxTimerBoundary::sleep(cx, wait).await;
+                        let _ = fss_runtime::asupersync_ops::CxTimerBoundary::sleep(cx, wait).await;
                         false
                     };
                     if got_signal {
@@ -809,37 +809,39 @@ impl DaemonSupervisor {
                 continue;
             }
             let Some(frame) = perception_batch.iter().find(|f| {
-                f.sensor_id == frame_receipt.sensor_id
-                    && f.sequence == frame_receipt.frame_sequence
+                f.sensor_id == frame_receipt.sensor_id && f.sequence == frame_receipt.frame_sequence
             }) else {
                 continue;
             };
             let frame_visible_count = outcome
                 .visible_detections_by_frame
-                .get(&(frame_receipt.sensor_id.clone(), frame_receipt.frame_sequence))
+                .get(&(
+                    frame_receipt.sensor_id.clone(),
+                    frame_receipt.frame_sequence,
+                ))
                 .copied()
                 .unwrap_or(0);
-            let (kind, zone_id) =
-                if !frame_receipt.detections.is_empty() && frame_visible_count > 0 {
-                    (EventKind::UnknownPresence, frame.zone_id.clone())
-                } else if frame_receipt.stage_decision == StageDecision::MotionTriggered
-                    && outcome.privacy_receipts.is_empty()
-                    && let Some(hint) = frame.synthetic_detections.first()
-                {
-                    let mapped_kind = match hint.class_label.as_str() {
-                        "perimeter_breach" => EventKind::PerimeterBreach,
-                        "covert_approach" => EventKind::CovertApproach,
-                        "sensor_tamper" => EventKind::SensorTamper,
-                        _ => EventKind::UnknownPresence,
-                    };
-                    let z = hint
-                        .zone_id
-                        .clone()
-                        .unwrap_or_else(|| frame.zone_id.clone());
-                    (mapped_kind, z)
-                } else {
-                    continue;
+            let (kind, zone_id) = if !frame_receipt.detections.is_empty() && frame_visible_count > 0
+            {
+                (EventKind::UnknownPresence, frame.zone_id.clone())
+            } else if frame_receipt.stage_decision == StageDecision::MotionTriggered
+                && outcome.privacy_receipts.is_empty()
+                && let Some(hint) = frame.synthetic_detections.first()
+            {
+                let mapped_kind = match hint.class_label.as_str() {
+                    "perimeter_breach" => EventKind::PerimeterBreach,
+                    "covert_approach" => EventKind::CovertApproach,
+                    "sensor_tamper" => EventKind::SensorTamper,
+                    _ => EventKind::UnknownPresence,
                 };
+                let z = hint
+                    .zone_id
+                    .clone()
+                    .unwrap_or_else(|| frame.zone_id.clone());
+                (mapped_kind, z)
+            } else {
+                continue;
+            };
 
             let mut id_enc = CanonicalEncoder::new();
             id_enc.text("single_sensor_witness");
@@ -860,16 +862,23 @@ impl DaemonSupervisor {
                 continue;
             };
             if !self.standing_alerts.could_admit_single_sensor_witness(
-                &event_id, kind, std::slice::from_ref(&zone_id), self.last_now_ns,
+                &event_id,
+                kind,
+                std::slice::from_ref(&zone_id),
+                self.last_now_ns,
             ) {
-                self.standing_alerts.record_single_sensor_preflight_suppression();
+                self.standing_alerts
+                    .record_single_sensor_preflight_suppression();
                 continue;
             }
             let privacy = outcome.privacy_receipts.iter().find(|receipt| {
                 receipt.sensor_id == frame.sensor_id && receipt.frame_sequence == frame.sequence
             });
             let source = match self.storage.prepare_standing_single_sensor_source(
-                frame, privacy, witness_digest, self.regions.storage_ledger_cx(),
+                frame,
+                privacy,
+                witness_digest,
+                self.regions.storage_ledger_cx(),
                 self.regions.region_tree(),
             ) {
                 Ok(source) => source,
@@ -898,14 +907,18 @@ impl DaemonSupervisor {
                     witness_digest,
                     self.last_now_ns,
                 );
-            self.standing_alerts.bind_single_sensor_source(&event_id, witness_digest, source);
+            self.standing_alerts
+                .bind_single_sensor_source(&event_id, witness_digest, source);
             if self.first_model_witness.is_none()
                 && frame_visible_count > 0
                 && !frame_receipt.detections.is_empty()
                 && let Some(inference_digest) = frame_receipt.inference_output_digest
-                && decisions.iter().any(|decision| matches!(
-                    decision, crate::standing_alerts::StandingAlertDecision::Dispatch(_)
-                ))
+                && decisions.iter().any(|decision| {
+                    matches!(
+                        decision,
+                        crate::standing_alerts::StandingAlertDecision::Dispatch(_)
+                    )
+                })
             {
                 self.first_model_witness = Some(crate::supervisor_types::StandingModelWitness {
                     stream_generation: frame.stream_generation,
@@ -913,7 +926,9 @@ impl DaemonSupervisor {
                     received_ns: frame.host_receive_ns,
                     source_digest: frame.source_digest,
                     package_digest: frame_receipt.package_digest,
-                    model_generation_digest: ContentDigest::sha256(frame_receipt.model_generation.as_bytes()),
+                    model_generation_digest: ContentDigest::sha256(
+                        frame_receipt.model_generation.as_bytes(),
+                    ),
                     inference_digest,
                     frame_receipt: frame_receipt.receipt_digest,
                     epoch_receipt: outcome.receipt_digest,
@@ -1168,8 +1183,9 @@ async fn sleep_or_os_signal(
     sigterm: &mut Option<asupersync::signal::Signal>,
     sigint: &mut Option<asupersync::signal::Signal>,
 ) -> bool {
-    let mut sleep_fut =
-        std::pin::pin!(fss_runtime::asupersync_ops::CxTimerBoundary::sleep(cx, wait));
+    let mut sleep_fut = std::pin::pin!(fss_runtime::asupersync_ops::CxTimerBoundary::sleep(
+        cx, wait
+    ));
     let mut term_fut = std::pin::pin!(async {
         match sigterm.as_mut() {
             Some(sig) => sig.recv().await.is_some(),
@@ -1183,14 +1199,11 @@ async fn sleep_or_os_signal(
         }
     });
     std::future::poll_fn(|task_cx| {
-        if let std::task::Poll::Ready(true) =
-            std::future::Future::poll(term_fut.as_mut(), task_cx)
+        if let std::task::Poll::Ready(true) = std::future::Future::poll(term_fut.as_mut(), task_cx)
         {
             return std::task::Poll::Ready(true);
         }
-        if let std::task::Poll::Ready(true) =
-            std::future::Future::poll(int_fut.as_mut(), task_cx)
-        {
+        if let std::task::Poll::Ready(true) = std::future::Future::poll(int_fut.as_mut(), task_cx) {
             return std::task::Poll::Ready(true);
         }
         if std::future::Future::poll(sleep_fut.as_mut(), task_cx).is_ready() {
@@ -1335,7 +1348,10 @@ mod vault_backoff_tests {
             let emit = backoff.record_failure(TimestampNs(now), "ERR-SECRET-AUTH-FAILED-001");
             assert_eq!(emit, idx == 0, "idx={idx}");
             let expected_until = now + delay_s * 1_000_000_000;
-            assert_eq!(backoff.vault_retry_after_ns, Some(TimestampNs(expected_until)));
+            assert_eq!(
+                backoff.vault_retry_after_ns,
+                Some(TimestampNs(expected_until))
+            );
             assert!(backoff.is_backing_off(TimestampNs(expected_until - 1)));
             assert!(!backoff.is_backing_off(TimestampNs(expected_until)));
             now = expected_until;
@@ -1343,7 +1359,10 @@ mod vault_backoff_tests {
 
         // Changing error_id emits once more while remaining capped at 60s.
         assert!(backoff.record_failure(TimestampNs(now), "ERR-SECRET-STORAGE-IO-001"));
-        assert!(!backoff.record_failure(TimestampNs(now + 60_000_000_000), "ERR-SECRET-STORAGE-IO-001"));
+        assert!(!backoff.record_failure(
+            TimestampNs(now + 60_000_000_000),
+            "ERR-SECRET-STORAGE-IO-001"
+        ));
 
         // Successful unlock clears backoff schedule, failure counter, and error-ID dedup memory.
         backoff.record_success();

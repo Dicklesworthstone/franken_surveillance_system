@@ -15,47 +15,77 @@ pub(super) fn observation_json(
 ) -> String {
     let capture = &observation.bounded_capture;
     object(&[
-        ("observationDigest", string(&observation.observation_digest().to_text())),
+        (
+            "observationDigest",
+            string(&observation.observation_digest().to_text()),
+        ),
         ("sensorId", string(&observation.sensor_id)),
         ("streamId", string(&observation.stream_id)),
         ("cameraLocalTrackId", observation.track_id.to_string()),
         ("zoneId", string(&observation.zone_id)),
         ("classLabel", string(&observation.class_label)),
         ("uncalibratedScorePpm", observation.score_ppm.to_string()),
-        ("footpointPixels", observation.foot_px.map_or_else(
-            || "null".to_owned(), point_json,
-        )),
+        (
+            "footpointPixels",
+            observation
+                .foot_px
+                .map_or_else(|| "null".to_owned(), point_json),
+        ),
         // The legacy field name in LiveObservation also carries native frame hashes.
         // Native hydration never represents that value as a retained SensorCapsule.
-        ("sourceFrameDigest", string(&observation.source_capsule_digest.to_text())),
-        ("modelReceiptDigest", string(&observation.model_receipt_digest.to_text())),
-        ("cascadeReceiptDigest", string(&observation.cascade_receipt_digest.to_text())),
-        ("boundedCapture", object(&[
-            ("earliestNs", capture.earliest_ns.to_string()),
-            ("latestNs", capture.latest_ns.to_string()),
-            ("clockBasis", string(capture.clock_basis.as_str())),
-            ("offsetUncertaintyNs", capture.offset_uncertainty_ns.to_string()),
-        ])),
-        ("historicalScoreCalibration", table.map_or_else(
-            || object(&[
-                ("status", string("uncalibrated")),
-                ("reason", string("no_historical_score_calibration_table")),
+        (
+            "sourceFrameDigest",
+            string(&observation.source_capsule_digest.to_text()),
+        ),
+        (
+            "modelReceiptDigest",
+            string(&observation.model_receipt_digest.to_text()),
+        ),
+        (
+            "cascadeReceiptDigest",
+            string(&observation.cascade_receipt_digest.to_text()),
+        ),
+        (
+            "boundedCapture",
+            object(&[
+                ("earliestNs", capture.earliest_ns.to_string()),
+                ("latestNs", capture.latest_ns.to_string()),
+                ("clockBasis", string(capture.clock_basis.as_str())),
+                (
+                    "offsetUncertaintyNs",
+                    capture.offset_uncertainty_ns.to_string(),
+                ),
             ]),
-            |table| calibration_table_json(table, observation.score_ppm),
-        )),
+        ),
+        (
+            "historicalScoreCalibration",
+            table.map_or_else(
+                || {
+                    object(&[
+                        ("status", string("uncalibrated")),
+                        ("reason", string("no_historical_score_calibration_table")),
+                    ])
+                },
+                |table| calibration_table_json(table, observation.score_ppm),
+            ),
+        ),
     ])
 }
 
 fn calibration_table_json(table: &ScoreCalibration, score_ppm: u32) -> String {
-    let bins = table.bins.iter().map(|bin| {
-        object(&[
-            ("lowerScorePpm", bin.lo_ppm.to_string()),
-            ("upperScorePpm", bin.hi_ppm.to_string()),
-            ("positives", bin.positives.to_string()),
-            ("negatives", bin.negatives.to_string()),
-            ("llrMillibans", llr_json(bin.llr)),
-        ])
-    }).collect::<Vec<_>>();
+    let bins = table
+        .bins
+        .iter()
+        .map(|bin| {
+            object(&[
+                ("lowerScorePpm", bin.lo_ppm.to_string()),
+                ("upperScorePpm", bin.hi_ppm.to_string()),
+                ("positives", bin.positives.to_string()),
+                ("negatives", bin.negatives.to_string()),
+                ("llrMillibans", llr_json(bin.llr)),
+            ])
+        })
+        .collect::<Vec<_>>();
     object(&[
         ("status", string("verified_historical_counts")),
         ("generation", string(&table.generation)),
@@ -64,7 +94,10 @@ fn calibration_table_json(table: &ScoreCalibration, score_ppm: u32) -> String {
         ("negatives", table.negatives.to_string()),
         ("priorMillibans", llr_json(table.prior)),
         ("bins", array(&bins)),
-        ("appliedCalibration", calibration_json(&table.calibrate(score_ppm))),
+        (
+            "appliedCalibration",
+            calibration_json(&table.calibrate(score_ppm)),
+        ),
     ])
 }
 
@@ -76,7 +109,12 @@ pub(super) fn mechanism_json(mechanism: &MatchMechanism) -> String {
     let mut fields = vec![("kind", string(mechanism.as_str()))];
     match mechanism {
         MatchMechanism::GroundHomography {
-            zone_id, distance, distance_gate, ground_a, ground_b, max_separation_ns,
+            zone_id,
+            distance,
+            distance_gate,
+            ground_a,
+            ground_b,
+            max_separation_ns,
         } => {
             fields.extend([
                 ("zoneId", string(zone_id)),
@@ -87,15 +125,23 @@ pub(super) fn mechanism_json(mechanism: &MatchMechanism) -> String {
                 ("maxSeparationNs", max_separation_ns.to_string()),
             ]);
         }
-        MatchMechanism::SharedZone { zone_id, max_separation_ns } => {
+        MatchMechanism::SharedZone {
+            zone_id,
+            max_separation_ns,
+        } => {
             fields.extend([
                 ("zoneId", string(zone_id)),
                 ("maxSeparationNs", max_separation_ns.to_string()),
             ]);
         }
         MatchMechanism::TransitCorridor {
-            corridor_id, from_camera, from_zone, to_camera, to_zone,
-            min_elapsed_ns, max_elapsed_ns,
+            corridor_id,
+            from_camera,
+            from_zone,
+            to_camera,
+            to_zone,
+            min_elapsed_ns,
+            max_elapsed_ns,
         } => {
             fields.extend([
                 ("corridorId", string(corridor_id)),
@@ -112,31 +158,43 @@ pub(super) fn mechanism_json(mechanism: &MatchMechanism) -> String {
 }
 
 pub(super) fn clock_json(receipt: &ClockOffsetReceipt) -> String {
-    let anomalies = receipt.anomalies.iter().map(|anomaly| {
-        let mut fields = vec![("kind", string(anomaly.as_str()))];
-        match anomaly {
-            ClockAnomaly::ClockStepJump {
-                previous_offset_ns, observed_offset_ns, jump_magnitude_ns,
-            } => fields.extend([
-                ("previousOffsetNs", previous_offset_ns.to_string()),
-                ("observedOffsetNs", observed_offset_ns.to_string()),
-                ("jumpMagnitudeNs", jump_magnitude_ns.to_string()),
-            ]),
-            ClockAnomaly::NonMonotonicMediaPts { previous_pts_ns, observed_pts_ns } => {
-                fields.extend([
-                    ("previousPtsNs", previous_pts_ns.to_string()),
-                    ("observedPtsNs", observed_pts_ns.to_string()),
-                ]);
+    let anomalies = receipt
+        .anomalies
+        .iter()
+        .map(|anomaly| {
+            let mut fields = vec![("kind", string(anomaly.as_str()))];
+            match anomaly {
+                ClockAnomaly::ClockStepJump {
+                    previous_offset_ns,
+                    observed_offset_ns,
+                    jump_magnitude_ns,
+                } => fields.extend([
+                    ("previousOffsetNs", previous_offset_ns.to_string()),
+                    ("observedOffsetNs", observed_offset_ns.to_string()),
+                    ("jumpMagnitudeNs", jump_magnitude_ns.to_string()),
+                ]),
+                ClockAnomaly::NonMonotonicMediaPts {
+                    previous_pts_ns,
+                    observed_pts_ns,
+                } => {
+                    fields.extend([
+                        ("previousPtsNs", previous_pts_ns.to_string()),
+                        ("observedPtsNs", observed_pts_ns.to_string()),
+                    ]);
+                }
+                ClockAnomaly::NonMonotonicHostReceive {
+                    previous_host_ns,
+                    observed_host_ns,
+                } => {
+                    fields.extend([
+                        ("previousHostNs", previous_host_ns.to_string()),
+                        ("observedHostNs", observed_host_ns.to_string()),
+                    ]);
+                }
             }
-            ClockAnomaly::NonMonotonicHostReceive { previous_host_ns, observed_host_ns } => {
-                fields.extend([
-                    ("previousHostNs", previous_host_ns.to_string()),
-                    ("observedHostNs", observed_host_ns.to_string()),
-                ]);
-            }
-        }
-        object(&fields)
-    }).collect::<Vec<_>>();
+            object(&fields)
+        })
+        .collect::<Vec<_>>();
     object(&[
         ("receiptDigest", string(&receipt.receipt_digest.to_text())),
         ("sensorId", string(&receipt.sensor_id)),
@@ -144,7 +202,10 @@ pub(super) fn clock_json(receipt: &ClockOffsetReceipt) -> String {
         ("sampleCount", receipt.sample_count.to_string()),
         ("minOffsetNs", receipt.min_offset_ns.to_string()),
         ("maxOffsetNs", receipt.max_offset_ns.to_string()),
-        ("offsetUncertaintyNs", receipt.offset_uncertainty_ns.to_string()),
+        (
+            "offsetUncertaintyNs",
+            receipt.offset_uncertainty_ns.to_string(),
+        ),
         ("anomalies", array(&anomalies)),
     ])
 }

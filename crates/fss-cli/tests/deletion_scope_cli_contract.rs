@@ -170,46 +170,55 @@ fn line(text: &[u8], key: &str) -> TestResult<String> {
 }
 
 fn import_output(root: &Path, input: &Path, sensor: &str) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(root)
-        .args(["--site", SITE, "--input"])
-        .arg(input)
-        .args(["--sensor", sensor, "--stream", &format!("stream:{sensor}")])
-        .args([
-            "--media-format",
-            "mjpeg",
-            "--receive-time-ns",
-            "10000000000000",
-            "--capture-start-ns",
-            "1000000000",
-            "--capture-uncertainty-ns",
-            "1000000",
-            "--assumed-fps",
-            "10",
-        ])
-        .output_unlocked()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(root)
+    .args(["--site", SITE, "--input"])
+    .arg(input)
+    .args(["--sensor", sensor, "--stream", &format!("stream:{sensor}")])
+    .args([
+        "--media-format",
+        "mjpeg",
+        "--receive-time-ns",
+        "10000000000000",
+        "--capture-start-ns",
+        "1000000000",
+        "--capture-uncertainty-ns",
+        "1000000",
+        "--assumed-fps",
+        "10",
+    ])
+    .output_unlocked()?)
 }
 
 fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg(command)
-        .arg("--root")
-        .arg(root)
-        .args(["--site", SITE])
-        .args(args)
-        .output_unlocked()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg(command)
+    .arg("--root")
+    .arg(root)
+    .args(["--site", SITE])
+    .args(args)
+    .output_unlocked()?)
 }
 
 fn file(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg(command)
-        .arg("--root")
-        .arg(root)
-        .args(["--site", SITE])
-        .args(args)
-        .output_unlocked()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg(command)
+    .arg("--root")
+    .arg(root)
+    .args(["--site", SITE])
+    .args(args)
+    .output_unlocked()?)
 }
 
 fn watch(root: &Path, import_id: &str, extra: &[&str]) -> TestResult<Output> {
@@ -635,20 +644,26 @@ fn field(output: &Output, key: &str) -> TestResult<String> {
 // ---------------------------------------------------------------------------------------------
 
 fn delete_plan(root: &Path, scope: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["delete", "plan", "--root"])
-        .arg(root)
-        .args(["--site", SITE])
-        .args(scope)
-        .output_unlocked()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["delete", "plan", "--root"])
+    .arg(root)
+    .args(["--site", SITE])
+    .args(scope)
+    .output_unlocked()?)
 }
 
 fn delete_commit(root: &Path, plan: &str, approval: &str) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["delete", "commit", "--root"])
-        .arg(root)
-        .args(["--site", SITE, "--plan", plan, "--approve", approval])
-        .output_unlocked()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["delete", "commit", "--root"])
+    .arg(root)
+    .args(["--site", SITE, "--plan", plan, "--approve", approval])
+    .output_unlocked()?)
 }
 
 fn hex(digest: &str) -> TestResult<&str> {
@@ -1221,7 +1236,10 @@ fn a_hold_on_one_member_import_blocks_the_whole_scoped_commit() -> TestResult {
     // The owner's approval-gated evidence hold (fss-hold) on one import.
     let hold =
         |action: &str, id: &str, import: &str, approve: Option<&str>| -> TestResult<Output> {
-            let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold"));
+            let mut command = Command::new(fss_cli::multicall::test_shim_path(
+                env!("CARGO_BIN_EXE_fss"),
+                "fss-hold",
+            ));
             command.arg(action).arg("--root").arg(&root).args([
                 "--site",
                 SITE,
@@ -1582,20 +1600,23 @@ fn the_plan_scope_is_exactly_one_of_import_sensor_or_event() -> TestResult {
         assert!(stderr.contains(reason), "{args:?}: {stderr}");
     }
     // Scope options belong to plan, never to commit.
-    let commit = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["delete", "commit", "--root"])
-        .arg(&root)
-        .args([
-            "--site",
-            SITE,
-            "--sensor-id",
-            "sensor:alpha",
-            "--plan",
-            &ContentDigest::sha256(b"p").to_text(),
-            "--approve",
-            &ContentDigest::sha256(b"a").to_text(),
-        ])
-        .output_unlocked()?;
+    let commit = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["delete", "commit", "--root"])
+    .arg(&root)
+    .args([
+        "--site",
+        SITE,
+        "--sensor-id",
+        "sensor:alpha",
+        "--plan",
+        &ContentDigest::sha256(b"p").to_text(),
+        "--approve",
+        &ContentDigest::sha256(b"a").to_text(),
+    ])
+    .output_unlocked()?;
     assert!(!commit.status.success());
     assert!(String::from_utf8_lossy(&commit.stderr).contains("unknown or inapplicable option"));
     // A sensor without retained imports is a typed empty scope.

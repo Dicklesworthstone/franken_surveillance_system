@@ -11,8 +11,8 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use fss_core::{
-    CanonicalEncode, CanonicalEncoder, ContentDigest, DigestAlgorithm, EventEvidence,
-    EventId, EvidenceClass, EvidenceEdgeRelation, LedgerAnchor, SensorId,
+    CanonicalEncode, CanonicalEncoder, ContentDigest, DigestAlgorithm, EventEvidence, EventId,
+    EvidenceClass, EvidenceEdgeRelation, LedgerAnchor, SensorId,
 };
 use fss_pack::PACK_KIND_METADATA;
 
@@ -88,20 +88,29 @@ pub fn event_explanation(
     )?;
     let header = LiveExplanationProof::decode_verified(&header_bytes, explanation_digest)
         .map_err(|_| corrupt("native explanation header failed exact verification"))?;
-    let (producer, mut pointers) = history::producer(owner, &admitted, &header, explanation_digest)?;
-    let objects = read_proof_closure(explanation_digest, header_bytes, &header, |digest, maximum| {
-        owner.admit()?;
-        owner.read_native_object(digest, PACK_KIND_METADATA, maximum).map_err(Into::into)
-    })?;
+    let (producer, mut pointers) =
+        history::producer(owner, &admitted, &header, explanation_digest)?;
+    let objects = read_proof_closure(
+        explanation_digest,
+        header_bytes,
+        &header,
+        |digest, maximum| {
+            owner.admit()?;
+            owner
+                .read_native_object(digest, PACK_KIND_METADATA, maximum)
+                .map_err(Into::into)
+        },
+    )?;
     owner.admit()?;
     let explanation = verify_live_explanation(&producer.event, explanation_digest, &objects)
         .map_err(|_| corrupt("native explanation does not replay its exact producer"))?;
     owner.admit()?;
-    let observed_sensors: BTreeSet<_> = explanation.observations.iter()
+    let observed_sensors: BTreeSet<_> = explanation
+        .observations
+        .iter()
         .map(|observation| SensorId::parse(&observation.sensor_id))
         .collect::<Result<_, _>>()?;
-    if observed_sensors != producer.sensors.iter().cloned().collect()
-        || observed_sensors.is_empty()
+    if observed_sensors != producer.sensors.iter().cloned().collect() || observed_sensors.is_empty()
     {
         return Err(corrupt("native explanation sensors differ from its declaration").into());
     }
@@ -110,7 +119,9 @@ pub fn event_explanation(
     for sensor in observed_sensors {
         let mask = authority::current_mask_from_projection(owner, &sensor, &admitted.authority)?;
         if matches!(mask, MaskBinding::NoPolicy)
-            && admitted.authority.privacy_declared_at_or_before(&sensor, producer.committed_sequence)
+            && admitted
+                .authority
+                .privacy_declared_at_or_before(&sensor, producer.committed_sequence)
         {
             // A policy tombstone is not permission to reinterpret original masked model
             // wrappers as bare receipts whose underlying deletion references are unknown.
@@ -121,13 +132,17 @@ pub fn event_explanation(
     for observation in &explanation.observations {
         owner.admit()?;
         let sensor = SensorId::parse(&observation.sensor_id)?;
-        let binding = masks.get(&sensor).ok_or(RecordedDecodeError::InvalidReceipt)?;
+        let binding = masks
+            .get(&sensor)
+            .ok_or(RecordedDecodeError::InvalidReceipt)?;
         let mut source_error = None;
         let verified = verify_observation_privacy(observation, binding, |digest, maximum| {
-            owner.read_native_object(digest, PACK_KIND_METADATA, maximum).map_err(|error| {
-                source_error = Some(error);
-                PrivacyMaskError::InvalidRecord
-            })
+            owner
+                .read_native_object(digest, PACK_KIND_METADATA, maximum)
+                .map_err(|error| {
+                    source_error = Some(error);
+                    PrivacyMaskError::InvalidRecord
+                })
         });
         if let Some(error) = source_error {
             return Err(error.into());
@@ -144,16 +159,21 @@ pub fn event_explanation(
         }
         pointers.extend(verified.proof_digests);
     }
-    let privacy_bindings: Vec<_> = masks.into_iter().map(|(sensor_id, binding)| {
-        NativeExplanationPrivacyBinding {
+    let privacy_bindings: Vec<_> = masks
+        .into_iter()
+        .map(|(sensor_id, binding)| NativeExplanationPrivacyBinding {
             sensor_id,
             policy_digest: binding.policy_digest(),
             policy_generation: binding.generation(),
             binding_digest: binding.digest(),
-        }
-    }).collect();
+        })
+        .collect();
     pointers.extend(objects.iter().map(|(digest, _)| *digest));
-    pointers.extend([exact_revision, producer.event.revision_digest(), explanation_digest]);
+    pointers.extend([
+        exact_revision,
+        producer.event.revision_digest(),
+        explanation_digest,
+    ]);
     let proof_pointers: Vec<_> = pointers.into_iter().collect();
     let producer_revision = producer.event.revision_digest();
     let projection_digest = seal_projection(
@@ -184,9 +204,11 @@ fn valid_digest(digest: ContentDigest) -> bool {
 }
 
 fn explanation_marker(edges: &[EventEvidence]) -> Result<ContentDigest, RecordedDecodeError> {
-    let mut matches = edges.iter()
+    let mut matches = edges
+        .iter()
         .filter(|edge| edge.failure_domain == LIVE_EXPLANATION_FAILURE_DOMAIN);
-    let edge = matches.next()
+    let edge = matches
+        .next()
         .ok_or_else(|| corrupt("native event has no retained live explanation"))?;
     if matches.next().is_some()
         || edge.class != EvidenceClass::Derived
@@ -207,7 +229,12 @@ fn read_proof_closure(
     header: &LiveExplanationProof,
     mut read: impl FnMut(ContentDigest, usize) -> Result<Vec<u8>, RecordedDecodeError>,
 ) -> Result<Vec<(ContentDigest, Vec<u8>)>, RecordedDecodeError> {
-    read_dependencies(header_digest, header_bytes, &header.dependencies(), &mut read)
+    read_dependencies(
+        header_digest,
+        header_bytes,
+        &header.dependencies(),
+        &mut read,
+    )
 }
 
 fn read_dependencies(
@@ -237,7 +264,9 @@ fn read_dependencies(
             return Err(RecordedDecodeError::Limit);
         }
         let bytes = read(digest, remaining)?;
-        remaining = remaining.checked_sub(bytes.len()).ok_or(RecordedDecodeError::Limit)?;
+        remaining = remaining
+            .checked_sub(bytes.len())
+            .ok_or(RecordedDecodeError::Limit)?;
         if ContentDigest::sha256(&bytes) != digest {
             return Err(corrupt("native explanation dependency bytes changed").into());
         }
@@ -264,7 +293,10 @@ fn seal_projection(
     e.digest(explanation_digest);
     // Hash all canonical preimages, not counts or a generic calibrated Boolean. The exact
     // verifier already binds these bytes to the typed observations and fusion projection.
-    let objects: BTreeMap<_, _> = objects.iter().map(|(digest, bytes)| (*digest, bytes)).collect();
+    let objects: BTreeMap<_, _> = objects
+        .iter()
+        .map(|(digest, bytes)| (*digest, bytes))
+        .collect();
     e.u64(objects.len() as u64);
     for (digest, bytes) in objects {
         e.digest(digest);

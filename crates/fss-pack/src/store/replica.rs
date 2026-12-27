@@ -141,13 +141,10 @@ impl PackStore {
         budget: &PackReadBudget,
         check: &mut impl FnMut() -> Result<(), PackError>,
     ) -> Result<PackReplicaReceipt, PackError> {
-        let _dest = self
-            .catalog_mutation
-            .try_lock()
-            .map_err(|err| match err {
-                TryLockError::WouldBlock => PackError::StoreLocked,
-                TryLockError::Poisoned(_) => PackError::LockPoisoned,
-            })?;
+        let _dest = self.catalog_mutation.try_lock().map_err(|err| match err {
+            TryLockError::WouldBlock => PackError::StoreLocked,
+            TryLockError::Poisoned(_) => PackError::LockPoisoned,
+        })?;
         let _dest_epoch = self.pin_reader_epoch()?;
         let root_id = &record.root_id;
         let already_published = match self.get_root(root_id)? {
@@ -165,8 +162,7 @@ impl PackStore {
             check,
             |digest, location, bytes| {
                 let dest = if already_published {
-                    self
-                        .lookup(&digest)?
+                    self.lookup(&digest)?
                         .ok_or(PackError::MissingObject(digest))?
                 } else {
                     let input = PackObjectInput::with_digest(
@@ -197,8 +193,7 @@ impl PackStore {
         )?;
         check()?;
         if !already_published {
-            self
-                .catalog
+            self.catalog
                 .write()
                 .map_err(|_| PackError::LockPoisoned)?
                 .publish_root(record)?;

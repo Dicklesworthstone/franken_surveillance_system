@@ -86,10 +86,7 @@ fn readonly_catalog_observes_publication_compaction_and_permanent_deletion() -> 
         compacted.get_root(&root.root_id),
         initial.get_root(&root.root_id)
     );
-    assert_ne!(
-        compacted.observation_digest(),
-        initial.observation_digest()
-    );
+    assert_ne!(compacted.observation_digest(), initial.observation_digest());
     let reason = ContentDigest::sha256(b"authorized deletion");
     catalog.tombstone_root(&root.root_id, reason)?;
     deleted.append_batch(&[(digest, reason)])?;
@@ -187,8 +184,6 @@ fn readonly_catalog_rejects_checksummed_root_resurrection_and_invalid_lifecycles
     let mut supersede = CanonicalEncoder::new();
     supersede.text("gop:missing");
     root.encode_canonical(&mut supersede);
-    assert!(
-        ReadonlyCatalogSnapshot::decode(None, &frame(2, 1, &supersede.finish()), &[]).is_err()
-    );
+    assert!(ReadonlyCatalogSnapshot::decode(None, &frame(2, 1, &supersede.finish()), &[]).is_err());
     Ok(())
 }

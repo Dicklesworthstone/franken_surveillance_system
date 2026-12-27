@@ -175,26 +175,29 @@ fn line(text: &[u8], key: &str) -> TestResult<String> {
 }
 
 fn import_output(root: &Path, input: &Path, sensor: &str) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(root)
-        .args(["--site", SITE, "--input"])
-        .arg(input)
-        .args(["--sensor", sensor, "--stream", &format!("stream:{sensor}")])
-        .args([
-            "--media-format",
-            "mjpeg",
-            "--receive-time-ns",
-            "10000000000000",
-            "--capture-start-ns",
-            "1000000000",
-            "--capture-uncertainty-ns",
-            "1000000",
-            "--assumed-fps",
-            "10",
-        ])
-        .output_unlocked()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(root)
+    .args(["--site", SITE, "--input"])
+    .arg(input)
+    .args(["--sensor", sensor, "--stream", &format!("stream:{sensor}")])
+    .args([
+        "--media-format",
+        "mjpeg",
+        "--receive-time-ns",
+        "10000000000000",
+        "--capture-start-ns",
+        "1000000000",
+        "--capture-uncertainty-ns",
+        "1000000",
+        "--assumed-fps",
+        "10",
+    ])
+    .output_unlocked()?)
 }
 
 /// Imports `bytes` for `sensor` with an operator capture hint and returns the import identity.
@@ -214,23 +217,29 @@ fn input_path(directory: &OwnedDirectory, sensor: &str) -> PathBuf {
 }
 
 fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg(command)
-        .arg("--root")
-        .arg(root)
-        .args(["--site", SITE])
-        .args(args)
-        .output_unlocked()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg(command)
+    .arg("--root")
+    .arg(root)
+    .args(["--site", SITE])
+    .args(args)
+    .output_unlocked()?)
 }
 
 fn file(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg(command)
-        .arg("--root")
-        .arg(root)
-        .args(["--site", SITE])
-        .args(args)
-        .output_unlocked()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg(command)
+    .arg("--root")
+    .arg(root)
+    .args(["--site", SITE])
+    .args(args)
+    .output_unlocked()?)
 }
 
 fn watch(root: &Path, import_id: &str, extra: &[&str]) -> TestResult<Output> {
@@ -266,45 +275,54 @@ fn package_path() -> PathBuf {
 }
 
 fn package_detect(root: &Path, import_id: &str) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"))
-        .arg("package-detect")
-        .arg("--root")
-        .arg(root)
-        .args([
-            "--site",
-            SITE,
-            "--import-id",
-            import_id,
-            "--first-segment",
-            "6",
-            "--frames",
-            "1",
-            "--interpretation",
-            "gray",
-            "--package-digest",
-            PACKAGE_SHA256,
-            "--retain",
-            "yes",
-        ])
-        .arg("--package")
-        .arg(package_path())
-        .output_unlocked()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-infer",
+    ))
+    .arg("package-detect")
+    .arg("--root")
+    .arg(root)
+    .args([
+        "--site",
+        SITE,
+        "--import-id",
+        import_id,
+        "--first-segment",
+        "6",
+        "--frames",
+        "1",
+        "--interpretation",
+        "gray",
+        "--package-digest",
+        PACKAGE_SHA256,
+        "--retain",
+        "yes",
+    ])
+    .arg("--package")
+    .arg(package_path())
+    .output_unlocked()?)
 }
 
 fn delete_plan(root: &Path, import_id: &str) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["delete", "plan", "--root"])
-        .arg(root)
-        .args(["--site", SITE, "--import-id", import_id])
-        .output_unlocked()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["delete", "plan", "--root"])
+    .arg(root)
+    .args(["--site", SITE, "--import-id", import_id])
+    .output_unlocked()?)
 }
 
 fn delete_commit(root: &Path, plan: &str, approval: &str) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["delete", "commit", "--root"])
-        .arg(root)
-        .args(["--site", SITE, "--plan", plan, "--approve", approval])
-        .output_unlocked()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["delete", "commit", "--root"])
+    .arg(root)
+    .args(["--site", SITE, "--plan", plan, "--approve", approval])
+    .output_unlocked()?)
 }
 
 // ---------------------------------------------------------------------------------------------

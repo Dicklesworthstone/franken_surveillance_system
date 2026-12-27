@@ -482,7 +482,10 @@ fn continuous_live_sampling_retains_recipe_and_probe_does_not_consume_motion_hol
         assert!(!sampling.forced_probe);
         assert!(outcome.privacy_receipt_bytes()?.is_none());
         let retained = outcome.retained_privacy_objects()?;
-        assert_eq!(retained, vec![(outcome.receipt_digest, sampling.to_bytes())]);
+        assert_eq!(
+            retained,
+            vec![(outcome.receipt_digest, sampling.to_bytes())]
+        );
         let mut tampered = outcome.clone();
         tampered
             .sampling_receipt
@@ -499,7 +502,11 @@ fn continuous_live_sampling_retains_recipe_and_probe_does_not_consume_motion_hol
                     .ok_or("probe sampling recipe")?
                     .forced_probe
             );
-            assert!(probe.batch_receipt.frames[0].stage_decision.ran_ml_inference());
+            assert!(
+                probe.batch_receipt.frames[0]
+                    .stage_decision
+                    .ran_ml_inference()
+            );
             assert!(probe.decisions.is_empty());
             probe.retained_privacy_objects()?;
         }

@@ -223,7 +223,8 @@ fn active_writer_previews(whole: bool) -> Test {
         )?;
         // Exercise the actual command dispatch while the original publisher remains open.
         args.insert(0, "corroborate".into());
-        let options = crate::legacy_bins::fss_event::parse(&args)?.ok_or("corroborate unexpectedly parsed as help")?;
+        let options = crate::legacy_bins::fss_event::parse(&args)?
+            .ok_or("corroborate unexpectedly parsed as help")?;
         let mut preview = Vec::new();
         crate::legacy_bins::fss_event::run(options, &mut preview)?;
         assert_eq!(preview, native, "{interpretation}, mode={mode}");
@@ -250,7 +251,8 @@ fn active_writer_previews(whole: bool) -> Test {
             ContentDigest::sha256(b"explicit approval").to_text().into(),
         ]);
         approval.insert(0, "corroborate".into());
-        let options = crate::legacy_bins::fss_event::parse(&approval)?.ok_or("corroborate unexpectedly parsed as help")?;
+        let options = crate::legacy_bins::fss_event::parse(&approval)?
+            .ok_or("corroborate unexpectedly parsed as help")?;
         let mut output = Vec::new();
         let refused = crate::legacy_bins::fss_event::run(options, &mut output)
             .err()
@@ -690,7 +692,8 @@ fn torn_tail(whole: bool) -> Test {
         .open(journal)?
         .write_all(b"torn native journal tail")?;
     let before = tree(root)?;
-    let options = crate::legacy_bins::fss_event::parse(&args)?.ok_or("corroborate unexpectedly parsed as help")?;
+    let options = crate::legacy_bins::fss_event::parse(&args)?
+        .ok_or("corroborate unexpectedly parsed as help")?;
     let mut output = Vec::new();
     assert!(crate::legacy_bins::fss_event::run(options, &mut output).is_err());
     assert!(output.is_empty());

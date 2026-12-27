@@ -26,12 +26,12 @@ use std::time::{Duration, Instant};
 
 use fss_cli::diagnostic::escape_json_str;
 use fss_cli::json_input::Value;
+use fss_core::{ContentDigest, TimestampNs};
 use fss_qual_sim::transcript_equivalence::{
     EquivalenceMode, McpStdioDriver, TRANSCRIPT_EQUIVALENCE_RECEIPT_DOMAIN,
     TranscriptEquivalenceError, run_cli_binary_surface, run_rust_api_surface,
     seal_equivalence_receipt, verify_three_surface_step,
 };
-use fss_core::{ContentDigest, TimestampNs};
 use fss_reference::media_fixture::jpeg::{JpegConfig, Subsampling, encode_jpeg};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;

@@ -336,7 +336,10 @@ impl LockTableSource for HostLockTableSource {
         let mut file = fs::File::open("/proc/self/mountinfo").ok()?;
         let mut buf = Vec::new();
         let cap = (MAX_LOCK_TABLE_BYTES as u64).saturating_add(1);
-        Read::by_ref(&mut file).take(cap).read_to_end(&mut buf).ok()?;
+        Read::by_ref(&mut file)
+            .take(cap)
+            .read_to_end(&mut buf)
+            .ok()?;
         if buf.len() > MAX_LOCK_TABLE_BYTES {
             return None;
         }

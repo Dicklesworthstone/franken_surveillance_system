@@ -7,7 +7,9 @@ use std::error::Error;
 use std::path::PathBuf;
 use std::process::Command;
 
-use fss_container::demux::{DemuxError, DemuxLimits, MatroskaVideo, VideoCodec, length_prefixed_nals};
+use fss_container::demux::{
+    DemuxError, DemuxLimits, MatroskaVideo, VideoCodec, length_prefixed_nals,
+};
 use fss_container::matroska_avc_hevc::{
     CompressedAccessUnit, CompressedVideoTrack, DEFAULT_MKV_TIMESTAMP_SCALE_NS, MKV_CODEC_ID_AVC,
     MKV_CODEC_ID_HEVC, MatroskaAvcHevcConfig, MatroskaMuxError, MatroskaMuxLimits,
@@ -146,7 +148,11 @@ fn verify_with_ffprobe_and_ffmpeg(
             .map(|l| l.trim().to_owned())
             .filter(|l| !l.is_empty())
             .collect();
-        assert_eq!(lines.len(), 4, "unexpected ffprobe stream output: {lines:?}");
+        assert_eq!(
+            lines.len(),
+            4,
+            "unexpected ffprobe stream output: {lines:?}"
+        );
         assert_eq!(lines[0], expected_codec_name);
         assert_eq!(lines[1], expected_width.to_string());
         assert_eq!(lines[2], expected_height.to_string());
@@ -235,7 +241,10 @@ fn verify_with_ffprobe_and_ffmpeg(
             "{tag}: copied VCL NAL count mismatch"
         );
         for (i, (got, want)) in copied_vcl.iter().zip(&expected_vcl).enumerate() {
-            assert_eq!(got, want, "{tag}: VCL NAL {i} bytes drifted in ffmpeg stream-copy");
+            assert_eq!(
+                got, want,
+                "{tag}: VCL NAL {i} bytes drifted in ffmpeg stream-copy"
+            );
         }
 
         // 4. Verify ffmpeg decodes every frame from the muxed MKV with 0 errors.
@@ -289,7 +298,11 @@ fn mux_avc_high_gop_roundtrips_demux_cues_and_ffmpeg_oracle() -> TestResult {
 
     let muxed = mux_compressed_mkv(&config, &samples)?;
     assert_eq!(muxed.sample_count, samples.len());
-    assert_eq!(muxed.cue_points.len(), 2, "expected 2 GOP keyframe CuePoints");
+    assert_eq!(
+        muxed.cue_points.len(),
+        2,
+        "expected 2 GOP keyframe CuePoints"
+    );
     assert_eq!(muxed.cluster_offsets.len(), 2);
 
     // Round-trip via fss-container's strict MatroskaVideo demuxer.
@@ -300,8 +313,14 @@ fn mux_avc_high_gop_roundtrips_demux_cues_and_ffmpeg_oracle() -> TestResult {
     assert_eq!(parsed.timestamp_scale_ns(), DEFAULT_MKV_TIMESTAMP_SCALE_NS);
     assert_eq!(parsed.default_duration_ns(), Some(100_000_000));
     assert_eq!(parsed.parameter_sets().len(), 2);
-    assert_eq!(&muxed.bytes[parsed.parameter_sets()[0].clone()], sps.as_slice());
-    assert_eq!(&muxed.bytes[parsed.parameter_sets()[1].clone()], pps.as_slice());
+    assert_eq!(
+        &muxed.bytes[parsed.parameter_sets()[0].clone()],
+        sps.as_slice()
+    );
+    assert_eq!(
+        &muxed.bytes[parsed.parameter_sets()[1].clone()],
+        pps.as_slice()
+    );
     assert_eq!(parsed.samples().len(), samples.len());
 
     for (got, want) in parsed.samples().iter().zip(&samples) {
@@ -366,9 +385,18 @@ fn mux_hevc_main_and_main10_roundtrip_demux_cues_and_ffmpeg_oracle() -> TestResu
     assert_eq!(parsed_main.codec(), VideoCodec::Hevc);
     assert_eq!(parsed_main.dimensions(), [100, 60]);
     assert_eq!(parsed_main.parameter_sets().len(), 3);
-    assert_eq!(&main_mux.bytes[parsed_main.parameter_sets()[0].clone()], vps.as_slice());
-    assert_eq!(&main_mux.bytes[parsed_main.parameter_sets()[1].clone()], sps.as_slice());
-    assert_eq!(&main_mux.bytes[parsed_main.parameter_sets()[2].clone()], pps.as_slice());
+    assert_eq!(
+        &main_mux.bytes[parsed_main.parameter_sets()[0].clone()],
+        vps.as_slice()
+    );
+    assert_eq!(
+        &main_mux.bytes[parsed_main.parameter_sets()[1].clone()],
+        sps.as_slice()
+    );
+    assert_eq!(
+        &main_mux.bytes[parsed_main.parameter_sets()[2].clone()],
+        pps.as_slice()
+    );
     assert_eq!(parse_cues_from_mkv(&main_mux.bytes)?, main_mux.cue_points);
     verify_with_ffprobe_and_ffmpeg(
         "hevc_main8",
@@ -440,7 +468,10 @@ fn truncated_cluster_and_hostile_mux_inputs_fail_closed() -> TestResult {
     });
 
     // Empty stream -> EmptyStream
-    assert_eq!(mux_compressed_mkv(&cfg, &[]), Err(MatroskaMuxError::EmptyStream));
+    assert_eq!(
+        mux_compressed_mkv(&cfg, &[]),
+        Err(MatroskaMuxError::EmptyStream)
+    );
 
     // Non-IDR first sample -> RandomAccessRequired
     let non_idr = CompressedAccessUnit {
@@ -481,7 +512,10 @@ fn truncated_cluster_and_hostile_mux_inputs_fail_closed() -> TestResult {
             nals: gop_aus[1].1.clone(),
         },
     ];
-    assert_eq!(mux_compressed_mkv(&cfg, &bad_dts), Err(MatroskaMuxError::Timeline));
+    assert_eq!(
+        mux_compressed_mkv(&cfg, &bad_dts),
+        Err(MatroskaMuxError::Timeline)
+    );
 
     // Output byte limit -> Limit
     let mut tight_cfg = cfg.clone();

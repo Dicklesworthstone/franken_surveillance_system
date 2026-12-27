@@ -31,7 +31,7 @@ use std::error::Error;
 use std::fmt;
 
 use fss_core::decision_card::{
-    CardDefinition, CardEvaluation, CardStatus, Candidate, DecisionCardEvaluator,
+    Candidate, CardDefinition, CardEvaluation, CardStatus, DecisionCardEvaluator,
 };
 use fss_core::{
     CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder, ContentDigest,
@@ -188,9 +188,7 @@ impl ModelCardError {
             Self::InvalidInput(_) => "ERR-MODEL-DECISION-CARD-INVALID-INPUT-001",
             Self::AuthorityRefused(_) => "ERR-MODEL-DECISION-CARD-AUTHORITY-001",
             Self::StaleAnchor(_) => "ERR-MODEL-DECISION-CARD-STALE-ANCHOR-001",
-            Self::IndeterminateTransitionPending(_) => {
-                "ERR-MODEL-DECISION-CARD-INDETERMINATE-001"
-            }
+            Self::IndeterminateTransitionPending(_) => "ERR-MODEL-DECISION-CARD-INDETERMINATE-001",
             Self::AllOptionsClamped { .. } => "ERR-MODEL-DECISION-CARD-ALL-CLAMPED-001",
             Self::Cancelled => "ERR-MODEL-DECISION-CARD-CANCELLED-001",
             Self::BoundsExceeded { .. } => "ERR-MODEL-DECISION-CARD-BOUNDS-001",
@@ -247,7 +245,11 @@ impl fmt::Display for ModelCardError {
             ),
             Self::InvalidMagic => write!(f, "{}: invalid binary card magic", self.code()),
             Self::UnsupportedVersion { version } => {
-                write!(f, "{}: unsupported binary card version {version}", self.code())
+                write!(
+                    f,
+                    "{}: unsupported binary card version {version}",
+                    self.code()
+                )
             }
             Self::MalformedWire(msg) => write!(f, "{}: malformed wire bytes: {msg}", self.code()),
             Self::ChecksumMismatch => {
@@ -345,7 +347,9 @@ impl CanaryEvidence {
     /// Ceiling-rounded divergence rate in ppm over paired runs (`total - baseline_unavailable`).
     #[must_use]
     pub const fn divergence_ppm(&self) -> u32 {
-        let paired = self.total_runs.saturating_sub(self.baseline_unavailable_runs);
+        let paired = self
+            .total_runs
+            .saturating_sub(self.baseline_unavailable_runs);
         ceil_ppm(self.diverged_runs, paired)
     }
 
@@ -393,9 +397,9 @@ impl Default for CanaryRollbackThresholds {
     fn default() -> Self {
         Self {
             min_paired_runs: 100,
-            max_divergence_ppm: 25_000,   // 2.5%
-            max_abstention_ppm: 50_000,   // 5.0%
-            max_p95_latency_us: 100_000,  // 100 ms
+            max_divergence_ppm: 25_000,  // 2.5%
+            max_abstention_ppm: 50_000,  // 5.0%
+            max_p95_latency_us: 100_000, // 100 ms
             max_peak_memory_bytes: 256 * 1024 * 1024,
         }
     }
@@ -680,8 +684,8 @@ impl CanonicalDecode for ClampedModelOption {
         let gen_raw = decoder.text()?;
         let generation = ModelGeneration::parse(gen_raw)?;
         let phase = ModelRolloutPhase::decode_canonical(decoder)?;
-        let clamp_len = usize::try_from(decoder.u64()?)
-            .map_err(|_| ContractError::InvalidIdentifier)?;
+        let clamp_len =
+            usize::try_from(decoder.u64()?).map_err(|_| ContractError::InvalidIdentifier)?;
         if clamp_len == 0 || clamp_len > 32 {
             return Err(ContractError::InvalidIdentifier);
         }
@@ -1341,7 +1345,10 @@ impl ModelDecisionCardBuilder {
                     | ModelGenerationStage::Retired
                     | ModelGenerationStage::Quarantined
             ) {
-                clamps.push(format!("CLAMP-TERMINAL-OR-QUARANTINED-STAGE:{}", cand.stage.as_str()));
+                clamps.push(format!(
+                    "CLAMP-TERMINAL-OR-QUARANTINED-STAGE:{}",
+                    cand.stage.as_str()
+                ));
             }
             if cand.descriptor.sequence_order < ctx.anti_rollback_floor_seq {
                 clamps.push(format!(
@@ -1365,10 +1372,7 @@ impl ModelDecisionCardBuilder {
             if cand.phase != ModelRolloutPhase::EmergencyRollback
                 && !cand.memory_admission.admits(ctx.pressure)
             {
-                clamps.push(format!(
-                    "CLAMP-MEMORY-PRESSURE-DENIED:{:?}",
-                    ctx.pressure
-                ));
+                clamps.push(format!("CLAMP-MEMORY-PRESSURE-DENIED:{:?}", ctx.pressure));
             }
             if matches!(
                 cand.phase,
@@ -1407,7 +1411,10 @@ impl ModelDecisionCardBuilder {
                         ));
                     }
                     match &cand.shadow_evidence {
-                        Some(sh) if sh.shadow_gate_satisfied && sh.generation == cand.descriptor.generation => {
+                        Some(sh)
+                            if sh.shadow_gate_satisfied
+                                && sh.generation == cand.descriptor.generation =>
+                        {
                             div_ppm = sh.divergence_ppm;
                             abs_ppm = sh.abstention_ppm;
                             paired_evidence = true;
@@ -1428,7 +1435,9 @@ impl ModelDecisionCardBuilder {
                         ));
                     }
                     match &cand.shadow_evidence {
-                        Some(sh) if sh.shadow_gate_satisfied && sh.generation == cand.descriptor.generation => {}
+                        Some(sh)
+                            if sh.shadow_gate_satisfied
+                                && sh.generation == cand.descriptor.generation => {}
                         _ => clamps.push("CLAMP-SHADOW-GATE-UNSATISFIED".to_owned()),
                     }
                     match &cand.canary_evidence {

@@ -600,7 +600,11 @@ fn multipart_lost_acks_under_visibility_lag_and_partial_part_lists_stay_unknown_
             .with_visibility_lag(2)
             .with_framing_bytes(64)
             // Lost ACK on the targeted operation
-            .with_rule(FaultRule::on_nth(fault_op, 1, FaultKind::LostAckAfterEffect))
+            .with_rule(FaultRule::on_nth(
+                fault_op,
+                1,
+                FaultKind::LostAckAfterEffect,
+            ))
             // After visibility catches up, the FIRST ListMultipartParts still has a partial
             // omission so reconcile MUST stay Unknown one more round!
             .with_rule(FaultRule::on_nth(

@@ -107,36 +107,42 @@ fn line(text: &[u8], key: &str) -> TestResult<String> {
 fn import(directory: &OwnedDirectory, bytes: &[u8], format: &str) -> TestResult<String> {
     let input = directory.0.join("recording.bin");
     fs::write(&input, bytes)?;
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(directory.root())
-        .args(["--site", SITE, "--input"])
-        .arg(&input)
-        .args([
-            "--sensor",
-            "sensor:cascade-cli",
-            "--stream",
-            "stream:cascade-cli",
-            "--receive-time-ns",
-            "1000000000",
-            "--media-format",
-            format,
-        ])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(directory.root())
+    .args(["--site", SITE, "--input"])
+    .arg(&input)
+    .args([
+        "--sensor",
+        "sensor:cascade-cli",
+        "--stream",
+        "stream:cascade-cli",
+        "--receive-time-ns",
+        "1000000000",
+        "--media-format",
+        format,
+    ])
+    .output()?;
     success(&output);
     fs::remove_file(input)?;
     line(&output.stdout, "import_identity")
 }
 
 fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg(command)
-        .arg("--root")
-        .arg(root)
-        .args(["--site", SITE])
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg(command)
+    .arg("--root")
+    .arg(root)
+    .args(["--site", SITE])
+    .args(args)
+    .output()?)
 }
 
 fn watch(root: &Path, id: &str, extra: &[&str]) -> TestResult<Output> {
@@ -344,29 +350,32 @@ fn retained_package_detection_flows_through_report_prepare_and_publish() -> Test
     let id = import(&directory, &jpeg(Some(180))?, "mjpeg")?;
     let package = directory.0.join("detector.fmpk");
     fs::copy(package_path(), &package)?;
-    let detect = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"))
-        .arg("package-detect")
-        .arg("--root")
-        .arg(&root)
-        .args([
-            "--site",
-            SITE,
-            "--import-id",
-            &id,
-            "--first-segment",
-            "0",
-            "--frames",
-            "1",
-            "--interpretation",
-            "ycbcr",
-            "--package-digest",
-            PACKAGE_SHA256,
-            "--retain",
-            "yes",
-        ])
-        .arg("--package")
-        .arg(&package)
-        .output()?;
+    let detect = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-infer",
+    ))
+    .arg("package-detect")
+    .arg("--root")
+    .arg(&root)
+    .args([
+        "--site",
+        SITE,
+        "--import-id",
+        &id,
+        "--first-segment",
+        "0",
+        "--frames",
+        "1",
+        "--interpretation",
+        "ycbcr",
+        "--package-digest",
+        PACKAGE_SHA256,
+        "--retain",
+        "yes",
+    ])
+    .arg("--package")
+    .arg(&package)
+    .output()?;
     success(&detect);
     fs::remove_file(&package)?;
     let report_digest = ContentDigest::sha256(&detect.stdout).to_text();

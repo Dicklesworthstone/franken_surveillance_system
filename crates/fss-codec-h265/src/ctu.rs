@@ -792,8 +792,7 @@ impl<'a, 'b> SliceDecoder<'a, 'b> {
     fn update_qp(&mut self) {
         let qp_bd_offset = 6 * (i32::from(self.sps.bit_depth_luma) - 8);
         self.qp_y = if self.pps.cu_qp_delta_enabled {
-            (self.qg_pred + self.cu_qp_delta + 52 + 2 * qp_bd_offset)
-                .rem_euclid(52 + qp_bd_offset)
+            (self.qg_pred + self.cu_qp_delta + 52 + 2 * qp_bd_offset).rem_euclid(52 + qp_bd_offset)
                 - qp_bd_offset
         } else {
             self.header.slice_qp

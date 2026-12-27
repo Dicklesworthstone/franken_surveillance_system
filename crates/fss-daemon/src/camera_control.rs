@@ -14,7 +14,6 @@ use crate::supervisor::DaemonSupervisor;
 use super::ObservedControlOutcome;
 
 impl DaemonSupervisor {
-
     /// An explicit start drives the existing one-session reconnect path in this control
     /// turn. Returning from a queued request is not a connection proof: the owner must
     /// observe exactly one live transport and a canonical liveness row. A failed
@@ -29,16 +28,19 @@ impl DaemonSupervisor {
             .and_then(|raw| SensorId::parse(raw).ok())
             .filter(|sid| self.sensors.contains_key(sid))
         else {
-            return Ok((0, self.observe_control_outcome(
-                ControlPostcondition::CameraStartUnavailable,
-            )?));
+            return Ok((
+                0,
+                self.observe_control_outcome(ControlPostcondition::CameraStartUnavailable)?,
+            ));
         };
         let already_active = {
             let slot = self.sensors.get(&sid).ok_or_else(start_unverified)?;
             matches!(slot.state, SensorState::Connecting | SensorState::Streaming)
                 && slot.driver.active_session_count() == 1
         };
-        let stopped = self.sensors.get(&sid)
+        let stopped = self
+            .sensors
+            .get(&sid)
             .is_some_and(|slot| slot.state == SensorState::Stopped);
         let mut gaps = 0;
         if stopped {
@@ -58,29 +60,33 @@ impl DaemonSupervisor {
         if !matches!(slot.state, SensorState::Connecting | SensorState::Streaming)
             || slot.driver.active_session_count() != 1
         {
-            return Ok((gaps, self.observe_control_outcome(
-                ControlPostcondition::CameraStartPending,
-            )?));
+            return Ok((
+                gaps,
+                self.observe_control_outcome(ControlPostcondition::CameraStartPending)?,
+            ));
         }
         let generation = slot.stream_generation;
         let observed = self.storage.projection().try_snapshot_latest()?;
-        let liveness = observed.get_sensor_liveness(&sid).ok_or_else(start_unverified)?;
+        let liveness = observed
+            .get_sensor_liveness(&sid)
+            .ok_or_else(start_unverified)?;
         // A streaming session may be degraded while health/continuity is withheld.
         // Offline would contradict the executing owner's connected state.
-        if liveness.state == SensorLivenessStatus::Offline
-            || generation == 0
-        {
+        if liveness.state == SensorLivenessStatus::Offline || generation == 0 {
             return Err(start_unverified());
         }
-        Ok((gaps, ObservedControlOutcome {
-            postcondition: ControlPostcondition::CameraStartConnected {
-                stream_generation: generation,
-                already_active,
-                liveness_digest: liveness.record_digest,
-                liveness_commit_sequence: liveness.committed_sequence,
+        Ok((
+            gaps,
+            ObservedControlOutcome {
+                postcondition: ControlPostcondition::CameraStartConnected {
+                    stream_generation: generation,
+                    already_active,
+                    liveness_digest: liveness.record_digest,
+                    liveness_commit_sequence: liveness.committed_sequence,
+                },
+                anchor: observed.anchor(),
             },
-            anchor: observed.anchor(),
-        }))
+        ))
     }
     pub(super) fn handle_stop_camera(
         &mut self,

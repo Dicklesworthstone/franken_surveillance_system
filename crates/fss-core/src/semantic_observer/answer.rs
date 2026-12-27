@@ -223,11 +223,21 @@ impl LetterboxTransform {
             });
         }
         let scale = u128::from(OBSERVER_PPM_SCALE);
-        let dx = div_round_ties_even_ppm(u128::from(src_x_ppm) * u128::from(self.content_w_ppm), scale);
-        let dy = div_round_ties_even_ppm(u128::from(src_y_ppm) * u128::from(self.content_h_ppm), scale);
+        let dx = div_round_ties_even_ppm(
+            u128::from(src_x_ppm) * u128::from(self.content_w_ppm),
+            scale,
+        );
+        let dy = div_round_ties_even_ppm(
+            u128::from(src_y_ppm) * u128::from(self.content_h_ppm),
+            scale,
+        );
         Ok((
-            self.content_x_ppm.saturating_add(dx).min(OBSERVER_PPM_SCALE),
-            self.content_y_ppm.saturating_add(dy).min(OBSERVER_PPM_SCALE),
+            self.content_x_ppm
+                .saturating_add(dx)
+                .min(OBSERVER_PPM_SCALE),
+            self.content_y_ppm
+                .saturating_add(dy)
+                .min(OBSERVER_PPM_SCALE),
         ))
     }
 
@@ -321,10 +331,12 @@ impl LetterboxTransform {
         let w = u128::from(self.content_w_ppm);
         let h = u128::from(self.content_h_ppm);
 
-        let src_left = div_round_ties_even_ppm(u128::from(clipped_left - self.content_x_ppm) * scale, w);
+        let src_left =
+            div_round_ties_even_ppm(u128::from(clipped_left - self.content_x_ppm) * scale, w);
         let src_right =
             div_round_ties_even_ppm(u128::from(clipped_right - self.content_x_ppm) * scale, w);
-        let src_top = div_round_ties_even_ppm(u128::from(clipped_top - self.content_y_ppm) * scale, h);
+        let src_top =
+            div_round_ties_even_ppm(u128::from(clipped_top - self.content_y_ppm) * scale, h);
         let src_bottom =
             div_round_ties_even_ppm(u128::from(clipped_bottom - self.content_y_ppm) * scale, h);
 

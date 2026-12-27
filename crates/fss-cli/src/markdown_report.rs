@@ -50,19 +50,17 @@ pub fn parse_markdown(src: &str) -> MarkdownDocument {
     let mut bullets_start: usize = 0;
     let mut offset = 0_usize;
 
-    let flush_bullets = |blocks: &mut Vec<SpannedBlock>,
-                         pending: &mut Vec<String>,
-                         start: usize,
-                         end: usize| {
-        if !pending.is_empty() {
-            let items = std::mem::take(pending);
-            blocks.push(SpannedBlock {
-                start,
-                end,
-                kind: BlockKind::BulletList(items),
-            });
-        }
-    };
+    let flush_bullets =
+        |blocks: &mut Vec<SpannedBlock>, pending: &mut Vec<String>, start: usize, end: usize| {
+            if !pending.is_empty() {
+                let items = std::mem::take(pending);
+                blocks.push(SpannedBlock {
+                    start,
+                    end,
+                    kind: BlockKind::BulletList(items),
+                });
+            }
+        };
 
     for raw_line in src.split_inclusive('\n') {
         let line_end = offset + raw_line.len();
@@ -342,7 +340,10 @@ pub fn render_pdf_document(doc: &MarkdownDocument) -> Vec<u8> {
         for (font_size, text) in chunk {
             if !text.is_empty() {
                 let escaped = pdf_escape_ascii(text);
-                let _ = writeln!(stream, "/F1 {font_size} Tf 1 0 0 1 48 {y} Tm ({escaped}) Tj");
+                let _ = writeln!(
+                    stream,
+                    "/F1 {font_size} Tf 1 0 0 1 48 {y} Tm ({escaped}) Tj"
+                );
             }
             y -= i32::from(*font_size) + 4;
         }

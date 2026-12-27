@@ -231,17 +231,30 @@ fn slo_release_001_full_matrix_determinism_goal_017_verifier_and_jsonl() -> Test
 
     // Structural determinism across two fresh disposable directories.
     assert_eq!(run_a.aggregate_digest, run_b.aggregate_digest);
-    assert_eq!(run_a.release_signature_digest, run_b.release_signature_digest);
+    assert_eq!(
+        run_a.release_signature_digest,
+        run_b.release_signature_digest
+    );
     assert_eq!(run_a.published_root_digest, run_b.published_root_digest);
-    assert_eq!(run_a.cold_retrieved_root_digest, run_b.cold_retrieved_root_digest);
-    assert_eq!(run_a.published_root_digest, run_a.cold_retrieved_root_digest);
+    assert_eq!(
+        run_a.cold_retrieved_root_digest,
+        run_b.cold_retrieved_root_digest
+    );
+    assert_eq!(
+        run_a.published_root_digest,
+        run_a.cold_retrieved_root_digest
+    );
     assert_eq!(run_a.lane_decisions.len(), 16);
     assert_eq!(run_a.regimes.len(), REQUIRED_SLO_RELEASE_001_REGIMES.len());
     assert_eq!(run_a.durable_receipt_digest, run_b.durable_receipt_digest);
 
     // Standalone GOAL-017 verifier passes nominal campaign.
     let verdict = verify_slo_release_001_goal_017(&run_a, AUTHORITY_GEN, now);
-    assert!(verdict.passed, "GOAL-017 verifier failed: {:?}", verdict.reasons);
+    assert!(
+        verdict.passed,
+        "GOAL-017 verifier failed: {:?}",
+        verdict.reasons
+    );
 
     // Full negative mutation rejection matrix.
     {
@@ -333,7 +346,8 @@ fn fsrl_v1_v2_on_disk_migration_and_checked_rollback_cold_reader() -> TestResult
     let root = workspace_root();
     let cost_bytes = fs::read(root.join("architecture/operation_cost_registry.toml"))?;
     let qual_json = fs::read_to_string(root.join("architecture/release_qualification.json"))?;
-    let bounds = ReleaseProfileBounds::from_registries(&String::from_utf8(cost_bytes.clone())?, &qual_json)?;
+    let bounds =
+        ReleaseProfileBounds::from_registries(&String::from_utf8(cost_bytes.clone())?, &qual_json)?;
     let dir = OwnedTempDir::new("fsrl-disk")?;
     let now = TimestampNs(1_765_600_000_000_000_000);
     let manifest = run_reference_slo_release_001_campaign(

@@ -2962,7 +2962,10 @@ mod tests {
 
     fn file_activity_executor(
         report: &super::ScenarioReport,
-    ) -> Result<&crate::legacy_bins::fss_lab::file_activity::FileActivityReport, Box<dyn std::error::Error>> {
+    ) -> Result<
+        &crate::legacy_bins::fss_lab::file_activity::FileActivityReport,
+        Box<dyn std::error::Error>,
+    > {
         Ok(report
             .executor
             .as_ref()

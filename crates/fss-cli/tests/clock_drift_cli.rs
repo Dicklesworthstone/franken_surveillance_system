@@ -9,7 +9,10 @@ fn command() -> Result<Command, Box<dyn std::error::Error>> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/clock-alignment/drifting_feature.json");
     let pin = ContentDigest::sha256(&std::fs::read(&path)?).to_text();
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-clock-align"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-clock-align",
+    ));
     command
         .arg("--input")
         .arg(path)
@@ -72,9 +75,12 @@ fn work_exhaustion_has_no_successful_json_prefix() -> Test {
 }
 #[test]
 fn help_describes_both_input_profiles_without_touching_a_source() -> Test {
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-clock-align"))
-        .arg("--help")
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-clock-align",
+    ))
+    .arg("--help")
+    .output()?;
     assert_eq!(output.status.code(), Some(0));
     let help = std::str::from_utf8(&output.stdout)?;
     assert!(help.contains("fss.clock_alignment_query.v1"));

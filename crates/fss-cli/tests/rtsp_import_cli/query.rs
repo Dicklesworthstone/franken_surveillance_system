@@ -265,11 +265,14 @@ fn selected_query_import_reapproves_current_state_and_reuses_closed_native_windo
     drop(source);
     fs::rename(&archive, directory.0.join("offline archive"))?;
     let verified = good(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-            .args(["verify", "--root"])
-            .arg(&root)
-            .args(["--site", "site:rtsp-import-cli", "--import-id", &identity])
-            .output()?,
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-file",
+        ))
+        .args(["verify", "--root"])
+        .arg(&root)
+        .args(["--site", "site:rtsp-import-cli", "--import-id", &identity])
+        .output()?,
     )?;
     assert!(verified.contains("segment_count=4"));
     assert!(verified.contains("capture_time_class=unknown"));

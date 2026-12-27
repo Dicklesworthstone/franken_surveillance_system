@@ -102,9 +102,8 @@ fn idct8_1d_simd8(x: [Simd<i32, 8>; 8]) -> [Simd<i32, 8>; 8] {
 #[must_use]
 pub fn inverse_transform_8x8_simd(d: &[i32; 64]) -> [i32; 64] {
     // Load columns so all 8 rows transform horizontally in parallel.
-    let cols: [Simd<i32, 8>; 8] = std::array::from_fn(|j| {
-        Simd::<i32, 8>::from_array(std::array::from_fn(|i| d[i * 8 + j]))
-    });
+    let cols: [Simd<i32, 8>; 8] =
+        std::array::from_fn(|j| Simd::<i32, 8>::from_array(std::array::from_fn(|i| d[i * 8 + j])));
     let h_cols = idct8_1d_simd8(cols);
     let h_arrays: [[i32; 8]; 8] = std::array::from_fn(|j| h_cols[j].to_array());
 
@@ -242,8 +241,13 @@ mod tests {
         for _ in 0..32 {
             let block4: [i32; 16] = std::array::from_fn(|_| next());
             let (out4, clean4) = inverse_transform_4x4_checked(&block4, 0);
-            assert!(clean4.simd_executed && !clean4.fell_back_to_scalar && clean4.max_abs_diff == 0);
-            assert_eq!(out4, crate::transform::inverse_transform_4x4_scalar(&block4));
+            assert!(
+                clean4.simd_executed && !clean4.fell_back_to_scalar && clean4.max_abs_diff == 0
+            );
+            assert_eq!(
+                out4,
+                crate::transform::inverse_transform_4x4_scalar(&block4)
+            );
 
             let (rec4, fault4) = inverse_transform_4x4_checked(&block4, 1);
             assert!(fault4.simd_executed && fault4.fell_back_to_scalar && fault4.max_abs_diff == 1);
@@ -251,8 +255,13 @@ mod tests {
 
             let block8: [i32; 64] = std::array::from_fn(|_| next());
             let (out8, clean8) = inverse_transform_8x8_checked(&block8, 0);
-            assert!(clean8.simd_executed && !clean8.fell_back_to_scalar && clean8.max_abs_diff == 0);
-            assert_eq!(out8, crate::transform::inverse_transform_8x8_scalar(&block8));
+            assert!(
+                clean8.simd_executed && !clean8.fell_back_to_scalar && clean8.max_abs_diff == 0
+            );
+            assert_eq!(
+                out8,
+                crate::transform::inverse_transform_8x8_scalar(&block8)
+            );
 
             let (rec8, fault8) = inverse_transform_8x8_checked(&block8, -2);
             assert!(fault8.simd_executed && fault8.fell_back_to_scalar && fault8.max_abs_diff == 2);
@@ -263,8 +272,7 @@ mod tests {
         let mut out = vec![0i32; 21];
         luma_6tap_horiz_simd(&src, &mut out);
         for (i, &got) in out.iter().enumerate() {
-            let want = src[i] - 5 * src[i + 1] + 20 * src[i + 2] + 20 * src[i + 3]
-                - 5 * src[i + 4]
+            let want = src[i] - 5 * src[i + 1] + 20 * src[i + 2] + 20 * src[i + 3] - 5 * src[i + 4]
                 + src[i + 5];
             assert_eq!(got, want);
         }

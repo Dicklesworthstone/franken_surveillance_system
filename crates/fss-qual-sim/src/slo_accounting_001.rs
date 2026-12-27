@@ -434,7 +434,9 @@ impl SloQualificationInventory {
                 active_slos.len()
             )));
         }
-        if !tombstoned_slos.contains_key(TOMBSTONED_SLO_ID) || active_slos.contains_key(TOMBSTONED_SLO_ID) {
+        if !tombstoned_slos.contains_key(TOMBSTONED_SLO_ID)
+            || active_slos.contains_key(TOMBSTONED_SLO_ID)
+        {
             return Err(SloAccountingError::RegistryParse(format!(
                 "tombstone {TOMBSTONED_SLO_ID} must remain inactive"
             )));
@@ -787,7 +789,10 @@ pub fn verify_slo_measurement_receipt(
                 ))
             })?;
             if receipt.claims_direct_cost_proof
-                && matches!(op.proof_resolution, CostProofResolution::DriftTracked { .. })
+                && matches!(
+                    op.proof_resolution,
+                    CostProofResolution::DriftTracked { .. }
+                )
             {
                 return Err(SloAccountingError::UnresolvedCostReference(format!(
                     "cost operation '{cost_id}' is drift-tracked, cannot claim direct proof"
@@ -829,7 +834,13 @@ pub fn verify_slo_measurement_receipt(
                     receipt.clock_source.as_str()
                 )));
             }
-            if receipt.formula_derivation_tag.as_deref().unwrap_or("").trim().is_empty() {
+            if receipt
+                .formula_derivation_tag
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+            {
                 return Err(SloAccountingError::ClockClassMismatch(
                     "modeled oracle must name its formula_derivation_tag".to_owned(),
                 ));
@@ -934,7 +945,10 @@ pub fn verify_slo_measurement_receipt(
         ));
     }
     if boundary.require_cold_warm_separation
-        && (!saw_cold || !saw_warm || receipt.cold_p95_ms.is_none() || receipt.warm_p95_ms.is_none())
+        && (!saw_cold
+            || !saw_warm
+            || receipt.cold_p95_ms.is_none()
+            || receipt.warm_p95_ms.is_none())
     {
         return Err(SloAccountingError::ColdWarmPooled(
             "boundary requires separate cold and warm samples and p95 summaries".to_owned(),

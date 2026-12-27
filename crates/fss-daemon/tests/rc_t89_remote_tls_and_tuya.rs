@@ -225,7 +225,8 @@ fn case_1_cross_transport_equivalence_all_14_ops_and_default_off() -> TestResult
     for (idx, op) in CANONICAL_AGENT_OPERATIONS.iter().enumerate() {
         let req = format!("{{\"op_index\":{idx},\"site\":\"site-alpha\"}}");
         let idem = format!("idem-op-{idx}");
-        let local_res = local_dispatcher.dispatch("principal:alice", op, &req, &idem, &local_journal)?;
+        let local_res =
+            local_dispatcher.dispatch("principal:alice", op, &req, &idem, &local_journal)?;
         let remote_res = client.call_operation(op, &idem, &req)?;
         assert_eq!(
             remote_res.payload_json, local_res.payload_json,
@@ -416,12 +417,36 @@ fn case_2_auth_attenuation_and_replay_refusals() -> TestResult {
 
     // Audit log MUST contain immutable records for every refusal.
     let audits = registry.audit_snapshot();
-    assert!(audits.iter().any(|a| a.error_id.as_deref() == Some("ERR-REMOTE-AUTH-001")));
-    assert!(audits.iter().any(|a| a.error_id.as_deref() == Some("ERR-REMOTE-CERT-REVOKED-001")));
-    assert!(audits.iter().any(|a| a.error_id.as_deref() == Some("ERR-REMOTE-CAVEAT-EXPIRED-001")));
-    assert!(audits.iter().any(|a| a.error_id.as_deref() == Some("ERR-REMOTE-ESCALATION-001")));
-    assert!(audits.iter().any(|a| a.error_id.as_deref() == Some("ERR-REMOTE-OP-FORBIDDEN-001")));
-    assert!(audits.iter().any(|a| a.error_id.as_deref() == Some("ERR-REMOTE-NONCE-REPLAY-001")));
+    assert!(
+        audits
+            .iter()
+            .any(|a| a.error_id.as_deref() == Some("ERR-REMOTE-AUTH-001"))
+    );
+    assert!(
+        audits
+            .iter()
+            .any(|a| a.error_id.as_deref() == Some("ERR-REMOTE-CERT-REVOKED-001"))
+    );
+    assert!(
+        audits
+            .iter()
+            .any(|a| a.error_id.as_deref() == Some("ERR-REMOTE-CAVEAT-EXPIRED-001"))
+    );
+    assert!(
+        audits
+            .iter()
+            .any(|a| a.error_id.as_deref() == Some("ERR-REMOTE-ESCALATION-001"))
+    );
+    assert!(
+        audits
+            .iter()
+            .any(|a| a.error_id.as_deref() == Some("ERR-REMOTE-OP-FORBIDDEN-001"))
+    );
+    assert!(
+        audits
+            .iter()
+            .any(|a| a.error_id.as_deref() == Some("ERR-REMOTE-NONCE-REPLAY-001"))
+    );
 
     logger.log(
         "case_2_auth_attenuation_replay",
@@ -745,7 +770,8 @@ fn case_5_live_daemon_tuya_supervision_quarantine_reconnect_and_zero_secret_leak
         backoff: BackoffSchedule::new("cam-tuya-wrong-key", 5, 25),
     })?;
     let mut bad_entropy = DeterministicEntropy::new(b"rc-t89-case5-tuya-bad");
-    let bad_err = bad_driver.connect_and_negotiate(&mut bad_entropy, TimestampNs(BASE_NOW_NS + 30_000));
+    let bad_err =
+        bad_driver.connect_and_negotiate(&mut bad_entropy, TimestampNs(BASE_NOW_NS + 30_000));
     assert!(matches!(
         bad_err,
         Err(TuyaDaemonError::AuthenticationQuarantined(_))
@@ -765,7 +791,11 @@ fn case_5_live_daemon_tuya_supervision_quarantine_reconnect_and_zero_secret_leak
         corpus.push_str(line);
         corpus.push('\n');
     }
-    for g in driver.coverage_gaps().iter().chain(bad_driver.coverage_gaps()) {
+    for g in driver
+        .coverage_gaps()
+        .iter()
+        .chain(bad_driver.coverage_gaps())
+    {
         corpus.push_str(&format!("{g:?}\n"));
     }
     let leak_hits = usize::from(corpus.contains(&secret_ascii))

@@ -203,10 +203,8 @@ fn connect_s3_stream<B: Boundary>(
                 else {
                     return Err(S3Error::Deadline);
                 };
-                let total_rem = Duration::from_nanos(
-                    u64::try_from(clock_rem).unwrap_or(u64::MAX),
-                )
-                .min(wall_rem);
+                let total_rem = Duration::from_nanos(u64::try_from(clock_rem).unwrap_or(u64::MAX))
+                    .min(wall_rem);
                 let step_timeout = candidate_connect_timeout(total_rem, candidates.len() - idx);
                 match TcpStream::connect_timeout(addr, step_timeout) {
                     Ok(sock) => {
@@ -243,10 +241,8 @@ fn connect_s3_stream<B: Boundary>(
             else {
                 return Err(S3Error::Deadline);
             };
-            let hs_timeout = Duration::from_nanos(
-                u64::try_from(hs_clock_rem).unwrap_or(u64::MAX),
-            )
-            .min(hs_wall_rem);
+            let hs_timeout = Duration::from_nanos(u64::try_from(hs_clock_rem).unwrap_or(u64::MAX))
+                .min(hs_wall_rem);
             tcp.set_read_timeout(Some(hs_timeout))
                 .map_err(|_| S3Error::Io)?;
             tcp.set_write_timeout(Some(hs_timeout))
@@ -715,8 +711,7 @@ mod tests {
             Reply(Response::new(304, "Not Modified", vec![]).with_header("Content-Length", "128"));
         assert_eq!(validate_reply(&ok_304), Ok(()));
         for bad_304 in [
-            Response::new(304, "Not Modified", vec![])
-                .with_header("Transfer-Encoding", "chunked"),
+            Response::new(304, "Not Modified", vec![]).with_header("Transfer-Encoding", "chunked"),
             Response::new(304, "Not Modified", vec![]).with_header("Content-Length", "+12"),
             Response::new(304, "Not Modified", vec![]).with_header("Content-Length", ""),
             Response::new(304, "Not Modified", vec![])
@@ -888,8 +883,16 @@ mod tests {
             );
         }
         assert_eq!(
-            S3Endpoint::new_https(None, "s3.example.com", 0, "us-east-1", "bucket-a", "k", trust)
-                .unwrap_err(),
+            S3Endpoint::new_https(
+                None,
+                "s3.example.com",
+                0,
+                "us-east-1",
+                "bucket-a",
+                "k",
+                trust
+            )
+            .unwrap_err(),
             S3Error::Configuration
         );
 
@@ -991,7 +994,8 @@ mod tests {
         });
 
         let limits = S3Limits::default();
-        let creds = S3Credentials::new("AKIAFSSTEST12345", "secret-key-test-material", None).unwrap();
+        let creds =
+            S3Credentials::new("AKIAFSSTEST12345", "secret-key-test-material", None).unwrap();
         let lock =
             S3ObjectLockPolicy::new(S3ObjectLockMode::Compliance, "2028-06-01T00:00:00Z").unwrap();
 

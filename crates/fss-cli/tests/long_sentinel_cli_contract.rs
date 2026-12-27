@@ -42,9 +42,18 @@ fn long_sentinel_finds_static_candidates_and_replays_retained_model_after_restar
     let output = Command::new("python3")
         .arg("-B")
         .arg(crate_root.join("tests/fixtures/long_sentinel_cli.py"))
-        .arg(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"))
-        .arg(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
+        .arg(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-file",
+        ))
+        .arg(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-infer",
+        ))
+        .arg(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ))
         .arg(repository.join("tests/fixtures/media/jpeg/rgb_64x48_colorbars_420.jpg"))
         .arg(repository.join("models/yolox-nano/yolox_nano.fmpk"))
         .arg(&directory.0)

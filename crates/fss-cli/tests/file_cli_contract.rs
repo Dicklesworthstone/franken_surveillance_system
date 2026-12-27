@@ -47,7 +47,10 @@ impl Drop for OwnedTestDir {
 }
 
 fn command(root: &Path, action: &str) -> Command {
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ));
     command
         .arg(action)
         .arg("--root")

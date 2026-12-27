@@ -134,7 +134,10 @@ fn slo_agent_orient_001_reference_campaign_is_bit_identical_and_qualifies_gate_1
 
     // Exact nominal and fault counts, dual targets (<= 2 calls, <= 1,600 output tokens), zero regressions.
     assert_eq!(run1.raw_trials.len(), 72);
-    assert_eq!(run1.statistics.nominal_total_trials, MIN_NOMINAL_ORIENT_TRIALS);
+    assert_eq!(
+        run1.statistics.nominal_total_trials,
+        MIN_NOMINAL_ORIENT_TRIALS
+    );
     assert_eq!(run1.statistics.nominal_direct_brief_trials, 20);
     assert_eq!(run1.statistics.nominal_pulse_then_brief_trials, 20);
     assert_eq!(run1.statistics.nominal_session_orient_trials, 20);
@@ -227,8 +230,14 @@ fn gate_115_orient_rejects_breaches_tamper_expiry_drift_regressions_and_overclai
     }
     reseal(&mut calls_breach);
     let v = verify_gate_115_orient(&calls_breach, &scope, VERIFY_NOW_NS);
-    assert!(v.rejections.contains(&Gate115OrientRejection::CallsP95Breached));
-    assert!(v.rejections.contains(&Gate115OrientRejection::CallsP95UcbBreached));
+    assert!(
+        v.rejections
+            .contains(&Gate115OrientRejection::CallsP95Breached)
+    );
+    assert!(
+        v.rejections
+            .contains(&Gate115OrientRejection::CallsP95UcbBreached)
+    );
 
     // 2. Output tokens p95 breach (> 1,600 tokens on 5 nominal trials).
     let mut tok_breach = baseline.clone();
@@ -237,8 +246,14 @@ fn gate_115_orient_rejects_breaches_tamper_expiry_drift_regressions_and_overclai
     }
     reseal(&mut tok_breach);
     let v = verify_gate_115_orient(&tok_breach, &scope, VERIFY_NOW_NS);
-    assert!(v.rejections.contains(&Gate115OrientRejection::TokensP95Breached));
-    assert!(v.rejections.contains(&Gate115OrientRejection::TokensP95UcbBreached));
+    assert!(
+        v.rejections
+            .contains(&Gate115OrientRejection::TokensP95Breached)
+    );
+    assert!(
+        v.rejections
+            .contains(&Gate115OrientRejection::TokensP95UcbBreached)
+    );
 
     // 3. Insufficient nominal samples (< 60).
     let mut too_few = baseline.clone();
@@ -254,8 +269,14 @@ fn gate_115_orient_rejects_breaches_tamper_expiry_drift_regressions_and_overclai
     let mut tampered = baseline.clone();
     tampered.raw_trials[0].output_tokens = Some(10);
     let v = verify_gate_115_orient(&tampered, &scope, VERIFY_NOW_NS);
-    assert!(v.rejections.contains(&Gate115OrientRejection::ManifestTampered));
-    assert!(v.rejections.contains(&Gate115OrientRejection::StatisticsMismatch));
+    assert!(
+        v.rejections
+            .contains(&Gate115OrientRejection::ManifestTampered)
+    );
+    assert!(
+        v.rejections
+            .contains(&Gate115OrientRejection::StatisticsMismatch)
+    );
 
     // 5. Scope drift (changed policy_generation).
     let mut drifted = baseline.clone();
@@ -270,9 +291,17 @@ fn gate_115_orient_rejects_breaches_tamper_expiry_drift_regressions_and_overclai
         &scope,
         ISSUED_AT_NS + baseline.fixture.validity_window_ns,
     );
-    assert!(v_exp.rejections.contains(&Gate115OrientRejection::ProofExpired));
+    assert!(
+        v_exp
+            .rejections
+            .contains(&Gate115OrientRejection::ProofExpired)
+    );
     let v_early = verify_gate_115_orient(&baseline, &scope, ISSUED_AT_NS - 1);
-    assert!(v_early.rejections.contains(&Gate115OrientRejection::ProofNotYetValid));
+    assert!(
+        v_early
+            .rejections
+            .contains(&Gate115OrientRejection::ProofNotYetValid)
+    );
 
     // 7. Missing required fault regime.
     let mut miss_fault = baseline.clone();
@@ -316,7 +345,10 @@ fn gate_115_orient_rejects_breaches_tamper_expiry_drift_regressions_and_overclai
         Gate115OrientRejection::SemanticRegressionDegradationHidden,
         Gate115OrientRejection::SemanticRegressionMissingCoverageFlattened,
     ] {
-        assert!(v.rejections.contains(&expected_rej), "missing {expected_rej:?}");
+        assert!(
+            v.rejections.contains(&expected_rej),
+            "missing {expected_rej:?}"
+        );
     }
 
     // 10. Overclaims: global achieved, remote LLM claim, self-declared NotQualified.
@@ -377,8 +409,7 @@ fn slo_agent_orient_001_never_drops_nominal_failures_from_denominator_or_percent
 {
     let spec = live_closure_spec()?;
     let scope = Gate115OrientExpectedScope::from_fixture(&spec);
-    let mut manifest =
-        run_reference_slo_agent_orient_001_campaign(spec, &unique_scratch("denom"))?;
+    let mut manifest = run_reference_slo_agent_orient_001_campaign(spec, &unique_scratch("denom"))?;
 
     // Inject 1 nominal failure (still has low raw tokens=200/calls=1, simulating attempted masking).
     manifest.raw_trials[0].disposition = OrientTrialDisposition::NominalFailed;

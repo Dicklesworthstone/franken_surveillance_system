@@ -274,7 +274,8 @@ impl BocpdShiftGuard {
         let log_lik_shift = -0.5 * z_shift * z_shift;
 
         // Prior shift mass combines persistence of existing shift + new hazard transition.
-        let p_prior_shift = (self.posterior_shift_prob + (1.0 - self.posterior_shift_prob) * self.hazard_rate)
+        let p_prior_shift = (self.posterior_shift_prob
+            + (1.0 - self.posterior_shift_prob) * self.hazard_rate)
             .clamp(1e-9, 1.0 - 1e-9);
         let p_prior_nom = 1.0 - p_prior_shift;
 

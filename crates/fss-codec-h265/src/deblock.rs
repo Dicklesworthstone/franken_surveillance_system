@@ -234,10 +234,9 @@ fn filter_luma_segment(
             s(plane, 2, 2),
             s(plane, 3, 2),
         ];
-        let (out_p0, out_p1, out_q0, out_q1) =
-            crate::simd_kernels::deblock_luma_weak_4lines_simd(
-                p0, p1, p2, q0, q1, q2, tc, max_sample,
-            );
+        let (out_p0, out_p1, out_q0, out_q1) = crate::simd_kernels::deblock_luma_weak_4lines_simd(
+            p0, p1, p2, q0, q1, q2, tc, max_sample,
+        );
         for i in 0..4 {
             if filter_p {
                 plane[index(i, -1)] = out_p0[i] as u16;
@@ -335,11 +334,7 @@ fn chroma_edges(
                 .copied()
                 .unwrap_or_default();
             let qpi = ((i32::from(p.qp_y) + i32::from(q.qp_y) + 1) >> 1) + offset;
-            let qpc = if qpi < 0 {
-                qpi
-            } else {
-                chroma_qp(qpi.min(57))
-            };
+            let qpc = if qpi < 0 { qpi } else { chroma_qp(qpi.min(57)) };
             let tc = TC_TABLE[(qpc + 2 + slice.tc_offset).clamp(0, 53) as usize] << bd_shift;
             if tc == 0 {
                 continue;
@@ -446,7 +441,16 @@ mod tests {
                 plane[row * stride + col] = if col < 4 { 60 } else { 70 };
             }
         }
-        filter_luma_segment(&mut plane, stride, (4, 0), true, 4, (38, 4), (true, true), 255);
+        filter_luma_segment(
+            &mut plane,
+            stride,
+            (4, 0),
+            true,
+            4,
+            (38, 4),
+            (true, true),
+            255,
+        );
         assert_eq!(&plane[..8], &[60, 60, 62, 64, 66, 68, 70, 70]);
         // The q side is protected (PCM / bypass): only p changes.
         let mut plane2 = vec![0u16; 8 * 4];

@@ -11,18 +11,17 @@ use fss_core::{CanonicalEncoder, ContentDigest, EventId};
 use fss_fusion::{FusionOutcome, FusionQuery, ScoreCalibration};
 
 use super::{
-    ClockOffsetReceipt, LiveCorroborateError, LiveObservation, MatchMechanism,
-    SiteTopologyRegistry,
+    ClockOffsetReceipt, LiveCorroborateError, LiveObservation, MatchMechanism, SiteTopologyRegistry,
 };
 
 mod codec;
-mod verify;
 mod legacy;
 #[cfg(test)]
 mod tests;
+mod verify;
 
-pub use verify::verify_live_explanation;
 pub use legacy::{LiveDecisionOutcomeProof, LiveDecisionProof};
+pub use verify::verify_live_explanation;
 
 /// Domain of the acyclic input proof named by a newly emitted live event.
 pub const LIVE_EXPLANATION_DOMAIN: &str = "fss.live_corroborate.explanation.v1";
@@ -194,21 +193,32 @@ impl LiveDecisionArtifacts {
         let mut objects = BTreeMap::new();
         for observation in observations {
             observation.validate()?;
-            insert(&mut objects, observation.observation_digest(), observation.canonical_bytes())?;
+            insert(
+                &mut objects,
+                observation.observation_digest(),
+                observation.canonical_bytes(),
+            )?;
         }
         for clock in &clocks {
             insert(&mut objects, clock.receipt_digest, clock.canonical_bytes()?)?;
         }
         insert(&mut objects, topology.digest(), topology.canonical_bytes())?;
         insert(&mut objects, query.digest(), query.canonical_bytes())?;
-        insert(&mut objects, outcome.decision_digest, outcome.canonical_bytes())?;
+        insert(
+            &mut objects,
+            outcome.decision_digest,
+            outcome.canonical_bytes(),
+        )?;
         let proof = LiveExplanationProof {
             event_id,
             event_revision,
             supersedes,
             sequence,
             topology_digest: topology.digest(),
-            observation_digests: observations.iter().map(|o| o.observation_digest()).collect(),
+            observation_digests: observations
+                .iter()
+                .map(|o| o.observation_digest())
+                .collect(),
             clock_receipt_digests: clocks.iter().map(|c| c.receipt_digest).collect(),
             match_mechanism: mechanism,
             max_clock_uncertainty_ns,
@@ -222,7 +232,10 @@ impl LiveDecisionArtifacts {
         insert(&mut objects, explanation_digest, bytes)?;
         let objects = objects.into_iter().collect::<Vec<_>>();
         check_objects(&objects)?;
-        Ok(Self { explanation_digest, objects })
+        Ok(Self {
+            explanation_digest,
+            objects,
+        })
     }
 }
 

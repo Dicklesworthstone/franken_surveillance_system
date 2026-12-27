@@ -95,11 +95,15 @@ impl RtspClientSession {
             || !request.body.is_empty()
             || request.headers.len() > 128
             || request.headers.iter().any(|h| {
-                h.value.len() > 4096 || !["CSeq", "Transport", "User-Agent", "Content-Length"]
-                    .iter()
-                    .any(|name| h.name.eq_ignore_ascii_case(name))
+                h.value.len() > 4096
+                    || !["CSeq", "Transport", "User-Agent", "Content-Length"]
+                        .iter()
+                        .any(|name| h.name.eq_ignore_ascii_case(name))
             })
-            || !matches!(singleton(&request.headers, "Content-Length")?, None | Some("0"))
+            || !matches!(
+                singleton(&request.headers, "Content-Length")?,
+                None | Some("0")
+            )
             || decimal(singleton(&request.headers, "CSeq")?.ok_or(ClientError::Response)?)?
                 != u64::from(cseq)
         {
@@ -114,9 +118,15 @@ impl RtspClientSession {
             || response.status_code != 461
             || !response.body.is_empty()
             || response.auth_challenge.is_some()
-            || ["Session", "Transport", "Location", "WWW-Authenticate", "Proxy-Authenticate"]
-                .iter()
-                .any(|name| response.headers.get(name).is_some())
+            || [
+                "Session",
+                "Transport",
+                "Location",
+                "WWW-Authenticate",
+                "Proxy-Authenticate",
+            ]
+            .iter()
+            .any(|name| response.headers.get(name).is_some())
             || decimal(singleton(&response.headers, "CSeq")?.ok_or(ClientError::Response)?)?
                 != u64::from(cseq)
         {
@@ -133,9 +143,10 @@ impl RtspClientSession {
 // address, multicast delivery, alternatives or parameters selecting another destination.
 fn udp_unicast_offer(value: &str) -> bool {
     let mut parts = value.split(';').map(str::trim);
-    if !parts.next().is_some_and(|p| {
-        p.eq_ignore_ascii_case("RTP/AVP") || p.eq_ignore_ascii_case("RTP/AVP/UDP")
-    }) {
+    if !parts
+        .next()
+        .is_some_and(|p| p.eq_ignore_ascii_case("RTP/AVP") || p.eq_ignore_ascii_case("RTP/AVP/UDP"))
+    {
         return false;
     }
     let mut unicast = false;
@@ -159,8 +170,11 @@ fn udp_unicast_offer(value: &str) -> bool {
         let (Some(rtp), Some(rtcp)) = (parse_port(first), parse_port(second)) else {
             return false;
         };
-        if ports || !name.eq_ignore_ascii_case("client_port") || rtp == 0
-            || !rtp.is_multiple_of(2) || rtp.checked_add(1) != Some(rtcp)
+        if ports
+            || !name.eq_ignore_ascii_case("client_port")
+            || rtp == 0
+            || !rtp.is_multiple_of(2)
+            || rtp.checked_add(1) != Some(rtcp)
         {
             return false;
         }

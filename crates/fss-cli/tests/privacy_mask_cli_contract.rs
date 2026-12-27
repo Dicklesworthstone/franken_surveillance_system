@@ -335,19 +335,22 @@ fn import(
 ) -> TestResult<String> {
     let input = directory.0.join(format!("{name}.bin"));
     fs::write(&input, bytes)?;
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(directory.root())
-        .args(["--site", SITE, "--input"])
-        .arg(&input)
-        .args(["--sensor", sensor, "--stream", &format!("stream:{name}")])
-        .args(["--media-format", format])
-        .args(["--receive-time-ns", "10000000000000"])
-        .args(["--capture-start-ns", "1000000000"])
-        .args(["--capture-uncertainty-ns", "1000000"])
-        .args(["--assumed-fps", "10"])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(directory.root())
+    .args(["--site", SITE, "--input"])
+    .arg(&input)
+    .args(["--sensor", sensor, "--stream", &format!("stream:{name}")])
+    .args(["--media-format", format])
+    .args(["--receive-time-ns", "10000000000000"])
+    .args(["--capture-start-ns", "1000000000"])
+    .args(["--capture-uncertainty-ns", "1000000"])
+    .args(["--assumed-fps", "10"])
+    .output()?;
     success(&output);
     fs::remove_file(input)?;
     Ok(String::from_utf8(output.stdout)?
@@ -358,14 +361,17 @@ fn import(
 
 fn event(root: &Path, args: &[&str]) -> TestResult<Output> {
     let (command, rest) = args.split_first().ok_or("empty event command")?;
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg(command)
-        .args(rest.iter().take_while(|a| !a.starts_with("--")))
-        .arg("--root")
-        .arg(root)
-        .args(["--site", SITE])
-        .args(rest.iter().skip_while(|a| !a.starts_with("--")))
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg(command)
+    .args(rest.iter().take_while(|a| !a.starts_with("--")))
+    .arg("--root")
+    .arg(root)
+    .args(["--site", SITE])
+    .args(rest.iter().skip_while(|a| !a.starts_with("--")))
+    .output()?)
 }
 
 fn mask(root: &Path, operation: &str, sensor: &str, extra: &[&str]) -> TestResult<Output> {
@@ -407,7 +413,10 @@ fn watch(root: &Path, import_id: &str, interpretation: &str, extra: &[&str]) -> 
 }
 
 fn file(root: &Path, action: &str, args: &[&str], output: Option<&Path>) -> TestResult<Output> {
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ));
     command
         .arg(action)
         .arg("--root")
@@ -1003,27 +1012,30 @@ const PACKAGE_SHA256: &str =
     "sha256:5b6568750faa375de3742e5eb310fbd4e22ff26e1ba727f193b79ab984a68c74";
 
 fn package_detect(root: &Path, id: &str) -> TestResult<Json> {
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"))
-        .arg("package-detect")
-        .arg("--root")
-        .arg(root)
-        .args([
-            "--site",
-            SITE,
-            "--import-id",
-            id,
-            "--first-segment",
-            "0",
-            "--frames",
-            "1",
-            "--interpretation",
-            "ycbcr",
-            "--package-digest",
-            PACKAGE_SHA256,
-        ])
-        .arg("--package")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/yolox-nano/yolox_nano.fmpk"))
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-infer",
+    ))
+    .arg("package-detect")
+    .arg("--root")
+    .arg(root)
+    .args([
+        "--site",
+        SITE,
+        "--import-id",
+        id,
+        "--first-segment",
+        "0",
+        "--frames",
+        "1",
+        "--interpretation",
+        "ycbcr",
+        "--package-digest",
+        PACKAGE_SHA256,
+    ])
+    .arg("--package")
+    .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/yolox-nano/yolox_nano.fmpk"))
+    .output()?;
     report(&output)
 }
 

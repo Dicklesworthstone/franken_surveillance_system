@@ -35,13 +35,16 @@ impl Drop for Scratch {
 }
 
 fn invoke(query: &str, options: &[&str]) -> Test<Output> {
-    let mut child = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-fuse"))
-        .args(["--query", "-"])
-        .args(options)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let mut child = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-fuse",
+    ))
+    .args(["--query", "-"])
+    .args(options)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()?;
     if let Some(mut input) = child.stdin.take() {
         // Argument refusal can exit before consuming stdin. Preserve that real-process refusal.
         if let Err(error) = input.write_all(query.as_bytes())
@@ -360,11 +363,14 @@ fn malformed_unmatched_duplicate_excessive_and_sequence_selectors_refuse_without
     }
     let scratch = Scratch::new()?;
     let checkpoint = scratch.0.join("must-not-exist.checkpoint");
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-fuse"))
-        .args(["--sequence", "does-not-exist.json", "--checkpoint-out"])
-        .arg(&checkpoint)
-        .args(["--without-sensor", "camera-a"])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-fuse",
+    ))
+    .args(["--sequence", "does-not-exist.json", "--checkpoint-out"])
+    .arg(&checkpoint)
+    .args(["--without-sensor", "camera-a"])
+    .output()?;
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     assert!(!checkpoint.exists());

@@ -90,9 +90,17 @@ fn admit_reload(
     let previous = ContentDigest::sha256(b"original active manifest");
     let active = ContentDigest::sha256(b"approved candidate manifest");
     let approval = crate::control::manifest_reload_approval_digest(
-        SITE, journal.scope.root_digest, previous, active,
+        SITE,
+        journal.scope.root_digest,
+        previous,
+        active,
     );
-    let command = journal.admit(&context()?, BoundedControlOp::ReloadManifest, None, approval)?;
+    let command = journal.admit(
+        &context()?,
+        BoundedControlOp::ReloadManifest,
+        None,
+        approval,
+    )?;
     let outcome = ControlOutcomeReceipt {
         operation_id: command.operation_id.clone(),
         approval_digest: approval,
@@ -127,14 +135,19 @@ fn cold_recovery_retains_original_outcome_without_current_state_or_execution_aut
     let mut current_state = outcome;
     current_state.observed_state_root = ContentDigest::sha256(b"current state after restart");
     assert!(reopened.record_outcome(current_state).is_err());
-    assert!(reopened.transition(&command.operation_id, ControlProgress::DispatchStarted).is_err());
+    assert!(
+        reopened
+            .transition(&command.operation_id, ControlProgress::DispatchStarted)
+            .is_err()
+    );
     assert_eq!(reopened.inspect(1)?.head, before.head);
     Ok(())
 }
 
 #[test]
 fn original_outcome_requires_dispatch_exact_admission_and_approved_manifest_pair() -> Test {
-    let mut journal = DurableControlJournal::from_store(scope(), Box::new(MemoryStore::new(32, None)), true)?;
+    let mut journal =
+        DurableControlJournal::from_store(scope(), Box::new(MemoryStore::new(32, None)), true)?;
     let (command, outcome) = admit_reload(&mut journal)?;
     assert!(journal.record_outcome(outcome.clone()).is_err());
     journal.transition(&command.operation_id, ControlProgress::DispatchStarted)?;
@@ -146,10 +159,17 @@ fn original_outcome_requires_dispatch_exact_admission_and_approved_manifest_pair
     let mut wrong_operation = outcome.clone();
     wrong_operation.operation_id = OperationId::parse("op:unrelated")?;
     let mut wrong_generation = outcome.clone();
-    if let ControlPostcondition::ManifestApplied { ref mut active, .. } = wrong_generation.postcondition {
+    if let ControlPostcondition::ManifestApplied { ref mut active, .. } =
+        wrong_generation.postcondition
+    {
         *active = ContentDigest::sha256(b"later current manifest");
     }
-    for invalid in [wrong_approval, wrong_target, wrong_operation, wrong_generation] {
+    for invalid in [
+        wrong_approval,
+        wrong_target,
+        wrong_operation,
+        wrong_generation,
+    ] {
         assert!(journal.record_outcome(invalid).is_err());
         assert_eq!(journal.inspect(1)?.head, before);
         assert!(journal.inspect(1)?.entries[0].outcome.is_none());
@@ -172,7 +192,9 @@ fn original_outcome_requires_dispatch_exact_admission_and_approved_manifest_pair
 fn lost_outcome_or_return_acknowledgement_recovers_only_persisted_original_receipt() -> Test {
     for failure_record in [4, 5] {
         let mut journal = DurableControlJournal::from_store(
-            scope(), Box::new(MemoryStore::new(8, Some(failure_record))), true,
+            scope(),
+            Box::new(MemoryStore::new(8, Some(failure_record))),
+            true,
         )?;
         let (command, outcome) = admit_reload(&mut journal)?;
         journal.transition(&command.operation_id, ControlProgress::DispatchStarted)?;
@@ -180,7 +202,11 @@ fn lost_outcome_or_return_acknowledgement_recovers_only_persisted_original_recei
             assert!(journal.record_outcome(outcome.clone()).is_err());
         } else {
             journal.record_outcome(outcome.clone())?;
-            assert!(journal.transition(&command.operation_id, ControlProgress::SubsystemReturned).is_err());
+            assert!(
+                journal
+                    .transition(&command.operation_id, ControlProgress::SubsystemReturned)
+                    .is_err()
+            );
         }
         assert!(journal.is_poisoned());
         assert!(journal.inspect(1).is_err());
@@ -189,31 +215,36 @@ fn lost_outcome_or_return_acknowledgement_recovers_only_persisted_original_recei
         let mut recovered = DurableControlJournal::from_store(scope, store, false)?;
         let retained = recovered.inspect(1)?;
         assert_eq!(retained.entries[0].outcome.as_ref(), Some(&outcome));
-        assert_eq!(retained.entries[0].progress, if failure_record == 4 {
-            ControlProgress::DispatchStarted
-        } else {
-            ControlProgress::SubsystemReturned
-        });
+        assert_eq!(
+            retained.entries[0].progress,
+            if failure_record == 4 {
+                ControlProgress::DispatchStarted
+            } else {
+                ControlProgress::SubsystemReturned
+            }
+        );
         assert!(retained.entries[0].recovered);
         assert!(recovered.record_outcome(outcome).is_err());
-        assert!(recovered.transition(&command.operation_id, ControlProgress::SubsystemReturned).is_err());
+        assert!(
+            recovered
+                .transition(&command.operation_id, ControlProgress::SubsystemReturned)
+                .is_err()
+        );
     }
     Ok(())
 }
 
 #[test]
 fn admission_reserves_semantic_receipt_and_return_before_original_effect_can_run() -> Test {
-    let mut too_small = DurableControlJournal::from_store(
-        scope(), Box::new(MemoryStore::new(4, None)), true,
-    )?;
+    let mut too_small =
+        DurableControlJournal::from_store(scope(), Box::new(MemoryStore::new(4, None)), true)?;
     let initial = too_small.inspect(1)?.head;
     assert!(admit_reload(&mut too_small).is_err());
     assert!(!too_small.is_poisoned());
     assert_eq!(too_small.inspect(1)?.head, initial);
 
-    let mut enough = DurableControlJournal::from_store(
-        scope(), Box::new(MemoryStore::new(5, None)), true,
-    )?;
+    let mut enough =
+        DurableControlJournal::from_store(scope(), Box::new(MemoryStore::new(5, None)), true)?;
     let (command, outcome) = admit_reload(&mut enough)?;
     assert!(admit(&mut enough, BoundedControlOp::StopCamera).is_err());
     enough.transition(&command.operation_id, ControlProgress::DispatchStarted)?;
@@ -448,7 +479,6 @@ fn admission_reserves_remaining_boundaries_before_accepting_more_work() -> Test 
     Ok(())
 }
 
-
 #[test]
 fn camera_start_reserves_every_owner_outcome_and_replays_it_after_restart() -> Test {
     let ctx = context()?;
@@ -475,9 +505,8 @@ fn camera_start_reserves_every_owner_outcome_and_replays_it_after_restart() -> T
     {
         let key = ContentDigest::sha256(&[index as u8 + 1]);
         // Bootstrap, admission, dispatch, owner observation and return all need custody.
-        let mut too_small = DurableControlJournal::from_store(
-            scope(), Box::new(MemoryStore::new(4, None)), true,
-        )?;
+        let mut too_small =
+            DurableControlJournal::from_store(scope(), Box::new(MemoryStore::new(4, None)), true)?;
         let initial = too_small.inspect(1)?.head;
         assert!(matches!(
             too_small.admit_request(&ctx, op, Some(CAMERA), approval, Some(key)),
@@ -486,9 +515,8 @@ fn camera_start_reserves_every_owner_outcome_and_replays_it_after_restart() -> T
         assert_eq!(too_small.inspect(1)?.head, initial);
         assert!(!too_small.is_poisoned());
 
-        let mut journal = DurableControlJournal::from_store(
-            scope(), Box::new(MemoryStore::new(5, None)), true,
-        )?;
+        let mut journal =
+            DurableControlJournal::from_store(scope(), Box::new(MemoryStore::new(5, None)), true)?;
         let command = journal.admit_request(&ctx, op, Some(CAMERA), approval, Some(key))?;
         journal.transition(&command.operation_id, ControlProgress::DispatchStarted)?;
         let outcome = ControlOutcomeReceipt {
@@ -519,9 +547,11 @@ fn camera_start_reserves_every_owner_outcome_and_replays_it_after_restart() -> T
         assert_eq!(entry.command, command);
         assert_eq!(entry.outcome.as_ref(), Some(&outcome));
         assert!(recovered.live.is_empty());
-        assert!(recovered.transition(
-            &command.operation_id, ControlProgress::DispatchStarted,
-        ).is_err());
+        assert!(
+            recovered
+                .transition(&command.operation_id, ControlProgress::DispatchStarted,)
+                .is_err()
+        );
         assert!(recovered.record_outcome(outcome).is_err());
         assert_eq!(recovered.inspect(1)?.head, retained.head);
     }
@@ -533,9 +563,8 @@ fn camera_start_outcome_capacity_cannot_be_spent_by_later_admissions() -> Test {
     for started in [false, true] {
         // Seven records would fit two old three-record controls plus bootstrap.
         // This start needs its fourth record for the actual owner's observation.
-        let mut journal = DurableControlJournal::from_store(
-            scope(), Box::new(MemoryStore::new(7, None)), true,
-        )?;
+        let mut journal =
+            DurableControlJournal::from_store(scope(), Box::new(MemoryStore::new(7, None)), true)?;
         let command = admit(&mut journal, BoundedControlOp::StartCamera)?;
         if started {
             journal.transition(&command.operation_id, ControlProgress::DispatchStarted)?;
@@ -575,17 +604,15 @@ fn camera_start_outcome_capacity_cannot_be_spent_by_later_admissions() -> Test {
 
 #[test]
 fn camera_stop_reserves_a_scoped_owner_receipt_before_dispatch() -> Test {
-    let mut too_small = DurableControlJournal::from_store(
-        scope(), Box::new(MemoryStore::new(4, None)), true,
-    )?;
+    let mut too_small =
+        DurableControlJournal::from_store(scope(), Box::new(MemoryStore::new(4, None)), true)?;
     let initial = too_small.inspect(1)?.head;
     assert!(admit(&mut too_small, BoundedControlOp::StopCamera).is_err());
     assert_eq!(too_small.inspect(1)?.head, initial);
     assert!(!too_small.is_poisoned());
 
-    let mut journal = DurableControlJournal::from_store(
-        scope(), Box::new(MemoryStore::new(5, None)), true,
-    )?;
+    let mut journal =
+        DurableControlJournal::from_store(scope(), Box::new(MemoryStore::new(5, None)), true)?;
     let command = admit(&mut journal, BoundedControlOp::StopCamera)?;
     journal.transition(&command.operation_id, ControlProgress::DispatchStarted)?;
     let outcome = ControlOutcomeReceipt {
@@ -910,7 +937,6 @@ fn corrupt_retained_control_bytes_never_become_recovered_authority() -> Test {
     Ok(())
 }
 
-
 #[test]
 fn keyed_retry_binds_exact_authority_and_intent_but_not_transport_correlation() -> Test {
     let mut journal =
@@ -965,20 +991,34 @@ fn keyed_retry_binds_exact_authority_and_intent_but_not_transport_correlation() 
         } else {
             foreign.deployment_id = "site-other".to_owned();
         }
-        assert!(journal.replay(&foreign, key, op, Some(CAMERA), approval).is_err());
+        assert!(
+            journal
+                .replay(&foreign, key, op, Some(CAMERA), approval)
+                .is_err()
+        );
     }
     for invalid_key in [
         ContentDigest::new(fss_core::DigestAlgorithm::Sha256, [0; 32]),
         ContentDigest::new(fss_core::DigestAlgorithm::Blake3, [1; 32]),
         ContentDigest::new_laboratory(fss_core::DigestAlgorithm::Sha256, [1; 32]),
     ] {
-        assert!(journal.replay(&retry, invalid_key, op, Some(CAMERA), approval).is_err());
-        assert!(journal.admit_request(
-            &retry, op, Some(CAMERA), approval, Some(invalid_key),
-        ).is_err());
+        assert!(
+            journal
+                .replay(&retry, invalid_key, op, Some(CAMERA), approval)
+                .is_err()
+        );
+        assert!(
+            journal
+                .admit_request(&retry, op, Some(CAMERA), approval, Some(invalid_key),)
+                .is_err()
+        );
     }
     assert_eq!(journal.inspect(1)?.head, head);
-    assert!(journal.admit_request(&retry, op, Some(CAMERA), approval, Some(key)).is_err());
+    assert!(
+        journal
+            .admit_request(&retry, op, Some(CAMERA), approval, Some(key))
+            .is_err()
+    );
 
     let independent_key = ContentDigest::sha256(b"a second intentional camera stop");
     assert!(matches!(
@@ -1009,10 +1049,16 @@ fn keyed_history_reopens_every_boundary_without_reconstructing_live_work() -> Te
     for (index, progress) in boundaries.into_iter().enumerate() {
         let key = ContentDigest::sha256(&[index as u8 + 1]);
         let command = journal.admit_request(&ctx, op, Some(CAMERA), approval, Some(key))?;
-        if matches!(progress, ControlProgress::DispatchStarted | ControlProgress::SubsystemReturned) {
+        if matches!(
+            progress,
+            ControlProgress::DispatchStarted | ControlProgress::SubsystemReturned
+        ) {
             journal.transition(&command.operation_id, ControlProgress::DispatchStarted)?;
         }
-        if matches!(progress, ControlProgress::SubsystemReturned | ControlProgress::CancelledBeforeExecution) {
+        if matches!(
+            progress,
+            ControlProgress::SubsystemReturned | ControlProgress::CancelledBeforeExecution
+        ) {
             journal.transition(&command.operation_id, progress)?;
         }
         originals.push((key, command, progress));
@@ -1025,7 +1071,10 @@ fn keyed_history_reopens_every_boundary_without_reconstructing_live_work() -> Te
 
     let reopened = DurableControlJournal::open(&root.0, SITE, Arc::new(HostSpoolIo))?;
     let mut owner = handler(reopened);
-    Arc::get_mut(&mut owner.shared).ok_or("unexpected shared owner")?.known_cameras.clear();
+    Arc::get_mut(&mut owner.shared)
+        .ok_or("unexpected shared owner")?
+        .known_cameras
+        .clear();
     assert_eq!(owner.shared.queued_control_command_count()?, 0);
     assert!(matches!(
         owner.submit_idempotent_control(
@@ -1044,10 +1093,12 @@ fn keyed_history_reopens_every_boundary_without_reconstructing_live_work() -> Te
                 recovered: true,
             }
         );
-        assert!(owner.shared.record_control_progress(
-            &command.operation_id,
-            ControlProgress::DispatchStarted,
-        ).is_err());
+        assert!(
+            owner
+                .shared
+                .record_control_progress(&command.operation_id, ControlProgress::DispatchStarted,)
+                .is_err()
+        );
     }
     assert_eq!(owner.shared.queued_control_command_count()?, 0);
     assert!(owner.shared.take_control_command()?.is_none());
@@ -1056,7 +1107,11 @@ fn keyed_history_reopens_every_boundary_without_reconstructing_live_work() -> Te
     assert_eq!(after.entries[4].command, legacy);
     assert!(after.to_json().contains("\"idempotency_key\":null"));
     assert!(after.to_json().contains("\"automatic_replay\":false"));
-    assert!(after.to_json().contains("\"semantic_completion_proved\":false"));
+    assert!(
+        after
+            .to_json()
+            .contains("\"semantic_completion_proved\":false")
+    );
     Ok(())
 }
 
@@ -1076,26 +1131,37 @@ fn concurrent_keyed_retries_admit_exactly_one_command_and_one_history_record() -
         callers.push(ctx);
     }
     let responses = std::thread::scope(|scope| {
-        let handles: Vec<_> = callers.into_iter().map(|ctx| {
-            let owner = Arc::clone(&owner);
-            scope.spawn(move || {
-                owner.submit_idempotent_control(&ctx, key, op, Some(CAMERA), approval)
+        let handles: Vec<_> = callers
+            .into_iter()
+            .map(|ctx| {
+                let owner = Arc::clone(&owner);
+                scope.spawn(move || {
+                    owner.submit_idempotent_control(&ctx, key, op, Some(CAMERA), approval)
+                })
             })
-        }).collect();
-        handles.into_iter().map(|handle| {
-            handle.join().map_err(|_| "control caller panicked")
-        }).collect::<Result<Vec<_>, _>>()
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().map_err(|_| "control caller panicked"))
+            .collect::<Result<Vec<_>, _>>()
     })?;
     let mut admitted = 0;
     let mut ids = Vec::new();
     for response in responses {
         match response {
-            IpcResponse::ControlAccepted { operation_id, state: ControlOperationState::Queued, .. } => {
+            IpcResponse::ControlAccepted {
+                operation_id,
+                state: ControlOperationState::Queued,
+                ..
+            } => {
                 admitted += 1;
                 ids.push(operation_id);
             }
             IpcResponse::ControlReplayed {
-                operation_id, progress: ControlProgress::NeverStarted, recovered: false, ..
+                operation_id,
+                progress: ControlProgress::NeverStarted,
+                recovered: false,
+                ..
             } => ids.push(operation_id),
             other => return Err(format!("unexpected concurrent result: {other:?}").into()),
         }
@@ -1107,13 +1173,25 @@ fn concurrent_keyed_retries_admit_exactly_one_command_and_one_history_record() -
     assert_eq!(before.total_entries, 1);
     assert_eq!(before.head.sequence, 2);
 
-    let command = owner.shared.take_control_command()?.ok_or("missing admitted command")?;
+    let command = owner
+        .shared
+        .take_control_command()?
+        .ok_or("missing admitted command")?;
     assert_eq!(command.operation_id, ids[0]);
-    for progress in [ControlProgress::DispatchStarted, ControlProgress::SubsystemReturned] {
+    for progress in [
+        ControlProgress::DispatchStarted,
+        ControlProgress::SubsystemReturned,
+    ] {
         if progress == ControlProgress::SubsystemReturned {
-            owner.shared.record_control_progress(&command.operation_id, progress)?;
+            owner
+                .shared
+                .record_control_progress(&command.operation_id, progress)?;
         }
-        let before = owner.shared.control_history(1)?.ok_or("missing history")?.head;
+        let before = owner
+            .shared
+            .control_history(1)?
+            .ok_or("missing history")?
+            .head;
         assert_eq!(
             owner.submit_idempotent_control(&context()?, key, op, Some(CAMERA), approval),
             IpcResponse::ControlReplayed {
@@ -1123,7 +1201,14 @@ fn concurrent_keyed_retries_admit_exactly_one_command_and_one_history_record() -
                 recovered: false,
             }
         );
-        assert_eq!(owner.shared.control_history(1)?.ok_or("missing history")?.head, before);
+        assert_eq!(
+            owner
+                .shared
+                .control_history(1)?
+                .ok_or("missing history")?
+                .head,
+            before
+        );
     }
     assert_eq!(owner.shared.queued_control_command_count()?, 0);
     Ok(())
@@ -1162,7 +1247,11 @@ fn keyed_retry_survives_full_queue_and_shutdown_without_admitting_fresh_work() -
         }
     }
     let operation_id = first.ok_or("missing first operation")?;
-    let head = owner.shared.control_history(1)?.ok_or("missing history")?.head;
+    let head = owner
+        .shared
+        .control_history(1)?
+        .ok_or("missing history")?
+        .head;
     assert_eq!(
         owner.submit_idempotent_control(&ctx, key, op, Some(CAMERA), approval),
         IpcResponse::ControlReplayed {
@@ -1172,7 +1261,14 @@ fn keyed_retry_survives_full_queue_and_shutdown_without_admitting_fresh_work() -
             recovered: false,
         }
     );
-    assert_eq!(owner.shared.control_history(1)?.ok_or("missing history")?.head, head);
+    assert_eq!(
+        owner
+            .shared
+            .control_history(1)?
+            .ok_or("missing history")?
+            .head,
+        head
+    );
     let fresh = ContentDigest::sha256(b"fresh action beyond queue limit");
     assert!(matches!(
         owner.submit_idempotent_control(&ctx, fresh, op, Some(CAMERA), approval),
@@ -1182,7 +1278,11 @@ fn keyed_retry_survives_full_queue_and_shutdown_without_admitting_fresh_work() -
     let (cancelled, error) = owner.shared.cancel_unstarted_controls();
     assert!(error.is_none());
     assert_eq!(cancelled.len(), limit);
-    let stopped_head = owner.shared.control_history(1)?.ok_or("missing history")?.head;
+    let stopped_head = owner
+        .shared
+        .control_history(1)?
+        .ok_or("missing history")?
+        .head;
     assert_eq!(
         owner.submit_idempotent_control(&ctx, key, op, Some(CAMERA), approval),
         IpcResponse::ControlReplayed {
@@ -1198,7 +1298,14 @@ fn keyed_retry_survives_full_queue_and_shutdown_without_admitting_fresh_work() -
             if error_id.as_str() == fss_ipc::ERR_IPC_SERVER_SHUTDOWN_001
     ));
     assert_eq!(owner.shared.queued_control_command_count()?, 0);
-    assert_eq!(owner.shared.control_history(1)?.ok_or("missing history")?.head, stopped_head);
+    assert_eq!(
+        owner
+            .shared
+            .control_history(1)?
+            .ok_or("missing history")?
+            .head,
+        stopped_head
+    );
     Ok(())
 }
 
@@ -1219,12 +1326,17 @@ fn keyed_lost_acknowledgements_are_fenced_then_recovered_only_as_inert_receipts(
             assert!(admitted.is_err());
         } else {
             let command = admitted?;
-            let dispatch = journal.transition(&command.operation_id, ControlProgress::DispatchStarted);
+            let dispatch =
+                journal.transition(&command.operation_id, ControlProgress::DispatchStarted);
             if failure_record == 3 {
                 assert!(dispatch.is_err());
             } else {
                 dispatch?;
-                assert!(journal.transition(&command.operation_id, ControlProgress::SubsystemReturned).is_err());
+                assert!(
+                    journal
+                        .transition(&command.operation_id, ControlProgress::SubsystemReturned)
+                        .is_err()
+                );
             }
         }
         assert!(matches!(
@@ -1247,7 +1359,11 @@ fn keyed_lost_acknowledgements_are_fenced_then_recovered_only_as_inert_receipts(
         assert!(entry.recovered);
         let operation_id = entry.command.operation_id.clone();
         let before = recovered.inspect(1)?.head;
-        assert!(recovered.transition(&operation_id, ControlProgress::DispatchStarted).is_err());
+        assert!(
+            recovered
+                .transition(&operation_id, ControlProgress::DispatchStarted)
+                .is_err()
+        );
         assert_eq!(recovered.inspect(1)?.head, before);
     }
     Ok(())
@@ -1260,20 +1376,24 @@ fn canonical_history_with_duplicate_key_is_refused_without_choosing_an_operation
     let key = ContentDigest::sha256(b"one key");
     let op = BoundedControlOp::StopCamera;
     journal.admit_request(
-        &context()?, op, Some(CAMERA),
-        control_op_approval_digest(SITE, op, Some(CAMERA)), Some(key),
+        &context()?,
+        op,
+        Some(CAMERA),
+        control_op_approval_digest(SITE, op, Some(CAMERA)),
+        Some(key),
     )?;
     let mut duplicate = journal.entries[0].clone();
     duplicate.accepted_sequence += 1;
     duplicate.command.operation_id =
         codec::operation_id(&journal.scope, op, duplicate.accepted_sequence)?;
     let bytes = codec::encode(&journal.scope, &codec::Record::Accepted(duplicate))?;
-    let DurableControlJournal { scope, mut store, .. } = journal;
+    let DurableControlJournal {
+        scope, mut store, ..
+    } = journal;
     store.append(store.head(), &bytes)?;
     assert!(DurableControlJournal::from_store(scope, store, false).is_err());
     Ok(())
 }
-
 
 #[test]
 fn live_keyed_control_reconnect_reuses_receipt_and_refuses_changed_grants() -> Test {
@@ -1290,26 +1410,37 @@ fn live_keyed_control_reconnect_reuses_receipt_and_refuses_changed_grants() -> T
     capabilities.sort();
     capabilities.dedup();
     let config = fss_ipc::IpcClientConfig::from_contract_basis(
-        &root.0, SITE, &basis, ctx.principal.clone(), capabilities.clone(),
+        &root.0,
+        SITE,
+        &basis,
+        ctx.principal.clone(),
+        capabilities.clone(),
     );
     let mut first_client = fss_ipc::IpcClient::connect(config)?;
     let key = ContentDigest::sha256(b"live keyed request");
     let op = BoundedControlOp::StopCamera;
     let approval = control_op_approval_digest(SITE, op, Some(CAMERA));
-    let response = first_client.submit_idempotent_control(
-        101, key, op, Some(CAMERA.to_owned()), approval,
-    )?;
-    let IpcResponse::ControlAccepted { operation_id, state: ControlOperationState::Queued, .. } = response else {
+    let response =
+        first_client.submit_idempotent_control(101, key, op, Some(CAMERA.to_owned()), approval)?;
+    let IpcResponse::ControlAccepted {
+        operation_id,
+        state: ControlOperationState::Queued,
+        ..
+    } = response
+    else {
         return Err(format!("keyed wire intake refused: {response:?}").into());
     };
     drop(first_client);
 
     capabilities.reverse();
-    let mut retry_client = fss_ipc::IpcClient::connect(
-        fss_ipc::IpcClientConfig::from_contract_basis(
-            &root.0, SITE, &basis, ctx.principal.clone(), capabilities,
-        ),
-    )?;
+    let mut retry_client =
+        fss_ipc::IpcClient::connect(fss_ipc::IpcClientConfig::from_contract_basis(
+            &root.0,
+            SITE,
+            &basis,
+            ctx.principal.clone(),
+            capabilities,
+        ))?;
     assert_eq!(
         retry_client.submit_idempotent_control(202, key, op, Some(CAMERA.to_owned()), approval)?,
         IpcResponse::ControlReplayed {
@@ -1319,11 +1450,14 @@ fn live_keyed_control_reconnect_reuses_receipt_and_refuses_changed_grants() -> T
             recovered: false,
         }
     );
-    let mut changed_client = fss_ipc::IpcClient::connect(
-        fss_ipc::IpcClientConfig::from_contract_basis(
-            &root.0, SITE, &basis, ctx.principal, vec!["CAP-OBSERVE-STATUS-001".to_owned()],
-        ),
-    )?;
+    let mut changed_client =
+        fss_ipc::IpcClient::connect(fss_ipc::IpcClientConfig::from_contract_basis(
+            &root.0,
+            SITE,
+            &basis,
+            ctx.principal,
+            vec!["CAP-OBSERVE-STATUS-001".to_owned()],
+        ))?;
     assert!(matches!(
         changed_client.submit_idempotent_control(303, key, op, Some(CAMERA.to_owned()), approval)?,
         IpcResponse::Refused { error_id, retryable: false, .. }
@@ -1353,7 +1487,11 @@ fn keyed_daemon_shutdown_replays_its_retained_return_boundary_without_new_histor
         return Err(format!("shutdown not accepted: {first:?}").into());
     };
     assert!(owner.shared.is_shutdown_requested());
-    let head = owner.shared.control_history(1)?.ok_or("missing history")?.head;
+    let head = owner
+        .shared
+        .control_history(1)?
+        .ok_or("missing history")?
+        .head;
     assert_eq!(
         owner.submit_idempotent_control(&ctx, key, op, target, approval),
         IpcResponse::ControlReplayed {
@@ -1363,7 +1501,14 @@ fn keyed_daemon_shutdown_replays_its_retained_return_boundary_without_new_histor
             recovered: false,
         }
     );
-    assert_eq!(owner.shared.control_history(1)?.ok_or("missing history")?.head, head);
+    assert_eq!(
+        owner
+            .shared
+            .control_history(1)?
+            .ok_or("missing history")?
+            .head,
+        head
+    );
     assert_eq!(owner.shared.queued_control_command_count()?, 0);
     Ok(())
 }

@@ -115,37 +115,44 @@ impl NetworkAdapterDriver {
         };
         let now_unix_ns = self.tls_clock_override_ns.unwrap_or_else(current_unix_ns);
 
-        let (rtsps_peer, rtsps_server_name, rtsps_path, token_refreshes) =
-            if self.endpoint.starts_with("https://") {
-                let server_name = extract_tls_host_name(&self.endpoint)?;
-                let bootstrap_path = extract_endpoint_path_and_query(&self.endpoint);
-                let username = self.vault_username.as_deref().unwrap_or("fss-protect");
-                let Some(password) = self.vault_password.as_ref() else {
-                    return Err(SensorDisconnectReason::DriverError(
-                        "UniFi Protect HTTPS bootstrap requires vault-resolved credentials".to_owned(),
-                    ));
-                };
-                let outcome = bootstrap_unifi_protect_https(
-                    peer,
-                    &server_name,
-                    &bootstrap_path,
-                    username,
-                    password,
-                    &trust,
-                    now_unix_ns,
-                    &mut self.unifi_cached_token,
-                )?;
-                let (stream_peer, stream_host, stream_path) =
-                    parse_rtsps_endpoint(&outcome.rtsps_stream_uri)?;
-                (stream_peer, stream_host, stream_path, outcome.token_refreshes)
-            } else if self.endpoint.starts_with("rtsps://") {
-                let (stream_peer, stream_host, stream_path) = parse_rtsps_endpoint(&self.endpoint)?;
-                (stream_peer, stream_host, stream_path, 0)
-            } else {
+        let (rtsps_peer, rtsps_server_name, rtsps_path, token_refreshes) = if self
+            .endpoint
+            .starts_with("https://")
+        {
+            let server_name = extract_tls_host_name(&self.endpoint)?;
+            let bootstrap_path = extract_endpoint_path_and_query(&self.endpoint);
+            let username = self.vault_username.as_deref().unwrap_or("fss-protect");
+            let Some(password) = self.vault_password.as_ref() else {
                 return Err(SensorDisconnectReason::DriverError(
-                    "UniFi Protect refuses plaintext rtsp:// or http:// endpoints; use https:// or rtsps://".to_owned(),
+                    "UniFi Protect HTTPS bootstrap requires vault-resolved credentials".to_owned(),
                 ));
             };
+            let outcome = bootstrap_unifi_protect_https(
+                peer,
+                &server_name,
+                &bootstrap_path,
+                username,
+                password,
+                &trust,
+                now_unix_ns,
+                &mut self.unifi_cached_token,
+            )?;
+            let (stream_peer, stream_host, stream_path) =
+                parse_rtsps_endpoint(&outcome.rtsps_stream_uri)?;
+            (
+                stream_peer,
+                stream_host,
+                stream_path,
+                outcome.token_refreshes,
+            )
+        } else if self.endpoint.starts_with("rtsps://") {
+            let (stream_peer, stream_host, stream_path) = parse_rtsps_endpoint(&self.endpoint)?;
+            (stream_peer, stream_host, stream_path, 0)
+        } else {
+            return Err(SensorDisconnectReason::DriverError(
+                    "UniFi Protect refuses plaintext rtsp:// or http:// endpoints; use https:// or rtsps://".to_owned(),
+                ));
+        };
 
         let connect_start = Instant::now();
         let mut entropy = OsEntropy;
@@ -162,7 +169,9 @@ impl NetworkAdapterDriver {
             &mut entropy,
         )
         .map_err(|err| {
-            SensorDisconnectReason::DriverError(format!("UniFi Protect RTSPS TLS verify failed: {err}"))
+            SensorDisconnectReason::DriverError(format!(
+                "UniFi Protect RTSPS TLS verify failed: {err}"
+            ))
         })?;
         self.record_rtt_sample(connect_start.elapsed());
 
@@ -204,9 +213,18 @@ impl NetworkAdapterDriver {
         {
             sdp_info.control.clone()
         } else if sdp_info.control.starts_with('/') {
-            format!("rtsps://{}:{}{}", rtsps_server_name, rtsps_peer.port(), sdp_info.control)
+            format!(
+                "rtsps://{}:{}{}",
+                rtsps_server_name,
+                rtsps_peer.port(),
+                sdp_info.control
+            )
         } else {
-            format!("{}/{control}", rtsps_uri.trim_end_matches('/'), control = sdp_info.control)
+            format!(
+                "{}/{control}",
+                rtsps_uri.trim_end_matches('/'),
+                control = sdp_info.control
+            )
         };
         let setup_req = format!(
             "SETUP {setup_uri} RTSP/1.0\r\nCSeq: 2\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
@@ -220,9 +238,7 @@ impl NetworkAdapterDriver {
                 setup_resp.status
             )));
         }
-        let session_header = setup_resp
-            .session
-            .unwrap_or_else(|| "1".to_owned());
+        let session_header = setup_resp.session.unwrap_or_else(|| "1".to_owned());
         let ssrc = setup_resp.ssrc.unwrap_or(0x5546_4901);
 
         // 3. RTSP PLAY over verified TLS 1.3
@@ -387,7 +403,8 @@ impl NetworkAdapterDriver {
                     continue;
                 }
                 let channel = state.read_buf[1];
-                let pkt_len = usize::from(u16::from_be_bytes([state.read_buf[2], state.read_buf[3]]));
+                let pkt_len =
+                    usize::from(u16::from_be_bytes([state.read_buf[2], state.read_buf[3]]));
                 if state.read_buf.len() < 4 + pkt_len {
                     break;
                 }
@@ -476,7 +493,8 @@ impl NetworkAdapterDriver {
                                                             codec: MediaCodec::H264,
                                                             is_keyframe: is_idr || next_seq == 1,
                                                             discontinuity_before: out.gap_before
-                                                                || (generation > 1 && next_seq == 1),
+                                                                || (generation > 1
+                                                                    && next_seq == 1),
                                                             dimensions: dims,
                                                             encoded_payload: au,
                                                             pixels: FramePixelInput::Rgb {
@@ -625,7 +643,8 @@ impl NetworkAdapterDriver {
                                                             codec: MediaCodec::H265,
                                                             is_keyframe: is_irap || next_seq == 1,
                                                             discontinuity_before: out.gap_before
-                                                                || (generation > 1 && next_seq == 1),
+                                                                || (generation > 1
+                                                                    && next_seq == 1),
                                                             dimensions: dims,
                                                             encoded_payload: au,
                                                             pixels: FramePixelInput::Rgb {
@@ -750,8 +769,14 @@ pub fn bootstrap_unifi_protect_https(
             *cached_token = Some(token);
         }
         let token_ref = cached_token.as_deref().map_or("", String::as_str);
-        let (status, body, verified_spki) =
-            unifi_https_get(peer, server_name, bootstrap_path, token_ref, trust, now_unix_ns)?;
+        let (status, body, verified_spki) = unifi_https_get(
+            peer,
+            server_name,
+            bootstrap_path,
+            token_ref,
+            trust,
+            now_unix_ns,
+        )?;
 
         if status == 401 && attempt == 0 {
             *cached_token = None;
@@ -817,7 +842,9 @@ fn unifi_https_login(
         &mut entropy,
     )
     .map_err(|err| {
-        SensorDisconnectReason::DriverError(format!("UniFi Protect HTTPS login TLS verify failed: {err}"))
+        SensorDisconnectReason::DriverError(format!(
+            "UniFi Protect HTTPS login TLS verify failed: {err}"
+        ))
     })?;
     let spki = tls
         .verified_peer_cert()
@@ -872,7 +899,9 @@ fn unifi_https_get(
         &mut entropy,
     )
     .map_err(|err| {
-        SensorDisconnectReason::DriverError(format!("UniFi Protect HTTPS GET TLS verify failed: {err}"))
+        SensorDisconnectReason::DriverError(format!(
+            "UniFi Protect HTTPS GET TLS verify failed: {err}"
+        ))
     })?;
     let spki = tls
         .verified_peer_cert()
@@ -1142,9 +1171,9 @@ fn extract_tls_host_name(uri: &str) -> Result<String, SensorDisconnectReason> {
         ));
     }
     if let Some(bracketed) = auth.strip_prefix('[') {
-        let (h, _) = bracketed.split_once(']').ok_or_else(|| {
-            SensorDisconnectReason::DriverError("malformed IPv6 host".to_owned())
-        })?;
+        let (h, _) = bracketed
+            .split_once(']')
+            .ok_or_else(|| SensorDisconnectReason::DriverError("malformed IPv6 host".to_owned()))?;
         return Ok(h.to_owned());
     }
     Ok(auth.rsplit_once(':').map_or(auth, |(h, _)| h).to_owned())

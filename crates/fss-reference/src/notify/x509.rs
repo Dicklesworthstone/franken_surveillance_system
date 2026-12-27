@@ -818,10 +818,7 @@ pub fn parse_pem_certificates(pem: &str) -> Result<Vec<Vec<u8>>, X509Error> {
     parse_pem_certificates_bytes(pem.as_bytes(), MAX_PEM_BUNDLE_BYTES)
 }
 
-fn parse_pem_certificates_bytes(
-    pem: &[u8],
-    max_bytes: usize,
-) -> Result<Vec<Vec<u8>>, X509Error> {
+fn parse_pem_certificates_bytes(pem: &[u8], max_bytes: usize) -> Result<Vec<Vec<u8>>, X509Error> {
     if pem.len() > max_bytes {
         return Err(X509Error::new(format!(
             "PEM bundle exceeds {max_bytes}-byte bound"
@@ -1269,9 +1266,10 @@ fn parse_extensions(exts_body: &[u8], out: &mut ParsedExtensions) -> Result<(), 
                                 .push(SanEntry::DnsName(name.to_ascii_lowercase()));
                         }
                         0x87 if val.len() == 4 => {
-                            out.san_entries.push(SanEntry::IpAddress(IpAddr::V4(
-                                Ipv4Addr::new(val[0], val[1], val[2], val[3]),
-                            )));
+                            out.san_entries
+                                .push(SanEntry::IpAddress(IpAddr::V4(Ipv4Addr::new(
+                                    val[0], val[1], val[2], val[3],
+                                ))));
                         }
                         0x87 if val.len() == 16 => {
                             let mut oct = [0_u8; 16];

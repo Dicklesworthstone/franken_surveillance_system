@@ -40,10 +40,8 @@ struct TempLab(PathBuf);
 impl TempLab {
     fn create(tag: &str) -> std::io::Result<Self> {
         let n = NEXT_LAB_ID.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "fss-imp-fsearch-{tag}-{}-{n}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("fss-imp-fsearch-{tag}-{}-{n}", std::process::id()));
         fs::create_dir_all(&dir)?;
         Ok(Self(dir))
     }
@@ -94,11 +92,8 @@ fn append_objects(ledger: &mut Ledger, entries: &[(u32, &str)], ts: i128) -> Tes
             operation_id: None,
         });
     }
-    let batch = ledger.prepare_batch(
-        BatchId::parse(format!("batch:fsearch-{seq}"))?,
-        records,
-        [],
-    )?;
+    let batch =
+        ledger.prepare_batch(BatchId::parse(format!("batch:fsearch-{seq}"))?, records, [])?;
     ledger.append(batch)?;
     Ok(())
 }
@@ -231,7 +226,10 @@ fn imp_fsearch_progress_001_prefiltered_noninterference_and_uncertified_absence_
 
     let res_base = search_hybrid_prefiltered(&base_corpus, "north gate truck", &scope);
     let res_aug = search_hybrid_prefiltered(&augmented_corpus, "north gate truck", &scope);
-    assert_eq!(res_base, res_aug, "unauthorized/redacted rows must have zero observable effect");
+    assert_eq!(
+        res_base, res_aug,
+        "unauthorized/redacted rows must have zero observable effect"
+    );
     assert_eq!(res_base.authorized_corpus_size, 2);
     assert!(!res_base.certifies_absence);
     assert_eq!(res_base.hits.len(), 2);
@@ -269,7 +267,10 @@ fn imp_fsearch_progress_001_prefiltered_noninterference_and_uncertified_absence_
 
     // Missing witness -> Uncertified(Missing)
     let (_, d_missing) = index_gen.review(&ledger, access, absent_query, CoverageInput::Missing)?;
-    assert_eq!(d_missing, CoverageDecision::Uncertified(CoverageGap::Missing));
+    assert_eq!(
+        d_missing,
+        CoverageDecision::Uncertified(CoverageGap::Missing)
+    );
 
     // Restricted scope -> Uncertified(Restricted)
     let (_, d_restricted) =
@@ -400,7 +401,12 @@ fn imp_fsearch_quill_001_provisional_deltas_non_durable_and_cancel_revocation_fa
     };
     assert_eq!(
         prov_v2
-            .seal(&ledger, cancel_access, ledger.head_history_root(), &mut spool)
+            .seal(
+                &ledger,
+                cancel_access,
+                ledger.head_history_root(),
+                &mut spool
+            )
             .err(),
         Some(Error::Cancelled)
     );
@@ -428,8 +434,8 @@ fn imp_fsearch_quill_001_provisional_deltas_non_durable_and_cancel_revocation_fa
 }
 
 #[test]
-fn imp_fsearch_gauntlet_001_pinned_oracle_divergence_ledger_and_model_space_isolation()
--> TestResult {
+fn imp_fsearch_gauntlet_001_pinned_oracle_divergence_ledger_and_model_space_isolation() -> TestResult
+{
     // Held-out corpus compared against an independent scalar lexical oracle.
     let corpus = vec![
         make_doc(
@@ -527,8 +533,9 @@ fn imp_fsearch_gauntlet_001_pinned_oracle_divergence_ledger_and_model_space_isol
         case_id: "case:diverged-03".to_owned(),
         oracle_space_id: "space:trigram-bm25-rrf-v1".to_owned(),
         substitute_space_id: "space:trigram-bm25-rrf-v1".to_owned(),
-        rationale: "Oracle tie-order ignores semantic trigram signal; explicit RRF preference registered"
-            .to_owned(),
+        rationale:
+            "Oracle tie-order ignores semantic trigram signal; explicit RRF preference registered"
+                .to_owned(),
     }];
     let (d_reg, r_reg) = evaluate_gauntlet_case(
         "case:diverged-03",

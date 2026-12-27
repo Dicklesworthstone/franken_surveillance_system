@@ -80,9 +80,7 @@ impl VirtualTerminal {
             let start = row * self.cols;
             let cur_row = &self.cells[start..start + self.cols];
             let changed = match previous {
-                Some(prev) if !full_redraw => {
-                    &prev.cells[start..start + self.cols] != cur_row
-                }
+                Some(prev) if !full_redraw => &prev.cells[start..start + self.cols] != cur_row,
                 _ => true,
             };
             if changed {
@@ -361,8 +359,16 @@ impl CockpitState {
                 if row + 4 >= rows {
                     break;
                 }
-                let marker = if idx == self.selected_camera { ">" } else { " " };
-                let cut = if cam.blind_spot_cut { " [DBSP-CUT]" } else { "" };
+                let marker = if idx == self.selected_camera {
+                    ">"
+                } else {
+                    " "
+                };
+                let cut = if cam.blind_spot_cut {
+                    " [DBSP-CUT]"
+                } else {
+                    ""
+                };
                 let fps = format!("{:.1}", f64::from(cam.fps_in_milli) / 1000.0);
                 vt.write_line(
                     row,

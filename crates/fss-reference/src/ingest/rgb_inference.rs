@@ -122,7 +122,9 @@ impl std::fmt::Display for RgbInferenceError {
                     "RGB model execution budget exceeded ({tripped}): tensor_bytes={bytes}/{max_bytes}, macs={macs}/{max_macs}"
                 )
             }
-            Self::Execution(err) => write!(f, "RGB preprocessing or model execution refused: {err}"),
+            Self::Execution(err) => {
+                write!(f, "RGB preprocessing or model execution refused: {err}")
+            }
             Self::Tensor(err) => write!(f, "RGB tensor construction failed: {err}"),
             Self::Contract(err) => write!(f, "RGB derivation encoding failed: {err}"),
         }

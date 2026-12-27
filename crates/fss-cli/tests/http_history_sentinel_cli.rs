@@ -49,11 +49,12 @@ fn good(output: Output) -> Test<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 fn run(args: &[OsString]) -> Test<Output> {
-    Ok(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-sentinel-http-history"))
-            .args(args)
-            .output()?,
-    )
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-sentinel-http-history",
+    ))
+    .args(args)
+    .output()?)
 }
 // These synthetic fixture fields contain no escaped JSON quotes. Native CLI output is also
 // validated by its own bounded JSON renderer; this helper is not a general JSON parser.
@@ -158,9 +159,12 @@ fn capture(directory: &Directory) -> Test<(PathBuf, String, String)> {
     .map(Into::into)
     .collect();
     let preview = good(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-reconnect"))
-            .args(&args)
-            .output()?,
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-capture-reconnect",
+        ))
+        .args(&args)
+        .output()?,
     )?;
     assert!(!archive.exists());
     args.extend([
@@ -203,9 +207,12 @@ fn capture(directory: &Directory) -> Test<(PathBuf, String, String)> {
         }
         Ok(())
     });
-    let captured = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-reconnect"))
-        .args(&args)
-        .output()?;
+    let captured = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-capture-reconnect",
+    ))
+    .args(&args)
+    .output()?;
     // Native capture owns a finite run; on a refusal its stderr is the primary diagnostic.
     let text = good(captured)?;
     server.join().map_err(|_| "capture fixture panicked")??;
@@ -409,9 +416,12 @@ fn native_stationary_http_history_is_budgeted_retried_and_replayed_without_loose
     for (command, generation) in commands.iter().zip(generations) {
         let words = command_words(command)?;
         let replay = good(
-            Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"))
-                .args(&words[1..])
-                .output()?,
+            Command::new(fss_cli::multicall::test_shim_path(
+                env!("CARGO_BIN_EXE_fss"),
+                "fss-infer",
+            ))
+            .args(&words[1..])
+            .output()?,
         )?;
         // The native replay owner checks the exact retained digest before emitting its full
         // report. It returns the original computation, not a separate success wrapper.

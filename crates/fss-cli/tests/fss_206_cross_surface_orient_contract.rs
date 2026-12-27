@@ -91,17 +91,27 @@ fn create_deployment(tag: &str) -> TestResult<PathBuf> {
     let cx = ReplayCx::new(ReplayIoAuthority::from_context_authority(
         &authority, scratch,
     )?);
-    drop(ReferenceDeployment::open(&root, "site:fss-206-xsurface", &cx)?);
+    drop(ReferenceDeployment::open(
+        &root,
+        "site:fss-206-xsurface",
+        &cx,
+    )?);
     Ok(root)
 }
 
 fn run_fss(args: &[&str]) -> TestResult<(i32, Value)> {
-    let out = Command::new(env!("CARGO_BIN_EXE_fss")).args(args).output()?;
+    let out = Command::new(env!("CARGO_BIN_EXE_fss"))
+        .args(args)
+        .output()?;
     let code = out.status.code().unwrap_or(-1);
     let stdout = String::from_utf8(out.stdout)?;
     let stderr = String::from_utf8(out.stderr)?;
     if code != 0 {
-        return Err(format!("fss {:?} exited {code}: stdout={stdout} stderr={stderr}", args).into());
+        return Err(format!(
+            "fss {:?} exited {code}: stdout={stdout} stderr={stderr}",
+            args
+        )
+        .into());
     }
     Ok((code, parse_json(stdout.trim())?))
 }
@@ -138,7 +148,11 @@ fn call_mcp_session_orient(root: &PathBuf, principal: &str, args_json: &str) -> 
             continue;
         }
         let msg = parse_json(trimmed)?;
-        if field(&msg, "id").and_then(|v| v.integer().ok_or("not int".into())).ok() == Some(2) {
+        if field(&msg, "id")
+            .and_then(|v| v.integer().ok_or("not int".into()))
+            .ok()
+            == Some(2)
+        {
             let result = field(&msg, "result")?;
             let content = field(result, "content")?
                 .array()
@@ -198,11 +212,8 @@ fn fss_206_rust_cli_mcp_orient_equivalence_and_live_hypotheses_projection() -> T
     let history = DeploymentHistory::read_orientation_cancellable(&root, &limits, &|| false)?;
     let snapshot = history.snapshot_at_cancellable(history.head(), &|| false)?;
     let principal_id = PrincipalId::parse(principal)?;
-    let trauma_warnings = derive_trauma_guard_warnings(
-        &root,
-        &principal_id,
-        snapshot.latest_evidence_time.0.max(0),
-    )?;
+    let trauma_warnings =
+        derive_trauma_guard_warnings(&root, &principal_id, snapshot.latest_evidence_time.0.max(0))?;
     let rust_orient = orient_deployment_with_advisories(
         &snapshot,
         &OrientRequest {
@@ -298,13 +309,19 @@ fn fss_206_rust_cli_mcp_orient_equivalence_and_live_hypotheses_projection() -> T
         "brief",
     ])?;
     let cli_sess_payload = field(&cli_sess_orient, "payload")?;
-    assert_eq!(texts(cli_sess_payload, "activeInvestigations")?, vec![case_id.to_owned()]);
+    assert_eq!(
+        texts(cli_sess_payload, "activeInvestigations")?,
+        vec![case_id.to_owned()]
+    );
     assert_eq!(
         texts(cli_sess_payload, "activeHypotheses")?,
         vec!["hyp:foliage".to_owned(), "hyp:person".to_owned()]
     );
     let cli_sess_frame = field(cli_sess_payload, "situationFrame")?;
-    assert_eq!(text(cli_sess_frame, "selectedHypothesisWorkspaceId")?, case_id);
+    assert_eq!(
+        text(cli_sess_frame, "selectedHypothesisWorkspaceId")?,
+        case_id
+    );
 
     let mcp_sess_orient = call_mcp_session_orient(
         &root,
@@ -321,7 +338,10 @@ fn fss_206_rust_cli_mcp_orient_equivalence_and_live_hypotheses_projection() -> T
         vec!["hyp:foliage".to_owned(), "hyp:person".to_owned()]
     );
     let mcp_sess_frame = field(mcp_sess_payload, "situationFrame")?;
-    assert_eq!(text(mcp_sess_frame, "selectedHypothesisWorkspaceId")?, case_id);
+    assert_eq!(
+        text(mcp_sess_frame, "selectedHypothesisWorkspaceId")?,
+        case_id
+    );
 
     emit_jsonl(
         "fss_206_rust_cli_mcp_orient_equivalence_and_live_hypotheses_projection",

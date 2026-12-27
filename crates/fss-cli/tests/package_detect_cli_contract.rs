@@ -55,22 +55,25 @@ fn import(directory: &OwnedDirectory) -> TestResult<(PathBuf, String)> {
     let root = directory.0.join("deployment");
     let input = directory.0.join("camera.jpg");
     fs::write(&input, JPEG)?;
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(&root)
-        .args(["--site", "site:package-cli"])
-        .arg("--input")
-        .arg(&input)
-        .args([
-            "--sensor",
-            "sensor:package-cli",
-            "--stream",
-            "stream:package-cli",
-            "--receive-time-ns",
-            "1000000000",
-        ])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(&root)
+    .args(["--site", "site:package-cli"])
+    .arg("--input")
+    .arg(&input)
+    .args([
+        "--sensor",
+        "sensor:package-cli",
+        "--stream",
+        "stream:package-cli",
+        "--receive-time-ns",
+        "1000000000",
+    ])
+    .output()?;
     success(&output);
     let id = String::from_utf8(output.stdout)?
         .lines()
@@ -90,7 +93,10 @@ fn detect_with(
     report: Option<&Path>,
     extra: &[&str],
 ) -> TestResult<Output> {
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-infer",
+    ));
     command
         .arg("package-detect")
         .arg("--root")

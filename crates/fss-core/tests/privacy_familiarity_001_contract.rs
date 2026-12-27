@@ -77,8 +77,7 @@ fn make_signal(
         expires_at_ns: TimestampNs(expires_at_ns),
         revoked: false,
         opted_in: matches!(kind, SignalKind::TrustedDevice | SignalKind::Appearance),
-        model_receipt: (kind == SignalKind::Appearance)
-            .then(|| digest("model:reid-ephemeral-v1")),
+        model_receipt: (kind == SignalKind::Appearance).then(|| digest("model:reid-ephemeral-v1")),
     }
 }
 

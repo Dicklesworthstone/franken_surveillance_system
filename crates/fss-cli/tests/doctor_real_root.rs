@@ -221,21 +221,27 @@ fn run_doctor_read_only(root: &Path) -> TestResult<DoctorRun> {
 }
 
 fn run_lab(args: &[&str], root: &Path) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
-        .args(args)
-        .arg("--root")
-        .arg(root)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-lab",
+    ))
+    .args(args)
+    .arg("--root")
+    .arg(root)
+    .output()?)
 }
 
 fn run_lab_recover(root: &Path, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
-        .arg("recover")
-        .arg("--root")
-        .arg(root)
-        .args(args)
-        .arg("--json")
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-lab",
+    ))
+    .arg("recover")
+    .arg("--root")
+    .arg(root)
+    .args(args)
+    .arg("--json")
+    .output()?)
 }
 
 fn copy_tree(from: &Path, to: &Path) -> TestResult {

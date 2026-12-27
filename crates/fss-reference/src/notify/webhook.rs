@@ -795,9 +795,7 @@ fn read_http_response(
                 .map_err(|_| NotifyError::indeterminate("post-write read timeout setup failed"))?;
             tls.get_ref()
                 .set_write_timeout(Some(remaining))
-                .map_err(|_| {
-                    NotifyError::indeterminate("post-write write timeout setup failed")
-                })?;
+                .map_err(|_| NotifyError::indeterminate("post-write write timeout setup failed"))?;
             match tls.read_application_data(buffer) {
                 Ok(count) => return Ok(count),
                 Err(Tls13Error::Io(error)) if error.kind() == io::ErrorKind::Interrupted => {}

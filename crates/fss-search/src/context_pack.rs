@@ -554,7 +554,9 @@ pub fn build_deterministic_context_pack(
                 && row.state.is_active_advisory()
                 && row.scope.site_id == scope.site_id
                 && row.privacy_class <= scope.max_privacy_class
-                && scope.granted_capabilities.contains(&row.required_capability)
+                && scope
+                    .granted_capabilities
+                    .contains(&row.required_capability)
                 && scope.as_of_ns.0 >= row.scope.valid_from_ns.0
                 && row
                     .scope
@@ -956,9 +958,9 @@ pub fn build_deterministic_context_pack(
         stop_reason,
         output_digest: pack_hash,
     };
-    compression_receipt
-        .validate()
-        .map_err(|e| MemoryError::InvalidInput(format!("SemanticCompressionReceipt invalid: {e}")))?;
+    compression_receipt.validate().map_err(|e| {
+        MemoryError::InvalidInput(format!("SemanticCompressionReceipt invalid: {e}"))
+    })?;
 
     Ok(DeterministicContextPack {
         format_version: CONTEXT_PACK_VERSION,

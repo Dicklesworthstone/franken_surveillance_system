@@ -9,15 +9,18 @@ use fss_core::{
 type Test = Result<(), Box<dyn std::error::Error>>;
 
 fn event() -> Result<EventHypothesis, Box<dyn std::error::Error>> {
-    let evidence = ["sensor:a", "sensor:b"].into_iter().map(|sensor| EventEvidence {
-        digest: ContentDigest::sha256(format!("observation:{sensor}").as_bytes()),
-        class: EvidenceClass::Derived,
-        failure_domain: sensor.to_owned(),
-        supports: true,
-        relation: EvidenceEdgeRelation::Supports,
-        capsule_digest: Some(ContentDigest::sha256(format!("source:{sensor}").as_bytes())),
-        identity_digest: Some(ContentDigest::sha256(sensor.as_bytes())),
-    }).collect();
+    let evidence = ["sensor:a", "sensor:b"]
+        .into_iter()
+        .map(|sensor| EventEvidence {
+            digest: ContentDigest::sha256(format!("observation:{sensor}").as_bytes()),
+            class: EvidenceClass::Derived,
+            failure_domain: sensor.to_owned(),
+            supports: true,
+            relation: EvidenceEdgeRelation::Supports,
+            capsule_digest: Some(ContentDigest::sha256(format!("source:{sensor}").as_bytes())),
+            identity_digest: Some(ContentDigest::sha256(sensor.as_bytes())),
+        })
+        .collect();
     let event = EventHypothesis {
         schema: EventHypothesis::SCHEMA.to_owned(),
         event_id: EventId::parse("event:native-h2")?,
@@ -45,7 +48,15 @@ fn event() -> Result<EventHypothesis, Box<dyn std::error::Error>> {
 
 fn summary(
     event: &EventHypothesis,
-) -> Result<(ProjectedRevisionRef, EventRevisionPayload, EvidenceDelta, usize), Box<dyn std::error::Error>> {
+) -> Result<
+    (
+        ProjectedRevisionRef,
+        EventRevisionPayload,
+        EvidenceDelta,
+        usize,
+    ),
+    Box<dyn std::error::Error>,
+> {
     let payload = EventRevisionPayload {
         event_id: event.event_id.clone(),
         revision: event.revision,
@@ -91,8 +102,14 @@ fn native_producer_history_bound_is_checked_before_any_revision_reads() -> Test 
     assert_eq!(revision_span(1, 1)?, 1);
     assert_eq!(revision_span(64, 1)?, 64);
     assert_eq!(revision_span(u64::MAX, u64::MAX)?, 1);
-    assert!(matches!(revision_span(65, 1), Err(RecordedDecodeError::Limit)));
-    assert!(matches!(revision_span(u64::MAX, 1), Err(RecordedDecodeError::Limit)));
+    assert!(matches!(
+        revision_span(65, 1),
+        Err(RecordedDecodeError::Limit)
+    ));
+    assert!(matches!(
+        revision_span(u64::MAX, 1),
+        Err(RecordedDecodeError::Limit)
+    ));
     for (current, producer) in [(0, 1), (1, 0), (2, 3)] {
         assert!(revision_span(current, producer).is_err());
     }
@@ -104,7 +121,15 @@ fn native_history_keeps_core_witness_and_fspp_summary_identities_distinct() -> T
     let event = event()?;
     let (projected, payload, delta, bytes) = summary(&event)?;
     assert_ne!(projected.revision_digest, projected.event_root);
-    verify_summary(&event, &projected, &payload, &delta, &delta.object_id, 9, bytes)?;
+    verify_summary(
+        &event,
+        &projected,
+        &payload,
+        &delta,
+        &delta.object_id,
+        9,
+        bytes,
+    )?;
     for case in 0..16 {
         let mut p = projected.clone();
         let mut summary = payload.clone();
@@ -180,7 +205,10 @@ fn native_review_history_refuses_skips_aliases_retimestamps_and_source_scope_cha
                 next.supersedes = Some(previous.revision_digest());
             }
         }
-        assert!(verify_link(&next, &previous, 10, prior_commit).is_err(), "review link case {case}");
+        assert!(
+            verify_link(&next, &previous, 10, prior_commit).is_err(),
+            "review link case {case}"
+        );
     }
     Ok(())
 }

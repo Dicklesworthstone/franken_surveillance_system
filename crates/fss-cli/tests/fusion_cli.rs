@@ -57,28 +57,31 @@ fn evaluate(dir: &Path) -> TestResult<PathBuf> {
 
 fn evaluate_as(dir: &Path, generation: &str, name: &str) -> TestResult<PathBuf> {
     let (labels, candidates) = write_evaluation_inputs(dir)?;
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-evaluate"))
-        .arg("--labels")
-        .arg(&labels)
-        .arg("--candidates")
-        .arg(&candidates)
-        .args([
-            "--pipeline-generation",
-            "synthetic-pipeline",
-            "--model-generation",
-            "synthetic-model",
-            "--policy-generation",
-            "synthetic-policy",
-            "--max-false-alerts",
-            "10",
-            "--per-observed-ns",
-            "86400000000000",
-            "--calibration-bins",
-            "0,400000,700000,850000,950000",
-            "--calibration-generation",
-            generation,
-        ])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-evaluate",
+    ))
+    .arg("--labels")
+    .arg(&labels)
+    .arg("--candidates")
+    .arg(&candidates)
+    .args([
+        "--pipeline-generation",
+        "synthetic-pipeline",
+        "--model-generation",
+        "synthetic-model",
+        "--policy-generation",
+        "synthetic-policy",
+        "--max-false-alerts",
+        "10",
+        "--per-observed-ns",
+        "86400000000000",
+        "--calibration-bins",
+        "0,400000,700000,850000,950000",
+        "--calibration-generation",
+        generation,
+    ])
+    .output()?;
     assert!(
         output.status.success(),
         "{}",
@@ -158,7 +161,10 @@ fn fuse(dir: &Path, query_text: &str, calibration: Option<&Path>) -> TestResult<
 fn fuse_many(dir: &Path, query_text: &str, calibrations: &[&Path]) -> TestResult<Output> {
     let path = dir.join("query.json");
     fs::write(&path, query_text)?;
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-fuse"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-fuse",
+    ));
     command.arg("--query").arg(&path);
     for calibration in calibrations {
         command.arg("--calibration").arg(calibration);
@@ -605,9 +611,12 @@ fn explicit_llrs_remain_readable_and_conflicting_stdin_is_refused() -> TestResul
         outcome.contains("\"score_calibration_bindings\":[]"),
         "{outcome}"
     );
-    let conflict = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-fuse"))
-        .args(["--query", "-", "--calibration", "-"])
-        .output()?;
+    let conflict = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-fuse",
+    ))
+    .args(["--query", "-", "--calibration", "-"])
+    .output()?;
     assert_refusal(&conflict, "fusion.cli.stdin_conflict");
     fs::remove_dir_all(dir)?;
     Ok(())

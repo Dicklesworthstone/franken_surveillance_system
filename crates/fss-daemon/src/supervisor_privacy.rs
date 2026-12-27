@@ -100,7 +100,11 @@ impl DaemonSupervisor {
             // epoch allowance before writing any object. Earlier-window observations are
             // included by the producer's immutable pair proof, never reconstructed here.
             let prepared = outcome.prepare_retained_evidence(&|| {
-                if self.regions.storage_pack_cx().is_cancel_requested(self.regions.region_tree())? {
+                if self
+                    .regions
+                    .storage_pack_cx()
+                    .is_cancel_requested(self.regions.region_tree())?
+                {
                     return Err(fss_projection_store::CombinerError::Cancelled.into());
                 }
                 Ok(())
@@ -635,7 +639,11 @@ mod forced_probe_recovery_tests {
             .and_then(|slot| slot.ring.latest())
             .ok_or("missing sensor:a frame")?;
         supervisor.last_now_ns = START_NS + 300_000_000;
-        assert!(supervisor.run_privacy_perception(&[frame_a1], false)?.is_some());
+        assert!(
+            supervisor
+                .run_privacy_perception(&[frame_a1], false)?
+                .is_some()
+        );
         assert!(
             supervisor.perception_privacy_refusal.is_none(),
             "successful non-probe epoch must clear active refusal"
@@ -686,7 +694,11 @@ mod forced_probe_recovery_tests {
             .and_then(|slot| slot.ring.latest())
             .ok_or("missing sensor:b frame 2")?;
         supervisor.last_now_ns = START_NS + 500_000_000;
-        assert!(supervisor.run_privacy_perception(&[frame_a2], false)?.is_some());
+        assert!(
+            supervisor
+                .run_privacy_perception(&[frame_a2], false)?
+                .is_some()
+        );
         assert!(supervisor.perception_privacy_refusal.is_none());
         assert!(supervisor.pending_coverage_recovery.contains(&sensor_b));
 
@@ -700,14 +712,21 @@ mod forced_probe_recovery_tests {
             .retention_blocked = false;
         let recover_ns = START_NS + 600_000_000;
         supervisor.last_now_ns = recover_ns;
-        assert!(supervisor.run_privacy_perception(&[frame_b2], false)?.is_some());
+        assert!(
+            supervisor
+                .run_privacy_perception(&[frame_b2], false)?
+                .is_some()
+        );
         assert!(supervisor.pending_coverage_recovery.is_empty());
         let snap = supervisor.storage.projection().try_snapshot_latest()?;
         let cov_b = snap
             .get_coverage(&sensor_b, "entry")
             .ok_or("missing sensor:b coverage")?;
         assert_eq!(cov_b.status, CoverageStatus::Covered);
-        assert_eq!(cov_b.window, CaptureInterval::point(TimestampNs(recover_ns)));
+        assert_eq!(
+            cov_b.window,
+            CaptureInterval::point(TimestampNs(recover_ns))
+        );
         drop(snap);
 
         let recovered_deltas = supervisor

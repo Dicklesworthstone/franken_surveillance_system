@@ -30,17 +30,17 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use fss_core::{ContentDigest, TimestampNs};
 use fss_qual_sim::slo_accounting_001::{
     ApprovedMeasurementBoundary, ClockSource, CostProofResolution, EXPECTED_ACTIVE_SLO_COUNT,
     EXPECTED_COST_OPERATION_COUNT, EXPECTED_DIRECT_PROOF_COUNT, EXPECTED_DRIFT_PROOF_COUNT,
     EXPECTED_QUALIFICATION_LANE_COUNT, EvidenceClass, INTENTIONAL_ASYMMETRY_SLOS,
     LaneAccountingEntry, MISSING_COST_LINK_SLOS, PropertyExposureSummary, ReverseLinkStatus,
-    SLO_ACCOUNTING_GOAL_ID, SLO_ACCOUNTING_VERSION_1, SLO_ACCOUNTING_VERSION_2,
-    SloAccountingError, SloAccountingWireRecord, SloMeasurementReceipt, SloQualificationInventory,
-    TOMBSTONED_SLO_ID, TemperatureClass, TrialOutcomeKind, TrialSampleRecord,
-    seal_accounting_verdict_digest, verify_slo_measurement_receipt,
+    SLO_ACCOUNTING_GOAL_ID, SLO_ACCOUNTING_VERSION_1, SLO_ACCOUNTING_VERSION_2, SloAccountingError,
+    SloAccountingWireRecord, SloMeasurementReceipt, SloQualificationInventory, TOMBSTONED_SLO_ID,
+    TemperatureClass, TrialOutcomeKind, TrialSampleRecord, seal_accounting_verdict_digest,
+    verify_slo_measurement_receipt,
 };
-use fss_core::{ContentDigest, TimestampNs};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -341,7 +341,10 @@ fn inventory_28_slos_41_costs_16_lanes_and_reverse_link_audit() -> TestResult {
     assert_eq!(inv.cost_operations.len(), EXPECTED_COST_OPERATION_COUNT);
     assert_eq!(inv.direct_proof_count, EXPECTED_DIRECT_PROOF_COUNT);
     assert_eq!(inv.drift_proof_count, EXPECTED_DRIFT_PROOF_COUNT);
-    assert_eq!(inv.qualification_lanes.len(), EXPECTED_QUALIFICATION_LANE_COUNT);
+    assert_eq!(
+        inv.qualification_lanes.len(),
+        EXPECTED_QUALIFICATION_LANE_COUNT
+    );
 
     // Every one of the 22 direct proof references MUST exist on disk!
     for op in inv.cost_operations.values() {
@@ -425,8 +428,7 @@ fn recomputed_checksum_adversarial_mutations_and_nominal_evidence_classes() -> T
     {
         let t0 = Instant::now();
         let mut m = nominal.clone();
-        m.samples
-            .retain(|s| s.outcome != TrialOutcomeKind::Timeout);
+        m.samples.retain(|s| s.outcome != TrialOutcomeKind::Timeout);
         m.scheduled_trials = m.samples.len() as u64;
         m.reconciled_cost_samples = m.samples.len() as u64;
         m.reseal()?;
@@ -556,7 +558,10 @@ fn recomputed_checksum_adversarial_mutations_and_nominal_evidence_classes() -> T
         m.reseal()?;
         let err = verify_slo_measurement_receipt(&m, &boundary, &inv)
             .expect_err("drift cost claimed as direct must fail");
-        assert!(matches!(err, SloAccountingError::UnresolvedCostReference(_)));
+        assert!(matches!(
+            err,
+            SloAccountingError::UnresolvedCostReference(_)
+        ));
         emit_jsonl_case(
             "mutation_drift_cost_claimed_direct_refused",
             &src_d,
@@ -726,7 +731,9 @@ fn recomputed_checksum_adversarial_mutations_and_nominal_evidence_classes() -> T
             claims_direct_cost_proof: false, // drift:DRIFT-013 honestly declared!
             evidence_class: EvidenceClass::ModeledDeterministicOracle,
             clock_source: ClockSource::ModeledFormula,
-            formula_derivation_tag: Some("slo_query_001::deterministic_warm_query_latency_ms".to_owned()),
+            formula_derivation_tag: Some(
+                "slo_query_001::deterministic_warm_query_latency_ms".to_owned(),
+            ),
             declared_scope: query_row.measurement_surface.clone(),
             host_identity: boundary.declared_host_identity.clone(),
             workload_digest: boundary.declared_workload_digest,

@@ -231,18 +231,24 @@ impl Imported {
             .into_iter()
             .map(std::ffi::OsString::from),
         );
-        let preview = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-import-rtsp"))
-            .args(&args)
-            .output()?;
+        let preview = Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-import-rtsp",
+        ))
+        .args(&args)
+        .output()?;
         success(&preview);
         assert!(!root.exists(), "preview wrote destination custody");
         args.extend([
             "--approve".into(),
             json_field(&preview, "approval_digest")?.into(),
         ]);
-        let imported = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-import-rtsp"))
-            .args(&args)
-            .output()?;
+        let imported = Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-import-rtsp",
+        ))
+        .args(&args)
+        .output()?;
         success(&imported);
         assert!(std::str::from_utf8(&imported.stdout)?.contains("\"frames\":4"));
         let identity = json_field(&imported, "import_identity")?;

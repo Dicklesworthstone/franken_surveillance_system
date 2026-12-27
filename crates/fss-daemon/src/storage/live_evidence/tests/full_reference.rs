@@ -265,11 +265,7 @@ fn historical_malformed_reference_deletion_survives_alias_replay_and_allows_plai
         ));
         assert_eq!(reopened.projection().head_anchor(), before);
 
-        let mut plain = outcome.decisions[0]
-            .outcome
-            .event()
-            .ok_or("event")?
-            .clone();
+        let mut plain = outcome.decisions[0].outcome.event().ok_or("event")?.clone();
         plain
             .evidence
             .retain(|edge| edge.failure_domain != "live-corroborate:explanation");

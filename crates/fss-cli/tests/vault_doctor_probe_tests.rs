@@ -35,10 +35,8 @@ struct TempDir {
 impl TempDir {
     fn new(tag: &str) -> TestResult<Self> {
         let seq = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "fss-rc-t03-cli-{tag}-{}-{seq}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("fss-rc-t03-cli-{tag}-{}-{seq}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path)?;
         Ok(Self { path })
@@ -164,9 +162,12 @@ fn rc_t03_headless_vault_doctor_reports_unavailable_headless_and_os_keychain_fai
     let sec_s = sec_file.to_str().ok_or("non-UTF-8 sec path")?.to_owned();
 
     // 1. Headless Linux `fss vault doctor` MUST report `os_backend_probe_status: "unavailable_headless"`.
-    let (_, doc_out, doc_err, doc_ms) = run_fss_headless(&["vault", "doctor", "--vault-dir", &vdir_s])?;
+    let (_, doc_out, doc_err, doc_ms) =
+        run_fss_headless(&["vault", "doctor", "--vault-dir", &vdir_s])?;
     let doc_json = parse_json(doc_out.trim())?;
-    let doc_obj = doc_json.object().ok_or("vault doctor output must be JSON object")?;
+    let doc_obj = doc_json
+        .object()
+        .ok_or("vault doctor output must be JSON object")?;
     let probe_status = doc_obj
         .get("os_backend_probe_status")
         .and_then(Value::text)
@@ -251,7 +252,9 @@ fn rc_t03_headless_vault_doctor_reports_unavailable_headless_and_os_keychain_fai
         &pass_s,
     ])?;
     if init_code != 0 || init_out.contains(CANARY_SECRET) || init_err.contains(CANARY_SECRET) {
-        return Err(format!("auto vault init failed (code={init_code}): {init_out} {init_err}").into());
+        return Err(
+            format!("auto vault init failed (code={init_code}): {init_out} {init_err}").into(),
+        );
     }
     let (auto_code, auto_out, auto_err, auto_ms) = run_fss_headless(&[
         "vault",
@@ -275,7 +278,10 @@ fn rc_t03_headless_vault_doctor_reports_unavailable_headless_and_os_keychain_fai
     ])?;
     let auto_all = format!("{auto_out}{auto_err}");
     if auto_code != 0 || auto_all.contains(CANARY_SECRET) {
-        return Err(format!("auto vault set failed or leaked canary (code={auto_code}): {auto_all}").into());
+        return Err(format!(
+            "auto vault set failed or leaked canary (code={auto_code}): {auto_all}"
+        )
+        .into());
     }
 
     let (list_code, list_out, list_err, _) = run_fss_headless(&[
@@ -299,18 +305,27 @@ fn rc_t03_headless_vault_doctor_reports_unavailable_headless_and_os_keychain_fai
         || list_out.contains(CANARY_SECRET)
         || list_err.contains(CANARY_SECRET)
     {
-        return Err(format!("vault list failed or leaked canary (code={list_code}): {list_out} {list_err}").into());
+        return Err(format!(
+            "vault list failed or leaked canary (code={list_code}): {list_out} {list_err}"
+        )
+        .into());
     }
 
-    let (doc2_code, doc2_out, _, _) = run_fss_headless(&["vault", "doctor", "--vault-dir", &vdir_s])?;
+    let (doc2_code, doc2_out, _, _) =
+        run_fss_headless(&["vault", "doctor", "--vault-dir", &vdir_s])?;
     let doc2_json = parse_json(doc2_out.trim())?;
     let doc2_obj = doc2_json.object().ok_or("doctor JSON object expected")?;
     if doc2_code != 0
         || doc2_obj.get("verdict").and_then(Value::text) != Some("healthy")
         || doc2_obj.get("active_backend").and_then(Value::text) != Some("local_encrypted_vault")
-        || doc2_obj.get("os_backend_probe_status").and_then(Value::text) != Some("unavailable_headless")
+        || doc2_obj
+            .get("os_backend_probe_status")
+            .and_then(Value::text)
+            != Some("unavailable_headless")
     {
-        return Err(format!("unexpected post-init doctor output (code={doc2_code}): {doc2_out}").into());
+        return Err(
+            format!("unexpected post-init doctor output (code={doc2_code}): {doc2_out}").into(),
+        );
     }
 
     // Argv secret flag refusal without echoing canary.
@@ -324,7 +339,9 @@ fn rc_t03_headless_vault_doctor_reports_unavailable_headless_and_os_keychain_fai
     ])?;
     let argv_all = format!("{argv_out}{argv_err}");
     if argv_code == 0 || argv_all.contains(CANARY_SECRET) {
-        return Err(format!("forbidden --secret argv flag failed to block cleanly: {argv_all}").into());
+        return Err(
+            format!("forbidden --secret argv flag failed to block cleanly: {argv_all}").into(),
+        );
     }
 
     logger.emit(

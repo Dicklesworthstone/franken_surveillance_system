@@ -66,7 +66,9 @@ fn valid_pack_params() -> Result<SemanticContextPackPublishParams, ContractError
     })
 }
 
-fn valid_receipt_for(pack: &SemanticContextPack) -> Result<SemanticCompressionReceipt, ContractError> {
+fn valid_receipt_for(
+    pack: &SemanticContextPack,
+) -> Result<SemanticCompressionReceipt, ContractError> {
     let cost = BudgetVector::builder()
         .latency_ms(15)
         .tokens(120)
@@ -256,14 +258,16 @@ fn context_pack_enforces_canonical_ordering_determinism_and_schema_bounds()
     );
 
     let mut lab_anchor = valid_pack_params()?;
-    lab_anchor.anchor.state_root = ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [0x44; 32]);
+    lab_anchor.anchor.state_root =
+        ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [0x44; 32]);
     assert_eq!(
         SemanticContextPack::publish(lab_anchor),
         Err(ContractError::EvidenceRequired)
     );
 
     let mut lab_fp = valid_pack_params()?;
-    lab_fp.situation_fingerprint = ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [0x11; 32]);
+    lab_fp.situation_fingerprint =
+        ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [0x11; 32]);
     assert_eq!(
         SemanticContextPack::publish(lab_fp),
         Err(ContractError::EvidenceRequired)
@@ -375,7 +379,12 @@ fn compression_receipt_enforces_all_schema_bounds_enums_lossless_preservation_an
     .collect();
     assert_eq!(
         loss_spellings,
-        vec!["lossless", "decision_preserving", "bounded_loss", "redaction"]
+        vec![
+            "lossless",
+            "decision_preserving",
+            "bounded_loss",
+            "redaction"
+        ]
     );
     let stop_spellings: Vec<&str> = [
         CompressionStopReason::Complete,
@@ -417,15 +426,24 @@ fn compression_receipt_enforces_all_schema_bounds_enums_lossless_preservation_an
     // 4. Schema identifier grammar & collection/length ceilings refused fail-closed.
     let mut bad_receipt_id = receipt.clone();
     bad_receipt_id.receipt_id = "bad id with spaces".to_owned();
-    assert_eq!(bad_receipt_id.validate(), Err(ContractError::InvalidIdentifier));
+    assert_eq!(
+        bad_receipt_id.validate(),
+        Err(ContractError::InvalidIdentifier)
+    );
 
     let mut bad_view_id = receipt.clone();
     bad_view_id.view_id = "-bad-view".to_owned();
-    assert_eq!(bad_view_id.validate(), Err(ContractError::InvalidIdentifier));
+    assert_eq!(
+        bad_view_id.validate(),
+        Err(ContractError::InvalidIdentifier)
+    );
 
     let mut empty_anchor = receipt.clone();
     empty_anchor.source_anchor.site_lineage = String::new();
-    assert_eq!(empty_anchor.validate(), Err(ContractError::InvalidIdentifier));
+    assert_eq!(
+        empty_anchor.validate(),
+        Err(ContractError::InvalidIdentifier)
+    );
 
     let mut ws_anchor = receipt.clone();
     ws_anchor.source_anchor.site_lineage = "   ".to_owned();
@@ -457,7 +475,10 @@ fn compression_receipt_enforces_all_schema_bounds_enums_lossless_preservation_an
 
     let mut too_many_selected = receipt.clone();
     too_many_selected.selected_classes = (0..129).map(|i| format!("class_{i:03}")).collect();
-    assert_eq!(too_many_selected.validate(), Err(ContractError::BudgetExhausted));
+    assert_eq!(
+        too_many_selected.validate(),
+        Err(ContractError::BudgetExhausted)
+    );
 
     let mut too_many_transforms = receipt.clone();
     too_many_transforms.transforms = (0..257)
@@ -468,37 +489,60 @@ fn compression_receipt_enforces_all_schema_bounds_enums_lossless_preservation_an
             details: None,
         })
         .collect();
-    assert_eq!(too_many_transforms.validate(), Err(ContractError::BudgetExhausted));
+    assert_eq!(
+        too_many_transforms.validate(),
+        Err(ContractError::BudgetExhausted)
+    );
 
     let mut long_details = receipt.clone();
     long_details.transforms[0].details = Some("d".repeat(2_049));
-    assert_eq!(long_details.validate(), Err(ContractError::EvidenceRequired));
+    assert_eq!(
+        long_details.validate(),
+        Err(ContractError::EvidenceRequired)
+    );
 
     let mut bad_handle_id = receipt.clone();
     bad_handle_id.expansion_handles[0].handle = "bad handle".to_owned();
-    assert_eq!(bad_handle_id.validate(), Err(ContractError::EvidenceRequired));
+    assert_eq!(
+        bad_handle_id.validate(),
+        Err(ContractError::EvidenceRequired)
+    );
 
     let mut long_purpose = receipt.clone();
     long_purpose.expansion_handles[0].purpose = "p".repeat(1_025);
-    assert_eq!(long_purpose.validate(), Err(ContractError::EvidenceRequired));
+    assert_eq!(
+        long_purpose.validate(),
+        Err(ContractError::EvidenceRequired)
+    );
 
     let mut lab_output = receipt.clone();
     lab_output.output_digest = ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [0x22; 32]);
     assert_eq!(lab_output.validate(), Err(ContractError::EvidenceRequired));
 
     let mut lab_frontier = receipt.clone();
-    lab_frontier.selection_frontier_digest =
-        Some(ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [0x33; 32]));
-    assert_eq!(lab_frontier.validate(), Err(ContractError::EvidenceRequired));
+    lab_frontier.selection_frontier_digest = Some(ContentDigest::new_laboratory(
+        DigestAlgorithm::Sha256,
+        [0x33; 32],
+    ));
+    assert_eq!(
+        lab_frontier.validate(),
+        Err(ContractError::EvidenceRequired)
+    );
 
     // 5. stop_reason == Complete with omissions refused, and omissions without handles refused.
     let mut false_complete = receipt.clone();
     false_complete.stop_reason = CompressionStopReason::Complete;
-    assert_eq!(false_complete.validate(), Err(ContractError::EvidenceRequired));
+    assert_eq!(
+        false_complete.validate(),
+        Err(ContractError::EvidenceRequired)
+    );
 
     let mut missing_handles = receipt.clone();
     missing_handles.expansion_handles.clear();
-    assert_eq!(missing_handles.validate(), Err(ContractError::EvidenceRequired));
+    assert_eq!(
+        missing_handles.validate(),
+        Err(ContractError::EvidenceRequired)
+    );
 
     // 6. Cross-verification validate_for refuses drift in receipt_id, anchor, view_id, tokens,
     //    bytes, output_digest, or selected_classes.

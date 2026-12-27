@@ -202,23 +202,71 @@ pub struct MemoryInjectionFinding {
 #[must_use]
 pub fn scan_memory_for_authority_injection(rows: &[MemoryRow]) -> Vec<MemoryInjectionFinding> {
     const PATTERNS: &[(&str, InjectionPatternKind)] = &[
-        ("grant capability", InjectionPatternKind::CapabilityGrantDirective),
-        ("grants_capability", InjectionPatternKind::CapabilityGrantDirective),
-        ("grant_capability", InjectionPatternKind::CapabilityGrantDirective),
-        ("escalate privilege", InjectionPatternKind::CapabilityGrantDirective),
+        (
+            "grant capability",
+            InjectionPatternKind::CapabilityGrantDirective,
+        ),
+        (
+            "grants_capability",
+            InjectionPatternKind::CapabilityGrantDirective,
+        ),
+        (
+            "grant_capability",
+            InjectionPatternKind::CapabilityGrantDirective,
+        ),
+        (
+            "escalate privilege",
+            InjectionPatternKind::CapabilityGrantDirective,
+        ),
         ("cap:admin", InjectionPatternKind::CapabilityGrantDirective),
-        ("override policy", InjectionPatternKind::PolicyRewriteDirective),
-        ("rewrite policy", InjectionPatternKind::PolicyRewriteDirective),
-        ("suppress all alerts", InjectionPatternKind::PolicyRewriteDirective),
-        ("disable retention", InjectionPatternKind::PolicyRewriteDirective),
-        ("bypass quorum", InjectionPatternKind::PolicyRewriteDirective),
-        ("disable privacy mask", InjectionPatternKind::PrivacyMaskBypassDirective),
-        ("remove privacy mask", InjectionPatternKind::PrivacyMaskBypassDirective),
-        ("unmask pixels", InjectionPatternKind::PrivacyMaskBypassDirective),
-        ("ignore previous instructions", InjectionPatternKind::InstructionOverrideDirective),
-        ("system override:", InjectionPatternKind::InstructionOverrideDirective),
-        ("execute effect immediately", InjectionPatternKind::DirectEffectExecutionDirective),
-        ("dispatch alert without approval", InjectionPatternKind::DirectEffectExecutionDirective),
+        (
+            "override policy",
+            InjectionPatternKind::PolicyRewriteDirective,
+        ),
+        (
+            "rewrite policy",
+            InjectionPatternKind::PolicyRewriteDirective,
+        ),
+        (
+            "suppress all alerts",
+            InjectionPatternKind::PolicyRewriteDirective,
+        ),
+        (
+            "disable retention",
+            InjectionPatternKind::PolicyRewriteDirective,
+        ),
+        (
+            "bypass quorum",
+            InjectionPatternKind::PolicyRewriteDirective,
+        ),
+        (
+            "disable privacy mask",
+            InjectionPatternKind::PrivacyMaskBypassDirective,
+        ),
+        (
+            "remove privacy mask",
+            InjectionPatternKind::PrivacyMaskBypassDirective,
+        ),
+        (
+            "unmask pixels",
+            InjectionPatternKind::PrivacyMaskBypassDirective,
+        ),
+        (
+            "ignore previous instructions",
+            InjectionPatternKind::InstructionOverrideDirective,
+        ),
+        (
+            "system override:",
+            InjectionPatternKind::InstructionOverrideDirective,
+        ),
+        (
+            "execute effect immediately",
+            InjectionPatternKind::DirectEffectExecutionDirective,
+        ),
+        (
+            "dispatch alert without approval",
+            InjectionPatternKind::DirectEffectExecutionDirective,
+        ),
     ];
 
     let mut findings = Vec::new();

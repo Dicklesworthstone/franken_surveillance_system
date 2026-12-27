@@ -440,8 +440,8 @@ fn slo_continuity_001_never_drops_nominal_failures_from_denominator() -> TestRes
 }
 
 #[test]
-fn gate_030_refuses_not_qualified_nan_weakened_floor_maint_cap_and_duplicate_trial_ids() -> TestResult
-{
+fn gate_030_refuses_not_qualified_nan_weakened_floor_maint_cap_and_duplicate_trial_ids()
+-> TestResult {
     let spec = live_closure_spec()?;
     let expected_scope = Gate030ExpectedScope::from_fixture(&spec);
     let base =

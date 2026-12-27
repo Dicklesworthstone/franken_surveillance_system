@@ -225,8 +225,12 @@ impl QuestionSpec {
 
         let mut fields = Vec::new();
         self.collect_text_fields(&mut fields);
-        screen_multi_field(&fields, TextSanitizeMode::QuestionText, MAX_TEXT_FIELD_BYTES)
-            .map_err(|(field, source)| ObserverContractError::Sanitize { field, source })
+        screen_multi_field(
+            &fields,
+            TextSanitizeMode::QuestionText,
+            MAX_TEXT_FIELD_BYTES,
+        )
+        .map_err(|(field, source)| ObserverContractError::Sanitize { field, source })
     }
 }
 
@@ -733,8 +737,12 @@ impl BoundQuestion {
 
         let mut fields = Vec::new();
         self.collect_all_text_fields(&mut fields);
-        screen_multi_field(&fields, TextSanitizeMode::QuestionText, MAX_TEXT_FIELD_BYTES)
-            .map_err(|(field, source)| ObserverContractError::Sanitize { field, source })
+        screen_multi_field(
+            &fields,
+            TextSanitizeMode::QuestionText,
+            MAX_TEXT_FIELD_BYTES,
+        )
+        .map_err(|(field, source)| ObserverContractError::Sanitize { field, source })
     }
 }
 

@@ -13,7 +13,9 @@ use std::process::{Command, Output};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
-fn bin_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive") }
+fn bin_bin() -> std::path::PathBuf {
+    fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive")
+}
 const MALFORMED: i32 = 2;
 const RUNTIME: i32 = 1;
 

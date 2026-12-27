@@ -27,49 +27,65 @@ struct AdversarialCase {
 const MJPEG_CORPUS: [AdversarialCase; 8] = [
     AdversarialCase {
         name: "mjpeg_01_missing_soi",
-        bytes: include_bytes!("../../../tests/fixtures/malformed_media/mjpeg/mjpeg_01_missing_soi.jpg"),
+        bytes: include_bytes!(
+            "../../../tests/fixtures/malformed_media/mjpeg/mjpeg_01_missing_soi.jpg"
+        ),
         color: Color::Grayscale,
         expect_engine_error: Some(DecodeEngineError::MalformedInput),
     },
     AdversarialCase {
         name: "mjpeg_02_zero_segment_length",
-        bytes: include_bytes!("../../../tests/fixtures/malformed_media/mjpeg/mjpeg_02_zero_segment_length.jpg"),
+        bytes: include_bytes!(
+            "../../../tests/fixtures/malformed_media/mjpeg/mjpeg_02_zero_segment_length.jpg"
+        ),
         color: Color::Grayscale,
         expect_engine_error: Some(DecodeEngineError::MalformedInput),
     },
     AdversarialCase {
         name: "mjpeg_03_zero_dimensions_sof0",
-        bytes: include_bytes!("../../../tests/fixtures/malformed_media/mjpeg/mjpeg_03_zero_dimensions_sof0.jpg"),
+        bytes: include_bytes!(
+            "../../../tests/fixtures/malformed_media/mjpeg/mjpeg_03_zero_dimensions_sof0.jpg"
+        ),
         color: Color::Grayscale,
         expect_engine_error: Some(DecodeEngineError::UnsupportedFeature),
     },
     AdversarialCase {
         name: "mjpeg_04_oversized_dimensions_sof0",
-        bytes: include_bytes!("../../../tests/fixtures/malformed_media/mjpeg/mjpeg_04_oversized_dimensions_sof0.jpg"),
+        bytes: include_bytes!(
+            "../../../tests/fixtures/malformed_media/mjpeg/mjpeg_04_oversized_dimensions_sof0.jpg"
+        ),
         color: Color::Grayscale,
         expect_engine_error: Some(DecodeEngineError::LimitExceeded),
     },
     AdversarialCase {
         name: "mjpeg_05_arithmetic_coding_sof9",
-        bytes: include_bytes!("../../../tests/fixtures/malformed_media/mjpeg/mjpeg_05_arithmetic_coding_sof9.jpg"),
+        bytes: include_bytes!(
+            "../../../tests/fixtures/malformed_media/mjpeg/mjpeg_05_arithmetic_coding_sof9.jpg"
+        ),
         color: Color::Grayscale,
         expect_engine_error: Some(DecodeEngineError::UnsupportedFeature),
     },
     AdversarialCase {
         name: "mjpeg_06_truncated_scan_no_eoi",
-        bytes: include_bytes!("../../../tests/fixtures/malformed_media/mjpeg/mjpeg_06_truncated_scan_no_eoi.jpg"),
+        bytes: include_bytes!(
+            "../../../tests/fixtures/malformed_media/mjpeg/mjpeg_06_truncated_scan_no_eoi.jpg"
+        ),
         color: Color::Grayscale,
         expect_engine_error: None,
     },
     AdversarialCase {
         name: "mjpeg_07_corrupt_huffman_overbooked",
-        bytes: include_bytes!("../../../tests/fixtures/malformed_media/mjpeg/mjpeg_07_corrupt_huffman_overbooked.jpg"),
+        bytes: include_bytes!(
+            "../../../tests/fixtures/malformed_media/mjpeg/mjpeg_07_corrupt_huffman_overbooked.jpg"
+        ),
         color: Color::Grayscale,
         expect_engine_error: Some(DecodeEngineError::MalformedInput),
     },
     AdversarialCase {
         name: "mjpeg_08_restart_marker_desync",
-        bytes: include_bytes!("../../../tests/fixtures/malformed_media/mjpeg/mjpeg_08_restart_marker_desync.jpg"),
+        bytes: include_bytes!(
+            "../../../tests/fixtures/malformed_media/mjpeg/mjpeg_08_restart_marker_desync.jpg"
+        ),
         color: Color::YCbCr,
         expect_engine_error: Some(DecodeEngineError::MalformedInput),
     },
@@ -118,7 +134,10 @@ fn split_jpeg_segments(data: &[u8]) -> Vec<Vec<u8>> {
                 if marker == 0xDA && i < n {
                     let start = i;
                     while i + 1 < n {
-                        if data[i] == 0xFF && data[i + 1] != 0x00 && !(0xD0..=0xD7).contains(&data[i + 1]) {
+                        if data[i] == 0xFF
+                            && data[i + 1] != 0x00
+                            && !(0xD0..=0xD7).contains(&data[i + 1])
+                        {
                             break;
                         }
                         i += 1;
@@ -134,7 +153,9 @@ fn split_jpeg_segments(data: &[u8]) -> Vec<Vec<u8>> {
         } else {
             let start = i;
             i += 1;
-            while i < n && !(i + 1 < n && data[i] == 0xFF && data[i + 1] != 0x00 && data[i + 1] != 0xFF) {
+            while i < n
+                && !(i + 1 < n && data[i] == 0xFF && data[i + 1] != 0x00 && data[i + 1] != 0xFF)
+            {
                 i += 1;
             }
             units.push(data[start..i].to_vec());
@@ -257,14 +278,13 @@ fn minimize_mjpeg_stream(
 
     let units = split_jpeg_segments(&best);
     if units.len() >= 2 && probes_used < max_probes {
-        let (kept_units, used1, hit1) =
-            ddmin_vec(&units, max_probes - probes_used, |seq| {
-                let mut joined = Vec::new();
-                for u in seq {
-                    joined.extend_from_slice(u);
-                }
-                predicate(&joined)
-            });
+        let (kept_units, used1, hit1) = ddmin_vec(&units, max_probes - probes_used, |seq| {
+            let mut joined = Vec::new();
+            for u in seq {
+                joined.extend_from_slice(u);
+            }
+            predicate(&joined)
+        });
         probes_used += used1;
         budget_hit |= hit1;
         let mut joined = Vec::new();
@@ -275,9 +295,8 @@ fn minimize_mjpeg_stream(
     }
 
     if best.len() >= 2 && probes_used < max_probes {
-        let (kept_bytes, used2, hit2) = ddmin_vec(&best, max_probes - probes_used, |slice| {
-            predicate(slice)
-        });
+        let (kept_bytes, used2, hit2) =
+            ddmin_vec(&best, max_probes - probes_used, |slice| predicate(slice));
         probes_used += used2;
         budget_hit |= hit2;
         best = kept_bytes;
@@ -304,7 +323,11 @@ fn mjpeg_decode_error(bytes: &[u8], color: Color) -> Option<DecodeError> {
     decode_luma(bytes, sha, color, DecodeLimits::default(), &mut budget).err()
 }
 
-fn run_bounded_mjpeg(bytes: &[u8], color: Color, stream_id: u64) -> Result<Option<DecodeEngineError>, Box<dyn Error>> {
+fn run_bounded_mjpeg(
+    bytes: &[u8],
+    color: Color,
+    stream_id: u64,
+) -> Result<Option<DecodeEngineError>, Box<dyn Error>> {
     let lease = DecodeGenerationLease::for_contract(
         &MJPEG_CONTRACT,
         stream_id,
@@ -350,7 +373,11 @@ fn mjpeg_adversarial_corpus_refused_deterministically_with_zero_corrupt_frames()
         assert_eq!(err1, err2, "{}: non-deterministic error", case.name);
         let err = err1.ok_or_else(|| format!("{}: expected typed refusal", case.name))?;
         if let Some(expected) = case.expect_engine_error {
-            assert_eq!(err, expected, "{}: unexpected engine error class", case.name);
+            assert_eq!(
+                err, expected,
+                "{}: unexpected engine error class",
+                case.name
+            );
         } else {
             assert!(
                 matches!(
@@ -396,7 +423,11 @@ fn mjpeg_ddmin_minimizer_shrinks_and_preserves_exact_error_deterministically() -
         });
 
         assert_eq!(m1.status, MinimizeStatus::Minimized, "{}", case.name);
-        assert_eq!(m1.payload, m2.payload, "{}: ddmin must be deterministic", case.name);
+        assert_eq!(
+            m1.payload, m2.payload,
+            "{}: ddmin must be deterministic",
+            case.name
+        );
         assert!(
             m1.minimized_bytes < m1.original_bytes,
             "{}: expected strict shrink ({} -> {})",

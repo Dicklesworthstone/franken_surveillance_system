@@ -399,7 +399,8 @@ mod tls13_camera_transport_tests {
             let n = tls.read_application_data(&mut req_buf).unwrap();
             let req_text = std::str::from_utf8(&req_buf[..n]).unwrap();
             assert!(req_text.starts_with("DESCRIBE "));
-            let resp = b"RTSP/1.0 200 OK\r\nCSeq: 1\r\nPublic: OPTIONS, DESCRIBE, SETUP, PLAY\r\n\r\n";
+            let resp =
+                b"RTSP/1.0 200 OK\r\nCSeq: 1\r\nPublic: OPTIONS, DESCRIBE, SETUP, PLAY\r\n\r\n";
             tls.write_application_data(resp).unwrap();
             let _ = tls.close_notify();
         });
@@ -559,14 +560,9 @@ mod tls13_camera_transport_tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let peer = listener.local_addr().unwrap();
         let authority = format!("127.0.0.1:{}", peer.port());
-        let route = HttpRoute::new_https(
-            peer,
-            &authority,
-            "/onvif/device_service",
-            1,
-            trust.digest(),
-        )
-        .unwrap();
+        let route =
+            HttpRoute::new_https(peer, &authority, "/onvif/device_service", 1, trust.digest())
+                .unwrap();
         assert!(route.is_tls());
 
         // Downgrade refusals: http:// snapshot from HTTPS route and plaintext connect() both fail closed
@@ -622,14 +618,9 @@ mod tls13_camera_transport_tests {
             let (tcp, _) = listener.accept().unwrap();
             let mut rng = LabEntropy::from_seed([0x61; 32]);
             let sk = Ed25519SigningKey::from_seed(leaf_seed);
-            let mut tls = Tls13Stream::accept_server_with_alpn(
-                tcp,
-                &chain,
-                &sk,
-                &mut rng,
-                Some(b"http/1.1"),
-            )
-            .unwrap();
+            let mut tls =
+                Tls13Stream::accept_server_with_alpn(tcp, &chain, &sk, &mut rng, Some(b"http/1.1"))
+                    .unwrap();
             let mut req_bytes = Vec::new();
             let mut buf = [0_u8; 2048];
             while !req_bytes.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -1053,10 +1044,7 @@ mod tls13_camera_transport_tests {
         https_srv.join().unwrap();
         assert_eq!(obs.origin, UniFiCaptureOrigin::LocalCameraSnapshot);
         assert_eq!(obs.source_bytes, jpeg);
-        assert_eq!(
-            obs.capsule.source_digest,
-            ContentDigest::sha256(&jpeg)
-        );
+        assert_eq!(obs.capsule.source_digest, ContentDigest::sha256(&jpeg));
 
         // Sanity check that EntropySource is usable and unused-import lint stays quiet
         let mut check_rng = LabEntropy::from_seed([0x01; 32]);

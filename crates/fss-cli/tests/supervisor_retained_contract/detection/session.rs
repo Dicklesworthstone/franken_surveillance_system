@@ -46,7 +46,10 @@ fn poll(
     let bytes = encode(request);
     let path = configuration_path(fixture);
     fs::write(&path, &bytes)?;
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ));
     command
         .args(["supervise", "--root"])
         .arg(&fixture.root)
@@ -71,7 +74,10 @@ fn poll(
 }
 
 fn resume(fixture: &DetectionFixture, session: &str, flags: &[(&str, &str)]) -> TestResult<Output> {
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ));
     command
         .args(["supervise", "--resume", "yes", "--root"])
         .arg(&fixture.root)

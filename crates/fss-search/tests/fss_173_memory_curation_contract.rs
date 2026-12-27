@@ -348,7 +348,14 @@ fn fss_173_propose_review_apply_promote_supersede_retire_revive_and_hash_chain_c
 
     // Read-only revival predicate check BEFORE signal -> empty; AFTER signal -> surfaces candidate without mutating store!
     let snap_before_check = store.snapshot()?.snapshot_digest;
-    assert!(evaluate_revival_predicates(&store, "site:home-north", &ObservedRevivalSignals::default()).is_empty());
+    assert!(
+        evaluate_revival_predicates(
+            &store,
+            "site:home-north",
+            &ObservedRevivalSignals::default()
+        )
+        .is_empty()
+    );
     let mut signals = ObservedRevivalSignals::default();
     signals
         .active_predicates
@@ -521,8 +528,7 @@ fn fss_173_propose_review_apply_promote_supersede_retire_revive_and_hash_chain_c
 }
 
 #[test]
-fn fss_173_trauma_block_indeterminate_reconcile_cancel_reject_and_revoked_refusals() -> TestResult
-{
+fn fss_173_trauma_block_indeterminate_reconcile_cancel_reject_and_revoked_refusals() -> TestResult {
     let t0 = Instant::now();
     let anchor = make_anchor(20, 1);
     let mut store = OperationalMemoryStore::new(anchor.clone())?;

@@ -49,9 +49,12 @@ fn good(output: Output) -> Test<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 fn run(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-watch-http-history"))
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-watch-http-history",
+    ))
+    .args(args)
+    .output()?)
 }
 // These synthetic fixture fields contain no escaped JSON quotes. Native CLI output is also
 // validated by its own bounded JSON renderer; this helper is not a general JSON parser.
@@ -157,9 +160,12 @@ fn capture(directory: &Directory) -> Test<(PathBuf, String, String)> {
     .map(Into::into)
     .collect();
     let preview = good(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-reconnect"))
-            .args(&args)
-            .output()?,
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-capture-reconnect",
+        ))
+        .args(&args)
+        .output()?,
     )?;
     assert!(!archive.exists());
     args.extend([
@@ -202,9 +208,12 @@ fn capture(directory: &Directory) -> Test<(PathBuf, String, String)> {
         }
         Ok(())
     });
-    let captured = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-capture-reconnect"))
-        .args(&args)
-        .output()?;
+    let captured = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-capture-reconnect",
+    ))
+    .args(&args)
+    .output()?;
     // Native capture owns a finite run; on a refusal its stderr is the primary diagnostic.
     let text = good(captured)?;
     server.join().map_err(|_| "capture fixture panicked")??;
@@ -340,16 +349,22 @@ fn native_two_generation_history_reconciles_then_exact_commands_publish_from_des
             .0;
         let words = command_words(text)?;
         let published = good(
-            Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-                .args(&words[1..])
-                .output()?,
+            Command::new(fss_cli::multicall::test_shim_path(
+                env!("CARGO_BIN_EXE_fss"),
+                "fss-event",
+            ))
+            .args(&words[1..])
+            .output()?,
         )?;
         assert!(published.contains("\"status\":\"published\""));
         let after = snapshot()?;
         let repeated = good(
-            Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-                .args(&words[1..])
-                .output()?,
+            Command::new(fss_cli::multicall::test_shim_path(
+                env!("CARGO_BIN_EXE_fss"),
+                "fss-event",
+            ))
+            .args(&words[1..])
+            .output()?,
         )?;
         assert!(repeated.contains("\"status\":\"already_published\""));
         assert_eq!(snapshot()?, after);

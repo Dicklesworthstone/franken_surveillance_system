@@ -285,9 +285,10 @@ impl NetworkAdapterDriver {
             (Some(min_ns), Some(max_ns)) => {
                 let spread_ns = max_ns.saturating_sub(min_ns);
                 let half_rtt_ns = max_ns / 2;
-                let rtt_jitter_ns = spread_ns
-                    .max(half_rtt_ns)
-                    .clamp(MIN_MEASURED_RTT_JITTER_NS, MAX_MEASURED_TIMING_UNCERTAINTY_NS);
+                let rtt_jitter_ns = spread_ns.max(half_rtt_ns).clamp(
+                    MIN_MEASURED_RTT_JITTER_NS,
+                    MAX_MEASURED_TIMING_UNCERTAINTY_NS,
+                );
                 let node_clock_uncertainty_ns = BASE_LOCAL_CLOCK_UNCERTAINTY_NS
                     .saturating_add(half_rtt_ns)
                     .min(MAX_MEASURED_TIMING_UNCERTAINTY_NS);
@@ -543,7 +544,9 @@ impl NetworkAdapterDriver {
                     &state.authority,
                 ) {
                     Ok(AutomaticAvcStep::Queued(_)) => {}
-                    Ok(AutomaticAvcStep::Live(LiveAvcStep::Write(TcpWriteStep::Sent { .. }))) => {
+                    Ok(AutomaticAvcStep::Live(LiveAvcStep::Write(TcpWriteStep::Sent {
+                        ..
+                    }))) => {
                         if !state.handshake_rtt_recorded {
                             control_sent_in_tick = Some(Instant::now());
                         }
@@ -722,7 +725,9 @@ impl NetworkAdapterDriver {
         );
         let pixels = i420_to_rgb_with_matrix(pic.luma(), pic.cb(), pic.cr(), dims, matrix)
             .map(|pixels| FramePixelInput::Rgb { pixels })
-            .map_err(|_| avc_driver_error("AVC decoded picture has invalid RGB plane dimensions"))?;
+            .map_err(|_| {
+                avc_driver_error("AVC decoded picture has invalid RGB plane dimensions")
+            })?;
         let (rtt_jitter_ns, node_clock_uncertainty_ns) = self.frame_timing_uncertainty_ns();
         Ok(Some(Arc::new(CameraFrame {
             sensor_id: self.sensor_id.clone(),
@@ -933,11 +938,15 @@ impl SensorDriver for NetworkAdapterDriver {
         match self.adapter {
             CameraAdapterKind::Rtsp => {
                 let addrs = self.resolve_connect_addrs()?;
-                self.connect_first_candidate(&addrs, |drv, addr| drv.connect_rtsp(generation, addr))?;
+                self.connect_first_candidate(&addrs, |drv, addr| {
+                    drv.connect_rtsp(generation, addr)
+                })?;
             }
             CameraAdapterKind::RtspHevc => {
                 let addrs = self.resolve_connect_addrs()?;
-                self.connect_first_candidate(&addrs, |drv, addr| drv.connect_hevc(generation, addr))?;
+                self.connect_first_candidate(&addrs, |drv, addr| {
+                    drv.connect_hevc(generation, addr)
+                })?;
             }
             CameraAdapterKind::OnvifHttp => {
                 let addrs = self.resolve_connect_addrs()?;
@@ -1218,7 +1227,9 @@ impl NetworkAdapterDriver {
         resolve_endpoint_socket_addr(&self.endpoint, self.adapter)
     }
 
-    fn resolve_connect_addrs_for_live_adapter(&self) -> Result<Vec<SocketAddr>, SensorDisconnectReason> {
+    fn resolve_connect_addrs_for_live_adapter(
+        &self,
+    ) -> Result<Vec<SocketAddr>, SensorDisconnectReason> {
         let rest = strip_live_adapter_scheme(&self.endpoint, self.adapter)?;
         let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
         if authority.is_empty() || authority.contains('@') {
@@ -1341,7 +1352,9 @@ fn parse_endpoint_literal_addr(endpoint: &str, adapter: CameraAdapterKind) -> Op
     let host_port = rest.split(['/', '?', '#']).next()?;
     if host_port.is_empty()
         || host_port.contains('@')
-        || host_port.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        || host_port
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
     {
         return None;
     }
@@ -1401,7 +1414,9 @@ fn parse_endpoint_host_and_port(
             ));
         };
         let parsed = ipv6.parse::<Ipv6Addr>().map_err(|_| {
-            SensorDisconnectReason::DriverError("invalid IPv6 address in camera endpoint".to_owned())
+            SensorDisconnectReason::DriverError(
+                "invalid IPv6 address in camera endpoint".to_owned(),
+            )
         })?;
         if !is_allowed_ip(IpAddr::V6(parsed)) {
             return Err(SensorDisconnectReason::DriverError(
@@ -1674,26 +1689,34 @@ mod http_tests {
     #[test]
     fn endpoint_resolver_handles_literals_localhost_and_refuses_bad_hosts()
     -> Result<(), Box<dyn std::error::Error>> {
-        let v4 = resolve_endpoint_socket_addr("rtsp://127.0.0.1:8554/stream", CameraAdapterKind::Rtsp)
-            .map_err(|err| format!("{err:?}"))?;
+        let v4 =
+            resolve_endpoint_socket_addr("rtsp://127.0.0.1:8554/stream", CameraAdapterKind::Rtsp)
+                .map_err(|err| format!("{err:?}"))?;
         assert_eq!(v4, vec!["127.0.0.1:8554".parse::<SocketAddr>()?]);
 
-        let v4_default = resolve_endpoint_socket_addr("rtsp://127.0.0.1/live", CameraAdapterKind::Rtsp)
-            .map_err(|err| format!("{err:?}"))?;
+        let v4_default =
+            resolve_endpoint_socket_addr("rtsp://127.0.0.1/live", CameraAdapterKind::Rtsp)
+                .map_err(|err| format!("{err:?}"))?;
         assert_eq!(v4_default[0].port(), 554);
 
         let v6 = resolve_endpoint_socket_addr("rtsp://[::1]:8554/stream", CameraAdapterKind::Rtsp)
             .map_err(|err| format!("{err:?}"))?;
         assert_eq!(v6, vec!["[::1]:8554".parse::<SocketAddr>()?]);
 
-        let v6_default = resolve_endpoint_socket_addr("http://[::1]/mjpeg", CameraAdapterKind::OnvifHttp)
-            .map_err(|err| format!("{err:?}"))?;
+        let v6_default =
+            resolve_endpoint_socket_addr("http://[::1]/mjpeg", CameraAdapterKind::OnvifHttp)
+                .map_err(|err| format!("{err:?}"))?;
         assert_eq!(v6_default[0].port(), 80);
 
-        let local = resolve_endpoint_socket_addr("rtsp://localhost:8554/h264", CameraAdapterKind::Rtsp)
-            .map_err(|err| format!("{err:?}"))?;
+        let local =
+            resolve_endpoint_socket_addr("rtsp://localhost:8554/h264", CameraAdapterKind::Rtsp)
+                .map_err(|err| format!("{err:?}"))?;
         assert!(!local.is_empty() && local.len() <= MAX_RESOLVED_SOCKET_ADDRS);
-        assert!(local.iter().all(|addr| addr.ip().is_loopback() && addr.port() == 8554));
+        assert!(
+            local
+                .iter()
+                .all(|addr| addr.ip().is_loopback() && addr.port() == 8554)
+        );
 
         // Dual-stack candidate filter skips unspecified/multicast, deduplicates, and caps at 8.
         let mut raw = vec![
@@ -1712,7 +1735,11 @@ mod http_tests {
         assert_eq!(filtered.len(), MAX_RESOLVED_SOCKET_ADDRS);
         assert_eq!(filtered[0], "[::1]:8554".parse::<SocketAddr>()?);
         assert_eq!(filtered[1], "127.0.0.1:8554".parse::<SocketAddr>()?);
-        assert!(filtered.iter().all(|a| !a.ip().is_unspecified() && !a.ip().is_multicast()));
+        assert!(
+            filtered
+                .iter()
+                .all(|a| !a.ip().is_unspecified() && !a.ip().is_multicast())
+        );
 
         let long_host = format!("rtsp://{}.lan:554/s", "a".repeat(255));
         for bad in [
@@ -1765,10 +1792,22 @@ mod http_tests {
         }
 
         // Fragment stripping before path/query delimiter extraction.
-        assert_eq!(extract_endpoint_path_and_query("http://127.0.0.1#frag/bar"), "/");
-        assert_eq!(extract_endpoint_path_and_query("http://127.0.0.1?fps=5#frag/bar"), "/?fps=5");
-        assert_eq!(extract_endpoint_path_and_query("http://127.0.0.1?a=1/b#x"), "/?a=1/b");
-        assert_eq!(extract_endpoint_path_and_query("http://127.0.0.1/mjpeg?fps=5#x"), "/mjpeg?fps=5");
+        assert_eq!(
+            extract_endpoint_path_and_query("http://127.0.0.1#frag/bar"),
+            "/"
+        );
+        assert_eq!(
+            extract_endpoint_path_and_query("http://127.0.0.1?fps=5#frag/bar"),
+            "/?fps=5"
+        );
+        assert_eq!(
+            extract_endpoint_path_and_query("http://127.0.0.1?a=1/b#x"),
+            "/?a=1/b"
+        );
+        assert_eq!(
+            extract_endpoint_path_and_query("http://127.0.0.1/mjpeg?fps=5#x"),
+            "/mjpeg?fps=5"
+        );
         assert_eq!(extract_endpoint_path_and_query("http://127.0.0.1"), "/");
 
         assert!(!is_allowed_ip("::ffff:0.0.0.0".parse::<IpAddr>()?));

@@ -29,9 +29,7 @@ use fss_model_ir::decision_card::{
     ModelRolloutCandidate, ModelRolloutPhase, evaluate_canary_health,
 };
 use fss_model_ir::graph::ModelIrGraph;
-use fss_model_ir::invocation::{
-    InputBinding, ModelInvocationSpec, execute, prepare,
-};
+use fss_model_ir::invocation::{InputBinding, ModelInvocationSpec, execute, prepare};
 use fss_model_ir::lifecycle::{
     LifecyclePolicy, ModelGenerationDescriptor, ModelGenerationStage, ModelLifecycleManager,
     QualificationReport, ShadowDecisionEvidence, ShadowSummary, TransitionRequest,
@@ -190,7 +188,11 @@ fn base_context(card_id: &str) -> ModelDecisionContext {
     }
 }
 
-fn make_satisfied_shadow(gen_id: &str, div_ppm: u32, abs_ppm: u32) -> TestResult<ShadowDecisionEvidence> {
+fn make_satisfied_shadow(
+    gen_id: &str,
+    div_ppm: u32,
+    abs_ppm: u32,
+) -> TestResult<ShadowDecisionEvidence> {
     Ok(ShadowDecisionEvidence {
         generation: ModelGeneration::parse(gen_id)?,
         stage: ModelGenerationStage::Shadowing,
@@ -245,35 +247,58 @@ fn fss_148_refusals_clamps_authority_stale_cancel_indeterminate_and_planned() ->
     .err()
     .ok_or("expected grants_effect_authority=true refusal")?;
     assert!(matches!(err, ModelCardError::AuthorityRefused(_)));
-    assert_eq!(err.guidance(), ModelCardGuidance::ReauthorizePlanningContext);
+    assert_eq!(
+        err.guidance(),
+        ModelCardGuidance::ReauthorizePlanningContext
+    );
 
     // 2. Revoked planning authority & revoked privacy MUST fail closed.
     let mut rev_auth = base_context("card:revoked-auth");
     rev_auth.authority_active = false;
     assert!(matches!(
-        ModelDecisionCardBuilder::build(&rev_auth, std::slice::from_ref(&valid_shadow_cand), vec![], "proof:1"),
+        ModelDecisionCardBuilder::build(
+            &rev_auth,
+            std::slice::from_ref(&valid_shadow_cand),
+            vec![],
+            "proof:1"
+        ),
         Err(ModelCardError::AuthorityRefused(_))
     ));
     let mut rev_priv = base_context("card:revoked-priv");
     rev_priv.privacy_authorized = false;
     assert!(matches!(
-        ModelDecisionCardBuilder::build(&rev_priv, std::slice::from_ref(&valid_shadow_cand), vec![], "proof:1"),
+        ModelDecisionCardBuilder::build(
+            &rev_priv,
+            std::slice::from_ref(&valid_shadow_cand),
+            vec![],
+            "proof:1"
+        ),
         Err(ModelCardError::AuthorityRefused(_))
     ));
 
     // 3. Stale anchor, pending indeterminate transition, and cancellation MUST fail closed with guidance.
     let mut stale = base_context("card:stale");
     stale.stale_anchor = true;
-    let stale_err = ModelDecisionCardBuilder::build(&stale, std::slice::from_ref(&valid_shadow_cand), vec![], "proof:1")
-        .err()
-        .ok_or("expected StaleAnchor")?;
+    let stale_err = ModelDecisionCardBuilder::build(
+        &stale,
+        std::slice::from_ref(&valid_shadow_cand),
+        vec![],
+        "proof:1",
+    )
+    .err()
+    .ok_or("expected StaleAnchor")?;
     assert_eq!(stale_err.guidance(), ModelCardGuidance::RebaseStaleAnchor);
 
     let mut indet = base_context("card:indet");
     indet.pending_indeterminate_transition = true;
-    let indet_err = ModelDecisionCardBuilder::build(&indet, std::slice::from_ref(&valid_shadow_cand), vec![], "proof:1")
-        .err()
-        .ok_or("expected IndeterminateTransitionPending")?;
+    let indet_err = ModelDecisionCardBuilder::build(
+        &indet,
+        std::slice::from_ref(&valid_shadow_cand),
+        vec![],
+        "proof:1",
+    )
+    .err()
+    .ok_or("expected IndeterminateTransitionPending")?;
     assert_eq!(
         indet_err.guidance(),
         ModelCardGuidance::ReconcileIndeterminateTransition
@@ -282,7 +307,12 @@ fn fss_148_refusals_clamps_authority_stale_cancel_indeterminate_and_planned() ->
     let mut cancelled = base_context("card:cancelled");
     cancelled.cancelled = true;
     assert!(matches!(
-        ModelDecisionCardBuilder::build(&cancelled, std::slice::from_ref(&valid_shadow_cand), vec![], "proof:1"),
+        ModelDecisionCardBuilder::build(
+            &cancelled,
+            std::slice::from_ref(&valid_shadow_cand),
+            vec![],
+            "proof:1"
+        ),
         Err(ModelCardError::Cancelled)
     ));
 
@@ -297,7 +327,10 @@ fn fss_148_refusals_clamps_authority_stale_cancel_indeterminate_and_planned() ->
     )?;
     assert!(planned_card.family_unavailable);
     assert!(planned_card.pareto_frontier.is_empty());
-    assert_eq!(planned_card.safe_fallback, MODEL_DECISION_CARD_SAFE_FALLBACK);
+    assert_eq!(
+        planned_card.safe_fallback,
+        MODEL_DECISION_CARD_SAFE_FALLBACK
+    );
 
     // 5. Hard clamps matrix: foreign runtime, unverified privacy, revoked stage, anti-rollback floor,
     //    MODEL-INV-006 cross-generation score mix, failed quant gate, critical pressure, missing rollback root!
@@ -337,7 +370,15 @@ fn fss_148_refusals_clamps_authority_stale_cancel_indeterminate_and_planned() ->
     ctx_floor.anti_rollback_floor_seq = 2;
     let clamped_err = ModelDecisionCardBuilder::build(
         &ctx_floor,
-        &[foreign, unmasked, revoked, below_floor, mixed_space, bad_quant, missing_rb],
+        &[
+            foreign,
+            unmasked,
+            revoked,
+            below_floor,
+            mixed_space,
+            bad_quant,
+            missing_rb,
+        ],
         vec!["floor_change".to_owned()],
         "proof:clamps",
     )
@@ -350,7 +391,10 @@ fn fss_148_refusals_clamps_authority_stale_cancel_indeterminate_and_planned() ->
             safe_fallback: MODEL_DECISION_CARD_SAFE_FALLBACK
         }
     ));
-    assert_eq!(clamped_err.guidance(), ModelCardGuidance::RetainSafeFallback);
+    assert_eq!(
+        clamped_err.guidance(),
+        ModelCardGuidance::RetainSafeFallback
+    );
 
     emit_jsonl(&JsonlRecord {
         test_name: "fss_148_refusals_clamps_authority_stale_cancel_indeterminate_and_planned",
@@ -367,7 +411,8 @@ fn fss_148_refusals_clamps_authority_stale_cancel_indeterminate_and_planned() ->
 }
 
 #[test]
-fn fss_148_pareto_frontier_canary_rollback_wire_codec_and_critical_emergency_rollback() -> TestResult {
+fn fss_148_pareto_frontier_canary_rollback_wire_codec_and_critical_emergency_rollback() -> TestResult
+{
     let t0 = Instant::now();
     let d_fast = make_descriptor("model:yolox-int8-fast", 3)?;
     let d_accurate = make_descriptor("model:yolox-fp16-acc", 4)?;
@@ -382,7 +427,11 @@ fn fss_148_pareto_frontier_canary_rollback_wire_codec_and_critical_emergency_rol
         descriptor: d_fast,
         stage: ModelGenerationStage::Shadowing,
         traffic_ppm: 100_000,
-        shadow_evidence: Some(make_satisfied_shadow("model:yolox-int8-fast", 15_000, 10_000)?),
+        shadow_evidence: Some(make_satisfied_shadow(
+            "model:yolox-int8-fast",
+            15_000,
+            10_000,
+        )?),
         canary_evidence: None,
         quant_gate_passed: Some(true),
         rollback_root: Some(rb_root),
@@ -418,7 +467,11 @@ fn fss_148_pareto_frontier_canary_rollback_wire_codec_and_critical_emergency_rol
         descriptor: d_dom,
         stage: ModelGenerationStage::Shadowing,
         traffic_ppm: 100_000,
-        shadow_evidence: Some(make_satisfied_shadow("model:yolox-slow-noisy", 20_000, 20_000)?),
+        shadow_evidence: Some(make_satisfied_shadow(
+            "model:yolox-slow-noisy",
+            20_000,
+            20_000,
+        )?),
         canary_evidence: None,
         quant_gate_passed: Some(true),
         rollback_root: Some(rb_root),
@@ -435,14 +488,20 @@ fn fss_148_pareto_frontier_canary_rollback_wire_codec_and_critical_emergency_rol
     let card = ModelDecisionCardBuilder::build(
         &ctx,
         &[c_fast.clone(), c_acc.clone(), c_dom.clone()],
-        vec!["calibration_drift".to_owned(), "thermal_pressure_shift".to_owned()],
+        vec![
+            "calibration_drift".to_owned(),
+            "thermal_pressure_shift".to_owned(),
+        ],
         "proof:canary-paired-evidence-receipt",
     )?;
     // Metamorphic permutation invariance: reversed candidate slice produces bit-identical digest!
     let card_rev = ModelDecisionCardBuilder::build(
         &ctx,
         &[c_dom, c_acc, c_fast.clone()],
-        vec!["calibration_drift".to_owned(), "thermal_pressure_shift".to_owned()],
+        vec![
+            "calibration_drift".to_owned(),
+            "thermal_pressure_shift".to_owned(),
+        ],
         "proof:canary-paired-evidence-receipt",
     )?;
     assert_eq!(card_rev.card_digest, card.card_digest);
@@ -451,10 +510,16 @@ fn fss_148_pareto_frontier_canary_rollback_wire_codec_and_critical_emergency_rol
     assert!(!card.grants_effect_authority);
     assert_eq!(card.pareto_frontier.len(), 2);
     assert_eq!(card.dominated_options.len(), 1);
-    assert_eq!(card.dominated_options[0].option.option_id, "opt:canary:dominated");
+    assert_eq!(
+        card.dominated_options[0].option.option_id,
+        "opt:canary:dominated"
+    );
     // Both `opt:canary:accurate` and `opt:canary:fast` dominate `opt:canary:dominated`; canonical
     // CGSE lexicographic tie-break selects the smallest nondominated witness `opt:canary:accurate`.
-    assert_eq!(card.dominated_options[0].dominated_by, "opt:canary:accurate");
+    assert_eq!(
+        card.dominated_options[0].dominated_by,
+        "opt:canary:accurate"
+    );
     assert!(
         card.pareto_frontier
             .iter()
@@ -621,31 +686,33 @@ fn fss_148_live_model_lifecycle_manager_shadow_to_canary_to_promotion_card_bridg
     let basis = ContentDigest::sha256(b"basis:148");
 
     // Helper to execute a real ModelIrGraph invocation and produce a genuine ModelReceipt!
-    let run_real_receipt =
-        |graph: &ModelIrGraph, desc: &ModelGenerationDescriptor, sample_idx: u64| -> TestResult<_> {
-            let spec = ModelInvocationSpec {
-                model_root: desc.model_root,
-                preprocess_generation: desc.preprocess_generation,
-                calibration_generation: desc.calibration_generation,
-                inputs: vec![
-                    InputBinding {
-                        name: "x".to_owned(),
-                        digest: ContentDigest::sha256(format!("x-{sample_idx}").as_bytes()),
-                        generation: desc.ir_generation,
-                        declared_bytes: Some(16),
-                    },
-                    InputBinding {
-                        name: "y".to_owned(),
-                        digest: ContentDigest::sha256(format!("y-{sample_idx}").as_bytes()),
-                        generation: desc.ir_generation,
-                        declared_bytes: Some(16),
-                    },
-                ],
-                max_nodes: 32,
-            };
-            let prepared = prepare(graph, &spec)?;
-            Ok(execute(graph, &prepared)?)
+    let run_real_receipt = |graph: &ModelIrGraph,
+                            desc: &ModelGenerationDescriptor,
+                            sample_idx: u64|
+     -> TestResult<_> {
+        let spec = ModelInvocationSpec {
+            model_root: desc.model_root,
+            preprocess_generation: desc.preprocess_generation,
+            calibration_generation: desc.calibration_generation,
+            inputs: vec![
+                InputBinding {
+                    name: "x".to_owned(),
+                    digest: ContentDigest::sha256(format!("x-{sample_idx}").as_bytes()),
+                    generation: desc.ir_generation,
+                    declared_bytes: Some(16),
+                },
+                InputBinding {
+                    name: "y".to_owned(),
+                    digest: ContentDigest::sha256(format!("y-{sample_idx}").as_bytes()),
+                    generation: desc.ir_generation,
+                    declared_bytes: Some(16),
+                },
+            ],
+            max_nodes: 32,
         };
+        let prepared = prepare(graph, &spec)?;
+        Ok(execute(graph, &prepared)?)
+    };
 
     // Stage, verify, qualify, shadow (with real ModelReceipts!), and activate v1 as live active gen.
     let graph1 = build_detector_graph("yolox-v1", 1)?;
@@ -679,7 +746,12 @@ fn fss_148_live_model_lifecycle_manager_shadow_to_canary_to_promotion_card_bridg
     mgr.start_shadow(&g1, TimestampNs(4_000))?;
     for i in 0_u64..10 {
         let receipt = run_real_receipt(&graph1, &d1, i)?;
-        mgr.record_shadow_run(&g1, &receipt, Some(&receipt), TimestampNs(5_000 + i128::from(i)))?;
+        mgr.record_shadow_run(
+            &g1,
+            &receipt,
+            Some(&receipt),
+            TimestampNs(5_000 + i128::from(i)),
+        )?;
     }
     let act_auth = EffectAuthority::new("principal:owner", "model:activate", Some(1))?;
     let prep1 = mgr.prepare_activation(
@@ -693,7 +765,12 @@ fn fss_148_live_model_lifecycle_manager_shadow_to_canary_to_promotion_card_bridg
         false,
         TimestampNs(6_000),
     )?;
-    mgr.commit_transition(prep1.plan_digest, prep1.expected_epoch, false, TimestampNs(7_000))?;
+    mgr.commit_transition(
+        prep1.plan_digest,
+        prep1.expected_epoch,
+        false,
+        TimestampNs(7_000),
+    )?;
     let active_snap = mgr
         .reader_snapshot()
         .ok_or("expected active v1 reader snapshot")?;
@@ -773,14 +850,23 @@ fn fss_148_live_model_lifecycle_manager_shadow_to_canary_to_promotion_card_bridg
         &mgr,
         base_context("card:live-v2-promote"),
         vec![promo_cand],
-        vec!["active_epoch_change".to_owned(), "bocpd_regime_shift".to_owned()],
+        vec![
+            "active_epoch_change".to_owned(),
+            "bocpd_regime_shift".to_owned(),
+        ],
         "proof:prepare-commit-activation-receipt",
     )?;
     assert_eq!(card.active_generation, Some(g1));
-    assert_eq!(card.active_snapshot_digest, Some(active_snap.snapshot_digest));
+    assert_eq!(
+        card.active_snapshot_digest,
+        Some(active_snap.snapshot_digest)
+    );
     assert_eq!(card.pareto_frontier.len(), 1);
     assert_eq!(card.pareto_frontier[0].framework_disposition, "allowed");
-    assert_eq!(card.pareto_frontier[0].rollback_root, Some(active_snap.snapshot_digest));
+    assert_eq!(
+        card.pareto_frontier[0].rollback_root,
+        Some(active_snap.snapshot_digest)
+    );
     assert!(!card.grants_effect_authority);
     // Decision Card NEVER mutates the live manager's atomic reader snapshot!
     assert_eq!(

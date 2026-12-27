@@ -173,7 +173,9 @@ impl HomeAssistantPublisher {
             ));
         }
         if config.timeout.is_zero() {
-            return Err(HomeAssistantError::Configuration("timeout must be non-zero"));
+            return Err(HomeAssistantError::Configuration(
+                "timeout must be non-zero",
+            ));
         }
         if matches!(
             config.transport,
@@ -320,8 +322,9 @@ impl HomeAssistantPublisher {
                     );
                     digest_material.extend_from_slice(body.as_bytes());
                     let req = self.build_http_state_request(&st.entity_id, &body);
-                    let mut tcp = TcpStream::connect_timeout(&self.config.peer, self.config.timeout)
-                        .map_err(|e| HomeAssistantError::Io(e.to_string()))?;
+                    let mut tcp =
+                        TcpStream::connect_timeout(&self.config.peer, self.config.timeout)
+                            .map_err(|e| HomeAssistantError::Io(e.to_string()))?;
                     let _ = tcp.set_read_timeout(Some(self.config.timeout));
                     let _ = tcp.set_write_timeout(Some(self.config.timeout));
                     tcp.write_all(&req)

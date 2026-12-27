@@ -1730,17 +1730,35 @@ mod metadata_tests {
         let ca_plus_sys = parse_notify_opts(
             "preview",
             &toks(&[
-                "--channel", "https-webhook", "--target-id", "h", "--secret-id", "secret:webhook:a",
-                "--operation-id", "op:1", "--idempotency-key", "idem:1",
-                "--ca-pem", "/tmp/ca.pem", "--system-roots",
+                "--channel",
+                "https-webhook",
+                "--target-id",
+                "h",
+                "--secret-id",
+                "secret:webhook:a",
+                "--operation-id",
+                "op:1",
+                "--idempotency-key",
+                "idem:1",
+                "--ca-pem",
+                "/tmp/ca.pem",
+                "--system-roots",
             ]),
         );
         assert!(ca_plus_sys.is_err());
         let sys_false = parse_notify_opts(
             "preview",
             &toks(&[
-                "--channel", "https-webhook", "--target-id", "h", "--secret-id", "secret:webhook:a",
-                "--operation-id", "op:1", "--idempotency-key", "idem:1",
+                "--channel",
+                "https-webhook",
+                "--target-id",
+                "h",
+                "--secret-id",
+                "secret:webhook:a",
+                "--operation-id",
+                "op:1",
+                "--idempotency-key",
+                "idem:1",
                 "--system-roots=false",
             ]),
         );
@@ -1748,18 +1766,42 @@ mod metadata_tests {
         let root_plus_kind = parse_notify_opts(
             "preview",
             &toks(&[
-                "--channel", "https-webhook", "--target-id", "h", "--secret-id", "secret:webhook:a",
-                "--operation-id", "op:1", "--idempotency-key", "idem:1",
-                "--pin-spki", &pin_a_str, "--root", "/tmp/deploy", "--event-kind", "unclassified",
+                "--channel",
+                "https-webhook",
+                "--target-id",
+                "h",
+                "--secret-id",
+                "secret:webhook:a",
+                "--operation-id",
+                "op:1",
+                "--idempotency-key",
+                "idem:1",
+                "--pin-spki",
+                &pin_a_str,
+                "--root",
+                "/tmp/deploy",
+                "--event-kind",
+                "unclassified",
             ]),
         );
         assert!(root_plus_kind.is_err());
         let ref_with_event = parse_notify_opts(
             "preview",
             &toks(&[
-                "--channel", "https-webhook", "--target-id", "h", "--secret-id", "secret:webhook:a",
-                "--operation-id", "op:1", "--idempotency-key", "idem:1",
-                "--pin-spki", &pin_a_str, "--event-id", "evt:1",
+                "--channel",
+                "https-webhook",
+                "--target-id",
+                "h",
+                "--secret-id",
+                "secret:webhook:a",
+                "--operation-id",
+                "op:1",
+                "--idempotency-key",
+                "idem:1",
+                "--pin-spki",
+                &pin_a_str,
+                "--event-id",
+                "evt:1",
             ]),
         )
         .map_err(|(m, _)| m)?;
@@ -1771,8 +1813,7 @@ mod metadata_tests {
     fn unknown_verb_is_redacted_and_pushover_priority_is_wired()
     -> Result<(), Box<dyn std::error::Error>> {
         let control = crate::RequestControl::uncancelled();
-        let (out, exit) =
-            execute_notify_command("--token=SuperSecretVerb99", &[], &control);
+        let (out, exit) = execute_notify_command("--token=SuperSecretVerb99", &[], &control);
         assert_eq!(exit, ExitIdentity::UNKNOWN_COMMAND);
         assert!(!out.contains("SuperSecretVerb99"), "{out}");
         assert!(out.contains("[REDACTED]"), "{out}");
@@ -1801,7 +1842,10 @@ mod metadata_tests {
         high_args.extend(["--priority", "-2"]);
         let (neg_out, neg_exit) = execute_notify_command("preview", &toks(&high_args), &control);
         assert_eq!(neg_exit, ExitIdentity::SUCCESS, "{neg_out}");
-        assert_ne!(def_out, neg_out, "pushover priority must change route/approval digest");
+        assert_ne!(
+            def_out, neg_out,
+            "pushover priority must change route/approval digest"
+        );
 
         let mut bad_args = base_args.to_vec();
         bad_args.extend(["--priority", "4"]);

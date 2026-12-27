@@ -117,20 +117,23 @@ fn import(directory: &OwnedDirectory, sensor: &str, bytes: &[u8]) -> TestResult<
         .0
         .join(format!("{}.mjpeg", sensor.replace(':', "-")));
     fs::write(&input, bytes)?;
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(directory.deployment())
-        .args(["--site", SITE, "--input"])
-        .arg(&input)
-        .args(["--sensor", sensor, "--stream", &format!("stream:{sensor}")])
-        .args([
-            "--media-format",
-            "mjpeg",
-            "--receive-time-ns",
-            "10000000000000",
-        ])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(directory.deployment())
+    .args(["--site", SITE, "--input"])
+    .arg(&input)
+    .args(["--sensor", sensor, "--stream", &format!("stream:{sensor}")])
+    .args([
+        "--media-format",
+        "mjpeg",
+        "--receive-time-ns",
+        "10000000000000",
+    ])
+    .output()?;
     success(&output);
     Ok(String::from_utf8(output.stdout)?
         .lines()
@@ -139,20 +142,26 @@ fn import(directory: &OwnedDirectory, sensor: &str, bytes: &[u8]) -> TestResult<
 }
 
 fn extract(directory: &OwnedDirectory, import_id: &str, output: &Path) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("extract")
-        .arg("--root")
-        .arg(directory.deployment())
-        .args(["--site", SITE, "--import-id", import_id, "--segment", "0"])
-        .arg("--output")
-        .arg(output)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("extract")
+    .arg("--root")
+    .arg(directory.deployment())
+    .args(["--site", SITE, "--import-id", import_id, "--segment", "0"])
+    .arg("--output")
+    .arg(output)
+    .output()?)
 }
 
 /// Declares (preview, then exact approval) a one-rectangle mask for `sensor`.
 fn declare_mask(directory: &OwnedDirectory, sensor: &str) -> TestResult {
     let run = |approve: Option<&str>| -> TestResult<Output> {
-        let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
+        let mut command = Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ));
         command
             .args(["privacy-mask", "declare", "--root"])
             .arg(directory.deployment())
@@ -254,23 +263,26 @@ fn archive_command(
     extra: &[&str],
 ) -> TestResult<Output> {
     let scope = scope()?;
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
-        .arg(command)
-        .arg("--root")
-        .arg(directory.archive())
-        .args(["--codec", "hevc", "--sensor", ARCHIVE_SENSOR])
-        .args([
-            "--stream",
-            scope.recording.stream.as_str(),
-            "--generation",
-            "1",
-        ])
-        .args(["--anchor", &scope.recording.anchor.to_text()])
-        .args(["--receive-clock", &scope.recording.receive_clock.to_text()])
-        .args(["--decode-clock", &scope.decode_clock.to_text()])
-        .args(["--time-scale", "90000"])
-        .args(extra)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-archive",
+    ))
+    .arg(command)
+    .arg("--root")
+    .arg(directory.archive())
+    .args(["--codec", "hevc", "--sensor", ARCHIVE_SENSOR])
+    .args([
+        "--stream",
+        scope.recording.stream.as_str(),
+        "--generation",
+        "1",
+    ])
+    .args(["--anchor", &scope.recording.anchor.to_text()])
+    .args(["--receive-clock", &scope.recording.receive_clock.to_text()])
+    .args(["--decode-clock", &scope.decode_clock.to_text()])
+    .args(["--time-scale", "90000"])
+    .args(extra)
+    .output()?)
 }
 
 fn snapshot(directory: &OwnedDirectory) -> TestResult<String> {

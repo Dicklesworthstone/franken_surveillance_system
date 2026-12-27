@@ -19,9 +19,11 @@ use fss_core::json_input::MAX_MCP_TOOL_OUTPUT_BYTES;
 
 #[test]
 fn cli_rust_api_and_qualified_stdio_mcp_project_identical_14_verb_registry() {
-    let rust_proj = project_registry_for_transport(TransportQualificationProfile::direct_rust_api());
+    let rust_proj =
+        project_registry_for_transport(TransportQualificationProfile::direct_rust_api());
     let cli_proj = project_registry_for_transport(TransportQualificationProfile::local_cli());
-    let stdio_proj = project_registry_for_transport(TransportQualificationProfile::mcp_stdio_local());
+    let stdio_proj =
+        project_registry_for_transport(TransportQualificationProfile::mcp_stdio_local());
 
     for proj in [&rust_proj, &cli_proj, &stdio_proj] {
         assert_eq!(proj.entries.len(), REGISTERED_OPERATION_CROSSWALK.len());
@@ -60,7 +62,10 @@ fn unqualified_remote_transport_omits_every_verb_and_never_claims_equivalence() 
     let remote =
         project_registry_for_transport(TransportQualificationProfile::mcp_remote_unqualified());
 
-    assert_eq!(remote.transport, CognitiveTransportKind::McpRemoteAuthenticated);
+    assert_eq!(
+        remote.transport,
+        CognitiveTransportKind::McpRemoteAuthenticated
+    );
     assert_eq!(remote.admitted_full_count, 0);
     assert_eq!(remote.admitted_narrower_count, 0);
     assert_eq!(remote.omitted_count, 14);

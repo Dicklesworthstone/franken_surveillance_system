@@ -60,14 +60,16 @@ pub const NS_4_MANIFEST_DOMAIN: &str = "fss.ns_4_proof_manifest.v1";
 pub const NS_4_VERDICT_DOMAIN: &str = "fss.ns_4_verification_verdict.v1";
 
 /// Canonical reproduction command for `NS-4`.
-pub const NS_4_REPRO_COMMAND: &str = "scripts/e2e/run.sh scripts/e2e/ns_4_exact_tuple_firmware_drift.sh";
+pub const NS_4_REPRO_COMMAND: &str =
+    "scripts/e2e/run.sh scripts/e2e/ns_4_exact_tuple_firmware_drift.sh";
 /// Hard upper bound on any single artifact or manifest file read by the verifier (4 MiB).
 pub const MAX_NS4_BUNDLE_FILE_BYTES: usize = 4 * 1024 * 1024;
 /// Exact number of normative proof steps in the NS-4 matrix.
 pub const NS_4_EXPECTED_STEP_COUNT: usize = 18;
 
 const DAY_NS: u64 = 24 * 60 * 60 * 1_000_000_000;
-const EMBEDDED_DEVICE_ADAPTERS_JSON: &str = include_str!("../../../architecture/device_adapters.json");
+const EMBEDDED_DEVICE_ADAPTERS_JSON: &str =
+    include_str!("../../../architecture/device_adapters.json");
 
 /// Complete canonical roster of all 18 normative `NS-4` scenario steps.
 pub const NS_4_REQUIRED_STEP_IDS: &[&str] = &[
@@ -236,7 +238,8 @@ pub fn evaluate_ns4_claim_impact(
             }
             if receipt.lifecycle_state == CompatibilityLifecycleState::LabOnlyActive {
                 if disclosed_exclusions.is_empty() {
-                    reasons.push("lab_only_scope_requires_explicit_production_exclusion".to_owned());
+                    reasons
+                        .push("lab_only_scope_requires_explicit_production_exclusion".to_owned());
                     return (Ns4ClaimImpactClass::RefusedScopeWidened, reasons);
                 }
                 return (Ns4ClaimImpactClass::QualifiedWithExclusions, reasons);
@@ -1253,7 +1256,10 @@ pub fn run_and_publish_ns4_proof_bundle(
             && rec.allowed_capabilities.is_empty()
             && rec.coverage_impact == CoverageValidityImpact::UncoveredQuarantined
             && rec.retained_evidence_roots == prior_evidence
-            && rec.standards_alternatives.iter().any(|a| a.adapter_id == "ADP-RTSP-001")
+            && rec
+                .standards_alternatives
+                .iter()
+                .any(|a| a.adapter_id == "ADP-RTSP-001")
             && ci == Ns4ClaimImpactClass::RefusedProhibitedPromotion;
         record_step(
             2,
@@ -1277,10 +1283,14 @@ pub fn run_and_publish_ns4_proof_bundle(
         t.auth_mode = "vendor-cloud-hmac-v2".to_owned();
         let obs = make_obs(t, config, &prior_evidence);
         let rec = evaluate_exact_tuple(&degraded_cert, &obs, &owner_auth, &mut budget)?;
-        let (ci, _) = evaluate_ns4_claim_impact(&rec, &degraded_cert.capabilities, false, false, &[]);
+        let (ci, _) =
+            evaluate_ns4_claim_impact(&rec, &degraded_cert.capabilities, false, false, &[]);
         let ok = rec.lifecycle_state == CompatibilityLifecycleState::Quarantined
             && rec.allowed_capabilities.is_empty()
-            && rec.contradictions.iter().any(|m| m.dimension == "auth_mode" && m.critical)
+            && rec
+                .contradictions
+                .iter()
+                .any(|m| m.dimension == "auth_mode" && m.critical)
             && ci == Ns4ClaimImpactClass::RefusedProhibitedPromotion;
         record_step(
             3,
@@ -1383,10 +1393,14 @@ pub fn run_and_publish_ns4_proof_bundle(
         t.stream_format = "hevc:main10:yuv420p10le:15fps".to_owned();
         let obs = make_obs(t, config, &prior_evidence);
         let rec = evaluate_exact_tuple(&degraded_cert, &obs, &owner_auth, &mut budget)?;
-        let (ci, _) = evaluate_ns4_claim_impact(&rec, &degraded_cert.capabilities, false, false, &[]);
+        let (ci, _) =
+            evaluate_ns4_claim_impact(&rec, &degraded_cert.capabilities, false, false, &[]);
         let ok = rec.lifecycle_state == CompatibilityLifecycleState::Quarantined
             && rec.allowed_capabilities.is_empty()
-            && rec.contradictions.iter().any(|m| m.dimension == "stream_format")
+            && rec
+                .contradictions
+                .iter()
+                .any(|m| m.dimension == "stream_format")
             && ci == Ns4ClaimImpactClass::RefusedProhibitedPromotion;
         record_step(
             6,
@@ -1411,7 +1425,8 @@ pub fn run_and_publish_ns4_proof_bundle(
         t.auth_mode = "legacy-plaintext-fallback".to_owned();
         let obs = make_obs(t, config, &prior_evidence);
         let rec = evaluate_exact_tuple(&degraded_cert, &obs, &owner_auth, &mut budget)?;
-        let (ci, _) = evaluate_ns4_claim_impact(&rec, &degraded_cert.capabilities, false, false, &[]);
+        let (ci, _) =
+            evaluate_ns4_claim_impact(&rec, &degraded_cert.capabilities, false, false, &[]);
         let ok = rec.lifecycle_state == CompatibilityLifecycleState::Quarantined
             && rec.allowed_capabilities.is_empty()
             && rec.contradictions.len() == 2
@@ -1437,7 +1452,8 @@ pub fn run_and_publish_ns4_proof_bundle(
         let mut obs = make_obs(base_tuple.clone(), config, &prior_evidence);
         obs.ambiguous_version_reported = true;
         let rec = evaluate_exact_tuple(&degraded_cert, &obs, &owner_auth, &mut budget)?;
-        let (ci, _) = evaluate_ns4_claim_impact(&rec, &degraded_cert.capabilities, false, false, &[]);
+        let (ci, _) =
+            evaluate_ns4_claim_impact(&rec, &degraded_cert.capabilities, false, false, &[]);
         let ok = rec.lifecycle_state == CompatibilityLifecycleState::Quarantined
             && rec.uncertainty.ambiguous_version_reported
             && rec.allowed_capabilities.is_empty()
@@ -1463,7 +1479,8 @@ pub fn run_and_publish_ns4_proof_bundle(
         let mut obs = make_obs(base_tuple.clone(), config, &prior_evidence);
         obs.cached_certificate_digest = Some(ContentDigest::sha256(b"stale-cached-cert-ns4"));
         let rec = evaluate_exact_tuple(&degraded_cert, &obs, &owner_auth, &mut budget)?;
-        let (ci, _) = evaluate_ns4_claim_impact(&rec, &degraded_cert.capabilities, false, false, &[]);
+        let (ci, _) =
+            evaluate_ns4_claim_impact(&rec, &degraded_cert.capabilities, false, false, &[]);
         let ok = rec.lifecycle_state == CompatibilityLifecycleState::Quarantined
             && rec.error_id.as_deref() == Some(ERR_COMPAT_STALE_GENERATION)
             && rec.allowed_capabilities.is_empty()
@@ -1493,9 +1510,15 @@ pub fn run_and_publish_ns4_proof_bundle(
         let canary_pw = "Ns4CanaryPass864209!";
         let canary_pan = "4532015112830366";
         let probes = [
-            format!("{{\"schema\":\"{ADAPTER_COMPAT_CERT_SCHEMA_V2}\",\"limitations\":[\"rtsp://admin:{canary_pw}@192.168.4.77/live\"]}}"),
-            format!("{{\"schema\":\"{ADAPTER_COMPAT_CERT_SCHEMA_V2}\",\"limitations\":[\"-----BEGIN PRIVATE KEY-----\"]}}"),
-            format!("{{\"schema\":\"{ADAPTER_COMPAT_CERT_SCHEMA_V2}\",\"limitations\":[\"card:{canary_pan}\"]}}"),
+            format!(
+                "{{\"schema\":\"{ADAPTER_COMPAT_CERT_SCHEMA_V2}\",\"limitations\":[\"rtsp://admin:{canary_pw}@192.168.4.77/live\"]}}"
+            ),
+            format!(
+                "{{\"schema\":\"{ADAPTER_COMPAT_CERT_SCHEMA_V2}\",\"limitations\":[\"-----BEGIN PRIVATE KEY-----\"]}}"
+            ),
+            format!(
+                "{{\"schema\":\"{ADAPTER_COMPAT_CERT_SCHEMA_V2}\",\"limitations\":[\"card:{canary_pan}\"]}}"
+            ),
         ];
         let mut all_sealed = true;
         for probe in &probes {
@@ -1514,7 +1537,8 @@ pub fn run_and_publish_ns4_proof_bundle(
                 }
             }
         }
-        let (ci, _) = evaluate_ns4_claim_impact(&rec, &degraded_cert.capabilities, false, false, &[]);
+        let (ci, _) =
+            evaluate_ns4_claim_impact(&rec, &degraded_cert.capabilities, false, false, &[]);
         let ok = rec.lifecycle_state == CompatibilityLifecycleState::Quarantined
             && rec.error_id.as_deref() == Some(ERR_AUTH_DENIED)
             && all_sealed
@@ -1540,7 +1564,8 @@ pub fn run_and_publish_ns4_proof_bundle(
         let mut obs = make_obs(base_tuple.clone(), config, &prior_evidence);
         obs.reconnect_generation = Some("gen:fw:4.52.16.00".to_owned());
         let rec = evaluate_exact_tuple(&degraded_cert, &obs, &owner_auth, &mut budget)?;
-        let (ci, _) = evaluate_ns4_claim_impact(&rec, &degraded_cert.capabilities, false, false, &[]);
+        let (ci, _) =
+            evaluate_ns4_claim_impact(&rec, &degraded_cert.capabilities, false, false, &[]);
         let ok = rec.lifecycle_state == CompatibilityLifecycleState::Quarantined
             && rec.generation_validity == GenerationValidity::MixedGenerations
             && rec.allowed_capabilities.is_empty()
@@ -1650,7 +1675,8 @@ pub fn run_and_publish_ns4_proof_bundle(
             config.now_unix_ns,
             &mut budget,
         )?;
-        let (ci, _) = evaluate_ns4_claim_impact(&rec_rb, &gen2_cert.capabilities, false, false, &[]);
+        let (ci, _) =
+            evaluate_ns4_claim_impact(&rec_rb, &gen2_cert.capabilities, false, false, &[]);
         let ok = unauth_err == Some(ERR_AUTH_DENIED)
             && to_quar_err == Some(ERR_COMPAT_ROLLBACK_REFUSED)
             && to_missing_err == Some(ERR_COMPAT_ROLLBACK_REFUSED)
@@ -1712,7 +1738,8 @@ pub fn run_and_publish_ns4_proof_bundle(
             config.now_unix_ns,
             &mut budget,
         )?;
-        let (ci, _) = evaluate_ns4_claim_impact(&rec_prom, &strict_cert.capabilities, false, false, &[]);
+        let (ci, _) =
+            evaluate_ns4_claim_impact(&rec_prom, &strict_cert.capabilities, false, false, &[]);
         let ok = early_prom == Some(ERR_COMPAT_PROMOTION_REFUSED)
             && rec_shadow.lifecycle_state == CompatibilityLifecycleState::Shadow
             && rec_shadow_probe.lifecycle_state == CompatibilityLifecycleState::Shadow
@@ -1763,7 +1790,8 @@ pub fn run_and_publish_ns4_proof_bundle(
             config.now_unix_ns,
             &mut budget,
         )?;
-        let (ci, _) = evaluate_ns4_claim_impact(&rec_op, &strict_cert.capabilities, false, false, &[]);
+        let (ci, _) =
+            evaluate_ns4_claim_impact(&rec_op, &strict_cert.capabilities, false, false, &[]);
         let projected = rec_op.projected_account_generation.as_deref().unwrap_or("");
         let ok = rec_op.access_transform == CompatibilityAccessTransform::RedactedOperator
             && projected.starts_with("redacted:sha256:")
@@ -1801,9 +1829,10 @@ pub fn run_and_publish_ns4_proof_bundle(
         obs_basis.observed_contract_basis_digest = ContentDigest::sha256(b"drifted-contract-basis");
         let r_basis = evaluate_exact_tuple(&strict_cert, &obs_basis, &owner_auth, &mut budget)?;
 
-        let v99_err = parse_certificate_json("{\"schema\":\"fss.adapter_compatibility_certificate.v99\"}")
-            .err()
-            .map(|e| e.error_id);
+        let v99_err =
+            parse_certificate_json("{\"schema\":\"fss.adapter_compatibility_certificate.v99\"}")
+                .err()
+                .map(|e| e.error_id);
         let v1_json = sample_v1_json(cert_valid_from_ns);
         let (mig_v2, mig_rec) = migrate_certificate_v1_to_v2(
             &v1_json,
@@ -1814,7 +1843,8 @@ pub fn run_and_publish_ns4_proof_bundle(
             "us-west",
             Some("gen:acct:owner-ns4-usw-1"),
         )?;
-        let (ci, _) = evaluate_ns4_claim_impact(&r_exp, &strict_cert.capabilities, false, false, &[]);
+        let (ci, _) =
+            evaluate_ns4_claim_impact(&r_exp, &strict_cert.capabilities, false, false, &[]);
         let ok = r_early.error_id.as_deref() == Some(ERR_COMPAT_NOT_YET_VALID)
             && r_exp.error_id.as_deref() == Some(ERR_COMPAT_EXPIRED)
             && r_basis.generation_validity == GenerationValidity::ContractBasisDrifted
@@ -1926,7 +1956,8 @@ pub fn run_and_publish_ns4_proof_bundle(
             .err()
             .map(|e| e.error_id);
 
-        let (ci, _) = evaluate_ns4_claim_impact(&rec_after, &cert_c2.capabilities, false, false, &[]);
+        let (ci, _) =
+            evaluate_ns4_claim_impact(&rec_after, &cert_c2.capabilities, false, false, &[]);
         let ok = pre_cancel_clean
             && pre_root_indeterminate
             && corrupt_err == Some(ERR_COMPAT_STORE_CORRUPT)
@@ -1979,9 +2010,12 @@ pub fn run_and_publish_ns4_proof_bundle(
             &mut budget,
         )?;
 
-        let (c_before, _) = evaluate_ns4_claim_impact(&rec_exact, &strict_cert.capabilities, false, false, &[]);
-        let (c_brand, _) = evaluate_ns4_claim_impact(&rec_exact, &strict_cert.capabilities, true, false, &[]);
-        let (c_presence, _) = evaluate_ns4_claim_impact(&rec_exact, &strict_cert.capabilities, false, true, &[]);
+        let (c_before, _) =
+            evaluate_ns4_claim_impact(&rec_exact, &strict_cert.capabilities, false, false, &[]);
+        let (c_brand, _) =
+            evaluate_ns4_claim_impact(&rec_exact, &strict_cert.capabilities, true, false, &[]);
+        let (c_presence, _) =
+            evaluate_ns4_claim_impact(&rec_exact, &strict_cert.capabilities, false, true, &[]);
         let (c_deg_widen, _) = evaluate_ns4_claim_impact(
             &rec_deg,
             &degraded_cert.capabilities,
@@ -1999,7 +2033,8 @@ pub fn run_and_publish_ns4_proof_bundle(
             false,
             &["live_streaming_stripped".to_owned()],
         );
-        let (c_revoked, _) = evaluate_ns4_claim_impact(&rec_rev, &gen2_cert.capabilities, false, false, &[]);
+        let (c_revoked, _) =
+            evaluate_ns4_claim_impact(&rec_rev, &gen2_cert.capabilities, false, false, &[]);
 
         let ok = c_before == Ns4ClaimImpactClass::ExactTupleQualified
             && c_brand == Ns4ClaimImpactClass::RefusedProhibitedPromotion
@@ -2036,7 +2071,9 @@ pub fn run_and_publish_ns4_proof_bundle(
     let events_jsonl_digest = ContentDigest::sha256(jsonl.as_bytes());
 
     let all_passed = steps.len() == NS_4_EXPECTED_STEP_COUNT
-        && steps.iter().all(|s| s.passed && s.orphan_obligations == 0 && s.cleanup_clean);
+        && steps
+            .iter()
+            .all(|s| s.passed && s.orphan_obligations == 0 && s.cleanup_clean);
     let mut invalidators = BTreeSet::new();
     for inv in [
         "firmware_change",
@@ -2144,7 +2181,9 @@ pub fn verify_ns4_proof_bundle(
     reject_sensitive_material("events.jsonl", &events_text)?;
 
     let root_val = json_input::parse(&root_text).map_err(|_| corrupt("PROOF_ROOT JSON invalid"))?;
-    let root_obj = root_val.object().ok_or_else(|| corrupt("PROOF_ROOT must be object"))?;
+    let root_obj = root_val
+        .object()
+        .ok_or_else(|| corrupt("PROOF_ROOT must be object"))?;
     if req_str(root_obj, "schema")? != NS_4_PROOF_ROOT_SCHEMA {
         return Err(CompatibilityError::new(
             ERR_COMPAT_SCHEMA_UNSUPPORTED,
@@ -2182,15 +2221,22 @@ pub fn verify_ns4_proof_bundle(
 
     let actual_manifest_file_digest = ContentDigest::sha256(manifest_text.as_bytes());
     if actual_manifest_file_digest != root_manifest_file_digest {
-        return Err(corrupt("manifest.json bytes disagree with PROOF_ROOT manifestFileDigest"));
+        return Err(corrupt(
+            "manifest.json bytes disagree with PROOF_ROOT manifestFileDigest",
+        ));
     }
     let actual_events_digest = ContentDigest::sha256(events_text.as_bytes());
     if actual_events_digest != root_events_digest {
-        return Err(corrupt("events.jsonl bytes disagree with PROOF_ROOT eventsJsonlDigest"));
+        return Err(corrupt(
+            "events.jsonl bytes disagree with PROOF_ROOT eventsJsonlDigest",
+        ));
     }
 
-    let man_val = json_input::parse(&manifest_text).map_err(|_| corrupt("manifest.json invalid"))?;
-    let man_obj = man_val.object().ok_or_else(|| corrupt("manifest.json must be object"))?;
+    let man_val =
+        json_input::parse(&manifest_text).map_err(|_| corrupt("manifest.json invalid"))?;
+    let man_obj = man_val
+        .object()
+        .ok_or_else(|| corrupt("manifest.json must be object"))?;
     if req_str(man_obj, "schema")? != NS_4_MANIFEST_SCHEMA {
         return Err(CompatibilityError::new(
             ERR_COMPAT_SCHEMA_UNSUPPORTED,
@@ -2210,10 +2256,14 @@ pub fn verify_ns4_proof_bundle(
         ));
     }
     if req_digest(man_obj, "manifestDigest")? != root_manifest_digest {
-        return Err(corrupt("manifest.json manifestDigest disagrees with PROOF_ROOT"));
+        return Err(corrupt(
+            "manifest.json manifestDigest disagrees with PROOF_ROOT",
+        ));
     }
     if req_digest(man_obj, "eventsJsonlDigest")? != actual_events_digest {
-        return Err(corrupt("manifest.json eventsJsonlDigest disagrees with events.jsonl"));
+        return Err(corrupt(
+            "manifest.json eventsJsonlDigest disagrees with events.jsonl",
+        ));
     }
     if req_digest(man_obj, "contractBasisDigest")? != expected_contract_basis {
         return Err(CompatibilityError::new(
@@ -2228,14 +2278,18 @@ pub fn verify_ns4_proof_bundle(
         || req_bool(man_obj, "rewritesRetainedEvidence")?
         || !req_bool(man_obj, "allPassed")?
     {
-        return Err(corrupt("manifest.json violates non-claim, custody, or zero-orphan locks"));
+        return Err(corrupt(
+            "manifest.json violates non-claim, custody, or zero-orphan locks",
+        ));
     }
     let retained_count = man_obj
         .get("retainedEvidenceRoots")
         .and_then(Value::array)
         .map_or(0, <[Value]>::len);
     if retained_count == 0 {
-        return Err(corrupt("manifest.json missing preserved retainedEvidenceRoots"));
+        return Err(corrupt(
+            "manifest.json missing preserved retainedEvidenceRoots",
+        ));
     }
 
     let man_steps = man_obj
@@ -2243,13 +2297,17 @@ pub fn verify_ns4_proof_bundle(
         .and_then(Value::array)
         .ok_or_else(|| corrupt("manifest.json missing steps array"))?;
     if man_steps.len() != NS_4_EXPECTED_STEP_COUNT {
-        return Err(corrupt("manifest.json step count disagrees with 18 required NS-4 steps"));
+        return Err(corrupt(
+            "manifest.json step count disagrees with 18 required NS-4 steps",
+        ));
     }
 
     let mut manifest_step_map: BTreeMap<String, (String, ContentDigest, ContentDigest)> =
         BTreeMap::new();
     for item in man_steps {
-        let sobj = item.object().ok_or_else(|| corrupt("manifest step must be object"))?;
+        let sobj = item
+            .object()
+            .ok_or_else(|| corrupt("manifest step must be object"))?;
         let sid = req_str(sobj, "stepId")?.to_owned();
         let rel = req_str(sobj, "artifactRelPath")?.to_owned();
         let art_dig = req_digest(sobj, "artifactDigest")?;
@@ -2263,7 +2321,9 @@ pub fn verify_ns4_proof_bundle(
         let art_text = read_bounded_regular(&bundle_dir.join(&rel))?;
         reject_sensitive_material("ns4_step_artifact", &art_text)?;
         if ContentDigest::sha256(art_text.as_bytes()) != art_dig {
-            return Err(corrupt("step artifact bytes disagree with manifest artifactDigest"));
+            return Err(corrupt(
+                "step artifact bytes disagree with manifest artifactDigest",
+            ));
         }
         manifest_step_map.insert(sid, (rel, art_dig, st_dig));
     }
@@ -2289,14 +2349,22 @@ pub fn verify_ns4_proof_bundle(
     }
 
     // Verify every JSONL line against schema, canonical order, manifest digest bindings, and zero-orphan/cleanup locks.
-    let lines: Vec<&str> = events_text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let lines: Vec<&str> = events_text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
     if lines.len() != NS_4_EXPECTED_STEP_COUNT {
-        return Err(corrupt("events.jsonl line count disagrees with 18 required NS-4 steps"));
+        return Err(corrupt(
+            "events.jsonl line count disagrees with 18 required NS-4 steps",
+        ));
     }
     let mut seen_steps = BTreeSet::new();
     for (idx, line) in lines.iter().enumerate() {
-        let lv = json_input::parse(line).map_err(|_| corrupt("events.jsonl line failed strict JSON parse"))?;
-        let lobj = lv.object().ok_or_else(|| corrupt("events.jsonl line must be JSON object"))?;
+        let lv = json_input::parse(line)
+            .map_err(|_| corrupt("events.jsonl line failed strict JSON parse"))?;
+        let lobj = lv
+            .object()
+            .ok_or_else(|| corrupt("events.jsonl line must be JSON object"))?;
         if req_str(lobj, "schema")? != NS_4_STEP_RECORD_SCHEMA {
             return Err(corrupt("events.jsonl line has unexpected schema"));
         }
@@ -2307,7 +2375,9 @@ pub fn verify_ns4_proof_bundle(
         }
         let sid = req_str(lobj, "stepId")?.to_owned();
         if sid != NS_4_REQUIRED_STEP_IDS[idx] {
-            return Err(corrupt("events.jsonl step order disagrees with canonical NS-4 roster"));
+            return Err(corrupt(
+                "events.jsonl step order disagrees with canonical NS-4 roster",
+            ));
         }
         if !seen_steps.insert(sid.clone()) {
             return Err(corrupt("duplicate stepId in events.jsonl"));
@@ -2321,7 +2391,9 @@ pub fn verify_ns4_proof_bundle(
             || req_u64(lobj, "validUntilNs")? != root_valid_until
             || req_str(lobj, "registryGeneration")? != REGISTERED_ADAPTER_REGISTRY_GENERATION
         {
-            return Err(corrupt("events.jsonl digest, expiry, or registry binding disagrees with manifest"));
+            return Err(corrupt(
+                "events.jsonl digest, expiry, or registry binding disagrees with manifest",
+            ));
         }
         if req_digest(lobj, "contractBasisDigest")? != expected_contract_basis {
             return Err(CompatibilityError::new(
@@ -2334,7 +2406,9 @@ pub fn verify_ns4_proof_bundle(
             || !req_bool(lobj, "cleanupClean")?
             || !req_bool(lobj, "passed")?
         {
-            return Err(corrupt("events.jsonl step failed passed/cleanup/zero-orphan invariants"));
+            return Err(corrupt(
+                "events.jsonl step failed passed/cleanup/zero-orphan invariants",
+            ));
         }
     }
 
@@ -2450,7 +2524,9 @@ fn build_cert(
             mode_id: "import_only_recorded_media".to_owned(),
             tolerated_drift_dimensions: tolerated,
             permitted_capabilities: permitted,
-            limitation_notice: "live streaming and timestamp-certified coverage stripped on crop/timestamp drift".to_owned(),
+            limitation_notice:
+                "live streaming and timestamp-certified coverage stripped on crop/timestamp drift"
+                    .to_owned(),
         })
     } else {
         None
@@ -2555,19 +2631,24 @@ fn reject_symlink(path: &Path) -> Result<(), CompatibilityError> {
     if let Ok(meta) = fs::symlink_metadata(path)
         && meta.file_type().is_symlink()
     {
-        return Err(corrupt("symlink refused inside NS-4 bundle or workspace path"));
+        return Err(corrupt(
+            "symlink refused inside NS-4 bundle or workspace path",
+        ));
     }
     Ok(())
 }
 
 fn read_bounded_regular(path: &Path) -> Result<String, CompatibilityError> {
     reject_symlink(path)?;
-    let meta = fs::metadata(path).map_err(|_| corrupt("required NS-4 proof bundle file missing"))?;
+    let meta =
+        fs::metadata(path).map_err(|_| corrupt("required NS-4 proof bundle file missing"))?;
     if !meta.is_file() {
         return Err(corrupt("NS-4 proof bundle entry is not a regular file"));
     }
     if meta.len() > MAX_NS4_BUNDLE_FILE_BYTES as u64 {
-        return Err(corrupt("NS-4 proof bundle file exceeded 4 MiB verification cap"));
+        return Err(corrupt(
+            "NS-4 proof bundle file exceeded 4 MiB verification cap",
+        ));
     }
     let bytes = fs::read(path).map_err(|_| corrupt("failed reading NS-4 proof bundle file"))?;
     String::from_utf8(bytes).map_err(|_| corrupt("NS-4 proof bundle file is not valid UTF-8"))
@@ -2685,7 +2766,11 @@ fn json_str_slice(values: &[String]) -> String {
 }
 
 fn json_digest_slice(values: &[ContentDigest]) -> String {
-    json_array(values.iter().map(|d| format!("\"{}\"", escape_json(&d.to_text()))))
+    json_array(
+        values
+            .iter()
+            .map(|d| format!("\"{}\"", escape_json(&d.to_text()))),
+    )
 }
 
 fn json_array<I>(items: I) -> String

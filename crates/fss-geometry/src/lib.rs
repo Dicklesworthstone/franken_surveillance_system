@@ -35,7 +35,6 @@ pub mod temporal_validation;
 /// Complete finite clock-offset hypotheses over native moving-feature fits.
 pub mod temporal_alignment;
 
-
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use bundle::{

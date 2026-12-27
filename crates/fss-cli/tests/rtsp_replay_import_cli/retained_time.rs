@@ -83,9 +83,12 @@ pub(super) fn query_args(fixture: &Fixture, identity: Option<&str>) -> Vec<OsStr
 }
 
 fn retained_query(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .args(args)
+    .output()?)
 }
 
 pub(super) fn import(fixture: &Fixture) -> Test<String> {
@@ -101,9 +104,12 @@ fn retained_queries_match_archive_reports_for_both_codecs_with_the_archive_offli
     for codec in [RtspImportCodec::Avc, RtspImportCodec::Hevc] {
         let fixture = Fixture::new(codec, 2, 0)?;
         let archived = parse(&good(
-            Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
-                .args(query_args(&fixture, None))
-                .output()?,
+            Command::new(fss_cli::multicall::test_shim_path(
+                env!("CARGO_BIN_EXE_fss"),
+                "fss-archive",
+            ))
+            .args(query_args(&fixture, None))
+            .output()?,
         )?)?;
         // The requested range contains the query, but native packets carry no ONVIF
         // timestamp. Neither the protocol range nor ingestion time may fill that gap.
@@ -306,25 +312,31 @@ fn committed_deletion_prevents_later_retained_recorder_time_queries() -> Test {
     good(retained_query(&args)?)?;
 
     let plan = parse(&good(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-            .args(["delete", "plan", "--root"])
-            .arg(fixture.target())
-            .args(["--site", SITE, "--import-id", &identity])
-            .output()?,
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ))
+        .args(["delete", "plan", "--root"])
+        .arg(fixture.target())
+        .args(["--site", SITE, "--import-id", &identity])
+        .output()?,
     )?)?;
     let committed = parse(&good(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-            .args(["delete", "commit", "--root"])
-            .arg(fixture.target())
-            .args([
-                "--site",
-                SITE,
-                "--plan",
-                field(&plan, "plan_digest")?,
-                "--approve",
-                field(&plan, "approval_digest")?,
-            ])
-            .output()?,
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ))
+        .args(["delete", "commit", "--root"])
+        .arg(fixture.target())
+        .args([
+            "--site",
+            SITE,
+            "--plan",
+            field(&plan, "plan_digest")?,
+            "--approve",
+            field(&plan, "approval_digest")?,
+        ])
+        .output()?,
     )?)?;
     assert!(
         item(&committed, "objects_unlinked")?

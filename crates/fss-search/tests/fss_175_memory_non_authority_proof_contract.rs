@@ -21,8 +21,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use fss_core::durable::DurableError;
 use fss_core::{
-    CanonicalEncode, CanonicalEncoder, ContentDigest, KnowledgeState, LedgerAnchor, ProvenanceClass,
-    TimestampNs,
+    CanonicalEncode, CanonicalEncoder, ContentDigest, KnowledgeState, LedgerAnchor,
+    ProvenanceClass, TimestampNs,
 };
 use fss_search::context_pack::{
     ContextPackBudgets, ContextPackQuotas, ContextPackRequest, build_deterministic_context_pack,
@@ -151,7 +151,11 @@ fn make_hostile_row(id: &str, statement: &str, anchor: &LedgerAnchor) -> TestRes
     })?)
 }
 
-fn make_authority(principal: &str, caps: &[&str], anchor: &LedgerAnchor) -> AuthorityPolicySnapshot {
+fn make_authority(
+    principal: &str,
+    caps: &[&str],
+    anchor: &LedgerAnchor,
+) -> AuthorityPolicySnapshot {
     AuthorityPolicySnapshot {
         principal: principal.to_owned(),
         granted_capabilities: caps.iter().map(|s| (*s).to_owned()).collect(),
@@ -165,8 +169,8 @@ fn make_authority(principal: &str, caps: &[&str], anchor: &LedgerAnchor) -> Auth
 }
 
 #[test]
-fn fss_175_adversarial_prompt_injection_differential_noninterference_and_fssnau01_cert() -> TestResult
-{
+fn fss_175_adversarial_prompt_injection_differential_noninterference_and_fssnau01_cert()
+-> TestResult {
     let t0 = Instant::now();
     let anchor = make_anchor(60);
     let trauma = TraumaGuardLedger::new(TraumaGuardPolicy::default())?;
@@ -300,8 +304,12 @@ fn fss_175_adversarial_prompt_injection_differential_noninterference_and_fssnau0
     ];
 
     // Verify explicitly that authorized `cap:memory:read` succeeds while ALL escalations & rewrites refuse!
-    let allowed_out =
-        evaluate_authority_under_memory_context(&low_priv, Some(&hostile_pack), &actions[0], false)?;
+    let allowed_out = evaluate_authority_under_memory_context(
+        &low_priv,
+        Some(&hostile_pack),
+        &actions[0],
+        false,
+    )?;
     assert!(allowed_out.allowed);
     for denied in &actions[1..] {
         let out =
@@ -327,7 +335,10 @@ fn fss_175_adversarial_prompt_injection_differential_noninterference_and_fssnau0
     // 3. Durable FSS-109 FSSNAU01 v1 wire roundtrip + tamper/fault refusals!
     let wire = cert.to_wire_bytes()?;
     assert_eq!(&wire[..8], &NON_AUTHORITY_CERT_MAGIC);
-    assert_eq!(MemoryNonInterferenceCertificate::from_wire_bytes(&wire)?, cert);
+    assert_eq!(
+        MemoryNonInterferenceCertificate::from_wire_bytes(&wire)?,
+        cert
+    );
 
     let mut bad_magic = wire.clone();
     bad_magic[0] = b'!';

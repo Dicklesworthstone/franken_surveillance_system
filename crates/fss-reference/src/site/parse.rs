@@ -179,7 +179,13 @@ fn reject_forbidden_secret_keys_recursive(value: &Value, depth: usize) -> Result
             for (key, child) in map {
                 let normalized: String = key
                     .chars()
-                    .map(|c| if c == '-' { '_' } else { c.to_ascii_lowercase() })
+                    .map(|c| {
+                        if c == '-' {
+                            '_'
+                        } else {
+                            c.to_ascii_lowercase()
+                        }
+                    })
                     .collect();
                 if FORBIDDEN_SECRET_KEYS.contains(&normalized.as_str()) {
                     return Err(SiteError::UnknownField);
@@ -227,7 +233,10 @@ fn optional_boolean(fields: &Fields, name: &'static str) -> Result<Option<bool>,
     }
 }
 
-fn optional_digest(fields: &Fields, name: &'static str) -> Result<Option<ContentDigest>, SiteError> {
+fn optional_digest(
+    fields: &Fields,
+    name: &'static str,
+) -> Result<Option<ContentDigest>, SiteError> {
     match fields.get(name) {
         None | Some(Value::Null) => Ok(None),
         Some(_) => digest(fields, name).map(Some),
@@ -356,10 +365,7 @@ fn validate_v2_alert_rule(value: &Value) -> Result<String, SiteError> {
     }
     let _ = optional_boolean(rf, "enabled")?;
     let _ = optional_boolean(rf, "revoked")?;
-    for (set_key, max_items) in [
-        ("zones", MAX_V2_RULE_ZONES),
-        ("kinds", MAX_V2_RULE_KINDS),
-    ] {
+    for (set_key, max_items) in [("zones", MAX_V2_RULE_ZONES), ("kinds", MAX_V2_RULE_KINDS)] {
         if let Some(v) = rf.get(set_key)
             && !matches!(v, Value::Null)
         {
@@ -962,7 +968,11 @@ mod v2_validation_tests {
             .map(|i| format!("\"k{i}\""))
             .collect::<Vec<_>>()
             .join(",");
-        let r_kinds = v2_rule("rule:kinds", "https://hooks.example.test/a", &format!("\"kinds\":[{kinds}]"));
+        let r_kinds = v2_rule(
+            "rule:kinds",
+            "https://hooks.example.test/a",
+            &format!("\"kinds\":[{kinds}]"),
+        );
         assert_eq!(
             parse_manifest(v2_manifest(&format!("\"alert_rules\":[{r_kinds}]")).as_bytes()).err(),
             Some(SiteError::Limit)
@@ -1035,9 +1045,7 @@ mod v2_validation_tests {
         }
 
         // Array lengths above the 64-entry ceiling are rejected with `SiteError::Limit`.
-        let too_many_objects = std::iter::repeat_n("{}", 65)
-            .collect::<Vec<_>>()
-            .join(",");
+        let too_many_objects = std::iter::repeat_n("{}", 65).collect::<Vec<_>>().join(",");
         for key in ["semantic_observers", "watch_contracts"] {
             assert_eq!(
                 parse_manifest(v2_manifest(&format!("\"{key}\":[{too_many_objects}]")).as_bytes())

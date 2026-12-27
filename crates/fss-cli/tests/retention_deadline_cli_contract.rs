@@ -40,8 +40,12 @@ impl OutputUnlocked for std::process::Command {
 }
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
-fn hold_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold") }
-fn event_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event") }
+fn hold_bin() -> std::path::PathBuf {
+    fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold")
+}
+fn event_bin() -> std::path::PathBuf {
+    fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event")
+}
 const SITE: &str = "site:retention-cli";
 
 struct Directory(PathBuf);

@@ -221,7 +221,8 @@ fn exact_success_advances_each_prefix_and_matches_committed_replay() -> TestResu
 }
 
 #[test]
-fn mismatched_receipts_and_uncertain_append_latch_without_publishing_prospective_state() -> TestResult {
+fn mismatched_receipts_and_uncertain_append_latch_without_publishing_prospective_state()
+-> TestResult {
     let fixture = fixture()?;
     let header = &fixture.batches[0];
     for mismatch in ["id", "digest", "sequence", "root", "uncertain"] {

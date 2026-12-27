@@ -330,28 +330,31 @@ fn timed_avc_setup() -> Test<(Directory, String)> {
     let path = directory.0.join("timed-source.h264");
     fs::write(&path, AVC)?;
     let output = run_command(
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-            .arg("import")
-            .arg("--root")
-            .arg(directory.root())
-            .args(["--site", SITE, "--input"])
-            .arg(&path)
-            .args([
-                "--sensor",
-                "sensor:camera",
-                "--stream",
-                "stream:camera",
-                "--receive-time-ns",
-                "2000000000",
-                "--media-format",
-                "annexb",
-                "--capture-start-ns",
-                "100000000",
-                "--capture-uncertainty-ns",
-                "1000",
-                "--assumed-fps",
-                "10",
-            ]),
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-file",
+        ))
+        .arg("import")
+        .arg("--root")
+        .arg(directory.root())
+        .args(["--site", SITE, "--input"])
+        .arg(&path)
+        .args([
+            "--sensor",
+            "sensor:camera",
+            "--stream",
+            "stream:camera",
+            "--receive-time-ns",
+            "2000000000",
+            "--media-format",
+            "annexb",
+            "--capture-start-ns",
+            "100000000",
+            "--capture-uncertainty-ns",
+            "1000",
+            "--assumed-fps",
+            "10",
+        ]),
     )?;
     let imported = fields(&successful(output)?)?;
     let identity = one(&imported, "import_identity")?.to_owned();

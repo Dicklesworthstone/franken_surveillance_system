@@ -205,7 +205,6 @@ impl HydrationArtifact {
         Ok(expansion)
     }
 
-
     /// Canonical content type for a descriptor-bound H0 identity artifact.
     pub const H0_CONTENT_TYPE: &'static str = "application/vnd.fss.h0-identity+canonical";
 

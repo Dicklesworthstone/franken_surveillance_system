@@ -7,9 +7,9 @@
 //! matching the scalar reference decoders to `0 LSB`, and provides checked wrappers that fall
 //! back automatically to the deterministic scalar reference on any parity discrepancy.
 
-use std::simd::{Select, Simd};
 use std::simd::cmp::{SimdOrd, SimdPartialOrd};
 use std::simd::num::SimdInt;
+use std::simd::{Select, Simd};
 
 use crate::tables::DST_MATRIX;
 
@@ -196,12 +196,7 @@ pub fn inverse_1d_checked(
 
 /// Safe `core::simd` horizontal FIR interpolation (`4`-tap chroma or `8`-tap luma) over one row
 /// of width `w`: `out[i] = (sum_t coeffs[t] * row[i + t]) >> shift`.
-pub fn interpolate_horiz_row_simd(
-    row: &[i32],
-    coeffs: &[i32],
-    shift: u32,
-    out: &mut [i32],
-) {
+pub fn interpolate_horiz_row_simd(row: &[i32], coeffs: &[i32], shift: u32, out: &mut [i32]) {
     let w = out.len();
     let shift_v8 = Simd::<i32, 8>::splat(shift as i32);
     let shift_v4 = Simd::<i32, 4>::splat(shift as i32);
@@ -338,7 +333,12 @@ pub fn deblock_luma_weak_4lines_simd(
 
 /// Scalar reference for deterministic Q10 fixed-point BT.601/BT.709 YCbCr -> RGB conversion.
 #[must_use]
-pub const fn ycbcr_to_rgb_scalar_pixel(colorimetry: YcbcrColorimetry, y: u8, cb: u8, cr: u8) -> [u8; 3] {
+pub const fn ycbcr_to_rgb_scalar_pixel(
+    colorimetry: YcbcrColorimetry,
+    y: u8,
+    cb: u8,
+    cr: u8,
+) -> [u8; 3] {
     let cb_off = (cb as i32) - 128;
     let cr_off = (cr as i32) - 128;
     let (r, g, b) = match colorimetry {
@@ -492,11 +492,15 @@ pub fn ycbcr420_to_rgb_simd(
             };
             let cb_off = Simd::<i32, 8>::from_array(cb_arr) - v128;
             let cr_off = Simd::<i32, 8>::from_array(cr_arr) - v128;
-            let r = (yv + ((v_rv * cr_off + v512) >> v10)).simd_clamp(v0, v255).to_array();
+            let r = (yv + ((v_rv * cr_off + v512) >> v10))
+                .simd_clamp(v0, v255)
+                .to_array();
             let g = (yv - ((v_gu * cb_off + v_gv * cr_off + v512) >> v10))
                 .simd_clamp(v0, v255)
                 .to_array();
-            let b = (yv + ((v_bu * cb_off + v512) >> v10)).simd_clamp(v0, v255).to_array();
+            let b = (yv + ((v_bu * cb_off + v512) >> v10))
+                .simd_clamp(v0, v255)
+                .to_array();
             for lane in 0..8 {
                 rgb.push(r[lane] as u8);
                 rgb.push(g[lane] as u8);

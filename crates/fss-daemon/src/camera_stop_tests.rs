@@ -325,30 +325,60 @@ fn start_receipt_verifies_live_transport_and_replays_without_reconnecting() -> T
     supervisor.process_control_commands_step(START_NS + 1, TimestampNs(START_NS + 1))?;
     assert_eq!(controls[0].active_session_count(), 0);
     let key = ContentDigest::sha256(b"start verified transport");
-    assert!(matches!(keyed_start(&mut client, key)?, IpcResponse::ControlAccepted { .. }));
+    assert!(matches!(
+        keyed_start(&mut client, key)?,
+        IpcResponse::ControlAccepted { .. }
+    ));
     supervisor.process_control_commands_step(START_NS + 2, TimestampNs(START_NS + 2))?;
     assert_eq!(controls[0].active_session_count(), 1);
     let outcome = replayed(keyed_start(&mut client, key)?, false)?;
     let ControlPostcondition::CameraStartConnected {
-        stream_generation, already_active: false,
-        liveness_digest, liveness_commit_sequence,
-    } = outcome.postcondition else {
+        stream_generation,
+        already_active: false,
+        liveness_digest,
+        liveness_commit_sequence,
+    } = outcome.postcondition
+    else {
         return Err("expected verified local connection, not a source continuity claim".into());
     };
     assert!(stream_generation > 0);
-    let live = supervisor.storage.projection().try_snapshot_latest()?
-        .get_sensor_liveness(&sid).ok_or("missing connection boundary")?.clone();
+    let live = supervisor
+        .storage
+        .projection()
+        .try_snapshot_latest()?
+        .get_sensor_liveness(&sid)
+        .ok_or("missing connection boundary")?
+        .clone();
     assert_eq!(live.record_digest, liveness_digest);
     assert_eq!(live.committed_sequence, liveness_commit_sequence);
-    assert_ne!(live.state, fss_projection_store::SensorLivenessStatus::Offline);
+    assert_ne!(
+        live.state,
+        fss_projection_store::SensorLivenessStatus::Offline
+    );
     let before_connections = controls[0].total_connections();
-    let history_head = supervisor.control_shared.as_ref().ok_or("owner")?
-        .control_history(2)?.ok_or("history")?.head;
+    let history_head = supervisor
+        .control_shared
+        .as_ref()
+        .ok_or("owner")?
+        .control_history(2)?
+        .ok_or("history")?
+        .head;
     let again = replayed(keyed_start(&mut client, key)?, false)?;
-    assert!(matches!(again.postcondition, ControlPostcondition::CameraStartConnected { .. }));
+    assert!(matches!(
+        again.postcondition,
+        ControlPostcondition::CameraStartConnected { .. }
+    ));
     assert_eq!(controls[0].total_connections(), before_connections);
-    assert_eq!(supervisor.control_shared.as_ref().ok_or("owner")?
-        .control_history(2)?.ok_or("history")?.head, history_head);
+    assert_eq!(
+        supervisor
+            .control_shared
+            .as_ref()
+            .ok_or("owner")?
+            .control_history(2)?
+            .ok_or("history")?
+            .head,
+        history_head
+    );
     drop(client);
     supervisor.shutdown_graceful()?;
     Ok(())
@@ -360,15 +390,20 @@ fn already_active_start_is_idempotent_without_new_generation() -> TestResult {
     let (mut supervisor, controls) = start_supervisor(&dir, 4)?;
     let mut client = connect(&dir.0)?;
     let connections = controls[0].total_connections();
-    let generation = supervisor.sensors.get(&SensorId::parse("sensor:a")?)
-        .ok_or("camera")?.stream_generation;
+    let generation = supervisor
+        .sensors
+        .get(&SensorId::parse("sensor:a")?)
+        .ok_or("camera")?
+        .stream_generation;
     let key = ContentDigest::sha256(b"already active start");
     keyed_start(&mut client, key)?;
     supervisor.process_control_commands_step(START_NS + 1, TimestampNs(START_NS + 1))?;
     let observed = replayed(keyed_start(&mut client, key)?, false)?;
-    assert!(matches!(observed.postcondition, ControlPostcondition::CameraStartConnected {
+    assert!(
+        matches!(observed.postcondition, ControlPostcondition::CameraStartConnected {
         stream_generation, already_active: true, ..
-    } if stream_generation == generation));
+    } if stream_generation == generation)
+    );
     assert_eq!(controls[0].total_connections(), connections);
     drop(client);
     supervisor.shutdown_graceful()?;

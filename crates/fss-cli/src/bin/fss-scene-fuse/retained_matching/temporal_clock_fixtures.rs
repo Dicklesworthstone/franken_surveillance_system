@@ -32,7 +32,9 @@ fn at<'a>(value: &'a mut Value, keys: &[&str]) -> Test<&'a mut Value> {
     }
 }
 
-pub(in crate::legacy_bins::fss_scene_fuse::retained_matching) fn calibration(camera: u64) -> ContentDigest {
+pub(in crate::legacy_bins::fss_scene_fuse::retained_matching) fn calibration(
+    camera: u64,
+) -> ContentDigest {
     h(format!("temporal-clock-calibration-{camera}"))
 }
 

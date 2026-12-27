@@ -121,17 +121,13 @@ pub fn decode_and_verify_retained_belief<'a>(
             maximum: limits.max_encoded_bytes,
         });
     }
-    let offered =
-        DerivedBelief::from_canonical_bytes_at_anchor(encoded, &ledger.current().anchor).map_err(
-            |error| match error {
-                ContractError::StaleAnchor | ContractError::DerivedBeliefAnchorMismatch => {
-                    RetainedBeliefIntakeError::Verification(BeliefVerificationError::Contract(
-                        error,
-                    ))
-                }
-                other => RetainedBeliefIntakeError::Decode(other),
-            },
-        )?;
+    let offered = DerivedBelief::from_canonical_bytes_at_anchor(encoded, &ledger.current().anchor)
+        .map_err(|error| match error {
+            ContractError::StaleAnchor | ContractError::DerivedBeliefAnchorMismatch => {
+                RetainedBeliefIntakeError::Verification(BeliefVerificationError::Contract(error))
+            }
+            other => RetainedBeliefIntakeError::Decode(other),
+        })?;
     verify_derived_belief(&offered, ledger, store, engine, limits.verification)
         .map_err(RetainedBeliefIntakeError::Verification)
 }

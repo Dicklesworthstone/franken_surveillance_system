@@ -46,12 +46,15 @@ fn args(paired: bool, bytes: &[u8]) -> Vec<String> {
     ]
 }
 fn run(args: &[String], bytes: &[u8]) -> Test<Output> {
-    let mut child = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-fusion-profile"))
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let mut child = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-fusion-profile",
+    ))
+    .args(args)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()?;
     // Every test document fits a bounded pipe payload except the explicit oversize test.
     // A broken pipe is expected when pure argument validation or the byte bound refuses.
     let mut input = child.stdin.take().ok_or("missing child stdin")?;

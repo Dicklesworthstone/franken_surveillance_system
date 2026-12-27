@@ -25,9 +25,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::aes_gcm::{Aes128Gcm, Aes256Gcm};
 use super::ed25519::Ed25519SigningKey;
-use super::sha384::{
-    Sha384Hasher, hkdf_sha384_expand, hkdf_sha384_extract, hmac_sha384, sha384,
-};
+use super::sha384::{Sha384Hasher, hkdf_sha384_expand, hkdf_sha384_extract, hmac_sha384, sha384};
 use super::x509::{
     ERR_NOTIFY_TLS_CERT_001, MAX_CERT_CHAIN_LEN, TLS_SIG_ECDSA_SECP256R1_SHA256,
     TLS_SIG_ECDSA_SECP384R1_SHA384, TLS_SIG_ED25519, TLS_SIG_RSA_PKCS1_SHA256,
@@ -322,9 +320,7 @@ impl Tls13Error {
                     crate::net::tls13::ERR_TLS_CERT_VERIFY
                 }
             }
-            Self::Protocol(msg)
-                if msg.contains("downgrade") || msg.contains("non-TLS 1.3") =>
-            {
+            Self::Protocol(msg) if msg.contains("downgrade") || msg.contains("non-TLS 1.3") => {
                 crate::net::tls13::ERR_TLS_DOWNGRADE_REFUSED
             }
             Self::PeerAlert {
@@ -580,8 +576,13 @@ impl<S: Read + Write> Tls13Stream<S> {
         let client_sk =
             X25519SecretKey::generate(entropy).map_err(|_| Tls13Error::EntropyFailed)?;
         let client_pk = client_sk.public_key();
-        let ch1_msg =
-            build_client_hello(&client_random, server_name, &client_pk, alpn_protocols, None);
+        let ch1_msg = build_client_hello(
+            &client_random,
+            server_name,
+            &client_pk,
+            alpn_protocols,
+            None,
+        );
 
         write_plaintext_record(&mut stream, CONTENT_HANDSHAKE, &ch1_msg)?;
         stream.flush()?;
@@ -1068,7 +1069,10 @@ impl<S: Read + Write> Tls13Stream<S> {
 
     fn flush_pending_writes_blocking(&mut self) -> Result<(), Tls13Error> {
         if self.raw_send_pos < self.raw_send_buf.len() {
-            if let Err(err) = self.inner.write_all(&self.raw_send_buf[self.raw_send_pos..]) {
+            if let Err(err) = self
+                .inner
+                .write_all(&self.raw_send_buf[self.raw_send_pos..])
+            {
                 self.fatal = true;
                 return Err(Tls13Error::Io(err));
             }
@@ -1556,8 +1560,7 @@ impl<S: Read + Write> Tls13Stream<S> {
                     self.key_updates_received += 1;
                     self.post_hs_buf[..5].zeroize();
                     self.post_hs_buf.drain(..5);
-                    let next_recv =
-                        next_traffic_secret(self.cipher_suite, &self.recv_app_secret)?;
+                    let next_recv = next_traffic_secret(self.cipher_suite, &self.recv_app_secret)?;
                     self.recv_cipher = TrafficCipher::from_secret(self.cipher_suite, &next_recv)?;
                     self.recv_app_secret = next_recv;
                     // RFC 8446 §4.6.3 / §6.1: after sending `close_notify`, no further records may
@@ -1585,9 +1588,7 @@ impl<S: Read + Write> Tls13Stream<S> {
                             {
                                 self.flush_pending_writes_blocking()?;
                             }
-                            let rec = self
-                                .send_cipher
-                                .encrypt_record(CONTENT_HANDSHAKE, &reply)?;
+                            let rec = self.send_cipher.encrypt_record(CONTENT_HANDSHAKE, &reply)?;
                             self.inner.write_all(&rec)?;
                             self.inner_flush_pending = true;
                             self.flush_inner_blocking()?;
@@ -1762,9 +1763,7 @@ fn tls13_error_to_io(err: Tls13Error) -> io::Error {
         Tls13Error::Certificate(x509_err) => {
             io::Error::new(io::ErrorKind::InvalidData, x509_err.to_string())
         }
-        Tls13Error::BudgetExceeded(detail) => {
-            io::Error::new(io::ErrorKind::InvalidData, detail)
-        }
+        Tls13Error::BudgetExceeded(detail) => io::Error::new(io::ErrorKind::InvalidData, detail),
         Tls13Error::EntropyFailed => io::Error::other("TLS 1.3 entropy source failed"),
         Tls13Error::Protocol(detail) => io::Error::new(io::ErrorKind::InvalidData, detail),
     }
@@ -2002,7 +2001,8 @@ fn derive_secret(
     label: &[u8],
     hash: &SecretBuf,
 ) -> Result<SecretBuf, Tls13Error> {
-    let expanded = hkdf_expand_label_suite(suite, secret, label, hash.as_slice(), suite.hash_len())?;
+    let expanded =
+        hkdf_expand_label_suite(suite, secret, label, hash.as_slice(), suite.hash_len())?;
     let mut out = SecretBuf::zeroed(suite.hash_len());
     out.bytes[..suite.hash_len()].copy_from_slice(&expanded);
     Ok(out)
@@ -2040,10 +2040,7 @@ fn derive_app_secrets(
     ))
 }
 
-fn next_traffic_secret(
-    suite: CipherSuite,
-    current: &SecretBuf,
-) -> Result<SecretBuf, Tls13Error> {
+fn next_traffic_secret(suite: CipherSuite, current: &SecretBuf) -> Result<SecretBuf, Tls13Error> {
     let expanded = hkdf_expand_label_suite(suite, current, b"traffic upd", &[], suite.hash_len())?;
     let mut next = SecretBuf::zeroed(suite.hash_len());
     next.bytes[..suite.hash_len()].copy_from_slice(&expanded);

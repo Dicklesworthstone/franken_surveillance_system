@@ -316,21 +316,36 @@ pub fn crop_verifier_graph() -> Result<ModelIrGraph, CropVerifierPackageError> {
             Shape::new(vec![16, 3, 3, 3])?,
             g,
         )?)
-        .add_input(TensorPort::new("stem_b", DType::F32, Shape::new(vec![16])?, g)?)
+        .add_input(TensorPort::new(
+            "stem_b",
+            DType::F32,
+            Shape::new(vec![16])?,
+            g,
+        )?)
         .add_input(TensorPort::new(
             "dw_w",
             DType::F32,
             Shape::new(vec![16, 1, 3, 3])?,
             g,
         )?)
-        .add_input(TensorPort::new("dw_b", DType::F32, Shape::new(vec![16])?, g)?)
+        .add_input(TensorPort::new(
+            "dw_b",
+            DType::F32,
+            Shape::new(vec![16])?,
+            g,
+        )?)
         .add_input(TensorPort::new(
             "pw_w",
             DType::F32,
             Shape::new(vec![24, 16, 1, 1])?,
             g,
         )?)
-        .add_input(TensorPort::new("pw_b", DType::F32, Shape::new(vec![24])?, g)?)
+        .add_input(TensorPort::new(
+            "pw_b",
+            DType::F32,
+            Shape::new(vec![24])?,
+            g,
+        )?)
         .add_input(TensorPort::new(
             "head_w",
             DType::F32,
@@ -553,9 +568,7 @@ pub fn crop_verifier_parameters() -> BTreeMap<String, Vec<f32>> {
     // 2. dw_w: [16, 1, 3, 3], dw_b: [16] — smooth spatial Gaussian-like 3x3 aggregation
     let mut dw_w = vec![0.0_f32; 16 * 9];
     let dw_b = vec![0.0_f32; 16];
-    let kernel3x3 = [
-        0.05_f32, 0.125, 0.05, 0.125, 0.30, 0.125, 0.05, 0.125, 0.05,
-    ];
+    let kernel3x3 = [0.05_f32, 0.125, 0.05, 0.125, 0.30, 0.125, 0.05, 0.125, 0.05];
     for c in 0..16 {
         dw_w[c * 9..(c + 1) * 9].copy_from_slice(&kernel3x3);
     }
@@ -714,7 +727,10 @@ pub fn build_crop_verifier_package() -> Result<Vec<u8>, CropVerifierPackageError
         ModelPackageArtifact::new(WEIGHTS_ARTIFACT, weights_bytes)?,
         ModelPackageArtifact::new(GRAPH_ARTIFACT, graph_bytes)?,
         ModelPackageArtifact::new(CROP_VERIFIER_SPEC_ARTIFACT, spec_bytes)?,
-        ModelPackageArtifact::new(LICENSE_ARTIFACT, CROP_VERIFIER_LICENSE_TEXT.as_bytes().to_vec())?,
+        ModelPackageArtifact::new(
+            LICENSE_ARTIFACT,
+            CROP_VERIFIER_LICENSE_TEXT.as_bytes().to_vec(),
+        )?,
     ];
     let digest_of = |name: &'static str| {
         artifacts
@@ -803,7 +819,8 @@ impl VerifiedCropVerifierPackage {
             return Err(CropVerifierPackageError::Limit);
         }
         let archive_digest = ContentDigest::sha256(bytes);
-        if expected_digest.algorithm() != DigestAlgorithm::Sha256 || archive_digest != expected_digest
+        if expected_digest.algorithm() != DigestAlgorithm::Sha256
+            || archive_digest != expected_digest
         {
             return Err(CropVerifierPackageError::DigestMismatch);
         }
@@ -940,11 +957,14 @@ impl VerifiedCropVerifierPackage {
     ) -> Result<CropVerifierPrediction, ExecError> {
         let mut inputs = vec![(CROP_VERIFIER_IMAGE_INPUT.to_owned(), crop_tensor.clone())];
         for (name, vals) in &self.parameters {
-            let port = self.graph.find_input(name).ok_or_else(|| ExecError::ShapeMismatch {
-                node_id: "crop-verifier".to_owned(),
-                op_id: "INPUT",
-                reason: format!("missing port '{name}'"),
-            })?;
+            let port = self
+                .graph
+                .find_input(name)
+                .ok_or_else(|| ExecError::ShapeMismatch {
+                    node_id: "crop-verifier".to_owned(),
+                    op_id: "INPUT",
+                    reason: format!("missing port '{name}'"),
+                })?;
             inputs.push((
                 name.clone(),
                 Tensor::from_values(port.shape().clone(), vals, self.graph.generation())?,
@@ -1002,10 +1022,7 @@ pub fn decode_prediction(logits_slice: &[f32]) -> Result<CropVerifierPrediction,
     }
     let mut logits = [0.0_f32; 5];
     logits.copy_from_slice(logits_slice);
-    let max_l = logits
-        .iter()
-        .copied()
-        .fold(f32::NEG_INFINITY, f32::max);
+    let max_l = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let mut exps = [0.0_f32; 5];
     let mut sum = 0.0_f32;
     for (i, &v) in logits.iter().enumerate() {

@@ -516,14 +516,12 @@ pub fn dispatch_pushover(
         Some(timestamp_str.len()),
         Some(1), // '}'
     ] {
-        json_cap = part
-            .and_then(|n| json_cap.checked_add(n))
-            .ok_or_else(|| {
-                NotifyError::pre_send(
-                    ERR_NOTIFY_TRANSPORT_001,
-                    "HTTP request exceeds max_request_bytes",
-                )
-            })?;
+        json_cap = part.and_then(|n| json_cap.checked_add(n)).ok_or_else(|| {
+            NotifyError::pre_send(
+                ERR_NOTIFY_TRANSPORT_001,
+                "HTTP request exceeds max_request_bytes",
+            )
+        })?;
     }
     if let Some((b64, receipt_text)) = &visual_fields {
         for part in [
@@ -532,14 +530,12 @@ pub fn dispatch_pushover(
             Some(",\"h3_receipt_digest\":".len()),
             json_str_encoded_len(receipt_text),
         ] {
-            json_cap = part
-                .and_then(|n| json_cap.checked_add(n))
-                .ok_or_else(|| {
-                    NotifyError::pre_send(
-                        ERR_NOTIFY_TRANSPORT_001,
-                        "HTTP request exceeds max_request_bytes",
-                    )
-                })?;
+            json_cap = part.and_then(|n| json_cap.checked_add(n)).ok_or_else(|| {
+                NotifyError::pre_send(
+                    ERR_NOTIFY_TRANSPORT_001,
+                    "HTTP request exceeds max_request_bytes",
+                )
+            })?;
         }
     }
     if json_cap > limits.max_request_bytes {

@@ -150,7 +150,10 @@ fn rc_t13_frankentui_virtual_terminal_navigation_and_ipc_disconnect_reconnecting
     assert!(plain1.contains("[*5] DBSP BLIND-SPOT CUTS"));
     let delta_ansi = vt1.diff_ansi(Some(&vt0));
     assert!(!delta_ansi.is_empty());
-    assert!(delta_ansi.len() < full_ansi.len(), "diff ANSI must emit only changed rows");
+    assert!(
+        delta_ansi.len() < full_ansi.len(),
+        "diff ANSI must emit only changed rows"
+    );
 
     // 3. Adversarial mid-session daemon IPC disconnect -> non-blocking Reconnecting state!
     state.handle_input(CockpitInput::IpcDisconnected("uds_eof".to_owned()));
@@ -303,7 +306,9 @@ fn rc_t13_loopback_masked_mjpeg_stream_enforces_auth_and_zeroes_canary_pixels() 
         .position(|w| w == b"\r\n\r\n")
         .ok_or("missing HTTP header terminator")?;
     let resp_head = std::str::from_utf8(&resp_bytes[..resp_head_end])?;
-    assert!(resp_head.contains(&format!("multipart/x-mixed-replace; boundary={MJPEG_BOUNDARY}")));
+    assert!(resp_head.contains(&format!(
+        "multipart/x-mixed-replace; boundary={MJPEG_BOUNDARY}"
+    )));
     let body = &resp_bytes[resp_head_end + 4..];
 
     // Extract JPEG payload from multipart part and decode via pure-Rust RGB JPEG decoder.

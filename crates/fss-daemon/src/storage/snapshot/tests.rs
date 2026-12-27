@@ -375,7 +375,9 @@ fn newer_identical_import_cannot_reuse_an_older_catalog_generation() -> TestResu
         .pack_store
         .read_verified_with_budget(&original.source.media_chunk_digest, &budget)?;
     storage.combiner.submit(CommitProposal {
-        request_digest: ContentDigest::sha256(b"new canonical revision of identical snapshot bytes"),
+        request_digest: ContentDigest::sha256(
+            b"new canonical revision of identical snapshot bytes",
+        ),
         sensor_scope: requested.sensor_id.as_str().to_owned(),
         batch_id_prefix: "snapshot-identical-reimport".to_owned(),
         objects: vec![

@@ -403,12 +403,17 @@ pub trait V4l2KernelTransport {
 /// Validates that an already-opened file descriptor is a genuine Linux `video4linux` character
 /// device (`S_IFCHR`, major `81`) — refusing POSIX FIFOs, regular files, sockets, and pipes
 /// fail-closed with `ERR-UVC-QUERYCAP-FAILED` (`ENOTTY = 25`).
-pub fn verify_open_v4l2_char_device(file: &File, path: &Path) -> Result<(u64, u64), V4l2TransportError> {
-    let meta = file.metadata().map_err(|err| V4l2TransportError::QueryCapFailed {
-        errno: err.raw_os_error().unwrap_or(LINUX_ERRNO_ENOTTY),
-        stable_id: ERR_UVC_QUERYCAP_FAILED,
-        detail: format!("fstat failed for {}: {err}", path.display()),
-    })?;
+pub fn verify_open_v4l2_char_device(
+    file: &File,
+    path: &Path,
+) -> Result<(u64, u64), V4l2TransportError> {
+    let meta = file
+        .metadata()
+        .map_err(|err| V4l2TransportError::QueryCapFailed {
+            errno: err.raw_os_error().unwrap_or(LINUX_ERRNO_ENOTTY),
+            stable_id: ERR_UVC_QUERYCAP_FAILED,
+            detail: format!("fstat failed for {}: {err}", path.display()),
+        })?;
     #[cfg(unix)]
     {
         let ft = meta.file_type();
@@ -502,7 +507,10 @@ impl LinuxCharV4l2Transport {
                     Err(V4l2TransportError::QueryCapFailed {
                         errno: LINUX_ERRNO_ENOTTY,
                         stable_id: ERR_UVC_QUERYCAP_FAILED,
-                        detail: format!("invalid V4L2 device path {}: {other}", device_path.display()),
+                        detail: format!(
+                            "invalid V4L2 device path {}: {other}",
+                            device_path.display()
+                        ),
                     })
                 }
             };
@@ -521,11 +529,13 @@ impl LinuxCharV4l2Transport {
         opts.read(true);
         #[cfg(unix)]
         opts.custom_flags(LINUX_O_NONBLOCK);
-        let file = opts.open(&device_path).map_err(|err| V4l2TransportError::QueryCapFailed {
-            errno: err.raw_os_error().unwrap_or(LINUX_ERRNO_ENODEV),
-            stable_id: ERR_UVC_QUERYCAP_FAILED,
-            detail: format!("open {} failed: {err}", device_path.display()),
-        })?;
+        let file = opts
+            .open(&device_path)
+            .map_err(|err| V4l2TransportError::QueryCapFailed {
+                errno: err.raw_os_error().unwrap_or(LINUX_ERRNO_ENODEV),
+                stable_id: ERR_UVC_QUERYCAP_FAILED,
+                detail: format!("open {} failed: {err}", device_path.display()),
+            })?;
 
         let (_major, minor) = verify_open_v4l2_char_device(&file, &device_path)?;
 
@@ -541,7 +551,10 @@ impl LinuxCharV4l2Transport {
     }
 
     fn sysfs_name(&self) -> Option<String> {
-        let path = PathBuf::from(format!("/sys/dev/char/{LINUX_V4L2_CHAR_MAJOR}:{}/name", self.minor));
+        let path = PathBuf::from(format!(
+            "/sys/dev/char/{LINUX_V4L2_CHAR_MAJOR}:{}/name",
+            self.minor
+        ));
         fs::read_to_string(path).ok().map(|s| s.trim().to_owned())
     }
 }
@@ -608,9 +621,7 @@ impl V4l2KernelTransport for LinuxCharV4l2Transport {
             });
         }
         let bytes_per_line = request.width.saturating_mul(2);
-        let size_image = request
-            .max_frame_bytes
-            .min(u32::MAX as usize) as u32;
+        let size_image = request.max_frame_bytes.min(u32::MAX as usize) as u32;
         let negotiated = V4l2NegotiatedFormat {
             fourcc: request.fourcc,
             width: request.width,
@@ -1045,10 +1056,12 @@ impl V4l2KernelTransport for HindsightReplayTransport {
                     payload,
                 })
             }
-            Some(HindsightV4l2Event::Unplugged { errno, .. }) => Err(V4l2TransportError::Unplugged {
-                errno,
-                cause: "enodev",
-            }),
+            Some(HindsightV4l2Event::Unplugged { errno, .. }) => {
+                Err(V4l2TransportError::Unplugged {
+                    errno,
+                    cause: "enodev",
+                })
+            }
             None => Err(V4l2TransportError::Unplugged {
                 errno: LINUX_ERRNO_ENODEV,
                 cause: "eof",
@@ -1158,13 +1171,15 @@ impl V4l2KernelTransport for V4l2FixtureTransport {
         request: V4l2FormatRequest,
     ) -> Result<V4l2NegotiatedFormat, V4l2TransportError> {
         self.trace.push(V4l2IoctlOp::SetFmt);
-        Ok(self.forced_negotiated_format.unwrap_or(V4l2NegotiatedFormat {
-            fourcc: request.fourcc,
-            width: request.width,
-            height: request.height,
-            bytes_per_line: request.width.saturating_mul(2),
-            size_image: request.max_frame_bytes.min(u32::MAX as usize) as u32,
-        }))
+        Ok(self
+            .forced_negotiated_format
+            .unwrap_or(V4l2NegotiatedFormat {
+                fourcc: request.fourcc,
+                width: request.width,
+                height: request.height,
+                bytes_per_line: request.width.saturating_mul(2),
+                size_image: request.max_frame_bytes.min(u32::MAX as usize) as u32,
+            }))
     }
 
     fn req_bufs(&mut self, count: u32) -> Result<u32, V4l2TransportError> {
@@ -1508,8 +1523,12 @@ impl<T: V4l2KernelTransport> V4l2NegotiatedSession<T> {
                         });
                     }
 
-                    let earliest = frame.wall_bracket_before_ns.min(frame.wall_bracket_after_ns);
-                    let latest = frame.wall_bracket_before_ns.max(frame.wall_bracket_after_ns);
+                    let earliest = frame
+                        .wall_bracket_before_ns
+                        .min(frame.wall_bracket_after_ns);
+                    let latest = frame
+                        .wall_bracket_before_ns
+                        .max(frame.wall_bracket_after_ns);
                     let evidence_interval = CaptureInterval {
                         earliest: TimestampNs(earliest),
                         latest: TimestampNs(latest),

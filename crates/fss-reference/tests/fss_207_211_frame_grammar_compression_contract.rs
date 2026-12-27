@@ -30,10 +30,10 @@ use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use fss_core::{
-    ActionAffordance, AffordanceClass, AgentView, BudgetVector, Completeness,
-    CompressionLossClass, CompressionStopReason, CompressionTransform, CompressionTransformKind,
-    ContentDigest, ExpansionHandle, HandoffId, KnowledgeCell, KnowledgeCellParams, KnowledgeState,
-    LedgerAnchor, MissionId, ObligationId, OrientBudget, PossibleWorld, PrincipalId, ProvenanceClass,
+    ActionAffordance, AffordanceClass, AgentView, BudgetVector, Completeness, CompressionLossClass,
+    CompressionStopReason, CompressionTransform, CompressionTransformKind, ContentDigest,
+    ExpansionHandle, HandoffId, KnowledgeCell, KnowledgeCellParams, KnowledgeState, LedgerAnchor,
+    MissionId, ObligationId, OrientBudget, PossibleWorld, PrincipalId, ProvenanceClass,
     ResourcePressure, SessionId, SituationCapsule, SituationFrame, TimestampNs, WorldEnvelope,
     orient_projection, reference_contract_basis,
 };
@@ -335,7 +335,12 @@ fn fss_207_situation_frame_grammar_and_capsule_sections_verify_and_project() -> 
         pub_1.control_envelope.blocked_affordance_ids,
         BTreeSet::from(["aff:alert:commit".to_owned()])
     );
-    assert!(pub_1.compression_receipt.critical_preservation.is_lossless());
+    assert!(
+        pub_1
+            .compression_receipt
+            .critical_preservation
+            .is_lossless()
+    );
     // Lossless redundancy deduplication recorded the duplicate at_risk entry cleanly.
     assert!(!pub_1.redundancy_records().is_empty());
     // No omissions occurred under generous 1,200-token budget -> Complete & no continuation needed.
@@ -409,7 +414,12 @@ fn fss_211_context_pack_budget_truncation_source_omissions_and_counterfactuals()
     assert!(!tight_pub.compression_receipt.omitted_classes.is_empty());
     assert!(!tight_pub.compression_receipt.expansion_handles.is_empty());
     assert!(tight_pub.context_pack.continuation.is_some());
-    assert!(tight_pub.compression_receipt.critical_preservation.is_lossless());
+    assert!(
+        tight_pub
+            .compression_receipt
+            .critical_preservation
+            .is_lossless()
+    );
     let tight_cf = verify_omission_counterfactual(&tight_pub)?;
     assert_eq!(tight_cf.mutants_rejected, tight_cf.critical_item_count);
 
@@ -428,7 +438,9 @@ fn fss_211_context_pack_budget_truncation_source_omissions_and_counterfactuals()
     let refused = project_reference_situation(situation.clone(), &too_small);
     assert!(matches!(
         refused,
-        Err(ReferenceError::Contract(fss_core::ContractError::BudgetExhausted))
+        Err(ReferenceError::Contract(
+            fss_core::ContractError::BudgetExhausted
+        ))
     ));
 
     // 3. SourceOmissions are recorded as explicit bounded omitted domains with priced handles.

@@ -32,7 +32,9 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::atomic::AtomicBool;
 
-use fss_geometry::temporal_alignment::{ClockAlignmentError, ClockAlignmentPair, scan_clock_offsets};
+use fss_geometry::temporal_alignment::{
+    ClockAlignmentError, ClockAlignmentPair, scan_clock_offsets,
+};
 use fss_geometry::temporal_triangulation::{
     TemporalTriangulationError, TemporalTriangulationOptions, TimedCalibratedView,
 };

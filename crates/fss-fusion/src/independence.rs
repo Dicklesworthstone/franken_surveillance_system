@@ -460,18 +460,12 @@ pub fn assess_verifier_independence(
     if a.regime_generation.as_deref() != Some(policy.active_regime_generation.as_str()) {
         missing_or_drift = true;
         shared_domains.insert(format!("regime_drift:{}", policy.active_regime_generation));
-        push_bounded(
-            &mut invalidators,
-            format!("regime_drift:{}", a.verifier_id),
-        );
+        push_bounded(&mut invalidators, format!("regime_drift:{}", a.verifier_id));
     }
     if b.regime_generation.as_deref() != Some(policy.active_regime_generation.as_str()) {
         missing_or_drift = true;
         shared_domains.insert(format!("regime_drift:{}", policy.active_regime_generation));
-        push_bounded(
-            &mut invalidators,
-            format!("regime_drift:{}", b.verifier_id),
-        );
+        push_bounded(&mut invalidators, format!("regime_drift:{}", b.verifier_id));
     }
 
     // 3. Shared model / training / architecture / preprocessing axes.
@@ -623,7 +617,8 @@ pub fn assess_verifier_independence(
     let mut coupling_domains_for_fusion = shared_domains.clone();
     if !class.admits_independent_corroboration() && coupling_domains_for_fusion.is_empty() {
         let pair_tag = canonical_pair_tag(&a.verifier_id, &b.verifier_id);
-        coupling_domains_for_fusion.insert(format!("unqualified_pair:{}:{pair_tag}", class.as_str()));
+        coupling_domains_for_fusion
+            .insert(format!("unqualified_pair:{}:{pair_tag}", class.as_str()));
         push_bounded(
             &mut invalidators,
             format!("missing_sealed_joint_measurement:{pair_tag}"),

@@ -4,7 +4,10 @@
 use super::*;
 
 fn cascade(root: &Path, source: ContentDigest, package: &Path, report: &Path) -> Command {
-    let mut cmd = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-decode-rtp"));
+    let mut cmd = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-decode-rtp",
+    ));
     cmd.args(["cascade", "--root"])
         .arg(root)
         .args(["--site", SITE, "--source-root"])

@@ -36,10 +36,8 @@ struct TempDir {
 impl TempDir {
     fn new(tag: &str) -> TestResult<Self> {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "fss-rc-t02-{tag}-{}-{seq}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("fss-rc-t02-{tag}-{}-{seq}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path)?;
         Ok(Self { path })
@@ -269,10 +267,7 @@ fn rc_t02_quickstart_happy_path_initializes_v2_layout_and_unlocks_doctor_session
     let logger = JsonlLogger::open(test_name)?;
     let tmp = TempDir::new("happy")?;
     let root = tmp.path().join("site-root");
-    let root_s = root
-        .to_str()
-        .ok_or("non-UTF-8 temp path")?
-        .to_owned();
+    let root_s = root.to_str().ok_or("non-UTF-8 temp path")?.to_owned();
 
     // Step 1: Real compiled `fss quickstart` initializes canonical v2 deployment root.
     let (code, stdout, stderr, ms) = run_fss(&[
@@ -300,11 +295,20 @@ fn rc_t02_quickstart_happy_path_initializes_v2_layout_and_unlocks_doctor_session
         &format!("exit={code} stderr_len={}", stderr.len()),
     )?;
     if code != 0 {
-        return Err(format!("fss quickstart failed (code={code}): stdout={stdout} stderr={stderr}").into());
+        return Err(format!(
+            "fss quickstart failed (code={code}): stdout={stdout} stderr={stderr}"
+        )
+        .into());
     }
     let qs_val = parse_json(stdout.trim())?;
-    let qs_obj = qs_val.object().ok_or("quickstart output must be JSON object")?;
-    if qs_obj.get("deployment_layout_initialized").and_then(Value::boolean) != Some(true) {
+    let qs_obj = qs_val
+        .object()
+        .ok_or("quickstart output must be JSON object")?;
+    if qs_obj
+        .get("deployment_layout_initialized")
+        .and_then(Value::boolean)
+        != Some(true)
+    {
         return Err(format!("expected deployment_layout_initialized=true: {stdout}").into());
     }
 
@@ -314,7 +318,11 @@ fn rc_t02_quickstart_happy_path_initializes_v2_layout_and_unlocks_doctor_session
     let layout_text = fs::read_to_string(&layout_path)?;
     let parsed_layout = DeploymentLayoutV2::parse_canonical_text(&layout_text)?;
     if parsed_layout.site_lineage != "site:home-t02" {
-        return Err(format!("unexpected LAYOUT site_lineage: {}", parsed_layout.site_lineage).into());
+        return Err(format!(
+            "unexpected LAYOUT site_lineage: {}",
+            parsed_layout.site_lineage
+        )
+        .into());
     }
     let site_text = fs::read_to_string(&site_path)?;
     let parsed_manifest = SiteManifest::parse_json(&site_text)?;
@@ -323,7 +331,11 @@ fn rc_t02_quickstart_happy_path_initializes_v2_layout_and_unlocks_doctor_session
     }
     for subdir in ["objects", "ledger", "projections", "effects"] {
         if !root.join(subdir).is_dir() {
-            return Err(format!("expected canonical v2 directory {subdir} under {}", root.display()).into());
+            return Err(format!(
+                "expected canonical v2 directory {subdir} under {}",
+                root.display()
+            )
+            .into());
         }
     }
 
@@ -384,7 +396,9 @@ fn rc_t02_quickstart_happy_path_initializes_v2_layout_and_unlocks_doctor_session
         &format!("exit={sess_code} stderr_len={}", sess_err.len()),
     )?;
     if sess_code != 0 || sess_out.contains("ERR-DOCTOR-NOT-A-DEPLOYMENT-001") {
-        return Err(format!("session open failed (code={sess_code}): {sess_out} {sess_err}").into());
+        return Err(
+            format!("session open failed (code={sess_code}): {sess_out} {sess_err}").into(),
+        );
     }
 
     // Step 4: `fss orient --root <dir> --json` succeeds immediately on the fresh root.
@@ -462,9 +476,14 @@ fn rc_t02_quickstart_conflict_safety_and_mismatched_lineage_leave_root_byte_iden
         &format!("exit={code}"),
     )?;
     if !refused_ok {
-        return Err(format!("expected ERR-QUICKSTART-EXISTS-001 refusal, got code={code}: {combined}").into());
+        return Err(format!(
+            "expected ERR-QUICKSTART-EXISTS-001 refusal, got code={code}: {combined}"
+        )
+        .into());
     }
-    if fs::read(root.join("site.json"))? != orig_site || fs::read(root.join("LAYOUT"))? != orig_layout {
+    if fs::read(root.join("site.json"))? != orig_site
+        || fs::read(root.join("LAYOUT"))? != orig_layout
+    {
         return Err("conflict re-run mutated existing site.json or LAYOUT bytes".into());
     }
 
@@ -497,9 +516,13 @@ fn rc_t02_quickstart_conflict_safety_and_mismatched_lineage_leave_root_byte_iden
         &format!("exit={lin_code}"),
     )?;
     if !lin_refused {
-        return Err(format!("expected site_lineage refusal, got code={lin_code}: {lin_combined}").into());
+        return Err(
+            format!("expected site_lineage refusal, got code={lin_code}: {lin_combined}").into(),
+        );
     }
-    if fs::read(root.join("site.json"))? != orig_site || fs::read(root.join("LAYOUT"))? != orig_layout {
+    if fs::read(root.join("site.json"))? != orig_site
+        || fs::read(root.join("LAYOUT"))? != orig_layout
+    {
         return Err("mismatched --force re-run mutated existing site.json or LAYOUT bytes".into());
     }
     Ok(())
@@ -546,7 +569,10 @@ fn rc_t02_quickstart_mid_init_failure_on_corrupt_or_symlinked_layout_leaves_zero
         combined.as_bytes(),
         if failed_cleanly { "pass" } else { "fail" },
         Some("ERR-QUICKSTART-IO-001"),
-        &format!("exit={code} site_json_exists={}", root.join("site.json").exists()),
+        &format!(
+            "exit={code} site_json_exists={}",
+            root.join("site.json").exists()
+        ),
     )?;
     if !failed_cleanly {
         return Err(format!(

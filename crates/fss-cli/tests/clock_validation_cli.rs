@@ -35,14 +35,17 @@ impl Input {
     }
     fn run(&self, work: u64) -> Test<Output> {
         let path = self.0.join("query.json");
-        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-clock-align"))
-            .arg("--input")
-            .arg(&path)
-            .arg("--input-digest")
-            .arg(ContentDigest::sha256(&fs::read(&path)?).to_text())
-            .arg("--work-units")
-            .arg(work.to_string())
-            .output()?)
+        Ok(Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-clock-align",
+        ))
+        .arg("--input")
+        .arg(&path)
+        .arg("--input-digest")
+        .arg(ContentDigest::sha256(&fs::read(&path)?).to_text())
+        .arg("--work-units")
+        .arg(work.to_string())
+        .output()?)
     }
 }
 impl Drop for Input {
@@ -218,9 +221,12 @@ fn insufficient_work_or_relabelled_evidence_returns_no_successful_json_prefix() 
 
 #[test]
 fn help_names_the_validation_profile_and_its_unpruned_interval_policy() -> Test {
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-clock-align"))
-        .arg("--help")
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-clock-align",
+    ))
+    .arg("--help")
+    .output()?;
     assert_eq!(output.status.code(), Some(0));
     let text = std::str::from_utf8(&output.stdout)?;
     assert!(text.contains("fss.clock_validation_query.v1"));

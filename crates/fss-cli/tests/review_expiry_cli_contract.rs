@@ -30,9 +30,15 @@ const SITE: &str = "site:review-expiry-cli";
 const SENSOR: &str = "sensor:review-expiry-cli";
 const OWNER: &str = "principal:local-operator";
 const READER: &str = "principal:reviewer";
-fn event_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event") }
-fn hold_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold") }
-fn export_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-export") }
+fn event_bin() -> std::path::PathBuf {
+    fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event")
+}
+fn hold_bin() -> std::path::PathBuf {
+    fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-hold")
+}
+fn export_bin() -> std::path::PathBuf {
+    fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-export")
+}
 const SOURCE: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../fss-container/tests/fixtures/indexed_avc.mp4"

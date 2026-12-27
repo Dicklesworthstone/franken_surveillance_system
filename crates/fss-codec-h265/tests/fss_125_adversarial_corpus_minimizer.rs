@@ -21,42 +21,58 @@ struct AdversarialCase {
 const H265_CORPUS: [AdversarialCase; 8] = [
     AdversarialCase {
         name: "h265_01_forbidden_zero_bit",
-        bytes: include_bytes!("../../../tests/fixtures/malformed_media/h265/h265_01_forbidden_zero_bit.h265"),
+        bytes: include_bytes!(
+            "../../../tests/fixtures/malformed_media/h265/h265_01_forbidden_zero_bit.h265"
+        ),
         expect_engine_error: Some(DecodeEngineError::MalformedInput),
     },
     AdversarialCase {
         name: "h265_02_zero_temporal_id",
-        bytes: include_bytes!("../../../tests/fixtures/malformed_media/h265/h265_02_zero_temporal_id.h265"),
+        bytes: include_bytes!(
+            "../../../tests/fixtures/malformed_media/h265/h265_02_zero_temporal_id.h265"
+        ),
         expect_engine_error: Some(DecodeEngineError::MalformedInput),
     },
     AdversarialCase {
         name: "h265_03_nonzero_layer_id",
-        bytes: include_bytes!("../../../tests/fixtures/malformed_media/h265/h265_03_nonzero_layer_id.h265"),
+        bytes: include_bytes!(
+            "../../../tests/fixtures/malformed_media/h265/h265_03_nonzero_layer_id.h265"
+        ),
         expect_engine_error: None,
     },
     AdversarialCase {
         name: "h265_04_truncated_sps",
-        bytes: include_bytes!("../../../tests/fixtures/malformed_media/h265/h265_04_truncated_sps.h265"),
+        bytes: include_bytes!(
+            "../../../tests/fixtures/malformed_media/h265/h265_04_truncated_sps.h265"
+        ),
         expect_engine_error: Some(DecodeEngineError::LimitExceeded),
     },
     AdversarialCase {
         name: "h265_05_unsupported_main10",
-        bytes: include_bytes!("../../../tests/fixtures/malformed_media/h265/h265_05_unsupported_main10.h265"),
+        bytes: include_bytes!(
+            "../../../tests/fixtures/malformed_media/h265/h265_05_unsupported_main10.h265"
+        ),
         expect_engine_error: Some(DecodeEngineError::UnsupportedFeature),
     },
     AdversarialCase {
         name: "h265_06_unsupported_422_rext",
-        bytes: include_bytes!("../../../tests/fixtures/malformed_media/h265/h265_06_unsupported_422_rext.h265"),
+        bytes: include_bytes!(
+            "../../../tests/fixtures/malformed_media/h265/h265_06_unsupported_422_rext.h265"
+        ),
         expect_engine_error: Some(DecodeEngineError::UnsupportedFeature),
     },
     AdversarialCase {
         name: "h265_07_slice_missing_params",
-        bytes: include_bytes!("../../../tests/fixtures/malformed_media/h265/h265_07_slice_missing_params.h265"),
+        bytes: include_bytes!(
+            "../../../tests/fixtures/malformed_media/h265/h265_07_slice_missing_params.h265"
+        ),
         expect_engine_error: Some(DecodeEngineError::MissingParameterSet),
     },
     AdversarialCase {
         name: "h265_08_truncated_idr_slice",
-        bytes: include_bytes!("../../../tests/fixtures/malformed_media/h265/h265_08_truncated_idr_slice.h265"),
+        bytes: include_bytes!(
+            "../../../tests/fixtures/malformed_media/h265/h265_08_truncated_idr_slice.h265"
+        ),
         expect_engine_error: None,
     },
 ];
@@ -234,14 +250,13 @@ fn minimize_h265_stream(
 
     let units = split_annex_b_with_start_codes(&best);
     if units.len() >= 2 && probes_used < max_probes {
-        let (kept_units, used1, hit1) =
-            ddmin_vec(&units, max_probes - probes_used, |seq| {
-                let mut joined = Vec::new();
-                for u in seq {
-                    joined.extend_from_slice(u);
-                }
-                predicate(&joined)
-            });
+        let (kept_units, used1, hit1) = ddmin_vec(&units, max_probes - probes_used, |seq| {
+            let mut joined = Vec::new();
+            for u in seq {
+                joined.extend_from_slice(u);
+            }
+            predicate(&joined)
+        });
         probes_used += used1;
         budget_hit |= hit1;
         let mut joined = Vec::new();
@@ -252,9 +267,8 @@ fn minimize_h265_stream(
     }
 
     if best.len() >= 2 && probes_used < max_probes {
-        let (kept_bytes, used2, hit2) = ddmin_vec(&best, max_probes - probes_used, |slice| {
-            predicate(slice)
-        });
+        let (kept_bytes, used2, hit2) =
+            ddmin_vec(&best, max_probes - probes_used, |slice| predicate(slice));
         probes_used += used2;
         budget_hit |= hit2;
         best = kept_bytes;
@@ -285,7 +299,10 @@ fn first_h265_decode_error(bytes: &[u8]) -> Option<DecodeError> {
     dec.finish().err()
 }
 
-fn run_bounded_h265(bytes: &[u8], stream_id: u64) -> Result<(usize, Option<DecodeEngineError>), Box<dyn Error>> {
+fn run_bounded_h265(
+    bytes: &[u8],
+    stream_id: u64,
+) -> Result<(usize, Option<DecodeEngineError>), Box<dyn Error>> {
     let lease = DecodeGenerationLease::for_contract(
         &H265_CONTRACT,
         stream_id,
@@ -318,12 +335,20 @@ fn h265_adversarial_corpus_refused_deterministically_with_zero_corrupt_frames() 
     for (idx, case) in H265_CORPUS.iter().enumerate() {
         let (pics1, err1) = run_bounded_h265(case.bytes, 3250 + idx as u64)?;
         let (pics2, err2) = run_bounded_h265(case.bytes, 4250 + idx as u64)?;
-        assert_eq!(pics1, 0, "{}: corrupt stream must publish 0 frames", case.name);
+        assert_eq!(
+            pics1, 0,
+            "{}: corrupt stream must publish 0 frames",
+            case.name
+        );
         assert_eq!(pics1, pics2, "{}: non-deterministic frame count", case.name);
         assert_eq!(err1, err2, "{}: non-deterministic error", case.name);
         let err = err1.ok_or_else(|| format!("{}: expected typed refusal", case.name))?;
         if let Some(expected) = case.expect_engine_error {
-            assert_eq!(err, expected, "{}: unexpected engine error class", case.name);
+            assert_eq!(
+                err, expected,
+                "{}: unexpected engine error class",
+                case.name
+            );
         } else {
             assert!(
                 matches!(
@@ -372,7 +397,11 @@ fn h265_ddmin_minimizer_shrinks_and_preserves_exact_error_deterministically() ->
         });
 
         assert_eq!(m1.status, MinimizeStatus::Minimized, "{}", case.name);
-        assert_eq!(m1.payload, m2.payload, "{}: ddmin must be deterministic", case.name);
+        assert_eq!(
+            m1.payload, m2.payload,
+            "{}: ddmin must be deterministic",
+            case.name
+        );
         assert!(
             m1.minimized_bytes < m1.original_bytes,
             "{}: expected strict shrink ({} -> {})",

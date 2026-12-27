@@ -68,27 +68,30 @@ fn import(directory: &OwnedDirectory, name: &str, sensor: &str, level: u8) -> Te
     }
     let input = directory.0.join(format!("{name}.mjpeg"));
     fs::write(&input, stream)?;
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(directory.root())
-        .args(["--site", SITE, "--input"])
-        .arg(&input)
-        .args(["--sensor", sensor, "--stream", &format!("stream:{name}")])
-        .args([
-            "--media-format",
-            "mjpeg",
-            "--receive-time-ns",
-            "10000000000000",
-        ])
-        .args([
-            "--capture-start-ns",
-            "1000000000",
-            "--capture-uncertainty-ns",
-            "1000000",
-        ])
-        .args(["--assumed-fps", "10"])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(directory.root())
+    .args(["--site", SITE, "--input"])
+    .arg(&input)
+    .args(["--sensor", sensor, "--stream", &format!("stream:{name}")])
+    .args([
+        "--media-format",
+        "mjpeg",
+        "--receive-time-ns",
+        "10000000000000",
+    ])
+    .args([
+        "--capture-start-ns",
+        "1000000000",
+        "--capture-uncertainty-ns",
+        "1000000",
+    ])
+    .args(["--assumed-fps", "10"])
+    .output()?;
     success(&output);
     Ok(String::from_utf8(output.stdout)?
         .lines()
@@ -97,7 +100,10 @@ fn import(directory: &OwnedDirectory, name: &str, sensor: &str, level: u8) -> Te
 }
 
 fn watch(root: &Path, import_id: &str, zones: &[&str], extra: &[&str]) -> TestResult<Value> {
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ));
     command.arg("watch").arg("--root").arg(root).args([
         "--site",
         SITE,
@@ -136,14 +142,17 @@ fn retain(root: &Path, import_id: &str, zones: &[&str]) -> TestResult {
 }
 
 fn reliability(root: &Path, extra: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg("graph")
-        .arg("reliability")
-        .arg("--root")
-        .arg(root)
-        .args(["--site", SITE])
-        .args(extra)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg("graph")
+    .arg("reliability")
+    .arg("--root")
+    .arg(root)
+    .args(["--site", SITE])
+    .args(extra)
+    .output()?)
 }
 
 fn zone<'a>(report: &'a Value, scope: &str) -> TestResult<&'a Value> {
@@ -276,14 +285,17 @@ fn blindness_bounds_follow_shared_and_separate_circuits() -> TestResult {
 }
 
 fn blind_paths(root: &Path, extra: &[&str]) -> TestResult<Value> {
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg("graph")
-        .arg("blind-paths")
-        .arg("--root")
-        .arg(root)
-        .args(["--site", SITE])
-        .args(extra)
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg("graph")
+    .arg("blind-paths")
+    .arg("--root")
+    .arg(root)
+    .args(["--site", SITE])
+    .args(extra)
+    .output()?;
     success(&output);
     Ok(parse(String::from_utf8(output.stdout)?.trim_end())?)
 }

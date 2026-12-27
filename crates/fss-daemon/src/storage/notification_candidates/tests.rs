@@ -525,7 +525,10 @@ fn corrupt_head_or_predecessor_is_isolated_without_admitting_its_candidate() -> 
         corrupt_metadata(&storage, digest)?;
         let result = page(&storage, &regions, None, 0, 32)?;
         assert_eq!(result.entries.len(), 1);
-        assert_eq!(result.entries[0].candidate.event_id.as_str(), "event:a-valid");
+        assert_eq!(
+            result.entries[0].candidate.event_id.as_str(),
+            "event:a-valid"
+        );
         assert_eq!(result.refusals.len(), 1);
         assert_eq!(result.refusals[0].event_id, next.event_id);
         assert_eq!(result.refusals[0].commit_sequence, receipt.commit_sequence);

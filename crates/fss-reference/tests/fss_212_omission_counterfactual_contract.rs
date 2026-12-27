@@ -158,7 +158,8 @@ fn build_exhaustive_situation() -> TestResult<ReferenceSituation> {
 
     let cell_conflicted = KnowledgeCell::new(KnowledgeCellParams {
         claim_id: "claim:gate:entry-conflict".to_owned(),
-        statement: "RGB person motion at north gate contradicted by closed magnetic reed.".to_owned(),
+        statement: "RGB person motion at north gate contradicted by closed magnetic reed."
+            .to_owned(),
         knowledge_state: KnowledgeState::Conflicted,
         provenance: ProvenanceClass::Derived,
         hypothesis: None,
@@ -171,7 +172,8 @@ fn build_exhaustive_situation() -> TestResult<ReferenceSituation> {
 
     let cell_not_observable = KnowledgeCell::new(KnowledgeCellParams {
         claim_id: "claim:alley:coverage-gap".to_owned(),
-        statement: "Rear alley lacked continuous coverage witness; absence is uncertified.".to_owned(),
+        statement: "Rear alley lacked continuous coverage witness; absence is uncertified."
+            .to_owned(),
         knowledge_state: KnowledgeState::NotObservable,
         provenance: ProvenanceClass::Derived,
         hypothesis: None,
@@ -216,7 +218,8 @@ fn build_exhaustive_situation() -> TestResult<ReferenceSituation> {
 
     let cell_indeterminate = KnowledgeCell::new(KnowledgeCellParams {
         claim_id: "claim:dispatch:lost-ack".to_owned(),
-        statement: "Outbound SMS escalation timed out after send; delivery outcome indeterminate.".to_owned(),
+        statement: "Outbound SMS escalation timed out after send; delivery outcome indeterminate."
+            .to_owned(),
         knowledge_state: KnowledgeState::Indeterminate,
         provenance: ProvenanceClass::Observed,
         hypothesis: None,
@@ -310,7 +313,8 @@ fn build_exhaustive_situation() -> TestResult<ReferenceSituation> {
         affordance_id: "aff:siren:trigger".to_owned(),
         operation: "effect.commit".to_owned(),
         target: "fss://siren/perimeter".to_owned(),
-        rationale: "Blocked by safety clamp while contradiction & lost-ACK remain unresolved.".to_owned(),
+        rationale: "Blocked by safety clamp while contradiction & lost-ACK remain unresolved."
+            .to_owned(),
         class: AffordanceClass::Blocked,
         supported_worlds: BTreeSet::from(["world:res:intrusion-bypass".to_owned()]),
         unsafe_worlds: BTreeSet::from(["world:alt:foliage-shadow".to_owned()]),
@@ -344,8 +348,10 @@ fn build_exhaustive_situation() -> TestResult<ReferenceSituation> {
             "Optional secondary sensor telemetry digest note.".to_owned(),
         ],
         why: vec![
-            "RGB motion disagreed with closed reed contact and rear alley coverage dropped.".to_owned(),
-            "Optional extended historical context available via priced hydration handle.".to_owned(),
+            "RGB motion disagreed with closed reed contact and rear alley coverage dropped."
+                .to_owned(),
+            "Optional extended historical context available via priced hydration handle."
+                .to_owned(),
         ],
         unknown: vec![
             "Whether reed bypass occurred is conflicted.".to_owned(),
@@ -606,8 +612,7 @@ fn fss_212_hydration_revalidation_handle_non_rebinding_and_handoff_continuity() 
                 .latest,
         )?,
     )?;
-    let decision =
-        evaluate_unknown_presence(EventId::parse("event:fss-212")?, vec![observation])?;
+    let decision = evaluate_unknown_presence(EventId::parse("event:fss-212")?, vec![observation])?;
     let receipt = publish_reference_event(&decision, &mut objects, &mut authority)?;
     let situation = compile_reference_situation(
         ReferenceSituationRequest {
@@ -663,15 +668,34 @@ fn fss_212_hydration_revalidation_handle_non_rebinding_and_handoff_continuity() 
     let costs = BTreeMap::from([
         (
             HydrationLevel::H0,
-            BudgetVector::builder().latency_ms(10).tokens(32).bytes(256).storage_operations(1).build()?,
+            BudgetVector::builder()
+                .latency_ms(10)
+                .tokens(32)
+                .bytes(256)
+                .storage_operations(1)
+                .build()?,
         ),
         (
             HydrationLevel::H1,
-            BudgetVector::builder().latency_ms(100).tokens(1_024).bytes(16_384).cpu_millis(10).storage_operations(1).privacy_exposure(0.1).build()?,
+            BudgetVector::builder()
+                .latency_ms(100)
+                .tokens(1_024)
+                .bytes(16_384)
+                .cpu_millis(10)
+                .storage_operations(1)
+                .privacy_exposure(0.1)
+                .build()?,
         ),
         (
             HydrationLevel::H2,
-            BudgetVector::builder().latency_ms(200).tokens(2_048).bytes(32_768).cpu_millis(20).storage_operations(1).privacy_exposure(0.2).build()?,
+            BudgetVector::builder()
+                .latency_ms(200)
+                .tokens(2_048)
+                .bytes(32_768)
+                .cpu_millis(20)
+                .storage_operations(1)
+                .privacy_exposure(0.2)
+                .build()?,
         ),
     ]);
 
@@ -698,7 +722,12 @@ fn fss_212_hydration_revalidation_handle_non_rebinding_and_handoff_continuity() 
             retention_until: TimestampNs(10_000),
             required_capabilities: levels
                 .iter()
-                .map(|l| (*l, BTreeSet::from([format!("capability:hydrate:{}", l.as_str())])))
+                .map(|l| {
+                    (
+                        *l,
+                        BTreeSet::from([format!("capability:hydrate:{}", l.as_str())]),
+                    )
+                })
                 .collect(),
             estimated_costs: costs.clone(),
             levels: levels.clone(),
@@ -723,7 +752,12 @@ fn fss_212_hydration_revalidation_handle_non_rebinding_and_handoff_continuity() 
             let artifact = HydrationArtifact::publish(
                 level,
                 "application/fss+json",
-                format!("{{\"slot\":\"{}\",\"level\":\"{}\"}}", desc.handle_id, level.as_str()).into_bytes(),
+                format!(
+                    "{{\"slot\":\"{}\",\"level\":\"{}\"}}",
+                    desc.handle_id,
+                    level.as_str()
+                )
+                .into_bytes(),
                 [desc.subject_digest],
                 Completeness::Complete,
                 desc.applied_transform.clone(),
@@ -776,40 +810,42 @@ fn fss_212_hydration_revalidation_handle_non_rebinding_and_handoff_continuity() 
     };
 
     // 1. Authorized H1 hydration delivers exact descriptor-bound artifact.
-    let delivered = store.hydrate_context_slot(
-        &session.principal_id,
-        &bound,
-        &read,
-        &mut catalog,
-        read_now,
-    )?;
+    let delivered =
+        store.hydrate_context_slot(&session.principal_id, &bound, &read, &mut catalog, read_now)?;
     delivered.verify_for(&bound, &session)?;
-    assert_eq!(delivered.response.receipt.delivered_level, Some(HydrationLevel::H1));
+    assert_eq!(
+        delivered.response.receipt.delivered_level,
+        Some(HydrationLevel::H1)
+    );
 
     // 2. Handle non-rebinding: wrong publication digest or unknown slot fails closed!
     let mut wrong_pub_read = read.clone();
     wrong_pub_read.expected_publication_digest = d("forged-bound-publication");
-    assert!(store
-        .hydrate_context_slot(
-            &session.principal_id,
-            &bound,
-            &wrong_pub_read,
-            &mut catalog,
-            read_now,
-        )
-        .is_err());
+    assert!(
+        store
+            .hydrate_context_slot(
+                &session.principal_id,
+                &bound,
+                &wrong_pub_read,
+                &mut catalog,
+                read_now,
+            )
+            .is_err()
+    );
 
     let mut wrong_slot_read = read.clone();
     wrong_slot_read.slot_id = "fss://rebound/unauthorized-slot".to_owned();
-    assert!(store
-        .hydrate_context_slot(
-            &session.principal_id,
-            &bound,
-            &wrong_slot_read,
-            &mut catalog,
-            read_now,
-        )
-        .is_err());
+    assert!(
+        store
+            .hydrate_context_slot(
+                &session.principal_id,
+                &bound,
+                &wrong_slot_read,
+                &mut catalog,
+                read_now,
+            )
+            .is_err()
+    );
 
     // 3. Authority/privacy revalidation: revoking H1 capability immediately refuses re-hydration!
     let refreshed = store.refresh(
@@ -825,15 +861,17 @@ fn fss_212_hydration_revalidation_handle_non_rebinding_and_handoff_continuity() 
     )?;
     let mut revoked_read = read.clone();
     revoked_read.generation = refreshed.symbol_table_generation;
-    assert!(store
-        .hydrate_context_slot(
-            &refreshed.principal_id,
-            &bound,
-            &revoked_read,
-            &mut catalog,
-            TimestampNs(1_002),
-        )
-        .is_err());
+    assert!(
+        store
+            .hydrate_context_slot(
+                &refreshed.principal_id,
+                &bound,
+                &revoked_read,
+                &mut catalog,
+                TimestampNs(1_002),
+            )
+            .is_err()
+    );
 
     // 4. Root-last handoff continuity: sealed handoff binds exact publication root & rejects tamper.
     let handoff = seal_bound_reference_publication_handoff(
@@ -842,7 +880,10 @@ fn fss_212_hydration_revalidation_handle_non_rebinding_and_handoff_continuity() 
         TimestampNs(1_003),
         TimestampNs(10_000),
     )?;
-    assert_eq!(handoff.situation_capsule_root, bound.bound_publication_digest);
+    assert_eq!(
+        handoff.situation_capsule_root,
+        bound.bound_publication_digest
+    );
     handoff.verify()?;
     let mut tampered_handoff = handoff.clone();
     tampered_handoff.situation_capsule_root = d("forged-handoff-root");
@@ -1000,8 +1041,12 @@ fn fss_212_world_envelope_load_bearing_residual_and_control_invariance() -> Test
     assert_eq!(env_bounded.selection_witness.dominated_world_count, 1);
     assert_eq!(env_bounded.envelope.adversarial_residuals.len(), 1);
     assert_eq!(
-        env_bounded.classified_affordances.get(&AffordanceClass::Blocked),
-        env_full.classified_affordances.get(&AffordanceClass::Blocked),
+        env_bounded
+            .classified_affordances
+            .get(&AffordanceClass::Blocked),
+        env_full
+            .classified_affordances
+            .get(&AffordanceClass::Blocked),
         "dropping non-protected optional world preserves exact Blocked control-envelope decision"
     );
 

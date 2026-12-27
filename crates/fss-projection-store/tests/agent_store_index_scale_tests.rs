@@ -298,8 +298,15 @@ fn rc_t11_agent_store_index_12k_roots_pagination_and_1byte_corruption_rebuild() 
         assert!(cursor.is_some(), "has_more=true without next_cursor");
     }
 
-    assert_eq!(seen.len(), TOTAL_ROOTS, "must visit all 12,000 roots with zero drops");
-    assert_eq!(promoted_seen, 2, "must retain both Promoted terminal transitions");
+    assert_eq!(
+        seen.len(),
+        TOTAL_ROOTS,
+        "must visit all 12,000 roots with zero drops"
+    );
+    assert_eq!(
+        promoted_seen, 2,
+        "must retain both Promoted terminal transitions"
+    );
     assert_eq!(rejected_seen, 1, "must retain Rejected terminal transition");
     assert!(coverage_loss_seen > 1_500 && contradiction_seen > 1_500);
 
@@ -344,7 +351,10 @@ fn rc_t11_agent_store_index_12k_roots_pagination_and_1byte_corruption_rebuild() 
         .clone();
 
     {
-        let mut f = OpenOptions::new().read(true).write(true).open(&target_ckpt)?;
+        let mut f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&target_ckpt)?;
         f.seek(SeekFrom::Start(24))?;
         let mut byte = [0_u8; 1];
         f.read_exact(&mut byte)?;
@@ -363,7 +373,10 @@ fn rc_t11_agent_store_index_12k_roots_pagination_and_1byte_corruption_rebuild() 
     let (rebuilt, _, did_rebuild) =
         AgentStoreIndex::open_with_corrupt_index_rebuild(&dir.root, cfg)?;
     let rebuild_ms = rebuild_t0.elapsed().as_millis() as u64;
-    assert!(did_rebuild, "corrupt checkpoint must trigger deterministic epoch rebuild");
+    assert!(
+        did_rebuild,
+        "corrupt checkpoint must trigger deterministic epoch rebuild"
+    );
     assert_eq!(
         rebuilt.state_digest(),
         expected_digest,
@@ -393,7 +406,10 @@ fn rc_t11_agent_store_index_12k_roots_pagination_and_1byte_corruption_rebuild() 
         &post_repair.state_digest().to_string(),
         "pass",
         None,
-        &format!("corrupted={} rebuilt=true rebuild_ms={rebuild_ms}", target_ckpt.display()),
+        &format!(
+            "corrupted={} rebuilt=true rebuild_ms={rebuild_ms}",
+            target_ckpt.display()
+        ),
     )?;
     Ok(())
 }

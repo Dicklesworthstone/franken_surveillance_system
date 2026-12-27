@@ -204,13 +204,16 @@ fn explicit_source_once_profile_prevents_replay_alerts_and_refuses_reinterpretat
     let plan_file = dir.0.join("unique-plan.json");
     fs::write(&plan_file, &plan_json)?;
     drop(deployment);
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["supervise", "--root"])
-        .arg(dir.root())
-        .args(["--site", SITE, "--plan"])
-        .arg(&plan_file)
-        .args(["--unique-sources", "2"])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["supervise", "--root"])
+    .arg(dir.root())
+    .args(["--site", SITE, "--plan"])
+    .arg(&plan_file)
+    .args(["--unique-sources", "2"])
+    .output()?;
     assert!(
         output.status.success(),
         "{}",
@@ -238,14 +241,17 @@ fn explicit_source_once_profile_prevents_replay_alerts_and_refuses_reinterpretat
         Some(2)
     );
     let refused_path = dir.0.join("refused-report.json");
-    let refused = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["supervise", "--root"])
-        .arg(dir.root())
-        .args(["--site", SITE, "--plan"])
-        .arg(&plan_file)
-        .args(["--unique-sources", "1", "--report-out"])
-        .arg(&refused_path)
-        .output()?;
+    let refused = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["supervise", "--root"])
+    .arg(dir.root())
+    .args(["--site", SITE, "--plan"])
+    .arg(&plan_file)
+    .args(["--unique-sources", "1", "--report-out"])
+    .arg(&refused_path)
+    .output()?;
     assert!(!refused.status.success());
     assert!(refused.stdout.is_empty() && !refused_path.exists());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("ERR-FUSION-SOURCE-CAPACITY-001"));
@@ -256,14 +262,17 @@ fn explicit_source_once_profile_prevents_replay_alerts_and_refuses_reinterpretat
     let conflict_plan = dir.0.join("conflicting-source-plan.json");
     fs::write(&conflict_plan, conflict_json)?;
     let conflict_path = dir.0.join("conflicting-source-report.json");
-    let conflict = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["supervise", "--root"])
-        .arg(dir.root())
-        .args(["--site", SITE, "--plan"])
-        .arg(&conflict_plan)
-        .args(["--unique-sources", "2", "--report-out"])
-        .arg(&conflict_path)
-        .output()?;
+    let conflict = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["supervise", "--root"])
+    .arg(dir.root())
+    .args(["--site", SITE, "--plan"])
+    .arg(&conflict_plan)
+    .args(["--unique-sources", "2", "--report-out"])
+    .arg(&conflict_path)
+    .output()?;
     assert!(!conflict.status.success());
     assert!(conflict.stdout.is_empty() && !conflict_path.exists());
     assert!(String::from_utf8_lossy(&conflict.stderr).contains("ERR-FUSION-SOURCE-CONFLICT-001"));
@@ -304,10 +313,13 @@ fn unique_source_cli_rejects_ambiguous_and_incompatible_selectors_before_io() ->
             "--transcript and --unique-sources are supported only with --plan",
         ),
     ] {
-        let result = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-            .arg("supervise")
-            .args(arguments)
-            .output()?;
+        let result = Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ))
+        .arg("supervise")
+        .args(arguments)
+        .output()?;
         assert!(!result.status.success());
         assert!(result.stdout.is_empty());
         assert!(String::from_utf8_lossy(&result.stderr).contains(diagnostic));
@@ -382,23 +394,26 @@ fn initialize_deployment(dir: &OwnedDirectory) -> TestResult<ReferenceDeployment
     let input = dir.0.join("seed.mjpeg");
     fs::write(&input, frame)?;
 
-    let out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(dir.root())
-        .args(["--site", SITE, "--input"])
-        .arg(&input)
-        .args([
-            "--sensor",
-            "sensor:east",
-            "--stream",
-            "stream:east",
-            "--receive-time-ns",
-            "1000000000",
-            "--media-format",
-            "mjpeg",
-        ])
-        .output()?;
+    let out = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(dir.root())
+    .args(["--site", SITE, "--input"])
+    .arg(&input)
+    .args([
+        "--sensor",
+        "sensor:east",
+        "--stream",
+        "stream:east",
+        "--receive-time-ns",
+        "1000000000",
+        "--media-format",
+        "mjpeg",
+    ])
+    .output()?;
     assert!(
         out.status.success(),
         "stderr={}",
@@ -572,14 +587,17 @@ fn ns1_multi_camera_supervisor_corroborates_under_1500ms_and_cli_matches() -> Te
     // Drop open deployment lock before spawning child CLI process on the same root!
     drop(deployment);
 
-    let cli_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["supervise", "--root"])
-        .arg(dir.root())
-        .args(["--site", SITE, "--plan"])
-        .arg(&plan_file)
-        .arg("--report-out")
-        .arg(&report_out)
-        .output()?;
+    let cli_out = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["supervise", "--root"])
+    .arg(dir.root())
+    .args(["--site", SITE, "--plan"])
+    .arg(&plan_file)
+    .arg("--report-out")
+    .arg(&report_out)
+    .output()?;
     assert!(
         cli_out.status.success(),
         "stderr={}",
@@ -613,13 +631,16 @@ fn ns1_multi_camera_supervisor_corroborates_under_1500ms_and_cli_matches() -> Te
     assert!(!labels.contains_key("fusion_transcripts"));
     assert!(report_out.is_file());
 
-    let transcript_out = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["supervise", "--root"])
-        .arg(dir.root())
-        .args(["--site", SITE, "--plan"])
-        .arg(&plan_file)
-        .args(["--transcript", "yes"])
-        .output()?;
+    let transcript_out = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["supervise", "--root"])
+    .arg(dir.root())
+    .args(["--site", SITE, "--plan"])
+    .arg(&plan_file)
+    .args(["--transcript", "yes"])
+    .output()?;
     assert!(
         transcript_out.status.success(),
         "{}",

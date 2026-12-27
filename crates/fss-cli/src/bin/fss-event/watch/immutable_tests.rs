@@ -155,7 +155,8 @@ fn active_writer_previews_preserve_native_mjpeg_avc_hevc_and_screened_reports() 
         )?;
         // Exercise the actual command dispatch while the original publisher remains open.
         args.insert(0, "watch".into());
-        let options = crate::legacy_bins::fss_event::parse(&args)?.ok_or("watch unexpectedly parsed as help")?;
+        let options = crate::legacy_bins::fss_event::parse(&args)?
+            .ok_or("watch unexpectedly parsed as help")?;
         let mut preview = Vec::new();
         crate::legacy_bins::fss_event::run(options, &mut preview)?;
         assert_eq!(preview, native, "{interpretation}, screened={screened}");
@@ -167,7 +168,8 @@ fn active_writer_previews_preserve_native_mjpeg_avc_hevc_and_screened_reports() 
         ContentDigest::sha256(b"explicit approval").to_text().into(),
     ]);
     approval.insert(0, "watch".into());
-    let options = crate::legacy_bins::fss_event::parse(&approval)?.ok_or("watch unexpectedly parsed as help")?;
+    let options = crate::legacy_bins::fss_event::parse(&approval)?
+        .ok_or("watch unexpectedly parsed as help")?;
     let mut output = Vec::new();
     let refused = crate::legacy_bins::fss_event::run(options, &mut output)
         .err()
@@ -394,7 +396,8 @@ fn an_uncommitted_journal_tail_refuses_without_recovery_or_a_partial_report() ->
         .open(journal)?
         .write_all(b"torn native journal tail")?;
     let before = tree(root)?;
-    let options = crate::legacy_bins::fss_event::parse(&args)?.ok_or("watch unexpectedly parsed as help")?;
+    let options =
+        crate::legacy_bins::fss_event::parse(&args)?.ok_or("watch unexpectedly parsed as help")?;
     let mut output = Vec::new();
     assert!(crate::legacy_bins::fss_event::run(options, &mut output).is_err());
     assert!(output.is_empty());
@@ -529,7 +532,8 @@ fn optical_watch_preserves_exact_policy_and_native_report_beside_capture() -> Te
     assert!(action.rerun.contains("--min-laplacian-variance-x1000"));
     assert!(action.rerun.contains(&u64::MAX.to_string()));
     args.insert(0, "watch".into());
-    let options = crate::legacy_bins::fss_event::parse(&args)?.ok_or("watch unexpectedly parsed as help")?;
+    let options =
+        crate::legacy_bins::fss_event::parse(&args)?.ok_or("watch unexpectedly parsed as help")?;
     let mut preview = Vec::new();
     crate::legacy_bins::fss_event::run(options, &mut preview)?;
     assert_eq!(preview, native);

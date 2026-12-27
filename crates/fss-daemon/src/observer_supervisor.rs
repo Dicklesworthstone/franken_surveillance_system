@@ -479,7 +479,9 @@ impl ObserverMonetaryBudget {
         self.session_spend_micro_usd = self
             .session_spend_micro_usd
             .saturating_add(billable_micro_usd);
-        self.daily_spend_micro_usd = self.daily_spend_micro_usd.saturating_add(billable_micro_usd);
+        self.daily_spend_micro_usd = self
+            .daily_spend_micro_usd
+            .saturating_add(billable_micro_usd);
         self.monthly_spend_micro_usd = self
             .monthly_spend_micro_usd
             .saturating_add(billable_micro_usd);
@@ -680,7 +682,10 @@ impl PreRollFrameRing {
     pub fn push(&mut self, slot: PreRollRawSlot) -> bool {
         match self.push_checked(slot) {
             Ok(()) => true,
-            Err(PreRollPushReject::DuplicatePts(mut rejected) | PreRollPushReject::OverCapacity(mut rejected)) => {
+            Err(
+                PreRollPushReject::DuplicatePts(mut rejected)
+                | PreRollPushReject::OverCapacity(mut rejected),
+            ) => {
                 rejected.masked_downscaled_rgb.zeroize();
                 false
             }
@@ -753,7 +758,12 @@ impl PreRollFrameRing {
 
     /// Applies updated ring capacity and gap bounds, zeroizing any prefix preceding a PTS gap
     /// exceeding the tightened `max_gap_for_memory_ns` as well as oldest overflow frames.
-    pub fn reconfigure(&mut self, max_frames: usize, max_bytes: usize, max_gap_for_memory_ns: i128) {
+    pub fn reconfigure(
+        &mut self,
+        max_frames: usize,
+        max_bytes: usize,
+        max_gap_for_memory_ns: i128,
+    ) {
         self.max_frames = max_frames;
         self.max_bytes = max_bytes;
         self.max_gap_for_memory_ns = max_gap_for_memory_ns.max(1);
@@ -854,7 +864,10 @@ impl EgressTokenBucket {
             return;
         }
         let added_u64 = u64::try_from(added).unwrap_or(u64::MAX);
-        self.tokens_bits = self.tokens_bits.saturating_add(added_u64).min(self.capacity_bits);
+        self.tokens_bits = self
+            .tokens_bits
+            .saturating_add(added_u64)
+            .min(self.capacity_bits);
         if self.tokens_bits >= self.capacity_bits {
             self.last_refill_ns = now_ns;
         } else {
@@ -946,7 +959,11 @@ impl AbortableSocketSlot {
 
     /// Detaches the active TCP handle and calls `Shutdown::Both` to wake blocked socket I/O.
     pub fn abort(&self) {
-        let taken = self.active_tcp.lock().ok().and_then(|mut guard| guard.take());
+        let taken = self
+            .active_tcp
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
         if let Some(stream) = taken {
             let _ = stream.shutdown(Shutdown::Both);
         }
@@ -985,7 +1002,9 @@ impl MaskEpochBarrier {
     }
 
     fn bump_epoch(&self) -> u64 {
-        self.mask_epoch.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
+        self.mask_epoch
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1)
     }
 
     fn abort_socket(&self) {
@@ -1109,7 +1128,9 @@ impl ProviderChainState {
         if now_ns.saturating_sub(switched_at) < self.min_dwell_before_failback_ns {
             return None;
         }
-        let baseline_tier = self.primary_tier.or_else(|| self.resolve_tier(providers, 0));
+        let baseline_tier = self
+            .primary_tier
+            .or_else(|| self.resolve_tier(providers, 0));
         for idx in 0..self.active_idx {
             let pid = &self.provider_ids[idx];
             if quarantined.contains(pid) {
@@ -1141,7 +1162,10 @@ impl ProviderChainState {
         idx: usize,
     ) -> Option<ObserverExecutionTier> {
         let pid = self.provider_ids.get(idx)?;
-        providers.iter().find(|p| p.provider_id == *pid).map(|p| p.tier)
+        providers
+            .iter()
+            .find(|p| p.provider_id == *pid)
+            .map(|p| p.tier)
     }
 }
 
@@ -1814,7 +1838,9 @@ pub struct Span03SessionAdapter<C: Span03WireCodec + Send + 'static> {
     inner: RespanSpan03Session<TcpStream, C>,
 }
 
-impl<C: Span03WireCodec + Clone + Send + 'static> ObserverBackendFactory for Span03BackendAdapter<C> {
+impl<C: Span03WireCodec + Clone + Send + 'static> ObserverBackendFactory
+    for Span03BackendAdapter<C>
+{
     fn open_session(
         &mut self,
         provider: &ObserverProviderEntry,
@@ -1841,8 +1867,9 @@ impl<C: Span03WireCodec + Clone + Send + 'static> ObserverBackendFactory for Spa
         let mut driver_cfg = selected_cfg.clone();
         driver_cfg.auth_mode = match lease {
             Some(active_lease) => {
-                let raw = core::str::from_utf8(active_lease.secret_bytes())
-                    .map_err(|_| ObserverBackendError::Fatal("observer_lease_non_utf8".to_owned()))?;
+                let raw = core::str::from_utf8(active_lease.secret_bytes()).map_err(|_| {
+                    ObserverBackendError::Fatal("observer_lease_non_utf8".to_owned())
+                })?;
                 Span03AuthMode::bearer(Zeroizing::new(raw.to_owned()))
             }
             None => Span03AuthMode::NoneLocalLan,
@@ -2100,20 +2127,26 @@ impl LiveObserverBackendFactory {
         TimestampNs(now_ns)
     }
 
-    fn question_contract_for(&self, sensor_id: &str) -> Result<QuestionContract, ObserverBackendError> {
+    fn question_contract_for(
+        &self,
+        sensor_id: &str,
+    ) -> Result<QuestionContract, ObserverBackendError> {
         let contract = self
             .config
             .sensor_question_contracts
             .get(sensor_id)
             .unwrap_or(&self.config.default_question_contract)
             .clone();
-        contract
-            .validate()
-            .map_err(|_| ObserverBackendError::Fatal("invalid_observer_question_contract".to_owned()))?;
+        contract.validate().map_err(|_| {
+            ObserverBackendError::Fatal("invalid_observer_question_contract".to_owned())
+        })?;
         Ok(contract)
     }
 
-    fn lineage_for(&self, provider: &ObserverProviderEntry) -> Result<ObserverLineage, ObserverBackendError> {
+    fn lineage_for(
+        &self,
+        provider: &ObserverProviderEntry,
+    ) -> Result<ObserverLineage, ObserverBackendError> {
         if let Some(explicit) = self.config.lineage_overrides.get(&provider.provider_id) {
             if explicit.provider_id != provider.provider_id
                 || explicit.tier != provider.tier
@@ -2471,16 +2504,19 @@ impl ObserverBackendFactory for LiveObserverBackendFactory {
                 };
                 let auth_mode = build_systemone_auth_mode(provider, lease)?;
                 let lineage_template = self.lineage_for(provider)?;
-                let (capabilities, use_assets_mode) =
-                    if let Some(explicit) = self.config.capability_overrides.get(&provider.provider_id)
-                    {
-                        (*explicit, explicit.supports_images)
-                    } else {
-                        default_systemone_capabilities(provider)
-                    };
+                let (capabilities, use_assets_mode) = if let Some(explicit) =
+                    self.config.capability_overrides.get(&provider.provider_id)
+                {
+                    (*explicit, explicit.supports_images)
+                } else {
+                    default_systemone_capabilities(provider)
+                };
                 let clock_unix_ns = self.effective_clock_unix_ns(lease);
-                let reasoning_budget_ms = (provider.reasoning_budget_ms > 0)
-                    .then_some(provider.reasoning_budget_ms.min(MAX_DAEMON_REASONING_BUDGET_MS));
+                let reasoning_budget_ms = (provider.reasoning_budget_ms > 0).then_some(
+                    provider
+                        .reasoning_budget_ms
+                        .min(MAX_DAEMON_REASONING_BUDGET_MS),
+                );
                 let cfg = SystemOneConfig {
                     driver_id: provider.driver_id.clone(),
                     is_respan_gateway: provider.is_respan_gateway,
@@ -2792,7 +2828,10 @@ fn receipt_to_inbound_beat(receipt: ObserverBeatReceipt) -> ObserverInboundBeat 
     }
 }
 
-fn default_lineage_metadata(driver_id: &str, model: &str) -> (&'static str, &'static str, &'static str, &'static str) {
+fn default_lineage_metadata(
+    driver_id: &str,
+    model: &str,
+) -> (&'static str, &'static str, &'static str, &'static str) {
     let lower = model.to_ascii_lowercase();
     match driver_id {
         SYSTEMONE_RESPAN_DRIVER_ID | SYSTEMONE_LAN_DRIVER_ID => {
@@ -2802,18 +2841,31 @@ fn default_lineage_metadata(driver_id: &str, model: &str) -> (&'static str, &'st
                 ("span", "systemone", "systemone-v2", "Commercial-API-ToS")
             }
         }
-        OPENAI_COMPAT_DRIVER_ID | OPENAI_REALTIME_DRIVER_ID => {
-            ("openai-compat", "multimodal-vlm", "openai-compat-v1", "Commercial-API-ToS")
-        }
-        ANTHROPIC_DRIVER_ID => ("claude", "anthropic-vision", "anthropic-messages-v1", "Commercial-API-ToS"),
-        GEMINI_DRIVER_ID | GEMINI_LIVE_DRIVER_ID => {
-            ("gemini", "gemini-vision", "google-gemini-v1", "Commercial-API-ToS")
-        }
+        OPENAI_COMPAT_DRIVER_ID | OPENAI_REALTIME_DRIVER_ID => (
+            "openai-compat",
+            "multimodal-vlm",
+            "openai-compat-v1",
+            "Commercial-API-ToS",
+        ),
+        ANTHROPIC_DRIVER_ID => (
+            "claude",
+            "anthropic-vision",
+            "anthropic-messages-v1",
+            "Commercial-API-ToS",
+        ),
+        GEMINI_DRIVER_ID | GEMINI_LIVE_DRIVER_ID => (
+            "gemini",
+            "gemini-vision",
+            "google-gemini-v1",
+            "Commercial-API-ToS",
+        ),
         _ => ("custom", "observer", "custom-v1", "Commercial-API-ToS"),
     }
 }
 
-fn default_systemone_capabilities(provider: &ObserverProviderEntry) -> (ProviderCapabilities, bool) {
+fn default_systemone_capabilities(
+    provider: &ObserverProviderEntry,
+) -> (ProviderCapabilities, bool) {
     let lower = provider.model.to_ascii_lowercase();
     if lower.starts_with("span-02") {
         let mut caps = if provider.driver_id == SYSTEMONE_LAN_DRIVER_ID {
@@ -2840,11 +2892,20 @@ fn infer_openai_api_variant(path_and_query: &str) -> (OpenAiApiVariant, Structur
         .split_once('?')
         .map_or(path_and_query, |(p, _)| p);
     if path.ends_with("/api/chat") {
-        (OpenAiApiVariant::OllamaChat, StructuredOutputMode::OllamaFormat)
+        (
+            OpenAiApiVariant::OllamaChat,
+            StructuredOutputMode::OllamaFormat,
+        )
     } else if path.ends_with("/v1/responses") || path.ends_with("/responses") {
-        (OpenAiApiVariant::ResponsesApi, StructuredOutputMode::JsonSchema)
+        (
+            OpenAiApiVariant::ResponsesApi,
+            StructuredOutputMode::JsonSchema,
+        )
     } else {
-        (OpenAiApiVariant::ChatCompletions, StructuredOutputMode::JsonSchema)
+        (
+            OpenAiApiVariant::ChatCompletions,
+            StructuredOutputMode::JsonSchema,
+        )
     }
 }
 
@@ -2962,7 +3023,10 @@ fn load_observer_ca_bundle(path: &Path) -> Result<TlsTrustPolicy, ObserverBacken
     let meta = file
         .metadata()
         .map_err(|_| ObserverBackendError::Fatal("observer_ca_bundle_unreadable".to_owned()))?;
-    if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > MAX_OBSERVER_CA_BUNDLE_BYTES as u64 {
+    if !meta.file_type().is_file()
+        || meta.len() == 0
+        || meta.len() > MAX_OBSERVER_CA_BUNDLE_BYTES as u64
+    {
         return Err(ObserverBackendError::Fatal(
             "observer_ca_bundle_invalid".to_owned(),
         ));
@@ -3017,16 +3081,10 @@ impl ObserverAdjudicationRequest {
             && self.request_id.len() <= 128
             && !self.case_id.is_empty()
             && self.case_id.len() <= 128
-            && self
-                .case_id
-                .bytes()
-                .all(|b| b.is_ascii_graphic())
+            && self.case_id.bytes().all(|b| b.is_ascii_graphic())
             && !self.world_id.is_empty()
             && self.world_id.len() <= 128
-            && self
-                .world_id
-                .bytes()
-                .all(|b| b.is_ascii_graphic())
+            && self.world_id.bytes().all(|b| b.is_ascii_graphic())
             && self.case_witness_digest.bytes() != [0_u8; 32]
             && !self.case_witness_digest.is_laboratory()
             && self.envelope_digest.bytes() != [0_u8; 32]
@@ -3331,7 +3389,8 @@ impl CameraPriorityControl {
                 Ordering::Acquire,
             ) {
                 Ok(_) => {
-                    self.peak_queued_bytes.fetch_max(next_bytes, Ordering::AcqRel);
+                    self.peak_queued_bytes
+                        .fetch_max(next_bytes, Ordering::AcqRel);
                     return true;
                 }
                 Err(actual) => cur_bytes = actual,
@@ -3712,7 +3771,8 @@ impl CameraSessionState {
         let Some(last_wake) = self.last_wake_ns else {
             return false;
         };
-        let threshold_ns = i128::from(self.effective_quiesce_secs(now_ns)).saturating_mul(NS_PER_SEC);
+        let threshold_ns =
+            i128::from(self.effective_quiesce_secs(now_ns)).saturating_mul(NS_PER_SEC);
         now_ns.saturating_sub(last_wake) >= threshold_ns
     }
 
@@ -4031,10 +4091,8 @@ impl ObserverWorkerCore {
             for (_seq, op) in ops {
                 match op {
                     LeasePriorityOp::Revoke(rev) => {
-                        let entry_seq = self
-                            .last_revoke_seq
-                            .entry(provider_id.clone())
-                            .or_insert(0);
+                        let entry_seq =
+                            self.last_revoke_seq.entry(provider_id.clone()).or_insert(0);
                         *entry_seq = (*entry_seq).max(rev.seq);
                         if rev.min_allowed_generation > 0 {
                             let min_entry = self
@@ -4052,11 +4110,7 @@ impl ObserverWorkerCore {
                         );
                     }
                     LeasePriorityOp::Install(mut inst) => {
-                        let last_rev = self
-                            .last_revoke_seq
-                            .get(&provider_id)
-                            .copied()
-                            .unwrap_or(0);
+                        let last_rev = self.last_revoke_seq.get(&provider_id).copied().unwrap_or(0);
                         let provider_active = self
                             .config
                             .as_ref()
@@ -4109,7 +4163,11 @@ impl ObserverWorkerCore {
                 let Some(ctrl) = self.shared.cameras.get(&sensor_id) else {
                     continue;
                 };
-                let mask = ctrl.pending_mask_digest.lock().ok().and_then(|mut g| g.take());
+                let mask = ctrl
+                    .pending_mask_digest
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.take());
                 let resets: Vec<(ObserverResetReason, i128, u64)> = ctrl
                     .pending_resets
                     .lock()
@@ -4176,19 +4234,19 @@ impl ObserverWorkerCore {
                 }
             }
             // Drain and zeroize any queued frames still sitting in the bounded command channel.
-        while let Ok(cmd) = self.cmd_rx.try_recv() {
-            if let ObserverCommand::Frame(mut input, _) = cmd {
-                let payload_bytes = input.masked_downscaled_rgb.len() as u64;
-                if let Some(ctrl) = self.shared.cameras.get(input.sensor_id.as_str()) {
-                    ctrl.release_queue_slot(payload_bytes);
+            while let Ok(cmd) = self.cmd_rx.try_recv() {
+                if let ObserverCommand::Frame(mut input, _) = cmd {
+                    let payload_bytes = input.masked_downscaled_rgb.len() as u64;
+                    if let Some(ctrl) = self.shared.cameras.get(input.sensor_id.as_str()) {
+                        ctrl.release_queue_slot(payload_bytes);
+                    }
+                    input.masked_downscaled_rgb.zeroize();
                 }
-                input.masked_downscaled_rgb.zeroize();
             }
-        }
-        for ctrl in self.shared.cameras.values() {
-            ctrl.clear_local_observations();
-        }
-        for lease in self.leases.values_mut() {
+            for ctrl in self.shared.cameras.values() {
+                ctrl.clear_local_observations();
+            }
+            for lease in self.leases.values_mut() {
                 lease.revoke_and_zeroize();
             }
             self.leases.clear();
@@ -4562,7 +4620,8 @@ impl ObserverWorkerCore {
             self.apply_reset_for_sensor(&sensor_id, reason, None);
             input.masked_downscaled_rgb.zeroize();
             if let Some(ctrl) = self.shared.cameras.get(&sensor_id) {
-                ctrl.dropped_stale_mask_shared.fetch_add(1, Ordering::AcqRel);
+                ctrl.dropped_stale_mask_shared
+                    .fetch_add(1, Ordering::AcqRel);
             }
             return;
         }
@@ -4582,9 +4641,8 @@ impl ObserverWorkerCore {
         }
         if !schedule_permits(&cam.contract, now_ns) {
             input.masked_downscaled_rgb.zeroize();
-            let has_state = cam.session.is_some()
-                || !cam.pre_roll.is_empty()
-                || !cam.pending_flush.is_empty();
+            let has_state =
+                cam.session.is_some() || !cam.pre_roll.is_empty() || !cam.pending_flush.is_empty();
             if has_state {
                 self.apply_reset_for_sensor(&sensor_id, ObserverResetReason::SessionClosed, None);
             }
@@ -4736,8 +4794,8 @@ impl ObserverWorkerCore {
                 }
             }
             ObserverOperatingMode::HeartbeatSampled => {
-                let interval_ns = i128::from(cam.contract.heartbeat_interval_ms)
-                    .saturating_mul(NS_PER_MS);
+                let interval_ns =
+                    i128::from(cam.contract.heartbeat_interval_ms).saturating_mul(NS_PER_MS);
                 if cam
                     .last_sent_at_ns
                     .is_some_and(|prev| now_ns.saturating_sub(prev) < interval_ns)
@@ -4856,38 +4914,38 @@ impl ObserverWorkerCore {
                 next_reconnect_at_ns,
             ) = inspect;
 
-            let rung = match self
-                .budget
-                .admit_spend(&cfg.budget, sensor_id, estimated_cost, high_loss)
-            {
-                Ok(r) => r,
-                Err(err_id) => {
-                    let current = self.budget.current_rung(&cfg.budget);
-                    if let Some(cam) = self.cameras.get_mut(sensor_id) {
-                        if let Some(mut denied) = cam.pending_flush.pop_front() {
-                            denied.zeroize_pixels();
+            let rung =
+                match self
+                    .budget
+                    .admit_spend(&cfg.budget, sensor_id, estimated_cost, high_loss)
+                {
+                    Ok(r) => r,
+                    Err(err_id) => {
+                        let current = self.budget.current_rung(&cfg.budget);
+                        if let Some(cam) = self.cameras.get_mut(sensor_id) {
+                            if let Some(mut denied) = cam.pending_flush.pop_front() {
+                                denied.zeroize_pixels();
+                            }
+                            cam.last_error_id = Some(err_id.to_owned());
                         }
-                        cam.last_error_id = Some(err_id.to_owned());
+                        self.emit_event(ObserverSupervisorEvent::BudgetExceeded {
+                            sensor_id: sensor_id.to_owned(),
+                            error_id: err_id,
+                            rung: current.as_u8(),
+                        });
+                        if current == ObserverBudgetRung::Rung4LocalOnly {
+                            self.apply_reset_for_sensor(
+                                sensor_id,
+                                ObserverResetReason::SessionClosed,
+                                None,
+                            );
+                        }
+                        return work.saturating_add(1);
                     }
-                    self.emit_event(ObserverSupervisorEvent::BudgetExceeded {
-                        sensor_id: sensor_id.to_owned(),
-                        error_id: err_id,
-                        rung: current.as_u8(),
-                    });
-                    if current == ObserverBudgetRung::Rung4LocalOnly {
-                        self.apply_reset_for_sensor(
-                            sensor_id,
-                            ObserverResetReason::SessionClosed,
-                            None,
-                        );
-                    }
-                    return work.saturating_add(1);
-                }
-            };
+                };
 
-            let scaled_fps = ((u64::from(target_fps_millihz) * u64::from(rung.fps_scale_pct()))
-                / 100)
-                .max(1);
+            let scaled_fps =
+                ((u64::from(target_fps_millihz) * u64::from(rung.fps_scale_pct())) / 100).max(1);
             let eff_fps = u32::try_from(scaled_fps).unwrap_or(u32::MAX);
             let min_interval_ns = if is_preroll {
                 EgressTokenBucket::min_preroll_interval_ns(eff_fps)
@@ -4916,8 +4974,8 @@ impl ObserverWorkerCore {
                 return work;
             }
 
-            let needs_lease =
-                provider.tier == ObserverExecutionTier::ExternalCloudApi || provider.secret_ref.is_some();
+            let needs_lease = provider.tier == ObserverExecutionTier::ExternalCloudApi
+                || provider.secret_ref.is_some();
             if self.quarantined_providers.contains(&provider.provider_id) {
                 if let Some(cam) = self.cameras.get_mut(sensor_id)
                     && let Some(mut dropped) = cam.pending_flush.pop_front()
@@ -4962,7 +5020,11 @@ impl ObserverWorkerCore {
             if front_preroll_exceeds {
                 if let Some(cam) = self.cameras.get_mut(sensor_id) {
                     let mut preroll_prefix = VecDeque::new();
-                    while cam.pending_flush.front().is_some_and(|item| item.is_preroll) {
+                    while cam
+                        .pending_flush
+                        .front()
+                        .is_some_and(|item| item.is_preroll)
+                    {
                         if let Some(item) = cam.pending_flush.pop_front() {
                             preroll_prefix.push_back(item.slot);
                         }
@@ -5033,7 +5095,8 @@ impl ObserverWorkerCore {
             if expected_epoch != barrier.load_epoch() {
                 item.zeroize_pixels();
                 if let Some(ctrl) = self.shared.cameras.get(sensor_id) {
-                    ctrl.dropped_stale_mask_shared.fetch_add(1, Ordering::AcqRel);
+                    ctrl.dropped_stale_mask_shared
+                        .fetch_add(1, Ordering::AcqRel);
                 }
                 work = work.saturating_add(1);
                 continue;
@@ -5071,7 +5134,8 @@ impl ObserverWorkerCore {
                 payload.zeroize_payload();
                 item.zeroize_pixels();
                 if let Some(ctrl) = self.shared.cameras.get(sensor_id) {
-                    ctrl.dropped_stale_mask_shared.fetch_add(1, Ordering::AcqRel);
+                    ctrl.dropped_stale_mask_shared
+                        .fetch_add(1, Ordering::AcqRel);
                 }
                 work = work.saturating_add(1);
                 continue;
@@ -5080,7 +5144,9 @@ impl ObserverWorkerCore {
             let opt_out = item.opt_out_requested
                 || payload.opt_out_requested
                 || !provider.allow_provider_logging;
-            let deadline_ms = provider.deadline_ms.clamp(1, MAX_DAEMON_OBSERVER_DEADLINE_MS);
+            let deadline_ms = provider
+                .deadline_ms
+                .clamp(1, MAX_DAEMON_OBSERVER_DEADLINE_MS);
             let io_flag = self
                 .shared
                 .cameras
@@ -5330,7 +5396,9 @@ impl ObserverWorkerCore {
                     accepted: false,
                     error_id: Some("observer_case_witness_required".to_owned()),
                     transcript_capsule_digest: None,
-                    transcript_omission_reason: Some("adjudication_refused_missing_case_witness".to_owned()),
+                    transcript_omission_reason: Some(
+                        "adjudication_refused_missing_case_witness".to_owned(),
+                    ),
                     recommended_action: None,
                 },
             ));
@@ -5351,7 +5419,9 @@ impl ObserverWorkerCore {
                     accepted: false,
                     error_id: Some(ERR_OBSERVER_EGRESS_DENIED_001.to_owned()),
                     transcript_capsule_digest: None,
-                    transcript_omission_reason: Some("adjudication_refused_unconfigured".to_owned()),
+                    transcript_omission_reason: Some(
+                        "adjudication_refused_unconfigured".to_owned(),
+                    ),
                     recommended_action: None,
                 },
             ));
@@ -5372,7 +5442,9 @@ impl ObserverWorkerCore {
                     accepted: false,
                     error_id: Some(ERR_OBSERVER_EGRESS_DENIED_001.to_owned()),
                     transcript_capsule_digest: None,
-                    transcript_omission_reason: Some("adjudication_refused_contract_inactive".to_owned()),
+                    transcript_omission_reason: Some(
+                        "adjudication_refused_contract_inactive".to_owned(),
+                    ),
                     recommended_action: None,
                 },
             ));
@@ -5403,7 +5475,9 @@ impl ObserverWorkerCore {
                     accepted: false,
                     error_id: Some(err_id.to_owned()),
                     transcript_capsule_digest: None,
-                    transcript_omission_reason: Some("adjudication_refused_budget_exhausted".to_owned()),
+                    transcript_omission_reason: Some(
+                        "adjudication_refused_budget_exhausted".to_owned(),
+                    ),
                     recommended_action: None,
                 },
             ));
@@ -5485,7 +5559,9 @@ impl ObserverWorkerCore {
             }
             if let Some(pid) = cam.chain.active_provider_id()
                 && !self.quarantined_providers.contains(pid)
-                && let Some(entry) = providers.iter().find(|p| p.provider_id == pid && !p.revoked)
+                && let Some(entry) = providers
+                    .iter()
+                    .find(|p| p.provider_id == pid && !p.revoked)
             {
                 let disallowed_cloud = !cam.chain.allow_tier_escalation_to_cloud
                     && entry.tier == ObserverExecutionTier::ExternalCloudApi
@@ -5603,7 +5679,9 @@ impl ObserverWorkerCore {
                 cam.contract.rights_lease_expires_at_ns,
             )
         };
-        let deadline_ms = provider.deadline_ms.clamp(1, MAX_DAEMON_OBSERVER_DEADLINE_MS);
+        let deadline_ms = provider
+            .deadline_ms
+            .clamp(1, MAX_DAEMON_OBSERVER_DEADLINE_MS);
         let cancel_worker_flag = Arc::clone(&self.shared.worker_cancel_requested);
         let cancel_worker_token = self.cancel_token.clone();
         let cancel_reload = Arc::clone(&self.shared.reload_pending);
@@ -5744,7 +5822,8 @@ impl ObserverWorkerCore {
                 if push_epoch.is_some()
                     && let Some(ctrl) = self.shared.cameras.get(sensor_id)
                 {
-                    ctrl.dropped_stale_mask_shared.fetch_add(1, Ordering::AcqRel);
+                    ctrl.dropped_stale_mask_shared
+                        .fetch_add(1, Ordering::AcqRel);
                 }
             }
             ObserverBackendError::Unauthorized403 => {
@@ -5852,18 +5931,19 @@ impl ObserverWorkerCore {
             lease.revoke_and_zeroize();
         }
         if let Ok(mut pending) = self.shared.pending_leases.lock() {
-            let should_remove = pending.get(provider_id).is_some_and(|staged| {
-                match max_pending_seq {
-                    Some(revoke_seq) => {
-                        staged.seq < revoke_seq
-                            || (quarantine && staged.lease.generation < bumped_min_gen)
-                    }
-                    None => {
-                        removed_gen.is_some_and(|rg| staged.lease.generation <= rg)
-                            || (quarantine && staged.lease.generation < bumped_min_gen)
-                    }
-                }
-            });
+            let should_remove =
+                pending
+                    .get(provider_id)
+                    .is_some_and(|staged| match max_pending_seq {
+                        Some(revoke_seq) => {
+                            staged.seq < revoke_seq
+                                || (quarantine && staged.lease.generation < bumped_min_gen)
+                        }
+                        None => {
+                            removed_gen.is_some_and(|rg| staged.lease.generation <= rg)
+                                || (quarantine && staged.lease.generation < bumped_min_gen)
+                        }
+                    });
             if should_remove && let Some(mut staged) = pending.remove(provider_id) {
                 if quarantine {
                     bumped_min_gen = bumped_min_gen.max(staged.lease.generation.saturating_add(1));
@@ -6161,7 +6241,12 @@ impl ObserverSessionManager {
         }
         let shared = Arc::new(SharedControlState::new(config.as_ref(), now_ns));
         let total_cmd_cap = DEFAULT_CMD_CHANNEL_BOUND
-            .max(shared.cameras.len().saturating_mul(DEFAULT_PER_CAMERA_CMD_BOUND))
+            .max(
+                shared
+                    .cameras
+                    .len()
+                    .saturating_mul(DEFAULT_PER_CAMERA_CMD_BOUND),
+            )
             .min(MAX_TOTAL_CMD_CHANNEL_BOUND);
         let (cmd_tx, cmd_rx) = mpsc::sync_channel(total_cmd_cap);
         let (event_tx, event_rx) = mpsc::sync_channel(DEFAULT_EVENT_CHANNEL_BOUND);
@@ -6255,7 +6340,11 @@ impl ObserverSessionManager {
                     if core.shutdown_done || cancel.is_cancelled() {
                         break;
                     }
-                    if work == 0 && cancel.sleep_cooperative(WORKER_IDLE_SLEEP, WORKER_CANCEL_SLICE).is_err() {
+                    if work == 0
+                        && cancel
+                            .sleep_cooperative(WORKER_IDLE_SLEEP, WORKER_CANCEL_SLICE)
+                            .is_err()
+                    {
                         break;
                     }
                 }
@@ -6290,9 +6379,15 @@ impl ObserverSessionManager {
         let factory = Box::new(LiveObserverBackendFactory::new(live_config));
         let encoder = Box::new(LiveObserverLazyEncoder::new(registry.clone()));
         let mut manager = match region_id {
-            Some(rid) if cfg.has_any_remote_camera() => {
-                Self::start_with_region(rid, deployment_root, Some(cfg), now_ns, factory, encoder, None)?
-            }
+            Some(rid) if cfg.has_any_remote_camera() => Self::start_with_region(
+                rid,
+                deployment_root,
+                Some(cfg),
+                now_ns,
+                factory,
+                encoder,
+                None,
+            )?,
             _ => Self::new_sync(deployment_root, Some(cfg), now_ns, factory, encoder, None)?,
         };
         manager.live_redaction_registry = Some(registry);
@@ -6325,9 +6420,15 @@ impl ObserverSessionManager {
         let factory = Box::new(DefaultObserverBackendFactory);
         let encoder = Box::new(DefaultFailClosedLazyEncoder);
         match region_id {
-            Some(rid) if cfg.has_any_remote_camera() => {
-                Self::start_with_region(rid, deployment_root, Some(cfg), now_ns, factory, encoder, None)
-            }
+            Some(rid) if cfg.has_any_remote_camera() => Self::start_with_region(
+                rid,
+                deployment_root,
+                Some(cfg),
+                now_ns,
+                factory,
+                encoder,
+                None,
+            ),
             _ => Self::new_sync(deployment_root, Some(cfg), now_ns, factory, encoder, None),
         }
     }
@@ -6453,10 +6554,9 @@ impl ObserverSessionManager {
                     lease.revoke_and_zeroize();
                     return false;
                 }
-                if let Some(mut old) = guard.insert(
-                    provider_id.to_owned(),
-                    PendingLeaseInstall { seq, lease },
-                ) {
+                if let Some(mut old) =
+                    guard.insert(provider_id.to_owned(), PendingLeaseInstall { seq, lease })
+                {
                     old.lease.revoke_and_zeroize();
                 }
                 true
@@ -6620,7 +6720,8 @@ impl ObserverSessionManager {
                 .get(sensor_key)
                 .is_some_and(|expected| *expected != handle.mask_binding_digest)
         {
-            ctrl.dropped_stale_mask_shared.fetch_add(1, Ordering::AcqRel);
+            ctrl.dropped_stale_mask_shared
+                .fetch_add(1, Ordering::AcqRel);
             ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
             ctrl.set_disposition(ObserverAdmissionDisposition::StaleMaskEpoch);
             return ObserverAdmissionDisposition::StaleMaskEpoch;
@@ -6728,7 +6829,8 @@ impl ObserverSessionManager {
                     return ObserverAdmissionDisposition::HeldOrScheduleClosed;
                 }
                 if binding.mask_binding.digest() != handle.mask_binding_digest {
-                    ctrl.dropped_stale_mask_shared.fetch_add(1, Ordering::AcqRel);
+                    ctrl.dropped_stale_mask_shared
+                        .fetch_add(1, Ordering::AcqRel);
                     ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
                     ctrl.set_disposition(ObserverAdmissionDisposition::StaleMaskEpoch);
                     return ObserverAdmissionDisposition::StaleMaskEpoch;
@@ -6777,17 +6879,22 @@ impl ObserverSessionManager {
                     .copied()
                     .unwrap_or(0)
                     > 0;
-            let live_cloud_unpriced = self.configured_rate_cards.is_some()
-                && estimated_cost_micro_usd == 0;
+            let live_cloud_unpriced =
+                self.configured_rate_cards.is_some() && estimated_cost_micro_usd == 0;
             if !has_positive_cap || live_cloud_unpriced {
                 ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
                 ctrl.set_disposition(ObserverAdmissionDisposition::UnpricedOrBudgetExhausted);
                 return ObserverAdmissionDisposition::UnpricedOrBudgetExhausted;
             }
             if let Ok(snap) = self.shared.snapshot.lock() {
-                let cam_exhausted = snap.cameras.iter().find(|c| c.sensor_id == sensor_key).is_some_and(
-                    |c| c.daily_cap_micro_usd > 0 && c.daily_spend_micro_usd >= c.daily_cap_micro_usd,
-                );
+                let cam_exhausted = snap
+                    .cameras
+                    .iter()
+                    .find(|c| c.sensor_id == sensor_key)
+                    .is_some_and(|c| {
+                        c.daily_cap_micro_usd > 0
+                            && c.daily_spend_micro_usd >= c.daily_cap_micro_usd
+                    });
                 let rung_blocks = snap.budget_rung >= ObserverBudgetRung::Rung4LocalOnly.as_u8()
                     || (snap.budget_rung == ObserverBudgetRung::Rung3HighLossReserve.as_u8()
                         && !wc.high_loss);
@@ -6829,7 +6936,8 @@ impl ObserverSessionManager {
         // Re-check mask_epoch after pixel copy so a concurrent reset can never enqueue stale pixels.
         if ctrl.barrier.load_epoch() != handle.mask_epoch {
             masked_rgb.zeroize();
-            ctrl.dropped_stale_mask_shared.fetch_add(1, Ordering::AcqRel);
+            ctrl.dropped_stale_mask_shared
+                .fetch_add(1, Ordering::AcqRel);
             ctrl.frames_refused_admission.fetch_add(1, Ordering::AcqRel);
             ctrl.set_disposition(ObserverAdmissionDisposition::StaleMaskEpoch);
             return ObserverAdmissionDisposition::StaleMaskEpoch;
@@ -6873,7 +6981,10 @@ impl ObserverSessionManager {
     /// Enqueues a pixel-free advisory adjudication request without blocking after verifying
     /// witnessed-case binding (`RC-26`) and clamping both `deadline_ms` (`1..=15_000`) and
     /// `reasoning_budget_ms` (`0..=15_000`) immediately.
-    pub fn submit_adjudication_nonblocking(&mut self, mut req: ObserverAdjudicationRequest) -> bool {
+    pub fn submit_adjudication_nonblocking(
+        &mut self,
+        mut req: ObserverAdjudicationRequest,
+    ) -> bool {
         if !req.has_valid_case_witness() {
             return false;
         }
@@ -7113,7 +7224,8 @@ impl ObserverSessionManager {
             }
         }
         for key in changed {
-            let _ = self.trigger_camera_reset(&key, ObserverResetReason::PrivacyMaskChanged, now_ns);
+            let _ =
+                self.trigger_camera_reset(&key, ObserverResetReason::PrivacyMaskChanged, now_ns);
         }
     }
 
@@ -7144,7 +7256,10 @@ impl ObserverSessionManager {
         match (self.current_config.as_ref(), candidate) {
             (Some(_), None) => {
                 for sensor_id in self.shared.cameras.keys() {
-                    resets.push((sensor_id.clone(), ObserverResetReason::PolicyRevokedOrDeleted));
+                    resets.push((
+                        sensor_id.clone(),
+                        ObserverResetReason::PolicyRevokedOrDeleted,
+                    ));
                 }
             }
             (Some(cur), Some(next)) => {
@@ -7365,8 +7480,7 @@ impl ObserverSessionManager {
         };
         self.shared.advance_clock_floor(now_ns);
         if let Ok(mut revocations) = self.shared.provider_revocations.lock() {
-            if !revocations.contains_key(provider_id)
-                && revocations.len() >= MAX_OBSERVER_PROVIDERS
+            if !revocations.contains_key(provider_id) && revocations.len() >= MAX_OBSERVER_PROVIDERS
             {
                 return;
             }
@@ -7511,8 +7625,8 @@ impl Drop for ObserverSessionManager {
 /// `/dev/urandom` (zero `unsafe`, rejecting degenerate all-zero entropy fail-closed).
 pub fn mint_fresh_observer_session_id() -> Result<String, DaemonError> {
     let mut raw = Zeroizing::new([0_u8; 16]);
-    let mut file = File::open("/dev/urandom")
-        .map_err(|err| DaemonError::io("open_observer_urandom", err))?;
+    let mut file =
+        File::open("/dev/urandom").map_err(|err| DaemonError::io("open_observer_urandom", err))?;
     file.read_exact(&mut *raw)
         .map_err(|err| DaemonError::io("read_observer_urandom", err))?;
     if *raw == [0_u8; 16] {
@@ -7689,7 +7803,9 @@ fn downscale_masked_rgb_bounded(
     if width == 0 || height == 0 {
         return None;
     }
-    let expected = (width as usize).checked_mul(height as usize)?.checked_mul(3)?;
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(3)?;
     if rgb.len() != expected {
         return None;
     }
@@ -7867,7 +7983,8 @@ fn unframe_state_record<'a>(
     checksum_tag: &[u8],
     label: &str,
 ) -> Result<&'a [u8], DaemonError> {
-    if raw.len() < STATE_HEADER_LEN + STATE_CHECKSUM_LEN || raw.len() > MAX_OBSERVER_STATE_FILE_BYTES
+    if raw.len() < STATE_HEADER_LEN + STATE_CHECKSUM_LEN
+        || raw.len() > MAX_OBSERVER_STATE_FILE_BYTES
     {
         return Err(DaemonError::InvalidConfig {
             detail: format!("{label} has invalid byte length"),
@@ -7885,11 +8002,12 @@ fn unframe_state_record<'a>(
         });
     }
     let body_len = u32::from_be_bytes([raw[6], raw[7], raw[8], raw[9]]) as usize;
-    let payload_end = STATE_HEADER_LEN
-        .checked_add(body_len)
-        .ok_or_else(|| DaemonError::InvalidConfig {
-            detail: format!("{label} length prefix overflow"),
-        })?;
+    let payload_end =
+        STATE_HEADER_LEN
+            .checked_add(body_len)
+            .ok_or_else(|| DaemonError::InvalidConfig {
+                detail: format!("{label} length prefix overflow"),
+            })?;
     if payload_end.checked_add(STATE_CHECKSUM_LEN) != Some(raw.len()) {
         return Err(DaemonError::InvalidConfig {
             detail: format!("{label} length does not match framing header"),
@@ -7913,7 +8031,10 @@ fn state_checksum(tag: &[u8], header_and_body: &[u8]) -> [u8; 32] {
     ContentDigest::sha256(&preimage).bytes()
 }
 
-fn read_regular_bounded_file(path: &Path, label: &'static str) -> Result<Option<Vec<u8>>, DaemonError> {
+fn read_regular_bounded_file(
+    path: &Path,
+    label: &'static str,
+) -> Result<Option<Vec<u8>>, DaemonError> {
     let file = match crate::standing_alerts::open_regular_nofollow(path) {
         Ok(f) => f,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -8016,11 +8137,10 @@ pub fn load_observer_outcome_ledger(
     let Some(raw) = read_regular_bounded_file(&path, "read_observer_outcomes")? else {
         return Ok(None);
     };
-    let decoded = ObserverOutcomeLedger::decode_framed(&raw).map_err(|err| {
-        DaemonError::InvalidConfig {
+    let decoded =
+        ObserverOutcomeLedger::decode_framed(&raw).map_err(|err| DaemonError::InvalidConfig {
             detail: format!("observer_outcomes.bin failed verification: {err}"),
-        }
-    })?;
+        })?;
     Ok(Some(decoded))
 }
 
@@ -8081,7 +8201,12 @@ fn read_persisted_budget_file(path: &Path) -> Result<Option<PersistedObserverBud
     let Some(raw) = read_regular_bounded_file(path, "read_observer_budget")? else {
         return Ok(None);
     };
-    let body = unframe_state_record(&raw, BUDGET_MAGIC, BUDGET_CHECKSUM_TAG, "observer_budget.bin")?;
+    let body = unframe_state_record(
+        &raw,
+        BUDGET_MAGIC,
+        BUDGET_CHECKSUM_TAG,
+        "observer_budget.bin",
+    )?;
     let mut dec = CanonicalDecoder::new(body);
     let session_spend_micro_usd = dec.u64()?;
     let daily_day_index = i64::from_be_bytes(dec.u64()?.to_be_bytes());
@@ -8176,7 +8301,7 @@ mod tests {
         BoundQuestion, HeightProjectionModel, HypothesisTargetProjection, QuestionSpec,
         TemporalSupportClass,
     };
-    use fss_core::{json_input, ProvenanceClass};
+    use fss_core::{ProvenanceClass, json_input};
     use fss_reference::ingest::privacy_mask::{PrivacyMaskPolicy, RetainedMaskPolicy};
     use fss_reference::observer_cognition::loopback::{
         LAB_SPAN03_TLS_NOW_UNIX_SECS, Span03LabSimCodec, Span03LoopbackFixture, Span03SimScenario,
@@ -8238,11 +8363,18 @@ mod tests {
         for line in lines {
             assert!(!line.contains(SECRET_CANARY), "secret canary leaked in log");
             assert!(!line.contains("/9j/"), "raw base64 JPEG leaked in log");
-            assert!(!line.contains("://user:pass@"), "inline userinfo leaked in log");
+            assert!(
+                !line.contains("://user:pass@"),
+                "inline userinfo leaked in log"
+            );
         }
     }
 
-    fn sample_provider(id: &str, endpoint: &str, tier: ObserverExecutionTier) -> ObserverProviderEntry {
+    fn sample_provider(
+        id: &str,
+        endpoint: &str,
+        tier: ObserverExecutionTier,
+    ) -> ObserverProviderEntry {
         ObserverProviderEntry {
             provider_id: id.to_owned(),
             driver_id: SPAN03_DRIVER_ID.to_owned(),
@@ -8292,7 +8424,12 @@ mod tests {
         }
     }
 
-    fn sample_key(mask: ContentDigest, extra: ContentDigest, osd: ContentDigest, seq: u64) -> PreRollSlotKey {
+    fn sample_key(
+        mask: ContentDigest,
+        extra: ContentDigest,
+        osd: ContentDigest,
+        seq: u64,
+    ) -> PreRollSlotKey {
         PreRollSlotKey {
             mask_binding_digest: mask,
             egress_extra_mask_digest: extra,
@@ -8593,7 +8730,10 @@ mod tests {
             while !in_push.load(Ordering::Acquire) && Instant::now() < wait_deadline {
                 std::thread::sleep(Duration::from_millis(2));
             }
-            assert!(in_push.load(Ordering::Acquire), "worker never entered stalled socket read");
+            assert!(
+                in_push.load(Ordering::Acquire),
+                "worker never entered stalled socket read"
+            );
 
             let submit_started = Instant::now();
             for seq in 1_u64..=50 {
@@ -8607,7 +8747,10 @@ mod tests {
                 )?);
             }
             let submit_ms = submit_started.elapsed().as_millis();
-            assert!(submit_ms < 250, "non-blocking frame submission took {submit_ms} ms");
+            assert!(
+                submit_ms < 250,
+                "non-blocking frame submission took {submit_ms} ms"
+            );
             let snap = mgr.status_snapshot(1, false, None);
             assert!(snap.cameras[0].frames_dropped_queue > 0);
             while_blocked(&mut mgr, cfg)?;
@@ -8624,7 +8767,9 @@ mod tests {
                 snap.cameras[0].frames_dropped_queue
             ));
             stop_server.store(true, Ordering::Release);
-            server.join().map_err(|_| "stalled listener thread panicked")?;
+            server
+                .join()
+                .map_err(|_| "stalled listener thread panicked")?;
             Ok(())
         })?;
         assert_logs_secret_free(&logs);
@@ -8632,7 +8777,8 @@ mod tests {
     }
 
     #[test]
-    fn privacy_mask_reset_against_span03_loopback_fixture_closes_old_and_drops_stale() -> TestResult {
+    fn privacy_mask_reset_against_span03_loopback_fixture_closes_old_and_drops_stale() -> TestResult
+    {
         struct InjectStaleBeatFactory {
             inner: Span03BackendAdapter<Span03LabSimCodec>,
             open_count: usize,
@@ -8830,7 +8976,12 @@ mod tests {
 
         let stale_slot = Arc::new(Mutex::new(None));
         let factory = InjectStaleBeatFactory {
-            inner: Span03BackendAdapter::new(driver_cfg, Span03LabSimCodec, lineage, question_contract),
+            inner: Span03BackendAdapter::new(
+                driver_cfg,
+                Span03LabSimCodec,
+                lineage,
+                question_contract,
+            ),
             open_count: 0,
             stale_to_inject: Arc::clone(&stale_slot),
         };
@@ -9006,14 +9157,18 @@ mod tests {
         assert_eq!(trace[1].memory_epoch, Some(2));
         assert_eq!(trace[0].frame_count, 1);
         assert_eq!(trace[1].frame_count, 1);
-        assert_eq!(trace[0].teardown_reason.as_deref(), Some("privacy_mask_changed"));
+        assert_eq!(
+            trace[0].teardown_reason.as_deref(),
+            Some("privacy_mask_changed")
+        );
         assert!(trace[1].previous_closed_before_open);
         assert_logs_secret_free(&logs);
         Ok(())
     }
 
     #[test]
-    fn budget_restart_persistence_five_rung_ladder_reserve_isolation_and_unbilled_reasoning() -> TestResult {
+    fn budget_restart_persistence_five_rung_ladder_reserve_isolation_and_unbilled_reasoning()
+    -> TestResult {
         let dir = TempDirGuard::new("budget")?;
         let state_dir = dir.path().join(STATE_SUBDIR);
         let budget_cfg = ObserverBudgetConfig {
@@ -9027,21 +9182,64 @@ mod tests {
         assert!(budget_cfg.daily_exceeds_monthly_warning());
 
         let mut ledger = ObserverMonetaryBudget::new_at(BASE_UNIX_NS);
-        assert_eq!(ledger.current_rung(&budget_cfg), ObserverBudgetRung::Rung0Nominal);
-        ledger.record_charge(&budget_cfg, BASE_UNIX_NS, "sensor:elder", ObserverChargeKind::StreamBeat, 70_000, 100, 100_000, 512);
-        assert_eq!(ledger.current_rung(&budget_cfg), ObserverBudgetRung::Rung1Conserve75);
+        assert_eq!(
+            ledger.current_rung(&budget_cfg),
+            ObserverBudgetRung::Rung0Nominal
+        );
+        ledger.record_charge(
+            &budget_cfg,
+            BASE_UNIX_NS,
+            "sensor:elder",
+            ObserverChargeKind::StreamBeat,
+            70_000,
+            100,
+            100_000,
+            512,
+        );
+        assert_eq!(
+            ledger.current_rung(&budget_cfg),
+            ObserverBudgetRung::Rung1Conserve75
+        );
         assert_eq!(ledger.daily_spend_micro_usd, 70_000);
         assert_eq!(ledger.budget_vector.tokens, 100);
         assert_eq!(ledger.unbilled_reasoning_tokens, 100_000);
-        ledger.record_charge(&budget_cfg, BASE_UNIX_NS, "sensor:elder", ObserverChargeKind::StreamBeat, 15_000, 0, 0, 0);
-        assert_eq!(ledger.current_rung(&budget_cfg), ObserverBudgetRung::Rung2Conserve50);
-        ledger.record_charge(&budget_cfg, BASE_UNIX_NS, "sensor:elder", ObserverChargeKind::StreamBeat, 11_000, 0, 0, 0);
-        assert_eq!(ledger.current_rung(&budget_cfg), ObserverBudgetRung::Rung3HighLossReserve);
+        ledger.record_charge(
+            &budget_cfg,
+            BASE_UNIX_NS,
+            "sensor:elder",
+            ObserverChargeKind::StreamBeat,
+            15_000,
+            0,
+            0,
+            0,
+        );
+        assert_eq!(
+            ledger.current_rung(&budget_cfg),
+            ObserverBudgetRung::Rung2Conserve50
+        );
+        ledger.record_charge(
+            &budget_cfg,
+            BASE_UNIX_NS,
+            "sensor:elder",
+            ObserverChargeKind::StreamBeat,
+            11_000,
+            0,
+            0,
+            0,
+        );
+        assert_eq!(
+            ledger.current_rung(&budget_cfg),
+            ObserverBudgetRung::Rung3HighLossReserve
+        );
         ledger.save_atomic(&state_dir)?;
 
-        let offline = load_offline_observer_budget(dir.path())?.ok_or("missing persisted budget")?;
+        let offline =
+            load_offline_observer_budget(dir.path())?.ok_or("missing persisted budget")?;
         assert_eq!(offline.daily_spend_micro_usd, 96_000);
-        assert_eq!(offline.current_rung(&budget_cfg), ObserverBudgetRung::Rung3HighLossReserve);
+        assert_eq!(
+            offline.current_rung(&budget_cfg),
+            ObserverBudgetRung::Rung3HighLossReserve
+        );
 
         let mut reloaded = ObserverMonetaryBudget::load_or_init(&state_dir, BASE_UNIX_NS)?;
         assert_eq!(
@@ -9053,10 +9251,31 @@ mod tests {
             Ok(ObserverBudgetRung::Rung3HighLossReserve)
         );
         // Unbilled reasoning tokens add zero micro-USD spend.
-        reloaded.record_charge(&budget_cfg, BASE_UNIX_NS, "sensor:elder", ObserverChargeKind::DriftCheck, 0, 0, 100_000, 0);
+        reloaded.record_charge(
+            &budget_cfg,
+            BASE_UNIX_NS,
+            "sensor:elder",
+            ObserverChargeKind::DriftCheck,
+            0,
+            0,
+            100_000,
+            0,
+        );
         assert_eq!(reloaded.daily_spend_micro_usd, 96_000);
-        reloaded.record_charge(&budget_cfg, BASE_UNIX_NS, "sensor:elder", ObserverChargeKind::StreamBeat, 4_000, 0, 0, 0);
-        assert_eq!(reloaded.current_rung(&budget_cfg), ObserverBudgetRung::Rung4LocalOnly);
+        reloaded.record_charge(
+            &budget_cfg,
+            BASE_UNIX_NS,
+            "sensor:elder",
+            ObserverChargeKind::StreamBeat,
+            4_000,
+            0,
+            0,
+            0,
+        );
+        assert_eq!(
+            reloaded.current_rung(&budget_cfg),
+            ObserverBudgetRung::Rung4LocalOnly
+        );
         reloaded.save_atomic(&state_dir)?;
 
         // Verify worker sends 0 outbound frames once reloaded at Rung 4.
@@ -9069,9 +9288,19 @@ mod tests {
             seen_lease_nonempty: Arc::new(AtomicBool::new(false)),
         };
         let site_cfg = ObserverSiteConfig {
-            providers: vec![sample_provider("lan", "wss://127.0.0.1:8443/v1", ObserverExecutionTier::OwnerHostedLanSidecar)],
+            providers: vec![sample_provider(
+                "lan",
+                "wss://127.0.0.1:8443/v1",
+                ObserverExecutionTier::OwnerHostedLanSidecar,
+            )],
             budget: budget_cfg.clone(),
-            watch_contracts: vec![sample_contract("wc:elder", "sensor:elder", ObserverOperatingMode::ContinuousAlwaysOn, &["lan"], true)],
+            watch_contracts: vec![sample_contract(
+                "wc:elder",
+                "sensor:elder",
+                ObserverOperatingMode::ContinuousAlwaysOn,
+                &["lan"],
+                true,
+            )],
         };
         let mut mgr = ObserverSessionManager::new_sync(
             dir.path().to_path_buf(),
@@ -9081,8 +9310,20 @@ mod tests {
             stub_encoder(Arc::new(AtomicUsize::new(0)), 64),
             None,
         )?;
-        let key = sample_key(ContentDigest::sha256(b"m"), ContentDigest::sha256(b"e"), ObserverWatchContractEntry::empty_osd_ignore_digest(), 1);
-        assert!(mgr.submit_frame_nonblocking(sample_frame("sensor:elder", BASE_UNIX_NS, 1, key, true, 10)?));
+        let key = sample_key(
+            ContentDigest::sha256(b"m"),
+            ContentDigest::sha256(b"e"),
+            ObserverWatchContractEntry::empty_osd_ignore_digest(),
+            1,
+        );
+        assert!(mgr.submit_frame_nonblocking(sample_frame(
+            "sensor:elder",
+            BASE_UNIX_NS,
+            1,
+            key,
+            true,
+            10
+        )?));
         let _ = mgr.try_step_nonblocking(BASE_UNIX_NS);
         assert_eq!(pushes.load(Ordering::Acquire), 0);
         assert_eq!(mgr.status_snapshot(3, false, None).budget_rung, 4);
@@ -9097,21 +9338,56 @@ mod tests {
             per_camera_daily_caps_micro_usd: BTreeMap::from([("sensor:windy".to_owned(), 90_000)]),
             max_egress_kbps: 3_000,
         };
-        assert!(isolated.admit_spend(&iso_cfg, "sensor:windy", 80_000, false).is_ok());
-        isolated.record_charge(&iso_cfg, BASE_UNIX_NS, "sensor:windy", ObserverChargeKind::StreamBeat, 80_000, 0, 0, 0);
+        assert!(
+            isolated
+                .admit_spend(&iso_cfg, "sensor:windy", 80_000, false)
+                .is_ok()
+        );
+        isolated.record_charge(
+            &iso_cfg,
+            BASE_UNIX_NS,
+            "sensor:windy",
+            ObserverChargeKind::StreamBeat,
+            80_000,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             isolated.admit_spend(&iso_cfg, "sensor:windy", 1, false),
             Err(ERR_OBSERVER_BUDGET_EXCEEDED_001)
         );
-        assert!(isolated.admit_spend(&iso_cfg, "sensor:elder", 20_000, true).is_ok());
+        assert!(
+            isolated
+                .admit_spend(&iso_cfg, "sensor:elder", 20_000, true)
+                .is_ok()
+        );
 
         // Per-camera cap isolates sibling non-high-loss camera too.
         let mut per_cam_cfg = iso_cfg;
-        per_cam_cfg.per_camera_daily_caps_micro_usd.insert("sensor:windy".to_owned(), 30_000);
+        per_cam_cfg
+            .per_camera_daily_caps_micro_usd
+            .insert("sensor:windy".to_owned(), 30_000);
         let mut per_cam = ObserverMonetaryBudget::new_at(BASE_UNIX_NS);
-        per_cam.record_charge(&per_cam_cfg, BASE_UNIX_NS, "sensor:windy", ObserverChargeKind::StreamBeat, 30_000, 0, 0, 0);
-        assert_eq!(per_cam.admit_spend(&per_cam_cfg, "sensor:windy", 1, false), Err(ERR_OBSERVER_BUDGET_EXCEEDED_001));
-        assert!(per_cam.admit_spend(&per_cam_cfg, "sensor:porch", 10_000, false).is_ok());
+        per_cam.record_charge(
+            &per_cam_cfg,
+            BASE_UNIX_NS,
+            "sensor:windy",
+            ObserverChargeKind::StreamBeat,
+            30_000,
+            0,
+            0,
+            0,
+        );
+        assert_eq!(
+            per_cam.admit_spend(&per_cam_cfg, "sensor:windy", 1, false),
+            Err(ERR_OBSERVER_BUDGET_EXCEEDED_001)
+        );
+        assert!(
+            per_cam
+                .admit_spend(&per_cam_cfg, "sensor:porch", 10_000, false)
+                .is_ok()
+        );
 
         // Corrupt checksum fails closed.
         let budget_path = state_dir.join(OBSERVER_BUDGET_FILENAME);
@@ -9139,7 +9415,10 @@ mod tests {
             BASE_UNIX_NS,
             MAX_OBSERVER_LEASE_TTL_NS * 2,
         );
-        assert_eq!(lease.expires_at_ns, BASE_UNIX_NS + MAX_OBSERVER_LEASE_TTL_NS);
+        assert_eq!(
+            lease.expires_at_ns,
+            BASE_UNIX_NS + MAX_OBSERVER_LEASE_TTL_NS
+        );
         assert!(!format!("{lease:?}").contains(SECRET_CANARY));
         assert!(!lease.is_expired(BASE_UNIX_NS + MAX_OBSERVER_LEASE_TTL_NS - 1));
         assert!(lease.is_expired(BASE_UNIX_NS + MAX_OBSERVER_LEASE_TTL_NS));
@@ -9150,9 +9429,19 @@ mod tests {
         let next_err = Arc::new(Mutex::new(None));
         let seen_secret = Arc::new(AtomicBool::new(false));
         let cfg = ObserverSiteConfig {
-            providers: vec![sample_provider("cloud", "wss://api.example.com/v1", ObserverExecutionTier::ExternalCloudApi)],
+            providers: vec![sample_provider(
+                "cloud",
+                "wss://api.example.com/v1",
+                ObserverExecutionTier::ExternalCloudApi,
+            )],
             budget: ObserverBudgetConfig::default(),
-            watch_contracts: vec![sample_contract("wc:c", "sensor:c", ObserverOperatingMode::ContinuousAlwaysOn, &["cloud"], false)],
+            watch_contracts: vec![sample_contract(
+                "wc:c",
+                "sensor:c",
+                ObserverOperatingMode::ContinuousAlwaysOn,
+                &["cloud"],
+                false,
+            )],
         };
         let mut mgr = ObserverSessionManager::new_sync(
             dir.path().to_path_buf(),
@@ -9168,11 +9457,24 @@ mod tests {
             stub_encoder(Arc::new(AtomicUsize::new(0)), 32),
             None,
         )?;
-        assert!(mgr.install_vault_lease("cloud", Zeroizing::new(SECRET_CANARY.as_bytes().to_vec()), 1, BASE_UNIX_NS, MAX_OBSERVER_LEASE_TTL_NS));
+        assert!(mgr.install_vault_lease(
+            "cloud",
+            Zeroizing::new(SECRET_CANARY.as_bytes().to_vec()),
+            1,
+            BASE_UNIX_NS,
+            MAX_OBSERVER_LEASE_TTL_NS
+        ));
         let mask = ContentDigest::sha256(b"m");
         let extra = ContentDigest::sha256(b"e");
         let osd = ObserverWatchContractEntry::empty_osd_ignore_digest();
-        assert!(mgr.submit_frame_nonblocking(sample_frame("sensor:c", BASE_UNIX_NS, 1, sample_key(mask, extra, osd, 1), true, 0)?));
+        assert!(mgr.submit_frame_nonblocking(sample_frame(
+            "sensor:c",
+            BASE_UNIX_NS,
+            1,
+            sample_key(mask, extra, osd, 1),
+            true,
+            0
+        )?));
         let _ = mgr.try_step_nonblocking(BASE_UNIX_NS);
         assert!(seen_secret.load(Ordering::Acquire));
         assert!(mgr.status_snapshot(4, false, None).cameras[0].connected);
@@ -9182,33 +9484,68 @@ mod tests {
         let _ = mgr.try_step_nonblocking(t_exp);
         let snap_exp = mgr.status_snapshot(5, false, None);
         assert!(!snap_exp.cameras[0].connected);
-        assert_eq!(snap_exp.cameras[0].last_error_id.as_deref(), Some(ERR_OBSERVER_LEASE_EXPIRED_001));
+        assert_eq!(
+            snap_exp.cameras[0].last_error_id.as_deref(),
+            Some(ERR_OBSERVER_LEASE_EXPIRED_001)
+        );
 
         // Fresh lease then HTTP 403 teardown + quarantine.
-        assert!(mgr.install_vault_lease("cloud", Zeroizing::new(SECRET_CANARY.as_bytes().to_vec()), 2, t_exp, 600 * NS_PER_SEC));
+        assert!(mgr.install_vault_lease(
+            "cloud",
+            Zeroizing::new(SECRET_CANARY.as_bytes().to_vec()),
+            2,
+            t_exp,
+            600 * NS_PER_SEC
+        ));
         if let Ok(mut g) = next_err.lock() {
             *g = Some(ObserverBackendError::Unauthorized403);
         }
         let me2 = snap_exp.cameras[0].mask_epoch;
-        assert!(mgr.submit_frame_nonblocking(sample_frame("sensor:c", t_exp + 2 * NS_PER_SEC, me2, sample_key(mask, extra, osd, 2), true, 0)?));
+        assert!(mgr.submit_frame_nonblocking(sample_frame(
+            "sensor:c",
+            t_exp + 2 * NS_PER_SEC,
+            me2,
+            sample_key(mask, extra, osd, 2),
+            true,
+            0
+        )?));
         let _ = mgr.try_step_nonblocking(t_exp + 2 * NS_PER_SEC);
         let snap_403 = mgr.status_snapshot(6, false, None);
         assert!(!snap_403.cameras[0].connected);
-        assert_eq!(snap_403.cameras[0].last_error_id.as_deref(), Some(ERR_OBSERVER_AUTH_001));
+        assert_eq!(
+            snap_403.cameras[0].last_error_id.as_deref(),
+            Some(ERR_OBSERVER_AUTH_001)
+        );
 
         // Fresh lease then explicit secret rotation revocation.
         let t_rot = t_exp + 5 * NS_PER_SEC;
         let _ = mgr.try_step_nonblocking(t_rot);
-        assert!(mgr.install_vault_lease("cloud", Zeroizing::new(SECRET_CANARY.as_bytes().to_vec()), 3, t_rot, 600 * NS_PER_SEC));
+        assert!(mgr.install_vault_lease(
+            "cloud",
+            Zeroizing::new(SECRET_CANARY.as_bytes().to_vec()),
+            3,
+            t_rot,
+            600 * NS_PER_SEC
+        ));
         let me3 = snap_403.cameras[0].mask_epoch;
-        assert!(mgr.submit_frame_nonblocking(sample_frame("sensor:c", t_rot, me3, sample_key(mask, extra, osd, 3), true, 0)?));
+        assert!(mgr.submit_frame_nonblocking(sample_frame(
+            "sensor:c",
+            t_rot,
+            me3,
+            sample_key(mask, extra, osd, 3),
+            true,
+            0
+        )?));
         let _ = mgr.try_step_nonblocking(t_rot);
         assert!(mgr.status_snapshot(7, false, None).cameras[0].connected);
         mgr.on_secret_rotated_or_revoked("cloud", t_rot + NS_PER_SEC);
         let _ = mgr.try_step_nonblocking(t_rot + NS_PER_SEC);
         let snap_rot = mgr.status_snapshot(8, false, None);
         assert!(!snap_rot.cameras[0].connected);
-        assert_eq!(snap_rot.cameras[0].last_reset_reason.as_deref(), Some("secret_rotated_or_revoked"));
+        assert_eq!(
+            snap_rot.cameras[0].last_reset_reason.as_deref(),
+            Some("secret_rotated_or_revoked")
+        );
         assert!(closes.lock().map(|g| g.len() >= 2).unwrap_or(false));
         assert_logs_secret_free(&[format!("{snap_rot:?}")]);
         Ok(())
@@ -9217,9 +9554,21 @@ mod tests {
     #[test]
     fn provider_chain_blocks_cloud_escalation_and_enforces_failback_dwell() {
         let providers = vec![
-            sample_provider("local", "local://fmpk", ObserverExecutionTier::LocalPureRustFmpk),
-            sample_provider("lan", "wss://127.0.0.1:8443/v1", ObserverExecutionTier::OwnerHostedLanSidecar),
-            sample_provider("cloud", "wss://api.example.com/v1", ObserverExecutionTier::ExternalCloudApi),
+            sample_provider(
+                "local",
+                "local://fmpk",
+                ObserverExecutionTier::LocalPureRustFmpk,
+            ),
+            sample_provider(
+                "lan",
+                "wss://127.0.0.1:8443/v1",
+                ObserverExecutionTier::OwnerHostedLanSidecar,
+            ),
+            sample_provider(
+                "cloud",
+                "wss://api.example.com/v1",
+                ObserverExecutionTier::ExternalCloudApi,
+            ),
         ];
         let mut locked = ProviderChainState::new(
             vec!["local".to_owned(), "lan".to_owned(), "cloud".to_owned()],
@@ -9227,22 +9576,37 @@ mod tests {
             false,
         );
         let no_quarantine = BTreeSet::new();
-        assert_eq!(locked.failover(&providers, &no_quarantine, 10 * NS_PER_SEC), Some("lan"));
+        assert_eq!(
+            locked.failover(&providers, &no_quarantine, 10 * NS_PER_SEC),
+            Some("lan")
+        );
         assert!(!locked.calibration_rechecked);
         // Cloud escalation blocked when allow_tier_escalation_to_cloud == false.
-        assert_eq!(locked.failover(&providers, &no_quarantine, 20 * NS_PER_SEC), None);
+        assert_eq!(
+            locked.failover(&providers, &no_quarantine, 20 * NS_PER_SEC),
+            None
+        );
         // Anti-flap dwell holds back failback until 120s have elapsed.
-        assert_eq!(locked.maybe_failback(&providers, &no_quarantine, 129 * NS_PER_SEC), None);
-        assert_eq!(locked.maybe_failback(&providers, &no_quarantine, 130 * NS_PER_SEC), Some("local"));
+        assert_eq!(
+            locked.maybe_failback(&providers, &no_quarantine, 129 * NS_PER_SEC),
+            None
+        );
+        assert_eq!(
+            locked.maybe_failback(&providers, &no_quarantine, 130 * NS_PER_SEC),
+            Some("local")
+        );
 
         // Explicit opt-in permits cloud escalation.
-        let mut allowed = ProviderChainState::new(
-            vec!["lan".to_owned(), "cloud".to_owned()],
-            120,
-            true,
+        let mut allowed =
+            ProviderChainState::new(vec!["lan".to_owned(), "cloud".to_owned()], 120, true);
+        assert_eq!(
+            allowed.failover(&providers, &no_quarantine, 10 * NS_PER_SEC),
+            Some("cloud")
         );
-        assert_eq!(allowed.failover(&providers, &no_quarantine, 10 * NS_PER_SEC), Some("cloud"));
-        assert_eq!(allowed.maybe_failback(&providers, &no_quarantine, 130 * NS_PER_SEC), Some("lan"));
+        assert_eq!(
+            allowed.maybe_failback(&providers, &no_quarantine, 130 * NS_PER_SEC),
+            Some("lan")
+        );
     }
 
     #[test]
@@ -9505,7 +9869,8 @@ mod tests {
     }
 
     #[test]
-    fn lazy_preroll_zero_idle_encodes_dedup_quiesce_decay_and_six_tuple_invalidation() -> TestResult {
+    fn lazy_preroll_zero_idle_encodes_dedup_quiesce_decay_and_six_tuple_invalidation() -> TestResult
+    {
         let m1 = ContentDigest::sha256(b"mask-1");
         let m2 = ContentDigest::sha256(b"mask-2");
         let extra = ContentDigest::sha256(b"extra");
@@ -9550,9 +9915,19 @@ mod tests {
         let encodes = Arc::new(AtomicUsize::new(0));
         let pushes = Arc::new(AtomicUsize::new(0));
         let cfg = ObserverSiteConfig {
-            providers: vec![sample_provider("lan", "wss://127.0.0.1:8443/v1", ObserverExecutionTier::OwnerHostedLanSidecar)],
+            providers: vec![sample_provider(
+                "lan",
+                "wss://127.0.0.1:8443/v1",
+                ObserverExecutionTier::OwnerHostedLanSidecar,
+            )],
             budget: ObserverBudgetConfig::default(),
-            watch_contracts: vec![sample_contract("wc:b", "sensor:b", ObserverOperatingMode::MotionTriggeredBurst, &["lan"], false)],
+            watch_contracts: vec![sample_contract(
+                "wc:b",
+                "sensor:b",
+                ObserverOperatingMode::MotionTriggeredBurst,
+                &["lan"],
+                false,
+            )],
         };
         let mut mgr = ObserverSessionManager::new_sync(
             dir.path().to_path_buf(),
@@ -9570,16 +9945,33 @@ mod tests {
         )?;
         for s in 1_i128..=3 {
             let t = BASE_UNIX_NS + s * NS_PER_SEC;
-            assert!(mgr.submit_frame_nonblocking(sample_frame("sensor:b", t, 1, sample_key(m1, extra, osd, s as u64), false, 0)?));
+            assert!(mgr.submit_frame_nonblocking(sample_frame(
+                "sensor:b",
+                t,
+                1,
+                sample_key(m1, extra, osd, s as u64),
+                false,
+                0
+            )?));
             let _ = mgr.try_step_nonblocking(t);
         }
         assert_eq!(encodes.load(Ordering::Acquire), 0);
         assert_eq!(pushes.load(Ordering::Acquire), 0);
-        assert_eq!(mgr.status_snapshot(9, false, None).cameras[0].pre_roll_len, 3);
+        assert_eq!(
+            mgr.status_snapshot(9, false, None).cameras[0].pre_roll_len,
+            3
+        );
 
         // Wake drains lazily at <= 2 * target_fps (500 ms interval for 1_000 mHz).
         let wake_t = BASE_UNIX_NS + 4 * NS_PER_SEC;
-        assert!(mgr.submit_frame_nonblocking(sample_frame("sensor:b", wake_t, 1, sample_key(m1, extra, osd, 4), true, 0)?));
+        assert!(mgr.submit_frame_nonblocking(sample_frame(
+            "sensor:b",
+            wake_t,
+            1,
+            sample_key(m1, extra, osd, 4),
+            true,
+            0
+        )?));
         let _ = mgr.try_step_nonblocking(wake_t);
         assert_eq!(encodes.load(Ordering::Acquire), 1);
         let _ = mgr.try_step_nonblocking(wake_t + 200 * NS_PER_MS);
@@ -9590,7 +9982,13 @@ mod tests {
         // Adaptive idle quiesce decay (30s -> 20s -> 10s under rapid wakes inside 60s window).
         let ctrl = CameraPriorityControl::new(false, DEFAULT_PER_CAMERA_CMD_BOUND, 256 * 1024, 16);
         let mut cam_state = CameraSessionState::new(
-            sample_contract("wc:q", "sensor:q", ObserverOperatingMode::MotionTriggeredBurst, &["lan"], false),
+            sample_contract(
+                "wc:q",
+                "sensor:q",
+                ObserverOperatingMode::MotionTriggeredBurst,
+                &["lan"],
+                false,
+            ),
             &[],
             &ctrl,
         );
@@ -9635,13 +10033,23 @@ mod tests {
         // Rights lease expiry tears down open session with FootageRightsExpired.
         let dir = TempDirGuard::new("rights")?;
         let active_ts = 10 * 3_600 * NS_PER_SEC;
-        let mut mgr_cfg = sample_contract("wc:r2", "sensor:r2", ObserverOperatingMode::ContinuousAlwaysOn, &["lan"], false);
+        let mut mgr_cfg = sample_contract(
+            "wc:r2",
+            "sensor:r2",
+            ObserverOperatingMode::ContinuousAlwaysOn,
+            &["lan"],
+            false,
+        );
         mgr_cfg.rights_lease_expires_at_ns = Some((active_ts + 5 * NS_PER_SEC) as u64);
         mgr_cfg.schedule = Some(DailyScheduleWindow::parse("09:00-17:00", 0)?);
         let mut mgr2 = ObserverSessionManager::new_sync(
             dir.path().to_path_buf(),
             Some(ObserverSiteConfig {
-                providers: vec![sample_provider("lan", "wss://127.0.0.1:8443/v1", ObserverExecutionTier::OwnerHostedLanSidecar)],
+                providers: vec![sample_provider(
+                    "lan",
+                    "wss://127.0.0.1:8443/v1",
+                    ObserverExecutionTier::OwnerHostedLanSidecar,
+                )],
                 budget: ObserverBudgetConfig::default(),
                 watch_contracts: vec![mgr_cfg],
             }),
@@ -9656,13 +10064,23 @@ mod tests {
             stub_encoder(Arc::new(AtomicUsize::new(0)), 32),
             None,
         )?;
-        assert!(mgr2.submit_frame_nonblocking(sample_frame("sensor:r2", active_ts, 1, sample_key(m, e, o, 1), true, 0)?));
+        assert!(mgr2.submit_frame_nonblocking(sample_frame(
+            "sensor:r2",
+            active_ts,
+            1,
+            sample_key(m, e, o, 1),
+            true,
+            0
+        )?));
         let _ = mgr2.try_step_nonblocking(active_ts);
         assert!(mgr2.status_snapshot(10, false, None).cameras[0].connected);
         let _ = mgr2.try_step_nonblocking(active_ts + 5 * NS_PER_SEC);
         let snap = mgr2.status_snapshot(11, false, None);
         assert!(!snap.cameras[0].connected);
-        assert_eq!(snap.cameras[0].last_reset_reason.as_deref(), Some("footage_rights_expired"));
+        assert_eq!(
+            snap.cameras[0].last_reset_reason.as_deref(),
+            Some("footage_rights_expired")
+        );
         assert_eq!(snap.cameras[0].reset_count, 1);
         for _ in 0..8 {
             assert_eq!(mgr2.try_step_nonblocking(active_ts), 0);
@@ -9790,7 +10208,8 @@ mod tests {
     }
 
     #[test]
-    fn manifest_reload_allows_tightening_revocation_and_refuses_widening_plus_file_perms() -> TestResult {
+    fn manifest_reload_allows_tightening_revocation_and_refuses_widening_plus_file_perms()
+    -> TestResult {
         let m1 = ContentDigest::sha256(b"extra-mask-1");
         let m2 = ContentDigest::sha256(b"extra-mask-2");
         let raw_json = format!(
@@ -9827,7 +10246,8 @@ mod tests {
         );
         let root = json_input::parse(&raw_json)?;
         let root_obj = root.object().ok_or("root must be object")?;
-        let base = parse_observer_site_config_from_object(root_obj)?.ok_or("expected observer config")?;
+        let base =
+            parse_observer_site_config_from_object(root_obj)?.ok_or("expected observer config")?;
 
         // Tightening and disabling are allowed live.
         let mut tighter = base.clone();
@@ -9836,17 +10256,26 @@ mod tests {
         tighter.providers[0].revoked = true;
         tighter.budget.daily_cap_micro_usd = 250_000;
         tighter.budget.high_loss_reserve_pct = 30;
-        tighter.budget.per_camera_daily_caps_micro_usd.insert("sensor:cam2".to_owned(), 50_000);
+        tighter
+            .budget
+            .per_camera_daily_caps_micro_usd
+            .insert("sensor:cam2".to_owned(), 50_000);
         tighter.watch_contracts[0].mode = ObserverOperatingMode::MotionTriggeredBurst;
         tighter.watch_contracts[0].schedule = Some(DailyScheduleWindow::parse("08:00-20:00", 0)?);
         tighter.watch_contracts[0].extra_mask_digests.push(m2);
         tighter.watch_contracts[0].target_fps_millihz = 1_000;
         tighter.watch_contracts[0].rights_lease_expires_at_ns = Some(8_000_000);
-        assert_eq!(restart_required_observer_field(Some(&base), Some(&tighter)), None);
+        assert_eq!(
+            restart_required_observer_field(Some(&base), Some(&tighter)),
+            None
+        );
         assert_eq!(restart_required_observer_field(Some(&base), None), None);
 
         // Enabling from None and widening any axis fail closed with the owning field name.
-        assert_eq!(restart_required_observer_field(None, Some(&base)), Some("semantic_observers"));
+        assert_eq!(
+            restart_required_observer_field(None, Some(&base)),
+            Some("semantic_observers")
+        );
         let mut wider_cap = base.clone();
         wider_cap.budget.daily_cap_micro_usd = 600_000;
         assert_eq!(
@@ -9860,7 +10289,8 @@ mod tests {
             Some("watch_contracts.extra_mask_digests")
         );
         let mut wider_sched = base.clone();
-        wider_sched.watch_contracts[0].schedule = Some(DailyScheduleWindow::parse("05:00-22:00", 0)?);
+        wider_sched.watch_contracts[0].schedule =
+            Some(DailyScheduleWindow::parse("05:00-22:00", 0)?);
         assert_eq!(
             restart_required_observer_field(Some(&base), Some(&wider_sched)),
             Some("watch_contracts.schedule")
@@ -9909,7 +10339,10 @@ mod tests {
             seen_deadlines: Arc<Mutex<Vec<(u32, u32)>>>,
         }
         impl ObserverAdjudicationHandler for RecordingAdjudicator {
-            fn adjudicate(&mut self, req: ObserverAdjudicationRequest) -> ObserverAdjudicationResult {
+            fn adjudicate(
+                &mut self,
+                req: ObserverAdjudicationRequest,
+            ) -> ObserverAdjudicationResult {
                 if let Ok(mut guard) = self.seen_deadlines.lock() {
                     guard.push((req.deadline_ms, req.reasoning_budget_ms));
                 }
@@ -9935,12 +10368,22 @@ mod tests {
         let dir = TempDirGuard::new("adj")?;
         let seen = Arc::new(Mutex::new(Vec::new()));
         let cfg = ObserverSiteConfig {
-            providers: vec![sample_provider("lan", "wss://127.0.0.1:8443/v1", ObserverExecutionTier::OwnerHostedLanSidecar)],
+            providers: vec![sample_provider(
+                "lan",
+                "wss://127.0.0.1:8443/v1",
+                ObserverExecutionTier::OwnerHostedLanSidecar,
+            )],
             budget: ObserverBudgetConfig {
                 daily_cap_micro_usd: 100_000,
                 ..ObserverBudgetConfig::default()
             },
-            watch_contracts: vec![sample_contract("wc:a", "sensor:a", ObserverOperatingMode::LocalOnly, &["lan"], true)],
+            watch_contracts: vec![sample_contract(
+                "wc:a",
+                "sensor:a",
+                ObserverOperatingMode::LocalOnly,
+                &["lan"],
+                true,
+            )],
         };
         let mut mgr = ObserverSessionManager::start_with_region(
             RegionId::new("region:obs-local-only")?,
@@ -9955,23 +10398,28 @@ mod tests {
         )?;
         // LocalOnly contract spawns zero background worker threads.
         assert!(!mgr.has_background_worker());
-        assert!(mgr.submit_adjudication_nonblocking(ObserverAdjudicationRequest {
-            request_id: "adj:1".to_owned(),
-            sensor_id: "sensor:a".to_owned(),
-            case_id: "case:adj-1".to_owned(),
-            case_witness_digest: ContentDigest::sha256(b"case-witness-1"),
-            world_id: "world:observer:sensor-a".to_owned(),
-            deadline_ms: 99_000,
-            reasoning_budget_ms: 45_000,
-            estimated_cost_micro_usd: 1_500,
-            high_loss: true,
-            envelope_digest: ContentDigest::sha256(b"env-1"),
-            payload_json: "{}".to_owned(),
-        }));
+        assert!(
+            mgr.submit_adjudication_nonblocking(ObserverAdjudicationRequest {
+                request_id: "adj:1".to_owned(),
+                sensor_id: "sensor:a".to_owned(),
+                case_id: "case:adj-1".to_owned(),
+                case_witness_digest: ContentDigest::sha256(b"case-witness-1"),
+                world_id: "world:observer:sensor-a".to_owned(),
+                deadline_ms: 99_000,
+                reasoning_budget_ms: 45_000,
+                estimated_cost_micro_usd: 1_500,
+                high_loss: true,
+                envelope_digest: ContentDigest::sha256(b"env-1"),
+                payload_json: "{}".to_owned(),
+            })
+        );
         let _ = mgr.try_step_nonblocking(BASE_UNIX_NS);
         assert_eq!(
             seen.lock().map(|g| g.clone()).unwrap_or_default(),
-            vec![(MAX_DAEMON_OBSERVER_DEADLINE_MS, MAX_DAEMON_REASONING_BUDGET_MS)]
+            vec![(
+                MAX_DAEMON_OBSERVER_DEADLINE_MS,
+                MAX_DAEMON_REASONING_BUDGET_MS
+            )]
         );
         let events = mgr.drain_events_nonblocking();
         assert!(matches!(
@@ -10063,7 +10511,10 @@ mod tests {
         let _ = mgr.try_step_nonblocking(t1);
         let snap1 = mgr.status_snapshot(2, false, None);
         assert!(!snap1.cameras[0].connected);
-        assert_eq!(snap1.cameras[0].last_reset_reason.as_deref(), Some("egress_policy_changed"));
+        assert_eq!(
+            snap1.cameras[0].last_reset_reason.as_deref(),
+            Some("egress_policy_changed")
+        );
         assert_eq!(snap1.cameras[0].reset_count, 1);
         assert_eq!(snap1.cameras[0].mask_epoch, 2);
         let reset_events = mgr
@@ -10180,12 +10631,24 @@ mod tests {
         mgr.on_manifest_reloaded(None, t4);
         let _ = mgr.try_step_nonblocking(t4);
         assert!(mgr.sync_core.as_ref().is_some_and(|c| c.leases.is_empty()));
-        assert!(mgr.shared.pending_leases.lock().map(|g| g.is_empty()).unwrap_or(false));
+        assert!(
+            mgr.shared
+                .pending_leases
+                .lock()
+                .map(|g| g.is_empty())
+                .unwrap_or(false)
+        );
 
         // CRIT-3: matches_beat rejects beats once barrier mask_epoch or shared_memory_epoch advances.
         let ctrl = CameraPriorityControl::new(false, DEFAULT_PER_CAMERA_CMD_BOUND, 256 * 1024, 16);
         let mut cam = CameraSessionState::new(
-            sample_contract("wc:b3", "sensor:b3", ObserverOperatingMode::ContinuousAlwaysOn, &["lan"], false),
+            sample_contract(
+                "wc:b3",
+                "sensor:b3",
+                ObserverOperatingMode::ContinuousAlwaysOn,
+                &["lan"],
+                false,
+            ),
             &[lan.clone()],
             &ctrl,
         );
@@ -10216,7 +10679,10 @@ mod tests {
         // CRIT-4: adjudication fails closed when unconfigured, missing, revoked, or expired; per-camera spend map stays bounded.
         struct CountingAdj(Arc<AtomicUsize>);
         impl ObserverAdjudicationHandler for CountingAdj {
-            fn adjudicate(&mut self, req: ObserverAdjudicationRequest) -> ObserverAdjudicationResult {
+            fn adjudicate(
+                &mut self,
+                req: ObserverAdjudicationRequest,
+            ) -> ObserverAdjudicationResult {
                 self.0.fetch_add(1, Ordering::AcqRel);
                 ObserverAdjudicationResult {
                     memory_epoch: 0,
@@ -10246,24 +10712,38 @@ mod tests {
             Box::new(DefaultFailClosedLazyEncoder),
             Some(Box::new(CountingAdj(Arc::clone(&adj_calls)))),
         )?;
-        assert!(mgr_none.submit_adjudication_nonblocking(ObserverAdjudicationRequest {
-            request_id: "r1".to_owned(),
-            sensor_id: "sensor:a".to_owned(),
-            case_id: "case:r1".to_owned(),
-            case_witness_digest: ContentDigest::sha256(b"case-witness-r1"),
-            world_id: "world:observer:sensor-a".to_owned(),
-            deadline_ms: 1_000,
-            reasoning_budget_ms: 0,
-            estimated_cost_micro_usd: 0,
-            high_loss: false,
-            envelope_digest: m1,
-            payload_json: "{}".to_owned(),
-        }));
+        assert!(
+            mgr_none.submit_adjudication_nonblocking(ObserverAdjudicationRequest {
+                request_id: "r1".to_owned(),
+                sensor_id: "sensor:a".to_owned(),
+                case_id: "case:r1".to_owned(),
+                case_witness_digest: ContentDigest::sha256(b"case-witness-r1"),
+                world_id: "world:observer:sensor-a".to_owned(),
+                deadline_ms: 1_000,
+                reasoning_budget_ms: 0,
+                estimated_cost_micro_usd: 0,
+                high_loss: false,
+                envelope_digest: m1,
+                payload_json: "{}".to_owned(),
+            })
+        );
         let _ = mgr_none.try_step_nonblocking(BASE_UNIX_NS);
         assert_eq!(adj_calls.load(Ordering::Acquire), 0);
-        let mut wc_rev = sample_contract("wc:rev", "sensor:rev", ObserverOperatingMode::LocalOnly, &["lan"], false);
+        let mut wc_rev = sample_contract(
+            "wc:rev",
+            "sensor:rev",
+            ObserverOperatingMode::LocalOnly,
+            &["lan"],
+            false,
+        );
         wc_rev.revoked = true;
-        let mut wc_exp = sample_contract("wc:exp", "sensor:exp", ObserverOperatingMode::LocalOnly, &["lan"], false);
+        let mut wc_exp = sample_contract(
+            "wc:exp",
+            "sensor:exp",
+            ObserverOperatingMode::LocalOnly,
+            &["lan"],
+            false,
+        );
         wc_exp.rights_lease_expires_at_ns = Some(BASE_UNIX_NS as u64);
         let dir_adj = TempDirGuard::new("p10-adj-deny")?;
         let mut mgr_adj = ObserverSessionManager::new_sync(
@@ -10279,19 +10759,21 @@ mod tests {
             Some(Box::new(CountingAdj(Arc::clone(&adj_calls)))),
         )?;
         for sid in ["sensor:missing", "sensor:rev", "sensor:exp"] {
-            assert!(mgr_adj.submit_adjudication_nonblocking(ObserverAdjudicationRequest {
-                request_id: format!("req:{sid}"),
-                sensor_id: sid.to_owned(),
-                case_id: format!("case:{sid}"),
-                case_witness_digest: ContentDigest::sha256(format!("witness:{sid}").as_bytes()),
-                world_id: format!("world:observer:{sid}"),
-                deadline_ms: 1_000,
-                reasoning_budget_ms: 0,
-                estimated_cost_micro_usd: 0,
-                high_loss: false,
-                envelope_digest: m1,
-                payload_json: "{}".to_owned(),
-            }));
+            assert!(
+                mgr_adj.submit_adjudication_nonblocking(ObserverAdjudicationRequest {
+                    request_id: format!("req:{sid}"),
+                    sensor_id: sid.to_owned(),
+                    case_id: format!("case:{sid}"),
+                    case_witness_digest: ContentDigest::sha256(format!("witness:{sid}").as_bytes()),
+                    world_id: format!("world:observer:{sid}"),
+                    deadline_ms: 1_000,
+                    reasoning_budget_ms: 0,
+                    estimated_cost_micro_usd: 0,
+                    high_loss: false,
+                    envelope_digest: m1,
+                    payload_json: "{}".to_owned(),
+                })
+            );
         }
         let _ = mgr_adj.try_step_nonblocking(BASE_UNIX_NS);
         assert_eq!(adj_calls.load(Ordering::Acquire), 0);
@@ -10310,7 +10792,10 @@ mod tests {
                 0,
             );
         }
-        assert_eq!(capped_budget.per_camera_daily_spend.len(), MAX_PER_CAMERA_DAILY_CAPS);
+        assert_eq!(
+            capped_budget.per_camera_daily_spend.len(),
+            MAX_PER_CAMERA_DAILY_CAPS
+        );
         let state_dir = dir_adj.path().join(STATE_SUBDIR);
         capped_budget.save_atomic(&state_dir)?;
         capped_budget
@@ -10319,20 +10804,24 @@ mod tests {
         assert!(capped_budget.save_atomic(&state_dir).is_err());
 
         // HIGH-7: unresolved baseline/current tier fails closed against cloud escalation; quarantine skipped.
-        let mut unresolved = ProviderChainState::new(
-            vec!["missing".to_owned(), "cloud".to_owned()],
-            120,
-            false,
+        let mut unresolved =
+            ProviderChainState::new(vec!["missing".to_owned(), "cloud".to_owned()], 120, false);
+        assert_eq!(
+            unresolved.failover(&[cloud.clone()], &BTreeSet::new(), 10),
+            None
         );
-        assert_eq!(unresolved.failover(&[cloud.clone()], &BTreeSet::new(), 10), None);
         let quarantined = BTreeSet::from(["lan".to_owned()]);
-        let mut qchain = ProviderChainState::new(
-            vec!["local".to_owned(), "lan".to_owned()],
-            120,
-            false,
+        let mut qchain =
+            ProviderChainState::new(vec!["local".to_owned(), "lan".to_owned()], 120, false);
+        let local = sample_provider(
+            "local",
+            "local://fmpk",
+            ObserverExecutionTier::LocalPureRustFmpk,
         );
-        let local = sample_provider("local", "local://fmpk", ObserverExecutionTier::LocalPureRustFmpk);
-        assert_eq!(qchain.failover(&[local, lan.clone()], &quarantined, 10), None);
+        assert_eq!(
+            qchain.failover(&[local, lan.clone()], &quarantined, 10),
+            None
+        );
 
         // HIGH-8: pre-roll preserves per-slot opt_out & cost and oversized wake frame is still enqueued.
         let dir_wake = TempDirGuard::new("p10-wake")?;
@@ -10457,7 +10946,10 @@ mod tests {
         )?));
         let _ = mgr_fatal.try_step_nonblocking(BASE_UNIX_NS + 60 * NS_PER_SEC);
         assert_eq!(fatal_opens.load(Ordering::Acquire), 1);
-        assert_eq!(sanitize_ipc_error_id("\x00\u{200B}"), ERR_OBSERVER_EGRESS_DENIED_001);
+        assert_eq!(
+            sanitize_ipc_error_id("\x00\u{200B}"),
+            ERR_OBSERVER_EGRESS_DENIED_001
+        );
         assert!(sanitize_ipc_error_id(&"é".repeat(100)).len() <= MAX_IPC_ERROR_ID_BYTES);
 
         // MED-5: duplicate PTS rejected, oversized invariant change clears prior ring, reconfigure prunes pre-gap prefix.
@@ -10481,7 +10973,11 @@ mod tests {
         }
         ring.reconfigure(4, 64, 5);
         assert_eq!(ring.len(), 2);
-        let remaining: Vec<i128> = ring.drain_for_wake(None).into_iter().map(|s| s.pts_ns).collect();
+        let remaining: Vec<i128> = ring
+            .drain_for_wake(None)
+            .into_iter()
+            .map(|s| s.pts_ns)
+            .collect();
         assert_eq!(remaining, vec![10, 11]);
 
         // MED-7: priority reset queue retains PrivacyMaskChanged under flood and preserves epoch watermark;
@@ -10495,7 +10991,11 @@ mod tests {
         }
         if let Ok(guard) = pctrl.pending_resets.lock() {
             assert_eq!(guard.len(), MAX_PENDING_RESETS_PER_CAMERA);
-            assert!(guard.iter().any(|(r, _, _)| *r == ObserverResetReason::PrivacyMaskChanged));
+            assert!(
+                guard
+                    .iter()
+                    .any(|(r, _, _)| *r == ObserverResetReason::PrivacyMaskChanged)
+            );
             assert_eq!(guard.iter().map(|(_, _, m)| *m).max(), Some(last_mem));
         }
         let _ = mgr_none.drain_events_nonblocking();
@@ -10530,9 +11030,8 @@ mod tests {
 
     #[test]
     fn rc14_live_factory_honestly_refuses_span03_unknown_driver_and_unloaded_fmpk() -> TestResult {
-        let mut factory = LiveObserverBackendFactory::new(
-            LiveObserverBackendConfig::for_clock(BASE_UNIX_NS),
-        );
+        let mut factory =
+            LiveObserverBackendFactory::new(LiveObserverBackendConfig::for_clock(BASE_UNIX_NS));
         let cancel = || false;
 
         // 1. respan.span03.ws.v1 stays honestly capability-gated (`preview_wire_pending`).
@@ -10542,7 +11041,15 @@ mod tests {
             ObserverExecutionTier::ExternalCloudApi,
         );
         let err = factory
-            .open_session(&span03_provider, "sensor:front", "obs:s1", 1, None, 4_000, &cancel)
+            .open_session(
+                &span03_provider,
+                "sensor:front",
+                "obs:s1",
+                1,
+                None,
+                4_000,
+                &cancel,
+            )
             .err()
             .ok_or("span03 must fail closed")?;
         assert_eq!(
@@ -10602,7 +11109,15 @@ mod tests {
         cloud_openai.model = "gpt-4.1-mini-2025-04-14".to_owned();
         cloud_openai.is_respan_gateway = false;
         let err = factory
-            .open_session(&cloud_openai, "sensor:front", "obs:s4", 1, None, 4_000, &cancel)
+            .open_session(
+                &cloud_openai,
+                "sensor:front",
+                "obs:s4",
+                1,
+                None,
+                4_000,
+                &cancel,
+            )
             .err()
             .ok_or("cloud provider without lease must fail closed")?;
         assert_eq!(err, ObserverBackendError::LeaseExpired);
@@ -10647,7 +11162,9 @@ mod tests {
         );
         // 2. Unregistered sensor fails closed with ERR-OBSERVER-MASK-REQUIRED-001.
         assert_eq!(
-            encoder.encode_for_sensor(sensor.as_str(), &slot).unwrap_err(),
+            encoder
+                .encode_for_sensor(sensor.as_str(), &slot)
+                .unwrap_err(),
             ERR_OBSERVER_MASK_REQUIRED_001
         );
 
@@ -10720,8 +11237,8 @@ mod tests {
     }
 
     #[test]
-    fn rc14_live_systemone_and_openai_compat_loopback_http_mask_reset_and_budget_cap()
-    -> TestResult {
+    fn rc14_live_systemone_and_openai_compat_loopback_http_mask_reset_and_budget_cap() -> TestResult
+    {
         let dir = TempDirGuard::new("rc14-live-http")?;
         let sensor = SensorId::parse("sensor:driveway")?;
         let mask_v1 = PrivacyMaskPolicy::new(sensor.clone(), [64, 64], &[[0, 0, 16, 16]])?;
@@ -10857,7 +11374,10 @@ mod tests {
             let beat = beat_ev.ok_or("expected live SystemOne BeatAccepted event")?;
             assert_eq!(beat.memory_epoch, 1);
             assert_eq!(beat.reasoning_tokens_unbilled, 128);
-            let receipt = beat.receipt.as_ref().ok_or("expected ObserverBeatReceipt")?;
+            let receipt = beat
+                .receipt
+                .as_ref()
+                .ok_or("expected ObserverBeatReceipt")?;
             assert_eq!(receipt.provenance, ProvenanceClass::VendorClaimed);
             let received = TimestampNs(BASE_UNIX_NS);
             assert_eq!(receipt.source_media_pts_ns, Some(40_000_000));
@@ -11096,7 +11616,10 @@ mod tests {
         #[cfg(unix)]
         assert!(supervisor.ipc_socket_path().is_some_and(Path::exists));
         assert!(
-            supervisor.observer_manager.live_redaction_registry().is_some(),
+            supervisor
+                .observer_manager
+                .live_redaction_registry()
+                .is_some(),
             "DaemonSupervisor::start must wire ObserverSessionManager::start_live"
         );
         let _ = supervisor.shutdown_graceful()?;
@@ -11124,8 +11647,7 @@ mod tests {
 
         // Verify Gemini ?key= URL secret is refused fail-closed inside LiveObserverBackendFactory.
         let mut factory = LiveObserverBackendFactory::new(
-            LiveObserverBackendConfig::for_clock(BASE_UNIX_NS)
-                .with_insecure_loopback_sidecar(true),
+            LiveObserverBackendConfig::for_clock(BASE_UNIX_NS).with_insecure_loopback_sidecar(true),
         );
         let mut bad_gem = sample_provider(
             "bad-gem",
@@ -11137,7 +11659,15 @@ mod tests {
         bad_gem.is_respan_gateway = false;
         bad_gem.secret_ref = None;
         let bad_err = factory
-            .open_session(&bad_gem, sensor.as_str(), "obs:bad-gem", 1, None, 4_000, &|| false)
+            .open_session(
+                &bad_gem,
+                sensor.as_str(),
+                "obs:bad-gem",
+                1,
+                None,
+                4_000,
+                &|| false,
+            )
             .err()
             .ok_or("gemini ?key= URL must fail closed")?;
         assert!(matches!(bad_err, ObserverBackendError::Fatal(_)));
@@ -11226,9 +11756,10 @@ mod tests {
             let _ = mgr_a.try_step_nonblocking(BASE_UNIX_NS);
             let _ = mgr_a.try_step_nonblocking(BASE_UNIX_NS + NS_PER_SEC);
             let ev_a = mgr_a.drain_events_nonblocking();
-            assert!(ev_a
-                .iter()
-                .any(|e| matches!(e, ObserverSupervisorEvent::BeatAccepted { .. })));
+            assert!(
+                ev_a.iter()
+                    .any(|e| matches!(e, ObserverSupervisorEvent::BeatAccepted { .. }))
+            );
 
             // 2. Gemini loopback HTTP via ObserverSessionManager::start_live (verifying unbilled thoughtsTokenCount)
             let dir_gem = TempDirGuard::new("rc14-live-gem")?;
@@ -11290,7 +11821,9 @@ mod tests {
 
             let seen = server.join().map_err(|_| "server panicked")??;
             assert!(seen[0].starts_with("POST /v1/messages "));
-            assert!(seen[1].starts_with("POST /v1beta/models/gemini-2.5-flash-001:generateContent "));
+            assert!(
+                seen[1].starts_with("POST /v1beta/models/gemini-2.5-flash-001:generateContent ")
+            );
 
             // 3. Gemini Live WS endpoint with ?key= query credential fails closed without echoing canary.
             let canary = "GEMINI_LIVE_KEY_CANARY_987654";
@@ -11300,9 +11833,8 @@ mod tests {
                 ObserverExecutionTier::ExternalCloudApi,
             );
             bad_gem_live.driver_id = GEMINI_LIVE_DRIVER_ID.to_owned();
-            let mut factory = LiveObserverBackendFactory::new(LiveObserverBackendConfig::for_clock(
-                BASE_UNIX_NS,
-            ));
+            let mut factory =
+                LiveObserverBackendFactory::new(LiveObserverBackendConfig::for_clock(BASE_UNIX_NS));
             let err = match factory.open_session(
                 &bad_gem_live,
                 sensor.as_str(),
@@ -11347,7 +11879,10 @@ mod tests {
         let adj_calls = Arc::new(AtomicUsize::new(0));
         struct RecordingWitnessAdj(Arc<AtomicUsize>, Option<ObserverResetHandle>);
         impl ObserverAdjudicationHandler for RecordingWitnessAdj {
-            fn adjudicate(&mut self, req: ObserverAdjudicationRequest) -> ObserverAdjudicationResult {
+            fn adjudicate(
+                &mut self,
+                req: ObserverAdjudicationRequest,
+            ) -> ObserverAdjudicationResult {
                 self.0.fetch_add(1, Ordering::AcqRel);
                 if let Some(reset) = &self.1 {
                     reset.trigger_camera_reset(&req.sensor_id, ObserverResetReason::CoverageGap);
@@ -11523,7 +12058,11 @@ mod tests {
         let drained = mgr.drain_events_nonblocking();
         assert_eq!(drained.len(), MAX_OBSERVER_EVENTS_PER_TICK);
         let pri_count = drained.iter().take_while(|e| is_priority_event(e)).count();
-        let beat_count = drained.iter().skip(pri_count).filter(|e| !is_priority_event(e)).count();
+        let beat_count = drained
+            .iter()
+            .skip(pri_count)
+            .filter(|e| !is_priority_event(e))
+            .count();
         assert_eq!(pri_count, MAX_PRIORITY_EVENTS_RESERVED_PER_TICK);
         assert_eq!(beat_count, MIN_BEAT_EVENTS_RESERVED_PER_TICK);
         assert_eq!(pri_count + beat_count, MAX_OBSERVER_EVENTS_PER_TICK);

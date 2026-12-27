@@ -492,7 +492,10 @@ impl DaemonSupervisor {
 
     /// Returns bounded local observations admitted for an opted-in `LocalOnly` camera.
     #[must_use]
-    pub fn observer_local_observations(&self, sensor_id: &SensorId) -> Vec<LocalObserverObservation> {
+    pub fn observer_local_observations(
+        &self,
+        sensor_id: &SensorId,
+    ) -> Vec<LocalObserverObservation> {
         self.observer_manager
             .local_session_observations(sensor_id.as_str())
     }
@@ -530,8 +533,13 @@ impl DaemonSupervisor {
         issued_at_ns: i128,
         ttl_ns: i128,
     ) -> bool {
-        self.observer_manager
-            .install_vault_lease(provider_id, secret, generation, issued_at_ns, ttl_ns)
+        self.observer_manager.install_vault_lease(
+            provider_id,
+            secret,
+            generation,
+            issued_at_ns,
+            ttl_ns,
+        )
     }
 
     /// Revokes a configured observer provider secret immediately, bumps affected camera epochs,
@@ -764,14 +772,15 @@ impl DaemonSupervisor {
             .unwrap_or(true);
         if cancelled {
             self.coverage_topology.mark_invalidated("region_cancelled");
-            self.flight_recorder.record(crate::telemetry::FlightRecordEntry {
-                ts_ns: self.last_now_ns,
-                tick: self.tick_count,
-                region: "cognition",
-                event_kind: "fault",
-                obligations_open: self.leaked_obligations() as u64,
-                detail: "coverage_topology_invalidated: region cancellation active".to_owned(),
-            });
+            self.flight_recorder
+                .record(crate::telemetry::FlightRecordEntry {
+                    ts_ns: self.last_now_ns,
+                    tick: self.tick_count,
+                    region: "cognition",
+                    event_kind: "fault",
+                    obligations_open: self.leaked_obligations() as u64,
+                    detail: "coverage_topology_invalidated: region cancellation active".to_owned(),
+                });
             return;
         }
         let projection = match self.storage.projection().try_snapshot_latest() {
@@ -779,50 +788,51 @@ impl DaemonSupervisor {
             Err(_) => {
                 self.coverage_topology
                     .mark_invalidated("storage_projection_unavailable");
-                self.flight_recorder.record(crate::telemetry::FlightRecordEntry {
+                self.flight_recorder
+                    .record(crate::telemetry::FlightRecordEntry {
                     ts_ns: self.last_now_ns,
                     tick: self.tick_count,
                     region: "cognition",
                     event_kind: "fault",
                     obligations_open: self.leaked_obligations() as u64,
-                    detail: "coverage_topology_invalidated: canonical storage projection unavailable"
-                        .to_owned(),
+                    detail:
+                        "coverage_topology_invalidated: canonical storage projection unavailable"
+                            .to_owned(),
                 });
                 return;
             }
         };
         let privacy_ok = self.perception_privacy_refusal.is_none();
-        let observations: Vec<(String, String, bool)> = self
-            .sensors
-            .values()
-            .map(|slot| {
-                let health_held = slot
-                    .health
-                    .as_ref()
-                    .is_some_and(|h| h.status().state == crate::health::SensorHealthState::Held);
-                // RC-27 / GOAL-004: an active declared primary zone alone proves zero physical
-                // coverage; require a current canonical CoverageWitness (`CoverageStatus::Covered`,
-                // zero active gaps, zero health conflicts) alongside live liveness/health/privacy.
-                let witness_covered = projection
-                    .get_coverage(&slot.entry.sensor_id, &slot.entry.primary_zone)
-                    .is_some_and(|cov| {
-                        cov.status == fss_projection_store::CoverageStatus::Covered
-                            && cov.active_gaps == 0
-                            && cov.health_conflicts == 0
+        let observations: Vec<(String, String, bool)> =
+            self.sensors
+                .values()
+                .map(|slot| {
+                    let health_held = slot.health.as_ref().is_some_and(|h| {
+                        h.status().state == crate::health::SensorHealthState::Held
                     });
-                let active = slot.state == SensorState::Streaming
-                    && !slot.ingest_paused
-                    && !slot.retention_blocked
-                    && !health_held
-                    && privacy_ok
-                    && witness_covered;
-                (
-                    slot.entry.sensor_id.as_str().to_owned(),
-                    slot.entry.primary_zone.clone(),
-                    active,
-                )
-            })
-            .collect();
+                    // RC-27 / GOAL-004: an active declared primary zone alone proves zero physical
+                    // coverage; require a current canonical CoverageWitness (`CoverageStatus::Covered`,
+                    // zero active gaps, zero health conflicts) alongside live liveness/health/privacy.
+                    let witness_covered = projection
+                        .get_coverage(&slot.entry.sensor_id, &slot.entry.primary_zone)
+                        .is_some_and(|cov| {
+                            cov.status == fss_projection_store::CoverageStatus::Covered
+                                && cov.active_gaps == 0
+                                && cov.health_conflicts == 0
+                        });
+                    let active = slot.state == SensorState::Streaming
+                        && !slot.ingest_paused
+                        && !slot.retention_blocked
+                        && !health_held
+                        && privacy_ok
+                        && witness_covered;
+                    (
+                        slot.entry.sensor_id.as_str().to_owned(),
+                        slot.entry.primary_zone.clone(),
+                        active,
+                    )
+                })
+                .collect();
         drop(projection);
         let cancel_probe = || {
             self.regions
@@ -830,11 +840,10 @@ impl DaemonSupervisor {
                 .is_cancel_requested(self.regions.region_tree())
                 .unwrap_or(true)
         };
-        match self.coverage_topology.reconcile_with_drift_guard_and_cancel(
-            &observations,
-            None,
-            &cancel_probe,
-        ) {
+        match self
+            .coverage_topology
+            .reconcile_with_drift_guard_and_cancel(&observations, None, &cancel_probe)
+        {
             Ok((drift_detected, _)) => {
                 if drift_detected {
                     self.flight_recorder.record(crate::telemetry::FlightRecordEntry {
@@ -848,17 +857,18 @@ impl DaemonSupervisor {
                 }
             }
             Err(err) => {
-                self.flight_recorder.record(crate::telemetry::FlightRecordEntry {
-                    ts_ns: self.last_now_ns,
-                    tick: self.tick_count,
-                    region: "cognition",
-                    event_kind: "fault",
-                    obligations_open: self.leaked_obligations() as u64,
-                    detail: format!(
-                        "dbsp_coverage_topology_reconcile_failed: error_id={} state=stale",
-                        err.error_id()
-                    ),
-                });
+                self.flight_recorder
+                    .record(crate::telemetry::FlightRecordEntry {
+                        ts_ns: self.last_now_ns,
+                        tick: self.tick_count,
+                        region: "cognition",
+                        event_kind: "fault",
+                        obligations_open: self.leaked_obligations() as u64,
+                        detail: format!(
+                            "dbsp_coverage_topology_reconcile_failed: error_id={} state=stale",
+                            err.error_id()
+                        ),
+                    });
             }
         }
     }
@@ -920,7 +930,8 @@ impl DaemonSupervisor {
         self.refresh_retention_blocks(now_ns)?;
         let (force_scrub, cmd_gaps) = self.process_control_commands_step(now_ns, now)?;
         let poll = self.poll_all_cameras_step(&sensor_ids, now_ns, now)?;
-        let (perception_batch, fanout_frames_committed) = self.fanout_rings_step(&sensor_ids, now_ns)?;
+        let (perception_batch, fanout_frames_committed) =
+            self.fanout_rings_step(&sensor_ids, now_ns)?;
         let frames_committed = poll
             .frames_handed_off
             .saturating_add(fanout_frames_committed);
@@ -1071,8 +1082,7 @@ impl DaemonSupervisor {
         max_ticks: Option<u64>,
         tick_interval: Duration,
     ) -> Result<DaemonShutdownReport, DaemonError> {
-        let cx_origin_ns =
-            i128::from(fss_runtime::asupersync_ops::CxTimerBoundary::now_ns(cx));
+        let cx_origin_ns = i128::from(fss_runtime::asupersync_ops::CxTimerBoundary::now_ns(cx));
         let anchor_origin_ns = self.last_now_ns;
         let step_slice = Duration::from_millis(10);
 
@@ -1140,9 +1150,7 @@ impl DaemonSupervisor {
             if !tick_interval.is_zero() {
                 let mut remaining = tick_interval;
                 while !remaining.is_zero() {
-                    if cx.is_cancel_requested()
-                        || cx.is_cancelled()
-                        || self.is_shutdown_requested()
+                    if cx.is_cancel_requested() || cx.is_cancelled() || self.is_shutdown_requested()
                     {
                         break;
                     }
@@ -1156,7 +1164,8 @@ impl DaemonSupervisor {
                     remaining = remaining.saturating_sub(wait);
                 }
             } else {
-                let _ = fss_runtime::asupersync_ops::CxTimerBoundary::sleep(cx, Duration::ZERO).await;
+                let _ =
+                    fss_runtime::asupersync_ops::CxTimerBoundary::sleep(cx, Duration::ZERO).await;
             }
         };
 
@@ -1857,7 +1866,10 @@ impl DaemonSupervisor {
             .map(|slot| slot.stream_generation)
     }
 
-    fn reconcile_observer_outcome_stage_on_startup(&mut self, now_ns: i128) -> Result<(), DaemonError> {
+    fn reconcile_observer_outcome_stage_on_startup(
+        &mut self,
+        now_ns: i128,
+    ) -> Result<(), DaemonError> {
         let state_dir = self.observer_state_dir();
         let Some(stage) = load_observer_outcome_stage(&state_dir)? else {
             return Ok(());
@@ -2058,9 +2070,7 @@ impl DaemonSupervisor {
             world_id: format!("world:observer:{}", sensor_id.as_str()),
             case_id: None,
             case_witness_digest: None,
-            provider_id: self
-                .observer_manager
-                .active_provider_id(sensor_id.as_str()),
+            provider_id: self.observer_manager.active_provider_id(sensor_id.as_str()),
             session_id: String::new(),
             memory_epoch: self
                 .observer_manager
@@ -2152,9 +2162,7 @@ impl DaemonSupervisor {
             world_id: format!("world:observer:{}", sensor_id.as_str()),
             case_id: None,
             case_witness_digest: None,
-            provider_id: self
-                .observer_manager
-                .active_provider_id(sensor_id.as_str()),
+            provider_id: self.observer_manager.active_provider_id(sensor_id.as_str()),
             session_id: String::new(),
             memory_epoch: mem_epoch,
             mask_epoch,
@@ -2294,7 +2302,10 @@ impl DaemonSupervisor {
                 let beat_seq = beat.receipt.as_ref().map_or(0, |r| r.beat_seq);
                 let question_epoch = beat.receipt.as_ref().map_or(1, |r| r.question_epoch);
                 let source_frame_digest = beat.receipt.as_ref().map(|r| r.source_frame_digest);
-                let receipt_digest = beat.receipt.as_ref().map(ObserverBeatReceipt::receipt_digest);
+                let receipt_digest = beat
+                    .receipt
+                    .as_ref()
+                    .map(ObserverBeatReceipt::receipt_digest);
                 let provenance = beat
                     .receipt
                     .as_ref()
@@ -2659,17 +2670,21 @@ impl DaemonSupervisor {
                         now_ns,
                     );
                 }
-                if self
-                    .observer_outcomes
-                    .is_epoch_terminally_closed(&sid, &res.request_id, mem_epoch)
-                {
+                if self.observer_outcomes.is_epoch_terminally_closed(
+                    &sid,
+                    &res.request_id,
+                    mem_epoch,
+                ) {
                     return self.record_rejected_observer_output(
                         &sid,
                         &res.request_id,
                         mem_epoch,
                         mask_binding_digest,
                         ObserverOutcomeInvalidator::SessionReset,
-                        format!("late_adjudication_after_terminal_epoch:req={}", res.request_id),
+                        format!(
+                            "late_adjudication_after_terminal_epoch:req={}",
+                            res.request_id
+                        ),
                         now_ns,
                     );
                 }
@@ -3063,12 +3078,8 @@ impl DaemonSupervisor {
                 let sid = SensorId::parse(sensor_id).map_err(|_| DaemonError::InvalidConfig {
                     detail: "observer session_opened carried invalid sensor_id".to_owned(),
                 })?;
-                let idempotency_key = format!(
-                    "open:{}:{}:{}",
-                    sid.as_str(),
-                    session_id,
-                    memory_epoch
-                );
+                let idempotency_key =
+                    format!("open:{}:{}:{}", sid.as_str(), session_id, memory_epoch);
                 if self
                     .observer_outcomes
                     .contains_idempotency_key(&idempotency_key)
@@ -3243,9 +3254,7 @@ impl DaemonSupervisor {
             world_id: format!("world:observer:{}", sensor_id.as_str()),
             case_id: None,
             case_witness_digest: None,
-            provider_id: self
-                .observer_manager
-                .active_provider_id(sensor_id.as_str()),
+            provider_id: self.observer_manager.active_provider_id(sensor_id.as_str()),
             session_id: sanitize_observer_tag_allow_empty(session_id, 128),
             memory_epoch,
             mask_epoch: self
@@ -3363,7 +3372,10 @@ fn summarize_beat_receipt(receipt: &ObserverBeatReceipt) -> String {
         };
         parts.push(piece);
     }
-    sanitize_observer_tag(&format!("beat:seq={}:{}", receipt.beat_seq, parts.join(";")), 256)
+    sanitize_observer_tag(
+        &format!("beat:seq={}:{}", receipt.beat_seq, parts.join(";")),
+        256,
+    )
 }
 
 fn sanitize_observer_tag_allow_empty(raw: &str, max_bytes: usize) -> String {

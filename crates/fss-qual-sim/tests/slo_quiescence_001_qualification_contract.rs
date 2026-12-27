@@ -5,7 +5,6 @@
 use std::fs;
 use std::path::Path;
 
-use fss_tensor::model_host_proof::verify_secret_and_media_free_logs;
 use fss_qual_sim::slo_quiescence_001::{
     Gate010ExpectedScope, Gate010Rejection, MIN_NOMINAL_QUIESCENCE_TRIALS,
     QuiescenceGateFixtureSpec, QuiescenceTrialDisposition, QuiescenceTrialRegime,
@@ -16,6 +15,7 @@ use fss_qual_sim::slo_quiescence_001::{
     run_reference_slo_quiescence_001_campaign, sha256_prefixed_hex, verify_gate_010,
     wilson_lower_bound_95,
 };
+use fss_tensor::model_host_proof::verify_secret_and_media_free_logs;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

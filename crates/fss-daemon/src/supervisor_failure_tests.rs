@@ -612,7 +612,9 @@ fn seed_sealed_packs(supervisor: &DaemonSupervisor) -> TestResult {
     let packs = supervisor.storage().pack_store();
     for byte in 0..9_u8 {
         packs.append_batch(&[fss_pack::PackObjectInput::new(
-            fss_pack::PACK_KIND_METADATA, 0, &[byte; 32],
+            fss_pack::PACK_KIND_METADATA,
+            0,
+            &[byte; 32],
         )])?;
         assert!(packs.seal_active_pack()?.is_some());
     }
@@ -631,34 +633,68 @@ fn requested_sweep_keeps_its_owner_and_late_requests_wait_for_fresh_inventory() 
     let approval = control_op_approval_digest(SITE_ID, BoundedControlOp::TriggerScrub, None);
     let submit = |client: &mut IpcClient, key: &[u8]| {
         let request = client.next_request_id();
-        client.submit_idempotent_control(request, ContentDigest::sha256(key),
-            BoundedControlOp::TriggerScrub, None, approval)
+        client.submit_idempotent_control(
+            request,
+            ContentDigest::sha256(key),
+            BoundedControlOp::TriggerScrub,
+            None,
+            approval,
+        )
     };
-    assert!(matches!(submit(&mut client, b"first")?, IpcResponse::ControlAccepted { .. }));
+    assert!(matches!(
+        submit(&mut client, b"first")?,
+        IpcResponse::ControlAccepted { .. }
+    ));
     supervisor.step_tick(START_NS + 2)?;
-    assert!(matches!(submit(&mut client, b"first")?, IpcResponse::ControlReplayed {
-        progress: RetainedControlProgress::DispatchStarted, ..
-    }));
-    assert!(matches!(submit(&mut client, b"late")?, IpcResponse::ControlAccepted { .. }));
+    assert!(matches!(
+        submit(&mut client, b"first")?,
+        IpcResponse::ControlReplayed {
+            progress: RetainedControlProgress::DispatchStarted,
+            ..
+        }
+    ));
+    assert!(matches!(
+        submit(&mut client, b"late")?,
+        IpcResponse::ControlAccepted { .. }
+    ));
     supervisor.step_tick(START_NS + 3)?;
-    assert!(matches!(submit(&mut client, b"late")?, IpcResponse::ControlReplayed {
-        progress: RetainedControlProgress::NeverStarted, ..
-    }));
-    assert!(matches!(submit(&mut client, b"first")?, IpcResponse::ControlReplayed {
-        progress: RetainedControlProgress::DispatchStarted, ..
-    }));
+    assert!(matches!(
+        submit(&mut client, b"late")?,
+        IpcResponse::ControlReplayed {
+            progress: RetainedControlProgress::NeverStarted,
+            ..
+        }
+    ));
+    assert!(matches!(
+        submit(&mut client, b"first")?,
+        IpcResponse::ControlReplayed {
+            progress: RetainedControlProgress::DispatchStarted,
+            ..
+        }
+    ));
     let mut completed_cycles = Vec::new();
     for tick in 4..=14 {
         supervisor.step_tick(START_NS + tick)?;
-        let key = if completed_cycles.is_empty() { b"first".as_slice() } else { b"late".as_slice() };
-        if let IpcResponse::ControlReplayedWithOutcome { progress, outcome, .. } = submit(&mut client, key)? {
+        let key = if completed_cycles.is_empty() {
+            b"first".as_slice()
+        } else {
+            b"late".as_slice()
+        };
+        if let IpcResponse::ControlReplayedWithOutcome {
+            progress, outcome, ..
+        } = submit(&mut client, key)?
+        {
             assert_eq!(progress, RetainedControlProgress::SubsystemReturned);
             assert!(outcome.is_verified_success());
-            let ControlPostcondition::ScrubPassObserved { cycle_number, .. } = outcome.postcondition else {
+            let ControlPostcondition::ScrubPassObserved { cycle_number, .. } =
+                outcome.postcondition
+            else {
                 return Err("expected the native sweep receipt".into());
             };
             completed_cycles.push(cycle_number);
-            if completed_cycles.len() == 2 { break; }
+            if completed_cycles.len() == 2 {
+                break;
+            }
         }
     }
     assert_eq!(completed_cycles.len(), 2);
@@ -679,7 +715,11 @@ fn shutdown_separates_dispatched_sweep_from_waiting_requests() -> TestResult {
     let waiting = enqueue(&mut client, BoundedControlOp::TriggerScrub, None)?;
     supervisor.step_tick(START_NS + 2)?;
     drop(client);
-    assert_disposition(&supervisor.shutdown_graceful()?, vec![waiting], vec![started]);
+    assert_disposition(
+        &supervisor.shutdown_graceful()?,
+        vec![waiting],
+        vec![started],
+    );
     Ok(())
 }
 
@@ -694,38 +734,68 @@ fn forced_scrub_retains_one_exact_pass_outcome_and_replays_without_redoing_work(
     let submit = |client: &mut IpcClient| {
         let request = client.next_request_id();
         client.submit_idempotent_control(
-            request, key, BoundedControlOp::TriggerScrub, None, approval,
+            request,
+            key,
+            BoundedControlOp::TriggerScrub,
+            None,
+            approval,
         )
     };
-    assert!(matches!(submit(&mut client)?, IpcResponse::ControlAccepted { .. }));
+    assert!(matches!(
+        submit(&mut client)?,
+        IpcResponse::ControlAccepted { .. }
+    ));
     supervisor.step_tick(START_NS + 100_000_000)?;
     let first = match submit(&mut client)? {
         IpcResponse::ControlReplayedWithOutcome {
-            progress: RetainedControlProgress::SubsystemReturned, outcome, ..
+            progress: RetainedControlProgress::SubsystemReturned,
+            outcome,
+            ..
         } => outcome,
         response => return Err(format!("missing native scrub outcome: {response:?}").into()),
     };
     let ControlPostcondition::ScrubPassObserved {
-        report_digest, cycle_number, cycle_completed, verified_fraction_ppm,
-        verdict, ..
-    } = &first.postcondition else {
+        report_digest,
+        cycle_number,
+        cycle_completed,
+        verified_fraction_ppm,
+        verdict,
+        ..
+    } = &first.postcondition
+    else {
         return Err("the bounded maintenance pass has no verified report".into());
     };
     assert_eq!(report_digest.algorithm(), fss_core::DigestAlgorithm::Sha256);
     assert!(*cycle_number > 0);
     assert!(*verified_fraction_ppm <= 1_000_000);
-    assert_eq!(first.is_verified_success(),
-        *cycle_completed && *verified_fraction_ppm == 1_000_000
-            && *verdict == ScrubObservationVerdict::Clean);
-    let previous_head = supervisor.control_shared.as_ref().ok_or("control owner")?
-        .control_history(1)?.ok_or("control history")?.head;
+    assert_eq!(
+        first.is_verified_success(),
+        *cycle_completed
+            && *verified_fraction_ppm == 1_000_000
+            && *verdict == ScrubObservationVerdict::Clean
+    );
+    let previous_head = supervisor
+        .control_shared
+        .as_ref()
+        .ok_or("control owner")?
+        .control_history(1)?
+        .ok_or("control history")?
+        .head;
     let second = match submit(&mut client)? {
         IpcResponse::ControlReplayedWithOutcome { outcome, .. } => outcome,
         response => return Err(format!("scrub retry has no original outcome: {response:?}").into()),
     };
     assert_eq!(first, second);
-    assert_eq!(previous_head, supervisor.control_shared.as_ref().ok_or("control owner")?
-        .control_history(1)?.ok_or("control history")?.head);
+    assert_eq!(
+        previous_head,
+        supervisor
+            .control_shared
+            .as_ref()
+            .ok_or("control owner")?
+            .control_history(1)?
+            .ok_or("control history")?
+            .head
+    );
     drop(client);
     supervisor.shutdown_graceful()?;
     Ok(())
@@ -738,28 +808,46 @@ fn original_probe_unavailable_is_durable_and_keyed_retries_do_not_run_detection(
     let (mut supervisor, _) = start_supervisor(&dir, 4)?;
     let mut client = connect(&dir.0)?;
     let key = ContentDigest::sha256(b"original no-frame probe");
-    let approval = control_op_approval_digest(SITE_ID, BoundedControlOp::ProbeDetect, Some("sensor:a"));
+    let approval =
+        control_op_approval_digest(SITE_ID, BoundedControlOp::ProbeDetect, Some("sensor:a"));
     let submit = |client: &mut IpcClient| {
         let id = client.next_request_id();
         client.submit_idempotent_control(
-            id, key, BoundedControlOp::ProbeDetect, Some("sensor:a".to_owned()), approval,
+            id,
+            key,
+            BoundedControlOp::ProbeDetect,
+            Some("sensor:a".to_owned()),
+            approval,
         )
     };
-    assert!(matches!(submit(&mut client)?, IpcResponse::ControlAccepted { .. }));
+    assert!(matches!(
+        submit(&mut client)?,
+        IpcResponse::ControlAccepted { .. }
+    ));
     // Direct control turn occurs before the first sensor poll; no source frame exists.
     supervisor.process_control_commands_step(START_NS + 1, TimestampNs(START_NS + 1))?;
     let first = match submit(&mut client)? {
         IpcResponse::ControlReplayedWithOutcome {
-            progress: RetainedControlProgress::SubsystemReturned, outcome, ..
+            progress: RetainedControlProgress::SubsystemReturned,
+            outcome,
+            ..
         } => outcome,
         other => return Err(format!("probe refusal lost its owner result: {other:?}").into()),
     };
-    assert!(matches!(first.postcondition, ControlPostcondition::ProbeUnavailable {
-        reason: ProbeUnavailableReason::NoAdmissibleFrames,
-    }));
+    assert!(matches!(
+        first.postcondition,
+        ControlPostcondition::ProbeUnavailable {
+            reason: ProbeUnavailableReason::NoAdmissibleFrames,
+        }
+    ));
     assert!(!first.is_verified_success());
-    let head = supervisor.control_shared.as_ref().ok_or("owner")?
-        .control_history(1)?.ok_or("history")?.head;
+    let head = supervisor
+        .control_shared
+        .as_ref()
+        .ok_or("owner")?
+        .control_history(1)?
+        .ok_or("history")?
+        .head;
     // Even if future ticks fill the ring, a keyed retry remains the original no-frame result.
     supervisor.step_tick(START_NS + 100_000_000)?;
     let second = match submit(&mut client)? {
@@ -767,8 +855,16 @@ fn original_probe_unavailable_is_durable_and_keyed_retries_do_not_run_detection(
         other => return Err(format!("probe replay missing outcome: {other:?}").into()),
     };
     assert_eq!(first, second);
-    assert_eq!(supervisor.control_shared.as_ref().ok_or("owner")?
-        .control_history(1)?.ok_or("history")?.head, head);
+    assert_eq!(
+        supervisor
+            .control_shared
+            .as_ref()
+            .ok_or("owner")?
+            .control_history(1)?
+            .ok_or("history")?
+            .head,
+        head
+    );
     drop(client);
     supervisor.shutdown_graceful()?;
     Ok(())
@@ -781,8 +877,14 @@ fn probe_with_a_retained_frame_refuses_after_source_timeout_before_the_next_poll
     let (mut supervisor, _) = start_supervisor(&dir, 4)?;
     supervisor.step_tick(START_NS + 100_000_000)?;
     supervisor.step_tick(START_NS + 200_000_000)?;
-    let slot = supervisor.sensors.get(&SensorId::parse("sensor:a")?).ok_or("camera")?;
-    let frame = slot.ring.latest().ok_or("expected a retained camera frame")?;
+    let slot = supervisor
+        .sensors
+        .get(&SensorId::parse("sensor:a")?)
+        .ok_or("camera")?;
+    let frame = slot
+        .ring
+        .latest()
+        .ok_or("expected a retained camera frame")?;
     let stale_ns = frame.host_receive_ns + i128::from(slot.entry.stall_timeout_ms) * 1_000_000 + 1;
     let mut client = connect(&dir.0)?;
     let op = BoundedControlOp::ProbeDetect;
@@ -793,7 +895,10 @@ fn probe_with_a_retained_frame_refuses_after_source_timeout_before_the_next_poll
         let id = client.next_request_id();
         client.submit_idempotent_control(id, key, op, target.map(str::to_owned), approval)
     };
-    assert!(matches!(submit(&mut client)?, IpcResponse::ControlAccepted { .. }));
+    assert!(matches!(
+        submit(&mut client)?,
+        IpcResponse::ControlAccepted { .. }
+    ));
     supervisor.process_control_commands_step(stale_ns, TimestampNs(stale_ns))?;
     assert!(matches!(
         submit(&mut client)?,

@@ -1726,16 +1726,30 @@ fn discarded_fragment_invalidates_all_contributing_windows() -> TestResult {
                 SSRC_A,
                 &payload,
             );
-            record(&mut bytes, &packet, packet.len().try_into()?, last.offset_ms + 1);
+            record(
+                &mut bytes,
+                &packet,
+                packet.len().try_into()?,
+                last.offset_ms + 1,
+            );
         }
         let mut cfg = config_for(SSRC_A);
         if expiry {
             cfg.rtcp = fss_packet::RtcpMode::ReducedSize;
-            record(&mut bytes, &[0x80, 201, 0, 1, 0, 0, 0, 7], 0, last.offset_ms + 2500);
+            record(
+                &mut bytes,
+                &[0x80, 201, 0, 1, 0, 0, 0, 7],
+                0,
+                last.offset_ms + 2500,
+            );
         }
         let result = run("retired-fu", &bytes, cfg, policy(2))?;
         let discard = if expiry {
-            result.import.records().last().and_then(|record| record.expired.as_ref())
+            result
+                .import
+                .records()
+                .last()
+                .and_then(|record| record.expired.as_ref())
         } else {
             result.import.final_discard()
         }
@@ -1751,7 +1765,10 @@ fn discarded_fragment_invalidates_all_contributing_windows() -> TestResult {
                 continue;
             }
             assert_eq!(window.missing_positions, 0);
-            assert_eq!(evidence(window)?.lost_dimensions, [LOST_MEDIA_RECONSTRUCTION]);
+            assert_eq!(
+                evidence(window)?.lost_dimensions,
+                [LOST_MEDIA_RECONSTRUCTION]
+            );
             affected += 1;
         }
         assert!(affected >= 3);

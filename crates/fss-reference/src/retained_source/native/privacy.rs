@@ -4,7 +4,9 @@
 
 use std::collections::BTreeSet;
 
-use fss_core::{CanonicalDecoder, CanonicalEncoder, ContentDigest, DigestAlgorithm, SensorId, StreamId};
+use fss_core::{
+    CanonicalDecoder, CanonicalEncoder, ContentDigest, DigestAlgorithm, SensorId, StreamId,
+};
 
 use crate::ingest::live_corroborate::LiveObservation;
 use crate::ingest::privacy_mask::{MaskBinding, PrivacyMaskError, lineage_bytes};
@@ -77,7 +79,9 @@ impl FrameProof {
                 proof.policy_digest,
                 proof.mask_binding_digest,
                 proof.masked_pixels_digest,
-            ].into_iter().all(valid_digest)
+            ]
+            .into_iter()
+            .all(valid_digest)
             || proof.encode() != bytes
         {
             return Err(PrivacyMaskError::InvalidRecord);
@@ -162,7 +166,9 @@ pub fn verify_observation_privacy(
     binding: &MaskBinding,
     mut read: impl FnMut(ContentDigest, usize) -> Result<Vec<u8>, PrivacyMaskError>,
 ) -> Result<VerifiedObservationPrivacy, PrivacyMaskError> {
-    observation.validate().map_err(|_| PrivacyMaskError::InvalidRecord)?;
+    observation
+        .validate()
+        .map_err(|_| PrivacyMaskError::InvalidRecord)?;
     let mut referenced = BTreeSet::from([
         observation.source_capsule_digest,
         observation.model_receipt_digest,
@@ -191,8 +197,16 @@ pub fn verify_observation_privacy(
         return Err(PrivacyMaskError::InvalidRecord);
     }
 
-    let model = checked_read(&mut read, observation.model_receipt_digest, MAX_LINEAGE_BYTES)?;
-    let cascade = checked_read(&mut read, observation.cascade_receipt_digest, MAX_LINEAGE_BYTES)?;
+    let model = checked_read(
+        &mut read,
+        observation.model_receipt_digest,
+        MAX_LINEAGE_BYTES,
+    )?;
+    let cascade = checked_read(
+        &mut read,
+        observation.cascade_receipt_digest,
+        MAX_LINEAGE_BYTES,
+    )?;
     let (model_base, frame_digest) = lineage(&model, "daemon_model_receipt")?;
     let (cascade_base, cascade_frame) = lineage(&cascade, "daemon_cascade_receipt")?;
     if frame_digest != cascade_frame {
@@ -227,7 +241,9 @@ pub fn verify_observation_privacy(
         observation.model_receipt_digest,
         observation.cascade_receipt_digest,
         frame_digest,
-    ]).into_iter().collect();
+    ])
+    .into_iter()
+    .collect();
     referenced.extend([
         model_base,
         cascade_base,

@@ -64,13 +64,21 @@ fn reject_forbidden_secret_keys_map(
 ) -> Result<(), DaemonError> {
     if depth > MAX_SECRET_SCAN_DEPTH {
         return Err(DaemonError::InvalidManifest {
-            detail: format!("{location} exceeds maximum JSON nesting depth {MAX_SECRET_SCAN_DEPTH}"),
+            detail: format!(
+                "{location} exceeds maximum JSON nesting depth {MAX_SECRET_SCAN_DEPTH}"
+            ),
         });
     }
     for (key, value) in obj {
         let normalized: String = key
             .chars()
-            .map(|c| if c == '-' { '_' } else { c.to_ascii_lowercase() })
+            .map(|c| {
+                if c == '-' {
+                    '_'
+                } else {
+                    c.to_ascii_lowercase()
+                }
+            })
             .collect();
         let child_loc = format!("{location}.{key}");
         if FORBIDDEN_SECRET_KEYS.contains(&normalized.as_str()) {
@@ -91,7 +99,9 @@ fn reject_forbidden_secret_keys_value(
 ) -> Result<(), DaemonError> {
     if depth > MAX_SECRET_SCAN_DEPTH {
         return Err(DaemonError::InvalidManifest {
-            detail: format!("{location} exceeds maximum JSON nesting depth {MAX_SECRET_SCAN_DEPTH}"),
+            detail: format!(
+                "{location} exceeds maximum JSON nesting depth {MAX_SECRET_SCAN_DEPTH}"
+            ),
         });
     }
     match value {
@@ -393,7 +403,10 @@ pub(crate) fn opt_text<'a>(
     }
 }
 
-pub(crate) fn opt_bool(obj: &BTreeMap<String, Value>, key: &str) -> Result<Option<bool>, DaemonError> {
+pub(crate) fn opt_bool(
+    obj: &BTreeMap<String, Value>,
+    key: &str,
+) -> Result<Option<bool>, DaemonError> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Bool(b)) => Ok(Some(*b)),

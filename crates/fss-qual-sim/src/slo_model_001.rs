@@ -70,8 +70,7 @@ pub const SLO_MODEL_001_LANE_ID: &str = "QL-MODEL-001";
 /// Owning operation-cost row (`architecture/operation_cost_registry.toml`).
 pub const SLO_MODEL_001_COST_ID: &str = "COST-MODEL-IMPORT-001";
 /// Exact normative target statement (`registries/SLOS.md`).
-pub const SLO_MODEL_001_TARGET_STATEMENT: &str =
-    "model package import and qualification meet registered operator, conformance, and repair bounds";
+pub const SLO_MODEL_001_TARGET_STATEMENT: &str = "model package import and qualification meet registered operator, conformance, and repair bounds";
 /// Exact normative measurement surface (`registries/SLOS.md`).
 pub const SLO_MODEL_001_MEASUREMENT_SURFACE: &str =
     "frozen model package and target platform tuple; oracle comparison verified";
@@ -536,7 +535,10 @@ impl ModelQualificationReceiptRecord {
             ("model_id", self.model_id.as_str()),
             ("model_generation", self.model_generation.as_str()),
             ("target_platform", self.target_platform.as_str()),
-            ("calibration_generation", self.calibration_generation.as_str()),
+            (
+                "calibration_generation",
+                self.calibration_generation.as_str(),
+            ),
             ("operator_table_digest", self.operator_table_digest.as_str()),
             ("quality_split", self.quality_split.as_str()),
         ] {
@@ -1090,7 +1092,8 @@ pub fn run_reference_slo_model_001_campaign(
     // Establish baseline active generation v1 so every invalid replacement proves prior stays active!
     let weights_v1 = deterministic_weights(seed, 1, 2048);
     let license_v1 = b"Apache License, Version 2.0 (SLO-MODEL-001 baseline v1)".to_vec();
-    let manifest_v1 = build_model_manifest(BASELINE_GEN, CALIBRATION_GEN, &weights_v1, &license_v1)?;
+    let manifest_v1 =
+        build_model_manifest(BASELINE_GEN, CALIBRATION_GEN, &weights_v1, &license_v1)?;
     let pin_v1 = pin_for(BASELINE_GEN, CALIBRATION_GEN, "kern:scalar-ref:v1");
     let mut pkg_v1 = ProtectedModelPackage::protect_package(
         manifest_v1,
@@ -1476,13 +1479,15 @@ pub fn run_reference_slo_model_001_campaign(
             &foreign_tuple,
             tolerance,
         );
-        let foreign_case = classify_differential_case(&foreign_spec, &oracle_outcome, &oracle_outcome)
-            .map_err(|e| ModelQualificationError::CompilerOrOracle(e.to_string()))?;
+        let foreign_case =
+            classify_differential_case(&foreign_spec, &oracle_outcome, &oracle_outcome)
+                .map_err(|e| ModelQualificationError::CompilerOrOracle(e.to_string()))?;
         let foreign_campaign =
             DifferentialCampaignReceipt::seal("slo-model-001-foreign-lab", vec![foreign_case])
                 .map_err(|e| ModelQualificationError::CompilerOrOracle(e.to_string()))?;
-        let tainted = TaintedLaboratoryOutput::bind_foreign_oracle(foreign_tuple, &foreign_campaign)
-            .map_err(|e| ModelQualificationError::CompilerOrOracle(e.to_string()))?;
+        let tainted =
+            TaintedLaboratoryOutput::bind_foreign_oracle(foreign_tuple, &foreign_campaign)
+                .map_err(|e| ModelQualificationError::CompilerOrOracle(e.to_string()))?;
         let evidence_refused = tainted.admit_to_production_evidence().is_err();
         let effect_refused = tainted.admit_to_effect_path().is_err();
         // Attempting to certify CPU interchangeability against a foreign oracle MUST also fail closed!
@@ -1708,7 +1713,13 @@ pub fn verify_slo_model_001_gate_050(
         Err(e) => reasons.push(format!("manifest digest computation error: {e}")),
     }
 
-    verify_join_report("join_report", &manifest.join_report, &manifest.bounds, false, &mut reasons);
+    verify_join_report(
+        "join_report",
+        &manifest.join_report,
+        &manifest.bounds,
+        false,
+        &mut reasons,
+    );
     verify_join_report(
         "repaired_join_report",
         &manifest.repaired_join_report,
@@ -1743,7 +1754,8 @@ pub fn verify_slo_model_001_gate_050(
     }
     for req in REPLACEMENT_REFUSAL_REGIMES {
         if let Some(r) = by_id.get(req) {
-            if !r.prior_generation_preserved || r.prior_active_generation != r.post_active_generation
+            if !r.prior_generation_preserved
+                || r.prior_active_generation != r.post_active_generation
             {
                 reasons.push(format!(
                     "refusal regime '{req}' altered active generation (prior={:?}, post={:?})",
@@ -1877,7 +1889,10 @@ fn verify_join_report(
         ("tolerance_digest", r.tolerance_digest),
         ("within_bound_case_digest", r.within_bound_case_digest),
         ("over_bound_case_digest", r.over_bound_case_digest),
-        ("quality_split_manifest_digest", r.quality_split_manifest_digest),
+        (
+            "quality_split_manifest_digest",
+            r.quality_split_manifest_digest,
+        ),
         ("repair_plan_digest", r.repair_plan_digest),
         ("activation_receipt_digest", r.activation_receipt_digest),
         ("post_restart_active_digest", r.post_restart_active_digest),
@@ -2077,11 +2092,9 @@ fn qualify_and_activate_frozen_package(
             )
         } else {
             // Direct immutable byte verification from cold_blobs.
-            let stored = pkg
-                .cold_blobs
-                .blobs
-                .get(&weights_digest)
-                .ok_or_else(|| ModelQualificationError::Activation("missing weights blob".to_owned()))?;
+            let stored = pkg.cold_blobs.blobs.get(&weights_digest).ok_or_else(|| {
+                ModelQualificationError::Activation("missing weights blob".to_owned())
+            })?;
             (0, 0, ContentDigest::sha256(stored))
         };
 
@@ -2094,8 +2107,9 @@ fn qualify_and_activate_frozen_package(
     let persisted_activation_bytes = act_receipt
         .to_canonical_bytes()
         .map_err(|e| ModelQualificationError::Encoding(e.to_string()))?;
-    let cold_reopened = ModelAtpActivationReceipt::from_canonical_bytes(&persisted_activation_bytes)
-        .map_err(|e| ModelQualificationError::Activation(e.to_string()))?;
+    let cold_reopened =
+        ModelAtpActivationReceipt::from_canonical_bytes(&persisted_activation_bytes)
+            .map_err(|e| ModelQualificationError::Activation(e.to_string()))?;
     if cold_reopened.receipt_digest != act_receipt.receipt_digest
         || cold_reopened.weights_digest != weights_digest
         || cold_reopened.generation_pin.model_generation != gen_str
@@ -2566,7 +2580,10 @@ cost_vector = { latency_ms = 1500.0, cpu_millis = 1200.0, bytes = 104857600, sto
         let rolled_back = upgraded
             .rollback_to_v1_checked()
             .expect("lossless rollback succeeds");
-        assert_eq!(rolled_back.to_canonical_bytes().expect("reencode"), v1_bytes);
+        assert_eq!(
+            rolled_back.to_canonical_bytes().expect("reencode"),
+            v1_bytes
+        );
 
         // Populating v2 fields causes checked rollback to refuse lossy downgrade!
         let mut v2 = upgraded;
@@ -2635,17 +2652,12 @@ cost_vector = { latency_ms = 1500.0, cpu_millis = 1200.0, bytes = 104857600, sto
 
     #[test]
     fn reference_campaign_passes_gate_050_verifier_and_rejects_overclaim() {
-        let bounds = ModelProfileBounds::from_registry_toml(SAMPLE_REGISTRY_TOML)
-            .expect("bounds resolve");
+        let bounds =
+            ModelProfileBounds::from_registry_toml(SAMPLE_REGISTRY_TOML).expect("bounds resolve");
         let now = TimestampNs(1_700_000_500_000_000_000);
-        let manifest = run_reference_slo_model_001_campaign(
-            &bounds,
-            now,
-            7,
-            42,
-            "unit-test-slo-model-001",
-        )
-        .expect("campaign executes");
+        let manifest =
+            run_reference_slo_model_001_campaign(&bounds, now, 7, 42, "unit-test-slo-model-001")
+                .expect("campaign executes");
         let verdict = verify_slo_model_001_gate_050(&manifest, 7, now);
         assert!(verdict.passed, "unexpected failures: {:?}", verdict.reasons);
 
@@ -2655,10 +2667,6 @@ cost_vector = { latency_ms = 1500.0, cpu_millis = 1200.0, bytes = 104857600, sto
         overclaim.manifest_digest = overclaim.compute_digest().expect("re-seal");
         let bad = verify_slo_model_001_gate_050(&overclaim, 7, now);
         assert!(!bad.passed);
-        assert!(
-            bad.reasons
-                .iter()
-                .any(|r| r.contains("global achieved"))
-        );
+        assert!(bad.reasons.iter().any(|r| r.contains("global achieved")));
     }
 }

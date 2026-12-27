@@ -313,7 +313,9 @@ fn sampling_version_requires_matching_measured_profile_and_preserves_legacy_byte
     let mut engine = PerceptionEngine::new(&manifest, config.clone())?;
     engine.synchronize_privacy(&bindings)?;
     assert!(engine.detector_calibration_active());
-    let outcome = engine.process_frames(&batch(1)?)?.ok_or("continuous epoch")?;
+    let outcome = engine
+        .process_frames(&batch(1)?)?
+        .ok_or("continuous epoch")?;
     assert!(outcome.detector_calibration_active);
     assert!(outcome.sampling_receipt.is_some());
     assert_eq!(outcome.retained_privacy_objects()?.len(), 3);

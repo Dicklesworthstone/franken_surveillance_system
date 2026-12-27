@@ -408,7 +408,10 @@ fn import_media(
 ) -> TestResult<String> {
     let input = directory.0.join(format!("{name}.{format}"));
     fs::write(&input, bytes)?;
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ));
     command
         .arg("import")
         .arg("--root")
@@ -438,13 +441,16 @@ fn import_media(
 }
 
 fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg(command)
-        .arg("--root")
-        .arg(root)
-        .args(["--site", SITE])
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg(command)
+    .arg("--root")
+    .arg(root)
+    .args(["--site", SITE])
+    .args(args)
+    .output()?)
 }
 
 fn watch(root: &Path, import_id: &str, extra: &[&str]) -> TestResult<Output> {
@@ -487,21 +493,24 @@ fn negative_witnesses_follow_retained_matroska_presentations_across_packet_loss(
             Some("1000000000"),
             "mkvavc",
         )?;
-        let movie = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-            .arg("select-movie")
-            .arg("--root")
-            .arg(&root)
-            .args([
-                "--site",
-                SITE,
-                "--import-id",
-                &id,
-                "--start-movie-tick",
-                "0",
-                "--end-movie-tick",
-                "8000000000",
-            ])
-            .output()?;
+        let movie = Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-file",
+        ))
+        .arg("select-movie")
+        .arg("--root")
+        .arg(&root)
+        .args([
+            "--site",
+            SITE,
+            "--import-id",
+            &id,
+            "--start-movie-tick",
+            "0",
+            "--end-movie-tick",
+            "8000000000",
+        ])
+        .output()?;
         success(&movie);
         let selection = String::from_utf8(movie.stdout)?;
         assert!(
@@ -979,36 +988,39 @@ fn robust_placement_uses_cold_whole_window_custody_without_writing_or_claiming_l
     success(&watch(&root, &id, &["--retain-coverage", approval])?);
     let original = tree_digest(&root)?;
     let run = |during: &str, extra: &[&str]| -> TestResult<Output> {
-        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-cover"))
-            .arg("placement")
-            .arg("--root")
-            .arg(&root)
-            .args([
-                "--site",
-                SITE,
-                "--during",
-                during,
-                "--zone",
-                "zone:entry",
-                "--zone",
-                "zone:door",
-                "--entry",
-                "zone:entry",
-                "--target",
-                "zone:door",
-                "--move",
-                "zone:entry=zone:door",
-                "--candidate",
-                "sensor:proposed=5:1:zone:entry",
-                "--installation-budget",
-                "5",
-                "--installation-cost-unit",
-                "installation-points",
-                "--sensor-loss-cost-unit",
-                "sensor-count",
-            ])
-            .args(extra)
-            .output()?)
+        Ok(Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-cover",
+        ))
+        .arg("placement")
+        .arg("--root")
+        .arg(&root)
+        .args([
+            "--site",
+            SITE,
+            "--during",
+            during,
+            "--zone",
+            "zone:entry",
+            "--zone",
+            "zone:door",
+            "--entry",
+            "zone:entry",
+            "--target",
+            "zone:door",
+            "--move",
+            "zone:entry=zone:door",
+            "--candidate",
+            "sensor:proposed=5:1:zone:entry",
+            "--installation-budget",
+            "5",
+            "--installation-cost-unit",
+            "installation-points",
+            "--sensor-loss-cost-unit",
+            "sensor-count",
+        ])
+        .args(extra)
+        .output()?)
     };
     let first = run("1401000000:2099000000", &[])?;
     success(&first);
@@ -1233,33 +1245,36 @@ fn stream_capacity_uses_cold_custody_and_reports_routing_failures_without_changi
     assert!(!directory.0.join("capacity.mjpeg").try_exists()?);
     let original = tree_digest(&root)?;
     let run = |during: &str, extra: &[&str]| -> TestResult<Output> {
-        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-            .args(["graph", "capacity", "--root"])
-            .arg(&root)
-            .args([
-                "--site",
-                SITE,
-                "--during",
-                during,
-                "--rate-unit",
-                "megabits-per-second",
-                "--cost-unit",
-                "routing-points",
-                "--node",
-                "camera",
-                "--node",
-                "archive",
-                "--camera",
-                "sensor:quiet=camera=3",
-                "--recorder",
-                "disk=archive=3",
-                "--link",
-                "primary=camera=archive=2=1",
-                "--link",
-                "backup=camera=archive=1=5",
-            ])
-            .args(extra)
-            .output()?)
+        Ok(Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ))
+        .args(["graph", "capacity", "--root"])
+        .arg(&root)
+        .args([
+            "--site",
+            SITE,
+            "--during",
+            during,
+            "--rate-unit",
+            "megabits-per-second",
+            "--cost-unit",
+            "routing-points",
+            "--node",
+            "camera",
+            "--node",
+            "archive",
+            "--camera",
+            "sensor:quiet=camera=3",
+            "--recorder",
+            "disk=archive=3",
+            "--link",
+            "primary=camera=archive=2=1",
+            "--link",
+            "backup=camera=archive=1=5",
+        ])
+        .args(extra)
+        .output()?)
     };
     let first = run("1401000000:2099000000", &[])?;
     success(&first);
@@ -1754,20 +1769,23 @@ fn corroborate_retains_one_record_per_camera_over_the_visible_ground_zone() -> T
 /// authority batch that retains no source evidence, coverage, event, or effect. Returns the
 /// authority sequence it committed at.
 fn decode_segment(root: &Path, import_id: &str) -> TestResult<u64> {
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("decode")
-        .arg("--root")
-        .arg(root)
-        .args(["--site", SITE])
-        .args([
-            "--import-id",
-            import_id,
-            "--segment",
-            "5",
-            "--interpretation",
-            "gray",
-        ])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("decode")
+    .arg("--root")
+    .arg(root)
+    .args(["--site", SITE])
+    .args([
+        "--import-id",
+        import_id,
+        "--segment",
+        "5",
+        "--interpretation",
+        "gray",
+    ])
+    .output()?;
     success(&output);
     Ok(String::from_utf8(output.stdout)?
         .lines()

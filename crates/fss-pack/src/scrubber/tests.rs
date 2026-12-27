@@ -12,9 +12,9 @@ use fss_core::{Sha256Hasher, TimestampNs};
 use super::{BackgroundScrubber, PackScan, PassState, ScrubBudget, ScrubFailureKind, ScrubVerdict};
 use crate::error::{PackError, PackIoOperation};
 use crate::format::{
-    PACK_FOOTER_ENTRY_LEN, PACK_FOOTER_PREFIX_LEN, PACK_KIND_RAW_PAYLOAD,
-    PACK_RECORD_HEADER_LEN, PACK_RECORD_OVERHEAD_LEN, PackFooterEntry, PackId,
-    PackObjectInput, encode_record_into, encode_sealed_footer,
+    PACK_FOOTER_ENTRY_LEN, PACK_FOOTER_PREFIX_LEN, PACK_KIND_RAW_PAYLOAD, PACK_RECORD_HEADER_LEN,
+    PACK_RECORD_OVERHEAD_LEN, PackFooterEntry, PackId, PackObjectInput, encode_record_into,
+    encode_sealed_footer,
 };
 use crate::packfile::{PackConfig, verify_sealed_pack_bytes};
 use crate::store::PackStore;
@@ -45,23 +45,34 @@ impl Drop for TestDirectory {
 
 fn store(label: &str) -> TestResult<(TestDirectory, PackStore)> {
     let directory = TestDirectory::new(label)?;
-    let store = PackStore::open(&directory.0, PackConfig {
-        target_pack_bytes: 1024 * 1024,
-        max_open_packs: 4,
-        ..PackConfig::default()
-    })?;
+    let store = PackStore::open(
+        &directory.0,
+        PackConfig {
+            target_pack_bytes: 1024 * 1024,
+            max_open_packs: 4,
+            ..PackConfig::default()
+        },
+    )?;
     Ok((directory, store))
 }
 
 fn append_sealed(store: &PackStore, payload: &[u8]) -> TestResult<PackId> {
-    let locations = store.append_batch(&[PackObjectInput::new(PACK_KIND_RAW_PAYLOAD, 0, payload)])?;
-    let pack_id = locations.first().ok_or("append produced no location")?.pack_id;
+    let locations =
+        store.append_batch(&[PackObjectInput::new(PACK_KIND_RAW_PAYLOAD, 0, payload)])?;
+    let pack_id = locations
+        .first()
+        .ok_or("append produced no location")?
+        .pack_id;
     assert!(store.seal_active_pack()?.is_some());
     Ok(pack_id)
 }
 
 fn full_budget() -> ScrubBudget {
-    ScrubBudget { max_bytes: 1024 * 1024, max_packs: 8, max_objects: 128 }
+    ScrubBudget {
+        max_bytes: 1024 * 1024,
+        max_packs: 8,
+        max_objects: 128,
+    }
 }
 
 fn fixture(payloads: &[Vec<u8>]) -> TestResult<(Vec<u8>, Vec<PackFooterEntry>, usize)> {
@@ -107,7 +118,11 @@ struct ScanResult {
 }
 
 fn scan_bytes(bytes: &[u8], max_bytes: u64, max_objects: u64) -> TestResult<ScanResult> {
-    let budget = ScrubBudget { max_bytes, max_packs: 1, max_objects };
+    let budget = ScrubBudget {
+        max_bytes,
+        max_packs: 1,
+        max_objects,
+    };
     let mut scan = PackScan::new(TEST_PACK, bytes.len() as u64);
     let mut requested_bytes = 0_u64;
     let mut verified_objects = 0;
@@ -119,10 +134,17 @@ fn scan_bytes(bytes: &[u8], max_bytes: u64, max_objects: u64) -> TestResult<Scan
         let before = requested_bytes;
         let complete = scan.advance(
             &mut |offset, output| {
-                assert_eq!(offset, requested_bytes, "scrubber reread or skipped physical bytes");
+                assert_eq!(
+                    offset, requested_bytes,
+                    "scrubber reread or skipped physical bytes"
+                );
                 let offset = usize::try_from(offset).map_err(|_| PackError::ArithmeticOverflow)?;
-                let end = offset.checked_add(output.len()).ok_or(PackError::ArithmeticOverflow)?;
-                let input = bytes.get(offset..end).ok_or(PackError::ArithmeticOverflow)?;
+                let end = offset
+                    .checked_add(output.len())
+                    .ok_or(PackError::ArithmeticOverflow)?;
+                let input = bytes
+                    .get(offset..end)
+                    .ok_or(PackError::ArithmeticOverflow)?;
                 output.copy_from_slice(input);
                 requested_bytes += output.len() as u64;
                 Ok(())
@@ -154,12 +176,40 @@ fn scan_bytes(bytes: &[u8], max_bytes: u64, max_objects: u64) -> TestResult<Scan
 fn every_record_and_footer_boundary_resumes_under_tiny_budgets() -> TestResult {
     let payloads = vec![Vec::new(), vec![0x5a; 513], vec![0x41; 5], vec![0xe1; 128]];
     let (bytes, entries, _) = fixture(&payloads)?;
-    assert_eq!(verify_sealed_pack_bytes(TEST_PACK, &bytes)?.entries.len(), entries.len());
-    let object_bytes: u64 = entries.iter().map(|entry| entry.len + PACK_RECORD_OVERHEAD_LEN as u64).sum();
-    for max_bytes in [1, 2, 3, 4, 7, 43, 49, 50, 51, 52, 53, 54, 55, 64, 255, 4096, u64::MAX] {
+    assert_eq!(
+        verify_sealed_pack_bytes(TEST_PACK, &bytes)?.entries.len(),
+        entries.len()
+    );
+    let object_bytes: u64 = entries
+        .iter()
+        .map(|entry| entry.len + PACK_RECORD_OVERHEAD_LEN as u64)
+        .sum();
+    for max_bytes in [
+        1,
+        2,
+        3,
+        4,
+        7,
+        43,
+        49,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        64,
+        255,
+        4096,
+        u64::MAX,
+    ] {
         for max_objects in [1, 2, 64] {
             let result = scan_bytes(&bytes, max_bytes, max_objects)?;
-            assert!(!result.failed, "budgets {max_bytes}/{max_objects}: {:?}", result.findings);
+            assert!(
+                !result.failed,
+                "budgets {max_bytes}/{max_objects}: {:?}",
+                result.findings
+            );
             assert!(result.findings.is_empty());
             assert_eq!(result.charged_bytes, bytes.len() as u64);
             assert_eq!(result.verified_objects, entries.len() as u64);
@@ -182,8 +232,18 @@ fn footer_metadata_must_match_physical_records_even_with_valid_whole_pack_hash()
         assert!(verify_sealed_pack_bytes(TEST_PACK, &bytes).is_err());
         let result = scan_bytes(&bytes, 7, 1)?;
         assert!(result.failed);
-        assert!(result.findings.iter().any(|finding| finding.kind == ScrubFailureKind::CorruptFooter));
-        assert!(!result.findings.iter().any(|finding| finding.kind == ScrubFailureKind::WholePackDigestMismatch));
+        assert!(
+            result
+                .findings
+                .iter()
+                .any(|finding| finding.kind == ScrubFailureKind::CorruptFooter)
+        );
+        assert!(
+            !result
+                .findings
+                .iter()
+                .any(|finding| finding.kind == ScrubFailureKind::WholePackDigestMismatch)
+        );
     }
     Ok(())
 }
@@ -195,7 +255,10 @@ fn footer_inventory_rejects_duplicates_reordering_and_omitted_records() -> TestR
     for mutation in 0..4 {
         let mut bytes = original.clone();
         match mutation {
-            0 => bytes.copy_within(first..first + PACK_FOOTER_ENTRY_LEN, first + PACK_FOOTER_ENTRY_LEN),
+            0 => bytes.copy_within(
+                first..first + PACK_FOOTER_ENTRY_LEN,
+                first + PACK_FOOTER_ENTRY_LEN,
+            ),
             1 => {
                 for index in 0..PACK_FOOTER_ENTRY_LEN {
                     bytes.swap(first + index, first + PACK_FOOTER_ENTRY_LEN + index);
@@ -205,13 +268,19 @@ fn footer_inventory_rejects_duplicates_reordering_and_omitted_records() -> TestR
                 drop(bytes.drain(first..first + PACK_FOOTER_ENTRY_LEN));
                 bytes[footer_offset + 4..footer_offset + 12].copy_from_slice(&1_u64.to_be_bytes());
             }
-            _ => bytes[footer_offset + 4..footer_offset + 12].copy_from_slice(&u64::MAX.to_be_bytes()),
+            _ => bytes[footer_offset + 4..footer_offset + 12]
+                .copy_from_slice(&u64::MAX.to_be_bytes()),
         }
         rehash(&mut bytes)?;
         assert!(verify_sealed_pack_bytes(TEST_PACK, &bytes).is_err());
         let result = scan_bytes(&bytes, 13, 1)?;
         assert!(result.failed);
-        assert!(result.findings.iter().any(|finding| finding.kind == ScrubFailureKind::CorruptFooter));
+        assert!(
+            result
+                .findings
+                .iter()
+                .any(|finding| finding.kind == ScrubFailureKind::CorruptFooter)
+        );
     }
     Ok(())
 }
@@ -222,13 +291,21 @@ fn footer_tail_and_whole_pack_hash_are_verified_across_one_byte_passes() -> Test
     for (offset, expected) in [
         (original.len() - 1, ScrubFailureKind::CorruptFooter),
         (original.len() - 44, ScrubFailureKind::CorruptFooter),
-        (original.len() - 36, ScrubFailureKind::WholePackDigestMismatch),
+        (
+            original.len() - 36,
+            ScrubFailureKind::WholePackDigestMismatch,
+        ),
     ] {
         let mut bytes = original.clone();
         bytes[offset] ^= 1;
         let result = scan_bytes(&bytes, 1, 1)?;
         assert!(result.failed);
-        assert!(result.findings.iter().any(|finding| finding.kind == expected));
+        assert!(
+            result
+                .findings
+                .iter()
+                .any(|finding| finding.kind == expected)
+        );
     }
     let mut bytes = original;
     bytes[PACK_RECORD_HEADER_LEN + 3] ^= 1;
@@ -272,13 +349,20 @@ fn unsuccessful_reads_spend_their_entire_reserved_allowance() -> TestResult {
                 let current = calls;
                 calls += 1;
                 if current == failed_call {
-                    return Err(PackError::io(PackIoOperation::Read, std::io::Error::other("injected read failure")));
+                    return Err(PackError::io(
+                        PackIoOperation::Read,
+                        std::io::Error::other("injected read failure"),
+                    ));
                 }
                 let start = offset as usize;
                 output.copy_from_slice(&bytes[start..start + output.len()]);
                 Ok(())
             },
-            ScrubBudget { max_bytes: 101, max_packs: 1, max_objects: 1 },
+            ScrubBudget {
+                max_bytes: 101,
+                max_packs: 1,
+                max_objects: 1,
+            },
             &mut pass,
             &mut || Ok(()),
         )?;
@@ -312,7 +396,11 @@ fn cancellation_preserves_partial_header_and_hash_progress() -> TestResult {
         &mut pass,
         &mut || {
             checkpoints += 1;
-            if checkpoints == 3 { Err(PackError::Cancelled) } else { Ok(()) }
+            if checkpoints == 3 {
+                Err(PackError::Cancelled)
+            } else {
+                Ok(())
+            }
         },
     );
     assert!(matches!(result, Err(PackError::Cancelled)));
@@ -332,7 +420,10 @@ fn cancellation_preserves_partial_header_and_hash_progress() -> TestResult {
     )?);
     assert!(!scan.failed());
     assert_eq!(read_bytes, bytes.len() as u64);
-    assert_eq!(pass.work.charged_bytes + resumed.work.charged_bytes, read_bytes);
+    assert_eq!(
+        pass.work.charged_bytes + resumed.work.charged_bytes,
+        read_bytes
+    );
     assert_eq!(resumed.verified_objects, 1);
     Ok(())
 }
@@ -340,13 +431,22 @@ fn cancellation_preserves_partial_header_and_hash_progress() -> TestResult {
 #[test]
 fn store_passes_finish_large_objects_and_footer_without_hidden_reads() -> TestResult {
     let (_directory, store) = store("bounded")?;
-    let payloads: Vec<Vec<u8>> = (0_u8..10).map(|tag| vec![tag; if tag == 0 { 4097 } else { 17 }]).collect();
-    let inputs: Vec<_> = payloads.iter().map(|payload| PackObjectInput::new(PACK_KIND_RAW_PAYLOAD, 0, payload)).collect();
+    let payloads: Vec<Vec<u8>> = (0_u8..10)
+        .map(|tag| vec![tag; if tag == 0 { 4097 } else { 17 }])
+        .collect();
+    let inputs: Vec<_> = payloads
+        .iter()
+        .map(|payload| PackObjectInput::new(PACK_KIND_RAW_PAYLOAD, 0, payload))
+        .collect();
     let locations = store.append_batch(&inputs)?;
     assert!(store.seal_active_pack()?.is_some());
     let pack_id = locations[0].pack_id;
     let file_len = fs::metadata(store.packs_dir().join(pack_id.file_name()))?.len();
-    let budget = ScrubBudget { max_bytes: 127, max_packs: 1, max_objects: 1 };
+    let budget = ScrubBudget {
+        max_bytes: 127,
+        max_packs: 1,
+        max_objects: 1,
+    };
     let mut scrubber = BackgroundScrubber::new();
     let mut bytes = 0;
     let mut objects = 0;
@@ -382,17 +482,27 @@ fn corruption_remains_failed_after_yields_and_later_clean_packs() -> TestResult 
     bytes[PACK_RECORD_HEADER_LEN + 1] ^= 1;
     fs::write(path, bytes)?;
     let mut scrubber = BackgroundScrubber::new();
-    let first = scrubber.scrub_pass(&store, ScrubBudget {
-        max_bytes: (64 + PACK_RECORD_OVERHEAD_LEN) as u64,
-        max_packs: 1,
-        max_objects: 1,
-    }, TimestampNs(1))?;
+    let first = scrubber.scrub_pass(
+        &store,
+        ScrubBudget {
+            max_bytes: (64 + PACK_RECORD_OVERHEAD_LEN) as u64,
+            max_packs: 1,
+            max_objects: 1,
+        },
+        TimestampNs(1),
+    )?;
     assert_eq!(first.verdict, ScrubVerdict::Failed);
     assert!(!first.cycle_completed);
     for tick in 2..128 {
-        let report = scrubber.scrub_pass(&store, ScrubBudget {
-            max_bytes: 71, max_packs: 1, max_objects: 1,
-        }, TimestampNs(tick))?;
+        let report = scrubber.scrub_pass(
+            &store,
+            ScrubBudget {
+                max_bytes: 71,
+                max_packs: 1,
+                max_objects: 1,
+            },
+            TimestampNs(tick),
+        )?;
         report.verify_digest()?;
         assert_eq!(report.verdict, ScrubVerdict::Failed);
         assert!(report.requires_obligation);
@@ -415,7 +525,10 @@ fn missing_packs_consume_pack_budget_and_remain_visible_at_sweep_completion() ->
     fs::remove_file(store.packs_dir().join(first.file_name()))?;
     fs::remove_file(store.packs_dir().join(second.file_name()))?;
     let mut scrubber = BackgroundScrubber::new();
-    let budget = ScrubBudget { max_packs: 1, ..full_budget() };
+    let budget = ScrubBudget {
+        max_packs: 1,
+        ..full_budget()
+    };
     for (tick, expected_missing) in [(1, first), (2, second)] {
         let report = scrubber.scrub_pass(&store, budget, TimestampNs(tick))?;
         assert_eq!(report.verdict, ScrubVerdict::Failed);
@@ -439,7 +552,10 @@ fn inventory_growth_degrades_the_current_sweep_then_verifies_on_the_next() -> Te
     append_sealed(&store, &[0x11; 64])?;
     append_sealed(&store, &[0x22; 64])?;
     let mut scrubber = BackgroundScrubber::new();
-    let budget = ScrubBudget { max_packs: 1, ..full_budget() };
+    let budget = ScrubBudget {
+        max_packs: 1,
+        ..full_budget()
+    };
     let first = scrubber.scrub_pass(&store, budget, TimestampNs(1))?;
     assert_eq!(first.verified_fraction_ppm, 500_000);
     append_sealed(&store, &[0x33; 64])?;
@@ -458,7 +574,13 @@ fn inventory_growth_degrades_the_current_sweep_then_verifies_on_the_next() -> Te
 fn completion_checkpoint_count(store: &PackStore) -> TestResult<usize> {
     let mut count = 0;
     let report = BackgroundScrubber::new().scrub_pass_inner(
-        store, full_budget(), TimestampNs(1), &mut || { count += 1; Ok(()) },
+        store,
+        full_budget(),
+        TimestampNs(1),
+        &mut || {
+            count += 1;
+            Ok(())
+        },
     )?;
     assert_eq!(report.verdict, ScrubVerdict::Clean);
     assert!(count >= 4);
@@ -472,10 +594,17 @@ fn inventory_drift_at_the_final_observation_cannot_publish_clean() -> TestResult
     let checkpoints = completion_checkpoint_count(&store)?;
     let mut count = 0;
     let report = BackgroundScrubber::new().scrub_pass_inner(
-        &store, full_budget(), TimestampNs(2), &mut || {
+        &store,
+        full_budget(),
+        TimestampNs(2),
+        &mut || {
             count += 1;
             if count == checkpoints - 1 {
-                store.append_batch(&[PackObjectInput::new(PACK_KIND_RAW_PAYLOAD, 0, &[0x22; 64])])?;
+                store.append_batch(&[PackObjectInput::new(
+                    PACK_KIND_RAW_PAYLOAD,
+                    0,
+                    &[0x22; 64],
+                )])?;
                 store.seal_active_pack()?;
             }
             Ok(())
@@ -498,12 +627,14 @@ fn final_cancellation_refuses_receipt_and_preserves_completed_work() -> TestResu
     let checkpoints = completion_checkpoint_count(&store)?;
     let mut count = 0;
     let mut scrubber = BackgroundScrubber::new();
-    let result = scrubber.scrub_pass_inner(
-        &store, full_budget(), TimestampNs(2), &mut || {
-            count += 1;
-            if count == checkpoints { Err(PackError::Cancelled) } else { Ok(()) }
-        },
-    );
+    let result = scrubber.scrub_pass_inner(&store, full_budget(), TimestampNs(2), &mut || {
+        count += 1;
+        if count == checkpoints {
+            Err(PackError::Cancelled)
+        } else {
+            Ok(())
+        }
+    });
     assert!(matches!(result, Err(PackError::Cancelled)));
     assert_eq!(scrubber.last_pass_work().charged_bytes, file_len);
     assert_eq!(scrubber.cursor().completed_cycles, 0);
@@ -520,9 +651,14 @@ fn changed_file_between_passes_cannot_mix_old_and_new_hash_state() -> TestResult
     let pack_id = append_sealed(&store, &[0x11; 64])?;
     let path = store.packs_dir().join(pack_id.file_name());
     let mut scrubber = BackgroundScrubber::new();
-    let first = scrubber.scrub_pass(&store, ScrubBudget {
-        max_bytes: 7, ..full_budget()
-    }, TimestampNs(1))?;
+    let first = scrubber.scrub_pass(
+        &store,
+        ScrubBudget {
+            max_bytes: 7,
+            ..full_budget()
+        },
+        TimestampNs(1),
+    )?;
     assert_eq!(first.verdict, ScrubVerdict::Degraded);
     let replacement = path.with_extension("replacement");
     fs::copy(&path, &replacement)?;
@@ -530,7 +666,12 @@ fn changed_file_between_passes_cannot_mix_old_and_new_hash_state() -> TestResult
     let report = scrubber.scrub_pass(&store, full_budget(), TimestampNs(2))?;
     assert_eq!(report.verdict, ScrubVerdict::Failed);
     assert_eq!(report.verified_packs, 0);
-    assert!(report.findings.iter().any(|finding| finding.kind == ScrubFailureKind::IoError));
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.kind == ScrubFailureKind::IoError)
+    );
     Ok(())
 }
 
@@ -542,10 +683,14 @@ fn unlink_at_the_final_file_observation_cannot_publish_clean() -> TestResult {
     let path = store.packs_dir().join(pack_id.file_name());
     let mut count = 0;
     let report = BackgroundScrubber::new().scrub_pass_inner(
-        &store, full_budget(), TimestampNs(2), &mut || {
+        &store,
+        full_budget(),
+        TimestampNs(2),
+        &mut || {
             count += 1;
             if count == checkpoints - 3 {
-                fs::remove_file(&path).map_err(|error| PackError::io(PackIoOperation::Metadata, error))?;
+                fs::remove_file(&path)
+                    .map_err(|error| PackError::io(PackIoOperation::Metadata, error))?;
             }
             Ok(())
         },
@@ -553,7 +698,12 @@ fn unlink_at_the_final_file_observation_cannot_publish_clean() -> TestResult {
     assert_eq!(report.verdict, ScrubVerdict::Failed);
     assert_eq!(report.verified_packs, 0);
     assert!(report.requires_obligation);
-    assert!(report.findings.iter().any(|finding| finding.kind == ScrubFailureKind::IoError));
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.kind == ScrubFailureKind::IoError)
+    );
     Ok(())
 }
 
@@ -564,13 +714,25 @@ fn cursor_cannot_resume_against_another_store_without_reset() -> TestResult {
     append_sealed(&first_store, &[0x11; 64])?;
     append_sealed(&second_store, &[0x22; 64])?;
     let mut scrubber = BackgroundScrubber::new();
-    scrubber.scrub_pass(&first_store, ScrubBudget { max_bytes: 1, ..full_budget() }, TimestampNs(1))?;
+    scrubber.scrub_pass(
+        &first_store,
+        ScrubBudget {
+            max_bytes: 1,
+            ..full_budget()
+        },
+        TimestampNs(1),
+    )?;
     assert!(matches!(
         scrubber.scrub_pass(&second_store, full_budget(), TimestampNs(2)),
         Err(PackError::InvalidConfig { .. }),
     ));
     scrubber.reset_cycle();
-    assert_eq!(scrubber.scrub_pass(&second_store, full_budget(), TimestampNs(3))?.verdict, ScrubVerdict::Clean);
+    assert_eq!(
+        scrubber
+            .scrub_pass(&second_store, full_budget(), TimestampNs(3))?
+            .verdict,
+        ScrubVerdict::Clean
+    );
     Ok(())
 }
 
@@ -616,7 +778,10 @@ fn payload_cancellation_stops_at_a_bounded_chunk_and_resumes_without_rereads() -
     )?);
     assert!(!scan.failed());
     assert_eq!(read_bytes.get(), bytes.len() as u64);
-    assert_eq!(pass.work.charged_bytes + resumed.work.charged_bytes, read_bytes.get());
+    assert_eq!(
+        pass.work.charged_bytes + resumed.work.charged_bytes,
+        read_bytes.get()
+    );
     assert_eq!(resumed.verified_objects, 1);
     Ok(())
 }

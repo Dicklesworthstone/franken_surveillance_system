@@ -323,7 +323,10 @@ impl SensorDriver for SyntheticCameraDriver {
             fss_reference::retained_source::native::native_sensor_component(&self.sensor_id),
             self.generation
         );
-        let Some(stream_id) = StreamId::parse(stream_name).ok().or_else(fallback_stream_id) else {
+        let Some(stream_id) = StreamId::parse(stream_name)
+            .ok()
+            .or_else(fallback_stream_id)
+        else {
             return SensorDriverEvent::Disconnected(SensorDisconnectReason::DriverError(
                 "invalid synthetic stream identifier".to_owned(),
             ));
@@ -432,7 +435,10 @@ mod tests {
             }
         }
         assert_eq!(pts.len(), 3);
-        assert!(pts[0] < pts[1] && pts[1] < pts[2], "PTS must strictly increase: {pts:?}");
+        assert!(
+            pts[0] < pts[1] && pts[1] < pts[2],
+            "PTS must strictly increase: {pts:?}"
+        );
         assert_eq!(pts[0], tick_ns - 5_000_000);
         assert_eq!(pts[1], tick_ns - 4_999_999);
         assert_eq!(pts[2], tick_ns - 4_999_998);
@@ -440,8 +446,14 @@ mod tests {
         // Stall marks `last_default_tick_ns`, so a repeat poll on the same tick stays Idle.
         let stall_tick_ns = tick_ns + 100_000_000;
         control.push_spec(SyntheticFrameSpec::Stall);
-        assert!(matches!(driver.poll_frame(stall_tick_ns), SensorDriverEvent::Idle));
-        assert!(matches!(driver.poll_frame(stall_tick_ns), SensorDriverEvent::Idle));
+        assert!(matches!(
+            driver.poll_frame(stall_tick_ns),
+            SensorDriverEvent::Idle
+        ));
+        assert!(matches!(
+            driver.poll_frame(stall_tick_ns),
+            SensorDriverEvent::Idle
+        ));
 
         // Reconnect clears `last_media_pts_ns` for the new generation.
         driver.connect(2).map_err(|err| format!("{err:?}"))?;

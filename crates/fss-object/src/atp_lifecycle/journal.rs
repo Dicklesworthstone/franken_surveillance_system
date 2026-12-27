@@ -230,9 +230,9 @@ impl LifecycleEvent {
                 failure_domains.len() <= MAX_FAILURE_DOMAINS
                     && failure_domains.iter().all(|d| d.len() <= MAX_LABEL_BYTES)
             }
-            Self::Quarantine { affected_children, .. } => {
-                affected_children.len() <= MAX_TRANSFER_CHILDREN
-            }
+            Self::Quarantine {
+                affected_children, ..
+            } => affected_children.len() <= MAX_TRANSFER_CHILDREN,
             Self::FinalizeCancel { child_dispositions } => {
                 child_dispositions.len() <= MAX_TRANSFER_CHILDREN
             }
@@ -868,7 +868,9 @@ impl TransferJournal {
         let next_size = self.framed_bytes + 4 + record_len;
         if next_size > MAX_JOURNAL_FILE_BYTES {
             return Err(AtpLifecycleError::JournalBoundsExceeded {
-                reason: format!("framed journal size {next_size} exceeds max {MAX_JOURNAL_FILE_BYTES}"),
+                reason: format!(
+                    "framed journal size {next_size} exceeds max {MAX_JOURNAL_FILE_BYTES}"
+                ),
             });
         }
         self.framed_bytes = next_size;

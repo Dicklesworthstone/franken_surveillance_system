@@ -428,10 +428,7 @@ impl IpcServer {
             )
         })?;
         let worker_group = ScopedWorkerGroup::new(bounds).map_err(|err| {
-            IpcError::io(
-                "init_ipc_worker_group",
-                io::Error::other(err.to_string()),
-            )
+            IpcError::io("init_ipc_worker_group", io::Error::other(err.to_string()))
         })?;
 
         let root_digest = deployment_root_digest(&config.deployment_root);

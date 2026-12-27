@@ -546,12 +546,20 @@ fn fss_174_critical_safety_never_silently_dropped_plus_budget_stale_revoked_canc
     };
     let tight_pack = build_deterministic_context_pack(&store, &trauma, &access, &tight_opt_req)?;
     assert_eq!(tight_pack.selected_rows.len(), 1);
-    assert_eq!(tight_pack.selected_rows[0].memory_id, "mem:critical-warning");
+    assert_eq!(
+        tight_pack.selected_rows[0].memory_id,
+        "mem:critical-warning"
+    );
     assert_eq!(
         tight_pack.compression_receipt.stop_reason,
         CompressionStopReason::HardBudget
     );
-    assert!(tight_pack.compression_receipt.critical_preservation.is_lossless());
+    assert!(
+        tight_pack
+            .compression_receipt
+            .critical_preservation
+            .is_lossless()
+    );
     assert_eq!(tight_pack.compression_receipt.expansion_handles.len(), 1);
     tight_pack.compression_receipt.validate()?;
 

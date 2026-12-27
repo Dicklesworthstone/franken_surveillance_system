@@ -409,11 +409,8 @@ fn event_pin_collision_never_reassigns_active_or_inactive_foreign_protection() -
         for collision in ["operator", "other-event", "other-target"] {
             let dir = TestDirectory::new()?;
             let config = manifest()?;
-            let regions = DaemonRegionTree::initialize(
-                &config,
-                "principal:retention-test",
-                TimestampNs(0),
-            )?;
+            let regions =
+                DaemonRegionTree::initialize(&config, "principal:retention-test", TimestampNs(0))?;
             let mut storage = StorageEngine::open(&config, Some(&dir.0))?;
             ingest_number(&mut storage, &regions, 1)?;
             ingest_number(&mut storage, &regions, 2)?;

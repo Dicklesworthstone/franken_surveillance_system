@@ -53,8 +53,8 @@ fn read_input<T>(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let parent = fs::canonicalize(parent).map_err(|_| "cannot resolve transcript directory")?;
-    let cx = ReplayCx::from_context_authority_read_only(&authority, parent)
-        .map_err(|e| error(&e))?;
+    let cx =
+        ReplayCx::from_context_authority_read_only(&authority, parent).map_err(|e| error(&e))?;
     let result = (|| {
         let check = || {
             cx.checkpoint("lab:rtsp-replay")
@@ -66,7 +66,9 @@ fn read_input<T>(
             return Err("transcript must be a regular file of at most 8 MiB".into());
         }
         let file = File::open(input).map_err(|_| "cannot open transcript")?;
-        let opened = file.metadata().map_err(|_| "cannot inspect opened transcript")?;
+        let opened = file
+            .metadata()
+            .map_err(|_| "cannot inspect opened transcript")?;
         if !opened.is_file() || opened.len() > MAX_BYTES {
             return Err("opened transcript exceeds regular file bounds".into());
         }
@@ -107,7 +109,11 @@ fn request(
         return Err("recorded credentials refused".into());
     }
     for header in ["Session", "Transport", "Range"] {
-        let count = cmd.headers.iter().filter(|h| h.name.eq_ignore_ascii_case(header)).count();
+        let count = cmd
+            .headers
+            .iter()
+            .filter(|h| h.name.eq_ignore_ascii_case(header))
+            .count();
         if count > 1 {
             return Err("ambiguous recorded request headers".into());
         }
@@ -147,9 +153,10 @@ fn request(
         || ["Require", "Proxy-Require", "Scale", "Speed", "Rate-Control"]
             .iter()
             .any(|h| cmd.headers.get(h).is_some())
-        || cmd.headers.get("Range").is_some_and(|range| {
-            method != ClientCommand::Play || range != "npt=0-"
-        })
+        || cmd
+            .headers
+            .get("Range")
+            .is_some_and(|range| method != ClientCommand::Play || range != "npt=0-")
     {
         return Err("recorded request differs from the negotiated session".into());
     }
@@ -192,12 +199,13 @@ impl Summary {
                 AvcClientPoll::Backpressure { .. } => {
                     return Err("replay backpressure at recorded timestamp".into());
                 }
-                AvcClientPoll::Pending { wake_at_ns: Some(at) } if at <= now => continue,
+                AvcClientPoll::Pending {
+                    wake_at_ns: Some(at),
+                } if at <= now => continue,
                 AvcClientPoll::Pending { .. } => return Ok(()),
                 AvcClientPoll::Ended { retirement, .. } => {
-                    let discarded = retirement.is_some_and(|r| {
-                        r.pending_events != 0 || r.partial_wire_bytes != 0
-                    });
+                    let discarded = retirement
+                        .is_some_and(|r| r.pending_events != 0 || r.partial_wire_bytes != 0);
                     if discarded {
                         return Err("unconsumed input at recorded teardown".into());
                     }
@@ -341,7 +349,9 @@ struct RecordedUdpOffer {
 impl RecordedUdpOffer {
     fn matches(request: &RtspRequest) -> bool {
         request.method == RtspMethod::Setup
-            && request.headers.get("Transport")
+            && request
+                .headers
+                .get("Transport")
                 .and_then(|value| value.split(';').next())
                 .is_some_and(|profile| {
                     let p = profile.trim();
@@ -373,8 +383,10 @@ impl RecordedUdpOffer {
         {
             return Err("extra input following UDP refusal".into());
         }
-        client.observe_udp_setup_refusal(&self.request, self.sent_ns, response, now)
-            .map(Some).map_err(|e| e.to_string())
+        client
+            .observe_udp_setup_refusal(&self.request, self.sent_ns, response, now)
+            .map(Some)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -572,7 +584,8 @@ mod tests {
     }
 
     #[test]
-    fn recorded_sessions_reach_teardown_and_preserve_datagram_counts() -> Result<(), Box<dyn Error>> {
+    fn recorded_sessions_reach_teardown_and_preserve_datagram_counts() -> Result<(), Box<dyn Error>>
+    {
         for (name, rtcp) in [
             ("clean.transcript", 3),
             ("interleave_split.transcript", 3),
@@ -584,7 +597,10 @@ mod tests {
             let bytes = fixture(name)?;
             let report = replay(&bytes, || Ok(())).map_err(|e| format!("{name}: {e}"))?;
             assert!(report.contains("\"rtp_datagrams\":15"), "{report}");
-            assert!(report.contains(&format!("\"rtcp_datagrams\":{rtcp}")), "{report}");
+            assert!(
+                report.contains(&format!("\"rtcp_datagrams\":{rtcp}")),
+                "{report}"
+            );
             assert!(report.contains("\"invalid_rtcp_datagrams\":0"), "{report}");
             assert!(report.contains(&ContentDigest::sha256(&bytes).to_text()));
             assert!(report.contains("\"absence_certifiable\":false"));
@@ -645,22 +661,30 @@ mod tests {
     }
 
     #[test]
-    fn a_matched_udp_refusal_then_tcp_setup_keeps_the_original_interleaved_media() -> Result<(), Box<dyn Error>> {
+    fn a_matched_udp_refusal_then_tcp_setup_keeps_the_original_interleaved_media()
+    -> Result<(), Box<dyn Error>> {
         use fss_reference::media_fixture::TranscriptRecord;
 
         let mut records = parse_transcript(&fixture("clean.transcript")?)?;
-        let setup = records.iter().position(|r| r.bytes.starts_with(b"SETUP ")).ok_or("missing SETUP")?;
+        let setup = records
+            .iter()
+            .position(|r| r.bytes.starts_with(b"SETUP "))
+            .ok_or("missing SETUP")?;
         let mut udp = records[setup].clone();
         let offer = "RTP/AVP;unicast;client_port=5000-5001";
         udp.bytes = std::str::from_utf8(&udp.bytes)?
-            .replace("RTP/AVP/TCP;unicast;interleaved=0-1", offer).into_bytes();
+            .replace("RTP/AVP/TCP;unicast;interleaved=0-1", offer)
+            .into_bytes();
         for record in &mut records[setup..] {
             if record.bytes.starts_with(b"$") {
                 continue;
             }
             let mut text = std::str::from_utf8(&record.bytes)?.to_string();
             for old in (3..=5).rev() {
-                text = text.replace(&format!("CSeq: {old}\r\n"), &format!("CSeq: {}\r\n", old + 1));
+                text = text.replace(
+                    &format!("CSeq: {old}\r\n"),
+                    &format!("CSeq: {}\r\n", old + 1),
+                );
             }
             record.bytes = text.into_bytes();
         }
@@ -670,7 +694,10 @@ mod tests {
             offset_ms: udp.offset_ms,
             bytes: bytes.to_vec(),
         };
-        records.splice(setup..setup, [udp.clone(), fragment(&reply[..11]), fragment(&reply[11..])]);
+        records.splice(
+            setup..setup,
+            [udp.clone(), fragment(&reply[..11]), fragment(&reply[11..])],
+        );
         let input = serialize_transcript(&records);
         assert!(replay(&input, || Ok(())).is_err());
         let epoch = replay_epoch(&input, 1, true, || Ok(()))?;
@@ -698,7 +725,9 @@ mod tests {
             "RTP/AVP;unicast;client_port=5000-5001;destination=elsewhere.invalid",
         ] {
             let mut bad = records.clone();
-            bad[setup].bytes = std::str::from_utf8(&udp.bytes)?.replace(offer, bad_offer).into_bytes();
+            bad[setup].bytes = std::str::from_utf8(&udp.bytes)?
+                .replace(offer, bad_offer)
+                .into_bytes();
             assert!(replay_epoch(&serialize_transcript(&bad), 1, true, || Ok(())).is_err());
         }
         let mut premature_offer = records.clone();
@@ -706,7 +735,10 @@ mod tests {
         premature_offer[setup + 3].bytes.drain(..3);
         assert!(replay_epoch(&serialize_transcript(&premature_offer), 1, true, || Ok(())).is_err());
         let mut wrong_channel = records.clone();
-        let media = wrong_channel.iter_mut().find(|r| r.bytes.starts_with(b"$\x00")).ok_or("missing RTP")?;
+        let media = wrong_channel
+            .iter_mut()
+            .find(|r| r.bytes.starts_with(b"$\x00"))
+            .ok_or("missing RTP")?;
         media.bytes[1] = 4;
         assert!(replay_epoch(&serialize_transcript(&wrong_channel), 1, true, || Ok(())).is_err());
 
@@ -746,7 +778,8 @@ mod tests {
     }
 
     #[test]
-    fn no_success_for_unfinished_unauthorized_or_malformed_sessions() -> Result<(), Box<dyn Error>> {
+    fn no_success_for_unfinished_unauthorized_or_malformed_sessions() -> Result<(), Box<dyn Error>>
+    {
         for name in ["auth_required.transcript", "bad_content_length.transcript"] {
             assert!(replay(&fixture(name)?, || Ok(())).is_err());
         }
@@ -802,7 +835,8 @@ mod tests {
         }
         let mut records = parse_transcript(&bytes)?;
         let request = &mut records.first_mut().ok_or("missing request")?.bytes;
-        let at = request.windows(7)
+        let at = request
+            .windows(7)
             .position(|s| s == b"CSeq: 1")
             .ok_or("missing CSeq")?;
         request[at + 6] = b'9';

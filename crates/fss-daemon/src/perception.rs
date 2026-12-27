@@ -19,8 +19,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use fss_core::{
-    BudgetVector, CanonicalEncoder, CaptureInterval, ContentDigest, ContextAuthority,
-    OperationId, RootAuthoritySpec, SensorId, TimestampNs,
+    BudgetVector, CanonicalEncoder, CaptureInterval, ContentDigest, ContextAuthority, OperationId,
+    RootAuthoritySpec, SensorId, TimestampNs,
 };
 use fss_fusion::ScoreCalibration;
 use fss_graph_algorithms::bridges::GraphBudget;
@@ -60,7 +60,9 @@ const DEFAULT_DETECTOR_IMPORT_WORK: u64 = 64_000_000;
 
 mod evidence;
 mod privacy;
-pub(crate) use evidence::{DecisionAccumulator, MAX_PERCEPTION_EVIDENCE_BYTES, PreparedPerceptionEvidence};
+pub(crate) use evidence::{
+    DecisionAccumulator, MAX_PERCEPTION_EVIDENCE_BYTES, PreparedPerceptionEvidence,
+};
 pub use fss_reference::ingest::model_pool::MotionSamplingPolicy;
 pub use privacy::PerceptionPrivacyReceipt;
 
@@ -505,7 +507,8 @@ impl PerceptionEngine {
         let mut privacy_receipts = BTreeMap::new();
         let mut masked_views: BTreeMap<(SensorId, u64), Arc<MaskedFrameView>> = BTreeMap::new();
         for frame in frames {
-            let epoch_override = observer_epochs.and_then(|epochs| epochs.get(&frame.sensor_id).copied());
+            let epoch_override =
+                observer_epochs.and_then(|epochs| epochs.get(&frame.sensor_id).copied());
             let (pixels, view, privacy_receipt) =
                 self.mask_frame_with_epoch(frame, epoch_override)?;
             if let Some(receipt) = privacy_receipt {
@@ -578,12 +581,15 @@ impl PerceptionEngine {
                     frame_visible += 1;
                 }
             }
-            let frame_key = (frame_receipt.sensor_id.clone(), frame_receipt.frame_sequence);
+            let frame_key = (
+                frame_receipt.sensor_id.clone(),
+                frame_receipt.frame_sequence,
+            );
             if frame_visible > 0 {
                 visible_detections_by_frame.insert(frame_key.clone(), frame_visible);
             }
-            let woke = frame_receipt.stage_decision == StageDecision::MotionTriggered
-                || frame_visible > 0;
+            let woke =
+                frame_receipt.stage_decision == StageDecision::MotionTriggered || frame_visible > 0;
             wake_by_frame.insert(frame_key, woke);
             decisions.append(self.ingest_frame_receipt(
                 frame_receipt,
@@ -640,11 +646,8 @@ impl PerceptionEngine {
         let pressure = batch_receipt.pressure;
         let privacy_receipts: Vec<_> = privacy_receipts.into_values().collect();
         let privacy_digest = privacy::batch_digest(batch_receipt.batch_digest, &privacy_receipts)?;
-        let sampling_receipt = PerceptionSamplingReceipt::for_config(
-            &self.config,
-            privacy_digest,
-            force_stage2_probe,
-        );
+        let sampling_receipt =
+            PerceptionSamplingReceipt::for_config(&self.config, privacy_digest, force_stage2_probe);
         let sampling_digest = sampling_receipt
             .as_ref()
             .map_or(privacy_digest, |receipt| receipt.receipt_digest);
@@ -1440,12 +1443,12 @@ impl LiveCoverageTopologyTracker {
             .map_err(|err| DaemonError::InvalidConfig {
                 detail: format!("inject_zset_drift failed: {err}"),
             })?;
-        self.active_zset = self
-            .active_zset
-            .add(&drift)
-            .map_err(|err| DaemonError::InvalidConfig {
-                detail: format!("inject_zset_drift apply failed: {err}"),
-            })?;
+        self.active_zset =
+            self.active_zset
+                .add(&drift)
+                .map_err(|err| DaemonError::InvalidConfig {
+                    detail: format!("inject_zset_drift apply failed: {err}"),
+                })?;
         Ok(())
     }
 
@@ -1589,8 +1592,16 @@ impl LiveCoverageTopologyTracker {
                     }
                 }
                 let count = rebuilt_zset.len();
-                let fallbacks = self.drift_fallbacks.saturating_add(u64::from(zset_corrupted));
-                (rebuilt_zset, rebuilt_declared, count, zset_corrupted, fallbacks)
+                let fallbacks = self
+                    .drift_fallbacks
+                    .saturating_add(u64::from(zset_corrupted));
+                (
+                    rebuilt_zset,
+                    rebuilt_declared,
+                    count,
+                    zset_corrupted,
+                    fallbacks,
+                )
             } else {
                 let mut target_active: BTreeSet<(String, String)> = BTreeSet::new();
                 let mut next_declared: BTreeSet<(String, String)> = BTreeSet::new();
@@ -1634,8 +1645,7 @@ impl LiveCoverageTopologyTracker {
                     &self.status,
                     LiveCoverageTopologyStatus::Current { .. }
                         | LiveCoverageTopologyStatus::Empty { .. }
-                )
-                    && delta.is_empty()
+                ) && delta.is_empty()
                     && !declared_changed
                     && armed_fault.is_none()
                 {
@@ -1701,9 +1711,13 @@ impl LiveCoverageTopologyTracker {
         self.generation = next_gen;
         self.drift_fallbacks = next_drift_fallbacks;
         self.status = if candidate_snapshot.is_some() {
-            LiveCoverageTopologyStatus::Current { generation: next_gen }
+            LiveCoverageTopologyStatus::Current {
+                generation: next_gen,
+            }
         } else {
-            LiveCoverageTopologyStatus::Empty { generation: next_gen }
+            LiveCoverageTopologyStatus::Empty {
+                generation: next_gen,
+            }
         };
         self.latest = candidate_snapshot;
         self.invalidated = None;
@@ -1725,11 +1739,10 @@ impl LiveCoverageTopologyTracker {
             let key = (sensor_id.clone(), zone_scope.clone());
             declared.insert(key.clone());
             if *active && zset.weight(&key) == 0 {
-                zset.add_weight(key, 1).map_err(|err| {
-                    DaemonError::InvalidConfig {
+                zset.add_weight(key, 1)
+                    .map_err(|err| DaemonError::InvalidConfig {
                         detail: format!("coverage batch oracle ZSet failed: {err}"),
-                    }
-                })?;
+                    })?;
             }
         }
         Self::compute_snapshot(site_id, generation, zset.len(), &declared, &zset, start)
@@ -1753,12 +1766,11 @@ impl LiveCoverageTopologyTracker {
                 witnesses,
             });
         }
-        let projection =
-            SensorCoverageProjection::build(site_id, &cov_obs).map_err(|err| {
-                DaemonError::InvalidConfig {
-                    detail: format!("SensorCoverageProjection build failed: {err}"),
-                }
-            })?;
+        let projection = SensorCoverageProjection::build(site_id, &cov_obs).map_err(|err| {
+            DaemonError::InvalidConfig {
+                detail: format!("SensorCoverageProjection build failed: {err}"),
+            }
+        })?;
         let budget = GraphBudget::registered(&projection.graph);
         let single_points =
             projection
@@ -1834,12 +1846,16 @@ impl LiveCoverageTopologyTracker {
             dir_builder.add_arc(&s_node, &z_node, 1);
             undir_builder.add_arc(&s_node, &z_node, 1);
         }
-        let dir_graph = dir_builder.build().map_err(|err| DaemonError::InvalidConfig {
-            detail: format!("ALG-DOM-001 directed coverage projection build failed: {err}"),
-        })?;
-        let undir_graph = undir_builder.build().map_err(|err| DaemonError::InvalidConfig {
-            detail: format!("ALG-GH-001 undirected coverage projection build failed: {err}"),
-        })?;
+        let dir_graph = dir_builder
+            .build()
+            .map_err(|err| DaemonError::InvalidConfig {
+                detail: format!("ALG-DOM-001 directed coverage projection build failed: {err}"),
+            })?;
+        let undir_graph = undir_builder
+            .build()
+            .map_err(|err| DaemonError::InvalidConfig {
+                detail: format!("ALG-GH-001 undirected coverage projection build failed: {err}"),
+            })?;
 
         let dom_budget = CertifiedBudget::registered(&dominators::bound(
             dir_graph.node_count() as u64,
@@ -2046,9 +2062,12 @@ mod live_coverage_topology_tests {
                 .reconcile_live_sensors(&obs)
                 .unwrap()
                 .expect("incremental snapshot");
-            let oracle =
-                LiveCoverageTopologyTracker::recompute_batch_oracle("site-oracle", inc.generation, &obs)
-                    .unwrap();
+            let oracle = LiveCoverageTopologyTracker::recompute_batch_oracle(
+                "site-oracle",
+                inc.generation,
+                &obs,
+            )
+            .unwrap();
 
             assert_eq!(
                 inc.projection_digest, oracle.projection_digest,
@@ -2071,7 +2090,8 @@ mod live_coverage_topology_tests {
 
     #[test]
     fn rc27_atomic_commit_invalidation_and_empty_delta_recovery_unit() {
-        let mut tracker = LiveCoverageTopologyTracker::new("site-rc27-unit").with_max_observations(3);
+        let mut tracker =
+            LiveCoverageTopologyTracker::new("site-rc27-unit").with_max_observations(3);
         let initial = vec![
             ("sensor:a".to_owned(), "zone:entry".to_owned(), true),
             ("sensor:b".to_owned(), "zone:entry".to_owned(), true),
@@ -2121,7 +2141,10 @@ mod live_coverage_topology_tests {
         assert_eq!(snap2.projection_digest, oracle.projection_digest);
         assert_eq!(snap2.output_digest, oracle.output_digest);
         assert_eq!(snap2.decision_path_digest, oracle.decision_path_digest);
-        assert_eq!(snap2.dominators_output_digest, oracle.dominators_output_digest);
+        assert_eq!(
+            snap2.dominators_output_digest,
+            oracle.dominators_output_digest
+        );
         assert_eq!(snap2.min_cut_output_digest, oracle.min_cut_output_digest);
         assert_eq!(snap2.bridge_operations, oracle.bridge_operations);
         assert_eq!(snap2.dominators_operations, oracle.dominators_operations);

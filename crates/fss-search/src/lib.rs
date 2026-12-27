@@ -6,6 +6,8 @@
 //! Results are cognition and never certify the absence of a physical event.
 
 mod block;
+/// Deterministic operational memory context pack with score ledger and pack hash (`FSS-174`).
+pub mod context_pack;
 mod coverage;
 /// DBSP Z-set incremental search index with Z[X] provenance semiring polynomials (`RC-92`, `RC-T85`).
 pub mod dbsp_provenance;
@@ -13,12 +15,10 @@ pub mod dbsp_provenance;
 pub mod hybrid;
 /// Typed operational memory rows and evidence edges (`FSS-171`).
 pub mod memory;
-/// Operational memory confidence decay, trauma guard, and anti-pattern inversion (`FSS-172`).
-pub mod memory_guard;
 /// Immutable curation, supersession, retirement, revival, and hygiene auditing (`FSS-173`).
 pub mod memory_curation;
-/// Deterministic operational memory context pack with score ledger and pack hash (`FSS-174`).
-pub mod context_pack;
+/// Operational memory confidence decay, trauma guard, and anti-pattern inversion (`FSS-172`).
+pub mod memory_guard;
 /// Capability and policy non-interference proof boundary for operational memory (`FSS-175`).
 pub mod memory_non_authority;
 mod seal;

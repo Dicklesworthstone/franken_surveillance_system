@@ -421,7 +421,13 @@ impl HindsightFlightRecorder {
         self.flush_seq = self.flush_seq.saturating_add(1);
         let safe_reason: String = reason
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .take(48)
             .collect();
         let filename = format!("flight_recorder_{safe_reason}_{}.jsonl", self.flush_seq);

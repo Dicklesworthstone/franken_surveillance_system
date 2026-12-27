@@ -20,7 +20,9 @@ use fss_twin::image_tracking::ImageTrackingPolicy;
 use fss_twin::image_zones::{ImageZoneBasis, ImageZonePolicy, ImageZoneSpec};
 
 type Test<T = ()> = std::result::Result<T, Box<dyn Error>>;
-fn replay_bin() -> std::path::PathBuf { fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-replay") }
+fn replay_bin() -> std::path::PathBuf {
+    fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-replay")
+}
 const SITE: &str = "site:history-replay-cli";
 struct Directory(PathBuf);
 impl Directory {

@@ -150,27 +150,23 @@ impl ForgeMemoryPlan {
     pub fn compute(region: &ForgeShapeRegion) -> Result<Self, ForgeError> {
         let n = region.max_nodes as u64;
         let m = region.max_edges as u64;
-        let csr_offsets_bytes = n
-            .checked_add(1)
-            .and_then(|v| v.checked_mul(4))
-            .ok_or(ForgeError::ScratchBudgetExceeded {
+        let csr_offsets_bytes = n.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+            ForgeError::ScratchBudgetExceeded {
                 planned_bytes: u64::MAX,
                 max_scratch_bytes: region.max_scratch_bytes,
-            })?;
-        let csr_targets_bytes = m
-            .checked_mul(2)
-            .and_then(|v| v.checked_mul(8))
-            .ok_or(ForgeError::ScratchBudgetExceeded {
+            },
+        )?;
+        let csr_targets_bytes = m.checked_mul(2).and_then(|v| v.checked_mul(8)).ok_or(
+            ForgeError::ScratchBudgetExceeded {
                 planned_bytes: u64::MAX,
                 max_scratch_bytes: region.max_scratch_bytes,
-            })?;
+            },
+        )?;
         // 6 u32 arrays (disc, low, end, parent_edge, cursor, stack) + order + is_cut = 29 bytes/node.
-        let tarjan_scratch_bytes = n
-            .checked_mul(29)
-            .ok_or(ForgeError::ScratchBudgetExceeded {
-                planned_bytes: u64::MAX,
-                max_scratch_bytes: region.max_scratch_bytes,
-            })?;
+        let tarjan_scratch_bytes = n.checked_mul(29).ok_or(ForgeError::ScratchBudgetExceeded {
+            planned_bytes: u64::MAX,
+            max_scratch_bytes: region.max_scratch_bytes,
+        })?;
         let total_planned_bytes = csr_offsets_bytes
             .checked_add(csr_targets_bytes)
             .and_then(|v| v.checked_add(tarjan_scratch_bytes))
@@ -550,7 +546,9 @@ impl ForgeSpecializedKernelSpec {
 ///
 /// Generated source is strictly offline, safe Rust, zero-JIT, and carries exact generator input,
 /// shape region, memory plan, tie policy, and toolchain provenance comments.
-pub fn emit_specialized_rust_source(spec: &ForgeSpecializedKernelSpec) -> Result<String, ForgeError> {
+pub fn emit_specialized_rust_source(
+    spec: &ForgeSpecializedKernelSpec,
+) -> Result<String, ForgeError> {
     spec.validate()?;
     let plan = ForgeMemoryPlan::compute(&spec.shape_region)?;
     let input_digest = spec.generator_input_digest();
@@ -1174,7 +1172,9 @@ pub enum ForgeError {
 impl fmt::Display for ForgeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidSpec(field) => write!(f, "invalid Forge specialization spec field: {field}"),
+            Self::InvalidSpec(field) => {
+                write!(f, "invalid Forge specialization spec field: {field}")
+            }
             Self::ScratchBudgetExceeded {
                 planned_bytes,
                 max_scratch_bytes,
@@ -1417,7 +1417,8 @@ impl ForgeCompiledArtifact {
                 outcome_digest: Some(spec_digest_2),
             },
         )?;
-        if aa_receipt.comparison != ComparisonOutcome::Identical || aa_receipt.is_determinism_alarm()
+        if aa_receipt.comparison != ComparisonOutcome::Identical
+            || aa_receipt.is_determinism_alarm()
         {
             self.quarantine("A/A receipt recorded determinism alarm".to_owned());
             return Err(ForgeError::ParityDivergence {
@@ -1565,7 +1566,10 @@ impl ForgeCompiledArtifact {
         match emit_specialized_rust_source(&self.spec) {
             Ok(src) => {
                 if generated_source_digest(&src) != self.generated_source_digest {
-                    findings.push("generated_source_digest disagrees with offline safe-Rust emission".to_owned());
+                    findings.push(
+                        "generated_source_digest disagrees with offline safe-Rust emission"
+                            .to_owned(),
+                    );
                 }
             }
             Err(err) => findings.push(format!("offline source regeneration failed: {err}")),

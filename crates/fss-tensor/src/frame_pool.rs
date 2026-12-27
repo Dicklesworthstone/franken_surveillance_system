@@ -1087,7 +1087,11 @@ pub mod generation_pool {
         /// # Errors
         /// Returns [`FramePoolError::InvalidGeometry`] on zero, odd-chroma, over-ceiling, or
         /// oversized dimensions.
-        pub fn expected_payload_bytes(self, width: u32, height: u32) -> Result<usize, FramePoolError> {
+        pub fn expected_payload_bytes(
+            self,
+            width: u32,
+            height: u32,
+        ) -> Result<usize, FramePoolError> {
             let planes = self.planes(width, height)?;
             let mut total = 0usize;
             for plane in planes {
@@ -1987,7 +1991,10 @@ pub mod generation_pool {
         /// # Errors
         /// Returns [`FramePoolError::StaleGeneration`], [`FramePoolError::InvalidGeometry`] (for
         /// non-luma packed RGB/RGBA layouts), or [`FramePoolError::Tensor`].
-        pub fn as_luma_tensor(&self, current_generation: Generation) -> Result<Tensor, FramePoolError> {
+        pub fn as_luma_tensor(
+            &self,
+            current_generation: Generation,
+        ) -> Result<Tensor, FramePoolError> {
             self.check_generation(current_generation)?;
             if !matches!(
                 self.layout,
@@ -2571,7 +2578,14 @@ pub mod generation_pool {
                 return Err(FramePoolError::SlotTombstoned { slot_id });
             }
 
-            let (slot_gen, slot_sid, slot_bytes, slot_lineage_digest, current_lease_count, slot_state) = {
+            let (
+                slot_gen,
+                slot_sid,
+                slot_bytes,
+                slot_lineage_digest,
+                current_lease_count,
+                slot_state,
+            ) = {
                 let slot = self
                     .slots
                     .get(&slot_id)
@@ -2885,7 +2899,9 @@ pub mod generation_pool {
 
         fn ensure_mutable_for_cleanup(&self) -> Result<(), FramePoolError> {
             match self.state {
-                FramePoolState::Active | FramePoolState::Draining | FramePoolState::Cancelled => Ok(()),
+                FramePoolState::Active | FramePoolState::Draining | FramePoolState::Cancelled => {
+                    Ok(())
+                }
                 FramePoolState::Closed => Err(FramePoolError::Closed),
                 FramePoolState::Indeterminate => Err(FramePoolError::Indeterminate),
                 FramePoolState::Quarantined => Err(FramePoolError::Quarantined),

@@ -42,23 +42,26 @@ fn directory(label: &str) -> io::Result<PathBuf> {
 }
 
 fn import(root: &Path, source: &Path, extra: &[&str]) -> io::Result<Output> {
-    Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(root)
-        .args(["--site", "site:rtpplay-cli-test"])
-        .arg("--input")
-        .arg(source)
-        .args([
-            "--sensor",
-            "sensor:rtpplay-cli",
-            "--stream",
-            "stream:rtpplay-cli",
-            "--receive-time-ns",
-            "2000000000",
-        ])
-        .args(extra)
-        .output()
+    Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(root)
+    .args(["--site", "site:rtpplay-cli-test"])
+    .arg("--input")
+    .arg(source)
+    .args([
+        "--sensor",
+        "sensor:rtpplay-cli",
+        "--stream",
+        "stream:rtpplay-cli",
+        "--receive-time-ns",
+        "2000000000",
+    ])
+    .args(extra)
+    .output()
 }
 
 const BINDING: [&str; 10] = [
@@ -268,13 +271,21 @@ fn import_and_cold_inspection_agree_on_fragment_retirement() -> TestResult {
     fs::remove_file(&source)?;
     let source_root = field(&imported, "import_root")?;
     let inspect = |offset: &str| {
-        Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-decode-rtp"))
-            .arg("inspect")
-            .arg("--root")
-            .arg(&root)
-            .args(["--site", "site:rtpplay-cli-test", "--source-root", &source_root])
-            .args(["--fragment-offset", offset])
-            .output()
+        Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-decode-rtp",
+        ))
+        .arg("inspect")
+        .arg("--root")
+        .arg(&root)
+        .args([
+            "--site",
+            "site:rtpplay-cli-test",
+            "--source-root",
+            &source_root,
+        ])
+        .args(["--fragment-offset", offset])
+        .output()
     };
     let page = inspect("0")?;
     success(&page);
@@ -286,11 +297,21 @@ fn import_and_cold_inspection_agree_on_fragment_retirement() -> TestResult {
     }
     assert_eq!(field(&page, "next_fragment_offset")?, "32");
     let text = std::str::from_utf8(&page.stdout)?;
-    assert_eq!(text.lines().filter(|l| l.starts_with("retired_chain=")).count(), 32);
+    assert_eq!(
+        text.lines()
+            .filter(|l| l.starts_with("retired_chain="))
+            .count(),
+        32
+    );
     let last = inspect("32")?;
     success(&last);
     let text = std::str::from_utf8(&last.stdout)?;
-    assert_eq!(text.lines().filter(|l| l.starts_with("retired_chain=")).count(), 2);
+    assert_eq!(
+        text.lines()
+            .filter(|l| l.starts_with("retired_chain="))
+            .count(),
+        2
+    );
     assert!(text.contains("reason=EndOfInput first_sequence=36 last_sequence=36"));
     assert!(!text.contains("next_fragment_offset="));
     Ok(())

@@ -24,7 +24,10 @@ fn mjpeg_request(
 
 fn declare_mask(directory: &Directory) -> Test {
     let make = || {
-        let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
+        let mut command = Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ));
         command
             .args(["privacy-mask", "declare", "--root"])
             .arg(directory.root())

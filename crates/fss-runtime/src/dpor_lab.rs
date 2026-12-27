@@ -104,8 +104,8 @@ impl CommutationWitness {
         digest_ab: ContentDigest,
         digest_ba: ContentDigest,
     ) -> Self {
-        let verified = step_a.footprint.is_independent_of(&step_b.footprint)
-            && digest_ab == digest_ba;
+        let verified =
+            step_a.footprint.is_independent_of(&step_b.footprint) && digest_ab == digest_ba;
         let mut enc = CanonicalEncoder::new();
         enc.text("fss.dpor_commutation_witness.v1");
         enc.text(&step_a.label);
@@ -411,12 +411,8 @@ where
             reason,
         },
         WalkSignal::Failed(failing_schedule, violation) => {
-            let hindsight = shrink_failing_schedule(
-                seed,
-                &failing_schedule,
-                &violation,
-                &mut execute_trace,
-            );
+            let hindsight =
+                shrink_failing_schedule(seed, &failing_schedule, &violation, &mut execute_trace);
             DporDisposition::Failed {
                 schedules_explored,
                 failing_schedule,
@@ -661,7 +657,10 @@ mod tests {
             artifact.minimal_events.len()
         );
         assert_eq!(artifact.minimal_events.len(), 2);
-        assert_eq!(artifact.minimal_events[0].label, "fence:acquire_unprotected");
+        assert_eq!(
+            artifact.minimal_events[0].label,
+            "fence:acquire_unprotected"
+        );
         assert_eq!(
             artifact.minimal_events[1].label,
             "fence:concurrent_write_race"

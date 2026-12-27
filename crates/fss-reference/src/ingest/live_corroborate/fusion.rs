@@ -26,8 +26,8 @@ use crate::policy::{ReferencePolicyAction, zone_entry_decision_path};
 use super::LiveCorroborateError;
 use super::clock::ClockOffsetReceipt;
 use super::incidents::Continuation;
+use super::proof::{LIVE_EXPLANATION_FAILURE_DOMAIN, LiveDecisionArtifacts};
 use super::receipt::seal_decision;
-use super::proof::{LiveDecisionArtifacts, LIVE_EXPLANATION_FAILURE_DOMAIN};
 pub use super::receipt::{
     CorroborationOutcome, LIVE_CORROBORATE_DECISION_DOMAIN, LiveCorroborationDecision,
     MatchMechanism,
@@ -213,23 +213,41 @@ pub(super) fn evaluate_matched_pair(
     let fusion_outcome = fuse(&fusion_query)?;
 
     if topology.digest() != topology_digest {
-        return Err(LiveCorroborateError::InvalidTopology("topology identity changed"));
+        return Err(LiveCorroborateError::InvalidTopology(
+            "topology identity changed",
+        ));
     }
     let previous = continuation.and_then(|c| c.chain.last());
     let event_revision = match previous {
-        Some(previous) => previous.revision.checked_add(1)
+        Some(previous) => previous
+            .revision
+            .checked_add(1)
             .ok_or(LiveCorroborateError::ArithmeticOverflow)?,
         None => 1,
     };
     let artifacts = LiveDecisionArtifacts::prepare(
-        event_id.clone(), event_revision, previous.map(EventHypothesis::revision_digest), sequence,
-        topology, obs_pair, &clock_receipts, mechanism.clone(), max_clock_uncertainty_ns,
+        event_id.clone(),
+        event_revision,
+        previous.map(EventHypothesis::revision_digest),
+        sequence,
+        topology,
+        obs_pair,
+        &clock_receipts,
+        mechanism.clone(),
+        max_clock_uncertainty_ns,
         config.allow_class_mismatch,
-        obs_pair.iter().map(|observation| {
-            config.calibrations.get(&observation.class_label)
-                .or(config.default_calibration.as_ref()).cloned()
-        }).collect(),
-        &fusion_query, &fusion_outcome,
+        obs_pair
+            .iter()
+            .map(|observation| {
+                config
+                    .calibrations
+                    .get(&observation.class_label)
+                    .or(config.default_calibration.as_ref())
+                    .cloned()
+            })
+            .collect(),
+        &fusion_query,
+        &fusion_outcome,
     )?;
 
     let interval = CaptureInterval::new(TimestampNs(earliest_ns), TimestampNs(latest_ns))?;

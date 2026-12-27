@@ -33,9 +33,7 @@ use fss_geometry::{
     PinholeIntrinsics, PoseSolverOptions, RigidPose, RouteEnd, WorkBudget,
 };
 
-use crate::calibration_gate::{
-    CalibrationGateBasis, CalibrationGateError, admit_tracking_camera,
-};
+use crate::calibration_gate::{CalibrationGateBasis, CalibrationGateError, admit_tracking_camera};
 use crate::calibration_monitor::{
     CalibrationDisposition, CalibrationMonitorPolicy, monitor_calibration,
 };
@@ -852,8 +850,7 @@ pub fn run_reference_bti_chain_campaign(
     let frozen_cal = candidate
         .frozen_calibration([8; 32])
         .map_err(|e| BtiChainError::PoseAmbiguity(e.to_string()))?;
-    let calibration_digest =
-        ContentDigest::new(fss_core::DigestAlgorithm::Sha256, frozen_cal.id);
+    let calibration_digest = ContentDigest::new(fss_core::DigestAlgorithm::Sha256, frozen_cal.id);
     let _registered_cam = candidate
         .bind_tracking_camera(
             &twin,
@@ -1305,7 +1302,7 @@ pub fn run_reference_bti_chain_campaign(
         let low_exp = score_property_holdout(
             "prop:low-exposure",
             true,
-            2.5,  // < 12.0 required!
+            2.5, // < 12.0 required!
             12.0,
             &frozen_forecast,
             ContentDigest::sha256(b"obs:low-exp"),
@@ -1378,7 +1375,9 @@ pub fn run_reference_bti_chain_campaign(
             .hypotheses()
             .iter()
             .find_map(|h| h.nominal.map(|hit| hit.point))
-            .ok_or_else(|| BtiChainError::GeometryOrTwin("missing orig nominal world".to_owned()))?;
+            .ok_or_else(|| {
+                BtiChainError::GeometryOrTwin("missing orig nominal world".to_owned())
+            })?;
         let xform_pt = xform_track
             .snapshot(2)
             .map_err(|e| BtiChainError::GeometryOrTwin(e.to_string()))?
@@ -1428,7 +1427,10 @@ pub fn run_reference_bti_chain_campaign(
         withheld_digest,
         now.0.saturating_add(5_000),
         2, // withheld ground-truth arrival at Camera 2!
-        &[candidate.fit_rms_px, candidate.holdout.rms_px.unwrap_or(0.0)],
+        &[
+            candidate.fit_rms_px,
+            candidate.holdout.rms_px.unwrap_or(0.0),
+        ],
         0,
         nominal_forecast.unmodeled_routes as u32,
     )?;
@@ -1888,7 +1890,10 @@ fn tracking_camera(id: u64, se3: Option<Se3Transform>) -> Result<TrackingCamera,
     };
     let raw_rot = [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
     let (rot, center) = match se3 {
-        Some(t) => (t.apply_world_to_cam_rotation(raw_rot), t.apply_point(raw_center)),
+        Some(t) => (
+            t.apply_world_to_cam_rotation(raw_rot),
+            t.apply_point(raw_center),
+        ),
         None => (raw_rot, raw_center),
     };
     Ok(TrackingCamera {
@@ -2012,9 +2017,7 @@ fn forecast_options() -> ObservedForecastOptions {
     }
 }
 
-fn destination_hypothesis(
-    body: &BodySamples,
-) -> Result<DestinationHypothesis<'_>, BtiChainError> {
+fn destination_hypothesis(body: &BodySamples) -> Result<DestinationHypothesis<'_>, BtiChainError> {
     Ok(DestinationHypothesis {
         feature: 2,
         profile: NavigationProfile::new(MovementClass::Person, 0.5, 0.0, 8)
@@ -2039,7 +2042,8 @@ fn extract_admissible_cameras(forecast: &ObservedHandoffForecast) -> (Vec<u64>, 
                 for &c in cameras {
                     cams.insert(c);
                 }
-                earliest = Some(earliest.map_or(*nominal_capture_ns, |e| e.min(*nominal_capture_ns)));
+                earliest =
+                    Some(earliest.map_or(*nominal_capture_ns, |e| e.min(*nominal_capture_ns)));
             }
         }
     }

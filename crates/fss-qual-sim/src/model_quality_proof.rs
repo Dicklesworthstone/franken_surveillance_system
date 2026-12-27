@@ -43,17 +43,6 @@ use fss_core::{
     TimestampNs,
 };
 
-use fss_model_ir::open_vocab_verifier::{
-    FrozenConceptPrototype, ModelLineageDescriptor, OpenVocabAuthority, OpenVocabError,
-    OpenVocabVerdict, OpenVocabVerifierDescriptor, OpenVocabVerifierPolicy,
-    OpenVocabVerifierRunner, OpenVocabVerifyRequest, VerifyRegionOfInterest,
-    validate_bounded_concept_query,
-};
-use fss_model_ir::perception_eval_harness::{
-    CascadeDecisionStage, ClipGroundTruth, DatasetSplit, EvalError, EvalHarnessState,
-    EvalScenarioSlice, HeldOutClipObservation, PerceptionEvalAuthority, PerceptionEvalCheckpoint,
-    PerceptionEvalHarness, PerceptionEvalPolicy, SplitProvenanceEntry, compute_ece_and_brier,
-};
 use crate::slo_false_alert_001::{
     FalseAlertGateFixtureSpec, Gate080FalseAlertExpectedScope,
     run_reference_slo_false_alert_001_campaign, verify_gate_080_slo_false_alert_001,
@@ -64,6 +53,17 @@ use crate::slo_quality_001::{
 };
 use crate::slo_recall_001::{
     SloRecall001HarnessConfig, run_slo_recall_001_qualification, verify_gate_080_slo_recall_001,
+};
+use fss_model_ir::open_vocab_verifier::{
+    FrozenConceptPrototype, ModelLineageDescriptor, OpenVocabAuthority, OpenVocabError,
+    OpenVocabVerdict, OpenVocabVerifierDescriptor, OpenVocabVerifierPolicy,
+    OpenVocabVerifierRunner, OpenVocabVerifyRequest, VerifyRegionOfInterest,
+    validate_bounded_concept_query,
+};
+use fss_model_ir::perception_eval_harness::{
+    CascadeDecisionStage, ClipGroundTruth, DatasetSplit, EvalError, EvalHarnessState,
+    EvalScenarioSlice, HeldOutClipObservation, PerceptionEvalAuthority, PerceptionEvalCheckpoint,
+    PerceptionEvalHarness, PerceptionEvalPolicy, SplitProvenanceEntry, compute_ece_and_brier,
 };
 
 /// Registered test family identity from `registries/TESTS.md`.
@@ -1421,13 +1421,17 @@ fn build_dev_cal_provenance(tag: &str) -> Vec<SplitProvenanceEntry> {
             split: DatasetSplit::Dev,
             clip_id: format!("mq-dev-clip-{tag}-001"),
             session_id: format!("mq-dev-sess-{tag}-001"),
-            scene_signature_digest: ContentDigest::sha256(format!("mq-dev-scene:{tag}:1").as_bytes()),
+            scene_signature_digest: ContentDigest::sha256(
+                format!("mq-dev-scene:{tag}:1").as_bytes(),
+            ),
         },
         SplitProvenanceEntry {
             split: DatasetSplit::Calibration,
             clip_id: format!("mq-cal-clip-{tag}-001"),
             session_id: format!("mq-cal-sess-{tag}-001"),
-            scene_signature_digest: ContentDigest::sha256(format!("mq-cal-scene:{tag}:1").as_bytes()),
+            scene_signature_digest: ContentDigest::sha256(
+                format!("mq-cal-scene:{tag}:1").as_bytes(),
+            ),
         },
     ]
 }
@@ -1551,13 +1555,12 @@ fn build_9_slice_corpus(
                 // Well-calibrated near 0.03 for benign clips.
                 18_000 + (s_idx as u32) * 4_000 + k * 3_000
             };
-            let stage = if !miscalibrated
-                && slice == EvalScenarioSlice::AdversarialDisplayPrintReplay
-            {
-                CascadeDecisionStage::RefutedByOpenVocabVerifier
-            } else {
-                CascadeDecisionStage::EvaluatedHypothesisScore
-            };
+            let stage =
+                if !miscalibrated && slice == EvalScenarioSlice::AdversarialDisplayPrintReplay {
+                    CascadeDecisionStage::RefutedByOpenVocabVerifier
+                } else {
+                    CascadeDecisionStage::EvaluatedHypothesisScore
+                };
             let cid = format!("mq-ho-{tag}-b-{seq:02}");
             clips.push(HeldOutClipObservation {
                 clip_id: cid.clone(),
@@ -1601,9 +1604,7 @@ fn build_9_slice_corpus(
             slice: EvalScenarioSlice::OccludedTamperedCameraDegraded,
             ground_truth: ClipGroundTruth::UnobservableDegraded,
             score_space_digest,
-            source_custody_root: ContentDigest::sha256(
-                format!("mq-src:{cid}:s{seed}").as_bytes(),
-            ),
+            source_custody_root: ContentDigest::sha256(format!("mq-src:{cid}:s{seed}").as_bytes()),
             cascade_receipt_digest: ContentDigest::sha256(
                 format!("mq-rcpt:{cid}:s{seed}").as_bytes(),
             ),
@@ -1631,7 +1632,15 @@ fn build_9_slice_corpus(
 fn build_open_vocab_runner(
     config: &ModelQualityProofConfig,
     per_query_work_budget: u64,
-) -> Result<(OpenVocabVerifierRunner, OpenVocabAuthority, ContentDigest, ModelLineageDescriptor), Box<dyn Error>> {
+) -> Result<
+    (
+        OpenVocabVerifierRunner,
+        OpenVocabAuthority,
+        ContentDigest,
+        ModelLineageDescriptor,
+    ),
+    Box<dyn Error>,
+> {
     let verifier_lineage = ModelLineageDescriptor {
         model_generation: "siglip-verify-v2.0.0".to_owned(),
         model_family: "siglip-vit".to_owned(),
@@ -1701,13 +1710,7 @@ fn build_open_vocab_runner(
         contract_basis_digest: config.contract_basis_digest,
         privacy_policy_digest: config.privacy_policy_digest,
     };
-    let runner = OpenVocabVerifierRunner::new(
-        101,
-        config.model_generation,
-        policy,
-        bank,
-        &auth,
-    )?;
+    let runner = OpenVocabVerifierRunner::new(101, config.model_generation, policy, bank, &auth)?;
     Ok((runner, auth, space_digest, primary_lineage))
 }
 
@@ -1776,7 +1779,14 @@ fn run_case_01_held_out_slices_and_raw_results(
     let space = ContentDigest::sha256(b"mq001:case01:score-space:v1");
     let prov = build_dev_cal_provenance("c01");
     let auth = build_eval_authority(config);
-    let policy = build_eval_policy("mq001-raw-slices", Some("cal:temp-v1"), space, config, true, true);
+    let policy = build_eval_policy(
+        "mq001-raw-slices",
+        Some("cal:temp-v1"),
+        space,
+        config,
+        true,
+        true,
+    );
     let clips = build_9_slice_corpus("c01", config.seed, space, false, false, false);
     let mut harness = PerceptionEvalHarness::new(policy, &prov, &auth)?;
     for clip in clips {
@@ -1845,7 +1855,10 @@ fn run_case_01_held_out_slices_and_raw_results(
         "sched:mq001-9-slice-auprc-raw-results",
         passed,
         started,
-        quality_manifest.statistics.cost_vector.total_clips_evaluated
+        quality_manifest
+            .statistics
+            .cost_vector
+            .total_clips_evaluated
             + u64::from(report.total_clips),
         quality_manifest.statistics.cost_vector.total_work_units + report.total_work_units,
         quality_manifest.statistics.cost_vector.total_model_calls + report.total_model_calls,
@@ -1881,7 +1894,14 @@ fn run_case_02_stratified_recall_and_cheap_stage(
     let space = ContentDigest::sha256(b"mq001:case02:cheap-miss:v1");
     let prov = build_dev_cal_provenance("c02");
     let auth = build_eval_authority(config);
-    let policy = build_eval_policy("mq001-cheap-miss", Some("cal:v1"), space, config, true, true);
+    let policy = build_eval_policy(
+        "mq001-cheap-miss",
+        Some("cal:v1"),
+        space,
+        config,
+        true,
+        true,
+    );
     let mut harness = PerceptionEvalHarness::new(policy, &prov, &auth)?;
     for clip in build_9_slice_corpus("c02", config.seed, space, false, true, false) {
         let _ = harness.ingest_observation(clip, &auth)?;
@@ -1961,8 +1981,14 @@ fn run_case_03_benign_exposure_and_false_alert(
     let verdict = verify_gate_080_slo_false_alert_001(&fa_manifest, &expected, issued_ns + 1_000);
 
     let passed = verdict.is_qualified()
-        && fa_manifest.statistics.aggregate_benign_exposure_property_days >= 60.0
-        && fa_manifest.statistics.aggregate_far_poisson_ucb_95_per_property_day < 0.15
+        && fa_manifest
+            .statistics
+            .aggregate_benign_exposure_property_days
+            >= 60.0
+        && fa_manifest
+            .statistics
+            .aggregate_far_poisson_ucb_95_per_property_day
+            < 0.15
         && fa_manifest.statistics.min_concurrent_threat_recall >= 0.80
         && fa_manifest.statistics.false_accept_count == 0
         && fa_manifest.statistics.aggregate_degraded_false_certainty == 0;
@@ -2047,7 +2073,9 @@ fn run_case_04_calibration_and_monotonicity(
         miscalibrated_ece: uncal_rep.calibration.expected_calibration_error,
         miscalibrated_brier: uncal_rep.calibration.brier_score,
         calibration_generation_pinned: cal_rep.calibration.calibration_generation_pinned,
-        uncalibrated_knowledge_state_estimated: !uncal_rep.calibration.calibration_generation_pinned
+        uncalibrated_knowledge_state_estimated: !uncal_rep
+            .calibration
+            .calibration_generation_pinned
             && uncal_rep.knowledge_state == KnowledgeState::Estimated,
     };
 
@@ -2227,7 +2255,8 @@ fn run_case_06_cross_gen_score_space_and_lab_digest(
     let auth = build_eval_authority(config);
 
     // 1. Floating "latest" generation refused in PerceptionEvalPolicy.
-    let mut latest_pol = build_eval_policy("mq001-latest", Some("cal:v1"), space_a, config, true, true);
+    let mut latest_pol =
+        build_eval_policy("mq001-latest", Some("cal:v1"), space_a, config, true, true);
     latest_pol.cascade_generation = "cascade:latest".to_owned();
     let latest_refused = matches!(
         PerceptionEvalHarness::new(latest_pol, &prov, &auth),
@@ -2236,7 +2265,14 @@ fn run_case_06_cross_gen_score_space_and_lab_digest(
 
     // 2. MODEL-INV-006 cross-generation score-space mismatch refused in PerceptionEvalHarness.
     let mut h = PerceptionEvalHarness::new(
-        build_eval_policy("mq001-space-pin", Some("cal:v1"), space_a, config, true, true),
+        build_eval_policy(
+            "mq001-space-pin",
+            Some("cal:v1"),
+            space_a,
+            config,
+            true,
+            true,
+        ),
         &prov,
         &auth,
     )?;
@@ -2253,7 +2289,8 @@ fn run_case_06_cross_gen_score_space_and_lab_digest(
 
     // 3. INV-032 laboratory digest refused in PerceptionEvalHarness.
     let mut lab_clip = base_clip;
-    lab_clip.source_custody_root = ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [0x42; 32]);
+    lab_clip.source_custody_root =
+        ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [0x42; 32]);
     let lab_digest_refused = matches!(
         h.ingest_observation(lab_clip, &auth),
         Err(EvalError::LabDigestRefused)
@@ -2434,7 +2471,14 @@ fn run_case_07_degraded_camera_absence_honesty(
 
     // 2. PerceptionEvalHarness flags degraded false certainty explicitly (`degraded_false_certainty_count == 1`).
     let mut h_bad = PerceptionEvalHarness::new(
-        build_eval_policy("mq001-degraded-fc", Some("cal:v1"), space, config, true, true),
+        build_eval_policy(
+            "mq001-degraded-fc",
+            Some("cal:v1"),
+            space,
+            config,
+            true,
+            true,
+        ),
         &prov,
         &auth,
     )?;
@@ -2446,7 +2490,14 @@ fn run_case_07_degraded_camera_absence_honesty(
 
     // 3. Missing canonical slice fails finalization cleanly (`MissingRequiredSlice`).
     let mut h_missing = PerceptionEvalHarness::new(
-        build_eval_policy("mq001-missing-slice", Some("cal:v1"), space, config, true, true),
+        build_eval_policy(
+            "mq001-missing-slice",
+            Some("cal:v1"),
+            space,
+            config,
+            true,
+            true,
+        ),
         &prov,
         &auth,
     )?;
@@ -3069,12 +3120,12 @@ mod tests {
         Gate080ModelQualityProofVerifier::verify_deterministic_reproducibility(&m1, &m2)?;
         assert_eq!(m1.cases.len(), REQUIRED_MODEL_QUALITY_CASE_IDS.len());
         assert_eq!(m1.raw_slice_snapshots.len(), EvalScenarioSlice::ALL.len());
-        let verdict = Gate080ModelQualityProofVerifier::verify(
-            &m1,
-            cfg.created_epoch_ms + 5_000,
-            &expected,
-        )?;
-        assert_eq!(verdict.verified_cases, REQUIRED_MODEL_QUALITY_CASE_IDS.len());
+        let verdict =
+            Gate080ModelQualityProofVerifier::verify(&m1, cfg.created_epoch_ms + 5_000, &expected)?;
+        assert_eq!(
+            verdict.verified_cases,
+            REQUIRED_MODEL_QUALITY_CASE_IDS.len()
+        );
         assert_eq!(verdict.verified_slices, EvalScenarioSlice::ALL.len());
         assert_eq!(verdict.manifest_digest, m1.manifest_digest);
         Ok(())

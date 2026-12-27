@@ -136,7 +136,10 @@ fn fuse_pair(
         evidence: vec![
             EvidenceItem {
                 id: format!("ev:{}", a.verifier_id),
-                sensor: a.sensor_id.clone().unwrap_or_else(|| "cam:unknown-a".to_owned()),
+                sensor: a
+                    .sensor_id
+                    .clone()
+                    .unwrap_or_else(|| "cam:unknown-a".to_owned()),
                 failure_domains: dom_a,
                 calibration: Calibration::Calibrated {
                     generation: a
@@ -149,7 +152,10 @@ fn fuse_pair(
             },
             EvidenceItem {
                 id: format!("ev:{}", b.verifier_id),
-                sensor: b.sensor_id.clone().unwrap_or_else(|| "cam:unknown-b".to_owned()),
+                sensor: b
+                    .sensor_id
+                    .clone()
+                    .unwrap_or_else(|| "cam:unknown-b".to_owned()),
                 failure_domains: dom_b,
                 calibration: Calibration::Calibrated {
                     generation: b
@@ -211,8 +217,7 @@ fn same_family_sizes_shared_preprocess_and_shared_network_collapse_to_single_dom
     shared_prep.verifier_id = "verifier:detector-b-shared-prep".to_owned();
     shared_prep.training_data_lineage = a.training_data_lineage.clone();
     shared_prep.preprocessing_program = a.preprocessing_program.clone();
-    let assess_prep =
-        assess_verifier_independence(&a, &shared_prep, &pol, Some(&meas), &|| false)?;
+    let assess_prep = assess_verifier_independence(&a, &shared_prep, &pol, Some(&meas), &|| false)?;
     assert_eq!(
         assess_prep.class,
         IndependenceClass::CorrelatedModelOrPreprocess
@@ -232,8 +237,7 @@ fn same_family_sizes_shared_preprocess_and_shared_network_collapse_to_single_dom
     let mut shared_net = independent_geometry_verifier();
     shared_net.verifier_id = "verifier:cam-south-alt-model".to_owned();
     shared_net.clock_network_domain = a.clock_network_domain.clone();
-    let assess_net =
-        assess_verifier_independence(&a, &shared_net, &pol, Some(&meas), &|| false)?;
+    let assess_net = assess_verifier_independence(&a, &shared_net, &pol, Some(&meas), &|| false)?;
     assert_eq!(
         assess_net.class,
         IndependenceClass::SharedSensorOrInfrastructure
@@ -265,8 +269,7 @@ fn missing_lineage_regime_drift_unmeasured_and_empirical_correlation_fail_closed
     // Case 4: Missing lineage on one verifier -> UnknownLineageOrRegimeDrift.
     let mut missing = b.clone();
     missing.training_data_lineage = None;
-    let assess_missing =
-        assess_verifier_independence(&a, &missing, &pol, Some(&meas), &|| false)?;
+    let assess_missing = assess_verifier_independence(&a, &missing, &pol, Some(&meas), &|| false)?;
     assert_eq!(
         assess_missing.class,
         IndependenceClass::UnknownLineageOrRegimeDrift
@@ -280,8 +283,7 @@ fn missing_lineage_regime_drift_unmeasured_and_empirical_correlation_fail_closed
     // Case 5: Regime drift (verifier calibrated for summer regime while active is winter).
     let mut drifted = b.clone();
     drifted.regime_generation = Some("regime:driveway-summer-2025:v1".to_owned());
-    let assess_drift =
-        assess_verifier_independence(&a, &drifted, &pol, Some(&meas), &|| false)?;
+    let assess_drift = assess_verifier_independence(&a, &drifted, &pol, Some(&meas), &|| false)?;
     assert_eq!(
         assess_drift.class,
         IndependenceClass::UnknownLineageOrRegimeDrift

@@ -31,7 +31,10 @@ fn list_at(
     authority: ContentDigest,
     flags: &[(&str, &str)],
 ) -> TestResult<Output> {
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ));
     command
         .args(["supervise", "--list", "yes", "--root"])
         .arg(&f.root)
@@ -339,7 +342,10 @@ fn inventory_rejects_mixed_modes_and_missing_authority_before_creating_a_deploym
     let root = directory.0.join("must-not-exist");
     let authority = ContentDigest::sha256(b"inventory admission authority").to_text();
     let command = || {
-        let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
+        let mut command = Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ));
         command
             .args(["supervise", "--list", "yes", "--root"])
             .arg(&root)
@@ -381,9 +387,12 @@ fn inventory_rejects_mixed_modes_and_missing_authority_before_creating_a_deploym
     let absent = command().args(["--authority-root", &authority]).output()?;
     refusal(&absent);
     assert!(!root.exists());
-    let help = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["supervise", "--help"])
-        .output()?;
+    let help = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["supervise", "--help"])
+    .output()?;
     success(&help);
     assert!(std::str::from_utf8(&help.stdout)?.contains("--list yes"));
     Ok(())

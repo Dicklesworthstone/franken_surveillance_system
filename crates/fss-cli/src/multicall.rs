@@ -114,10 +114,7 @@ pub fn ensure_shim_path(fss_exe: &Path, bin_name: &str) -> io::Result<PathBuf> {
     }
 
     let seq = SHIM_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = shim_dir.join(format!(
-        ".{bin_name}.tmp.{}.{seq}",
-        std::process::id()
-    ));
+    let tmp_path = shim_dir.join(format!(".{bin_name}.tmp.{}.{seq}", std::process::id()));
     let _ = fs::remove_file(&tmp_path);
 
     #[cfg(unix)]
@@ -126,7 +123,8 @@ pub fn ensure_shim_path(fss_exe: &Path, bin_name: &str) -> io::Result<PathBuf> {
     }
     #[cfg(not(unix))]
     {
-        fs::hard_link(&abs_fss, &tmp_path).or_else(|_| fs::copy(&abs_fss, &tmp_path).map(|_| ()))?;
+        fs::hard_link(&abs_fss, &tmp_path)
+            .or_else(|_| fs::copy(&abs_fss, &tmp_path).map(|_| ()))?;
     }
 
     if let Err(err) = fs::rename(&tmp_path, &shim_path) {
@@ -157,10 +155,7 @@ pub fn install_shims(fss_exe: &Path, dest_dir: &Path) -> io::Result<Vec<PathBuf>
     for &bin_name in LEGACY_MULTICALL_BINS {
         let link_path = dest_dir.join(format!("{bin_name}{}", std::env::consts::EXE_SUFFIX));
         let seq = SHIM_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = dest_dir.join(format!(
-            ".{bin_name}.install.{}.{seq}",
-            std::process::id()
-        ));
+        let tmp_path = dest_dir.join(format!(".{bin_name}.install.{}.{seq}", std::process::id()));
         let _ = fs::remove_file(&tmp_path);
         #[cfg(unix)]
         {

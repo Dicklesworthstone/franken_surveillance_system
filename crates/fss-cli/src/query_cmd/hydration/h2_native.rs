@@ -78,11 +78,13 @@ pub(super) fn build_native_h2(
     let track_count = verified
         .observations
         .iter()
-        .map(|observation| (
-            observation.sensor_id.as_str(),
-            observation.stream_id.as_str(),
-            observation.track_id,
-        ))
+        .map(|observation| {
+            (
+                observation.sensor_id.as_str(),
+                observation.stream_id.as_str(),
+                observation.track_id,
+            )
+        })
         .collect::<BTreeSet<_>>()
         .len();
     let model_receipt_count = verified
@@ -92,9 +94,13 @@ pub(super) fn build_native_h2(
         .collect::<BTreeSet<_>>()
         .len();
     let independent_supporting_clusters = outcome.supporting_clusters as usize;
-    let corroboration_satisfied = outcome.supporting_clusters >= query.policy.min_independent_support
+    let corroboration_satisfied = outcome.supporting_clusters
+        >= query.policy.min_independent_support
         && outcome.supporting_clusters >= 2
-        && matches!(outcome.decision, Decision::Alert | Decision::AlertDegradedCoverage);
+        && matches!(
+            outcome.decision,
+            Decision::Alert | Decision::AlertDegradedCoverage
+        );
 
     // The reader's digest covers all admitted preimages and current privacy. The CLI
     // projection adds its exact anchor, current disposition and complete graph summary.

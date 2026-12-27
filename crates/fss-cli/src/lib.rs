@@ -36,9 +36,18 @@ pub mod retained_clock_handoffs;
 pub mod retained_continuity_query;
 /// The source owner's pure retained-handoff contract, shared with the query adapter.
 pub use fss_reference::ingest::package_handoffs::contract as retained_handoff_contract;
+/// Compact agent wire envelopes (`<= 4 KB`, `pulse <= 1.5 KB`) and `AgentResponseEnvelope` doctor wrapper (`RC-10`).
+pub mod compact_envelope;
+mod compact_replay;
+/// Independent cold-consumer discriminator and validator for full vs compact agent wire envelopes (`RC-80`, `RC-T73`).
+pub mod compact_wire_client;
+/// Read-only `fss config explain <path>` surface for Plan §26.7 5-layer precedence (`RC-28`).
+pub mod config_cmd;
 pub mod crosswalk;
 /// Checked custody observations over verified local event authority; no effect or export grant.
 pub mod custody_review;
+/// Interactive Elm/MVU virtual-terminal operator cockpit and loopback auth-gated masked MJPEG preview (`RC-11`).
+pub mod dashboard_cockpit;
 pub mod diagnostic;
 /// Platform-explicit Digest credential-file and `/dev/urandom` entropy verification boundary (`VIT-007`).
 pub mod digest_platform;
@@ -56,6 +65,8 @@ pub mod event_counterfactual;
 pub mod event_fusion;
 /// Session-owned H0/H1 event evidence hydration through canonical AOP-005.
 pub mod event_hydration_query_cmd;
+/// One-command offline self-verifying court/insurance evidence bundles (`fss export-evidence`, `RC-11`).
+pub mod export_evidence_cmd;
 /// `fss feedback` (AOP-013): advisory, evidence-linked proposals; never a policy mutation.
 pub mod feedback_cmd;
 /// Shared findings (FSS-227): the case-board intent family of `fss investigate` (AOP-006).
@@ -80,14 +91,16 @@ pub mod json_output;
 pub mod lab_cmd;
 /// Canonical bounded discovery of retained recorded-localization metadata.
 pub mod localizations_query_cmd;
+/// Single-parsed-AST deterministic Markdown -> HTML5 + PDF 1.4 renderer (`IMP-FMD-PUBLISH-001`, `RC-11`).
+pub mod markdown_report;
 /// Request-owned MCP runtime regions, cooperative cancellation, and non-truncating output bounds (FSS-177).
 pub mod mcp_region;
 /// Non-destructive `fss migrate` v1-to-v2 deployment upgrader command.
 pub mod migrate_cmd;
-/// Multicall `argv[0]` dispatch registry and deterministic symlink shims for consolidated `fss`.
-pub mod multicall;
 /// Explicit, proof-backed plan-outcome mission contracts under AOP-007.
 pub mod mission_cmd;
+/// Multicall `argv[0]` dispatch registry and deterministic symlink shims for consolidated `fss`.
+pub mod multicall;
 /// Explicitly owned bounded local-daemon synchronization for native source clocks.
 pub mod native_clock;
 pub mod negative_evidence_cmd;
@@ -125,19 +138,6 @@ pub mod report_catalog_query_cmd;
 pub mod request_control;
 /// Import explicitly bound camera poses from an authored property scene.
 pub mod scene_rig;
-/// Read-only `fss config explain <path>` surface for Plan §26.7 5-layer precedence (`RC-28`).
-pub mod config_cmd;
-/// Compact agent wire envelopes (`<= 4 KB`, `pulse <= 1.5 KB`) and `AgentResponseEnvelope` doctor wrapper (`RC-10`).
-pub mod compact_envelope;
-mod compact_replay;
-/// Independent cold-consumer discriminator and validator for full vs compact agent wire envelopes (`RC-80`, `RC-T73`).
-pub mod compact_wire_client;
-/// Interactive Elm/MVU virtual-terminal operator cockpit and loopback auth-gated masked MJPEG preview (`RC-11`).
-pub mod dashboard_cockpit;
-/// One-command offline self-verifying court/insurance evidence bundles (`fss export-evidence`, `RC-11`).
-pub mod export_evidence_cmd;
-/// Single-parsed-AST deterministic Markdown -> HTML5 + PDF 1.4 renderer (`IMP-FMD-PUBLISH-001`, `RC-11`).
-pub mod markdown_report;
 /// Capability-pre-filtered hybrid search (`fss search`) and decay-aware operational memory (`fss memory`, `RC-11`).
 pub mod search_memory_cmd;
 /// Read-only service specification validation, hardened unit rendering, and `SVLC` v1 checkpoint inspection (`DOC-019`).

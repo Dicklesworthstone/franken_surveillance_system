@@ -26,11 +26,11 @@
 use core::fmt;
 use std::time::Instant;
 
+use fss_core::TimestampNs;
 use fss_core::semantic_observer::{
     ObserverBeatReceipt, ObserverExecutionTier, ObserverLineage, RateCard,
 };
 use fss_core::text_sanitize::reject_secret_in_endpoint;
-use fss_core::TimestampNs;
 use fss_vault::{EntropySource, OsEntropy};
 use zeroize::Zeroizing;
 
@@ -163,8 +163,9 @@ pub fn validate_anthropic_version(version: &str) -> Result<(), ObserverTransport
         || !version.bytes().all(|b| b.is_ascii_graphic())
     {
         return Err(ObserverTransportError::InvalidInput {
-            detail: "anthropic-version header must be 1..=32 printable ASCII bytes without whitespace"
-                .to_owned(),
+            detail:
+                "anthropic-version header must be 1..=32 printable ASCII bytes without whitespace"
+                    .to_owned(),
         });
     }
     Ok(())
@@ -341,11 +342,8 @@ impl AnthropicObserver {
     }
 
     fn effective_unix_ns(&self, now_instant: Instant) -> TimestampNs {
-        let advanced = advance_explicit_unix_ns_at(
-            self.config.clock_unix_ns,
-            self.clock_anchor,
-            now_instant,
-        );
+        let advanced =
+            advance_explicit_unix_ns_at(self.config.clock_unix_ns, self.clock_anchor, now_instant);
         TimestampNs(advanced.0.max(self.max_observed_unix_ns.0))
     }
 
@@ -625,7 +623,8 @@ impl AnthropicObserver {
                     });
                 }
                 // Direct Anthropic uses `x-api-key` exclusively — NEVER `Authorization: Bearer`.
-                let hdr = SecretHeader::new("x-api-key", Zeroizing::new(active.as_str().to_owned()))?;
+                let hdr =
+                    SecretHeader::new("x-api-key", Zeroizing::new(active.as_str().to_owned()))?;
                 Ok((vec![hdr], Some(Zeroizing::new(active.as_str().to_owned()))))
             }
         }
@@ -687,12 +686,11 @@ impl AnthropicObserver {
         answered_monotonic_ns: TimestampNs,
     ) -> Result<ObserverBeatReceipt, ObserverTransportError> {
         let root = parse_json_bounded(&resp.body, self.config.http_config.max_body_bytes)?;
-        let raw_model = root
-            .get("model")
-            .and_then(JsonVal::as_str)
-            .ok_or_else(|| ObserverTransportError::ProtocolError {
+        let raw_model = root.get("model").and_then(JsonVal::as_str).ok_or_else(|| {
+            ObserverTransportError::ProtocolError {
                 detail: "anthropic response missing concrete 'model' string".to_owned(),
-            })?;
+            }
+        })?;
         let resolved_model = validate_resolved_model(raw_model, &self.config.lineage_template)?;
 
         let content = root
@@ -756,12 +754,13 @@ impl AnthropicObserver {
             })?;
         let reasoning_tokens = match usage.get("reasoning_tokens") {
             None | Some(JsonVal::Null) => None,
-            Some(v) => Some(v.as_u64().ok_or_else(|| {
-                ObserverTransportError::ProtocolError {
-                    detail: "anthropic usage.reasoning_tokens must be a non-negative integer"
-                        .to_owned(),
-                }
-            })?),
+            Some(v) => Some(
+                v.as_u64()
+                    .ok_or_else(|| ObserverTransportError::ProtocolError {
+                        detail: "anthropic usage.reasoning_tokens must be a non-negative integer"
+                            .to_owned(),
+                    })?,
+            ),
         };
 
         let parsed_answers = parse_answers_object(req, payload)?;
@@ -1165,7 +1164,10 @@ mod tests {
         let img_src = content_blocks[0]
             .get("source")
             .ok_or("missing image.source")?;
-        assert_eq!(img_src.get("type").and_then(JsonVal::as_str), Some("base64"));
+        assert_eq!(
+            img_src.get("type").and_then(JsonVal::as_str),
+            Some("base64")
+        );
         assert_eq!(
             img_src.get("media_type").and_then(JsonVal::as_str),
             Some("image/jpeg")

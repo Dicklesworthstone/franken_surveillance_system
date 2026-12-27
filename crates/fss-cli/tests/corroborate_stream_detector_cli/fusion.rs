@@ -119,23 +119,26 @@ fn with_authored_profile(
     let roots = request
         .long_corroboration_analysis_roots()
         .ok_or("paired roots")?;
-    let mut child = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-fusion-profile"))
-        .args([
-            "--scope",
-            "corroborate",
-            "--counts-digest",
-            &ContentDigest::sha256(counts.as_bytes()).to_text(),
-            "--analysis-digest",
-            &request.spec().plan_digest.to_text(),
-            "--detector-recipe-digest",
-            &request.spec().cascade_digest.to_text(),
-            "--analysis-roots",
-            &format!("{},{}", roots[0], roots[1]),
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let mut child = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-fusion-profile",
+    ))
+    .args([
+        "--scope",
+        "corroborate",
+        "--counts-digest",
+        &ContentDigest::sha256(counts.as_bytes()).to_text(),
+        "--analysis-digest",
+        &request.spec().plan_digest.to_text(),
+        "--detector-recipe-digest",
+        &request.spec().cascade_digest.to_text(),
+        "--analysis-roots",
+        &format!("{},{}", roots[0], roots[1]),
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()?;
     let mut input = child.stdin.take().ok_or("authoring stdin")?;
     input.write_all(counts.as_bytes())?;
     drop(input);

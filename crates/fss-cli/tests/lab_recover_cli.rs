@@ -50,22 +50,28 @@ fn parse(argv: &[&str]) -> Result<LabAction, fss_cli::CliError> {
 }
 
 fn recover(root: &Path, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
-        .arg("recover")
-        .arg("--root")
-        .arg(root)
-        .args(args)
-        .arg("--json")
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-lab",
+    ))
+    .arg("recover")
+    .arg("--root")
+    .arg(root)
+    .args(args)
+    .arg("--json")
+    .output()?)
 }
 
 /// A clean deployment root made by the real `fss-lab run intrusion` process.
 fn clean_root(dir: &Directory) -> TestResult<PathBuf> {
     let root = dir.0.join("deployment");
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
-        .args(["run", "intrusion", "--root"])
-        .arg(&root)
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-lab",
+    ))
+    .args(["run", "intrusion", "--root"])
+    .arg(&root)
+    .output()?;
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     Ok(root)
 }

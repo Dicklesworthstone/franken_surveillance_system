@@ -29,12 +29,12 @@
 use core::fmt;
 use std::time::Instant;
 
+use fss_core::TimestampNs;
 use fss_core::semantic_observer::{
     BoundQuestion, MAX_BOXES_PER_ANSWER, ObserverBeatReceipt, ObserverExecutionTier,
     ObserverLineage, QuestionContract, QuestionSpec, RateCard,
 };
 use fss_core::text_sanitize::reject_secret_in_endpoint;
-use fss_core::TimestampNs;
 use fss_vault::{EntropySource, OsEntropy};
 use zeroize::Zeroizing;
 
@@ -472,11 +472,8 @@ impl GeminiObserver {
     }
 
     fn effective_unix_ns(&self, now_instant: Instant) -> TimestampNs {
-        let advanced = advance_explicit_unix_ns_at(
-            self.config.clock_unix_ns,
-            self.clock_anchor,
-            now_instant,
-        );
+        let advanced =
+            advance_explicit_unix_ns_at(self.config.clock_unix_ns, self.clock_anchor, now_instant);
         TimestampNs(advanced.0.max(self.max_observed_unix_ns.0))
     }
 
@@ -1002,7 +999,9 @@ fn push_gemini_question_schema(
             out.push_str(&levels.len().to_string());
             out.push_str(r#","maxItems":"#);
             out.push_str(&levels.len().to_string());
-            out.push_str(r#","items":{"type":"NUMBER"}},"confidence":{"type":"NUMBER","nullable":true}"#);
+            out.push_str(
+                r#","items":{"type":"NUMBER"}},"confidence":{"type":"NUMBER","nullable":true}"#,
+            );
             out.push_str(abstain_props);
             out.push_str("}}");
         }
@@ -1276,8 +1275,9 @@ mod tests {
         let inner1 = r#"{"answers":{"q_noul":{"type":"noul","yes":0.9,"no":0.1},"q_choice":{"type":"choice","selected":"vehicle","probabilities":{"vehicle":0.85,"clear":0.15},"confidence":0.8},"q_score":{"type":"score","selected":0,"probabilities":[0.95,0.05,0]},"q_num":{"type":"number","value":1},"q_box":{"type":"box","boxes":[{"left":150,"top":300,"right":750,"bottom":850,"label":"car"}]}}}"#;
         let inner2 = r#"{"answers":{"q_noul":{"abstained":true,"reason_code": "heavy_fog"},"q_choice":{"type":"choice","selected":"clear","probabilities":{"vehicle":0.1,"clear":0.9}},"q_score":{"type":"score","selected":2,"probabilities":[0,0.2,0.8]},"q_num":{"type":"number","value":0},"q_box":{"type":"box","boxes":[]}}}"#;
 
-        let mut body1 =
-            String::from(r#"{"modelVersion":"gemini-2.5-flash-001","candidates":[{"content":{"parts":[{"text":"#);
+        let mut body1 = String::from(
+            r#"{"modelVersion":"gemini-2.5-flash-001","candidates":[{"content":{"parts":[{"text":"#,
+        );
         push_json_string(&mut body1, inner1);
         body1.push_str(
             r#"}]}}],"usageMetadata":{"promptTokenCount":2000,"candidatesTokenCount":100,"thoughtsTokenCount":128}}"#,
@@ -1410,11 +1410,17 @@ mod tests {
         let policy = ObserverDnsPolicy::cloud_default();
         let bad_urls = [
             format!("https://generativelanguage.googleapis.com{GEMINI_PATH}?key={CANARY_KEY}"),
-            format!("https://generativelanguage.googleapis.com{GEMINI_PATH}?alt=json&key={CANARY_KEY}"),
-            format!("https://generativelanguage.googleapis.com{GEMINI_PATH}?alt=json&KEY={CANARY_KEY}"),
+            format!(
+                "https://generativelanguage.googleapis.com{GEMINI_PATH}?alt=json&key={CANARY_KEY}"
+            ),
+            format!(
+                "https://generativelanguage.googleapis.com{GEMINI_PATH}?alt=json&KEY={CANARY_KEY}"
+            ),
             format!("https://generativelanguage.googleapis.com{GEMINI_PATH}?%6bey={CANARY_KEY}"),
             format!("https://generativelanguage.googleapis.com{GEMINI_PATH}?api_key={CANARY_KEY}"),
-            format!("https://generativelanguage.googleapis.com{GEMINI_PATH}?alt=json;key={CANARY_KEY}"),
+            format!(
+                "https://generativelanguage.googleapis.com{GEMINI_PATH}?alt=json;key={CANARY_KEY}"
+            ),
         ];
         for bad in &bad_urls {
             let direct_err = reject_gemini_url_api_key(bad)
@@ -1430,7 +1436,10 @@ mod tests {
             let ep_err = validate_gemini_endpoint(&policy, bad)
                 .err()
                 .ok_or("expected validate_gemini_endpoint failure")?;
-            assert!(matches!(ep_err, ObserverTransportError::InvalidInput { .. }));
+            assert!(matches!(
+                ep_err,
+                ObserverTransportError::InvalidInput { .. }
+            ));
             assert!(!ep_err.to_string().contains(CANARY_KEY));
             assert!(!format!("{ep_err:?}").contains(CANARY_KEY));
         }
@@ -1446,9 +1455,9 @@ mod tests {
             format!("//user:DUMMY@generativelanguage.googleapis.com{GEMINI_PATH}"),
         ];
         for bad in &encoded_bad {
-            let direct_err = reject_gemini_url_api_key(bad)
-                .err()
-                .ok_or("expected reject_gemini_url_api_key failure for encoded/scheme-relative URL")?;
+            let direct_err = reject_gemini_url_api_key(bad).err().ok_or(
+                "expected reject_gemini_url_api_key failure for encoded/scheme-relative URL",
+            )?;
             assert!(matches!(
                 direct_err,
                 ObserverTransportError::InvalidInput { .. }
@@ -1456,10 +1465,13 @@ mod tests {
             assert!(!direct_err.to_string().contains("DUMMY"));
             assert!(!format!("{direct_err:?}").contains("DUMMY"));
 
-            let ep_err = validate_gemini_endpoint(&policy, bad)
-                .err()
-                .ok_or("expected validate_gemini_endpoint failure for encoded/scheme-relative URL")?;
-            assert!(matches!(ep_err, ObserverTransportError::InvalidInput { .. }));
+            let ep_err = validate_gemini_endpoint(&policy, bad).err().ok_or(
+                "expected validate_gemini_endpoint failure for encoded/scheme-relative URL",
+            )?;
+            assert!(matches!(
+                ep_err,
+                ObserverTransportError::InvalidInput { .. }
+            ));
             assert!(!ep_err.to_string().contains("DUMMY"));
             assert!(!format!("{ep_err:?}").contains("DUMMY"));
         }
@@ -1487,8 +1499,10 @@ mod tests {
         ));
 
         // Reject endpoint missing `:generateContent` suffix.
-        let wrong_path =
-            validate_gemini_endpoint(&policy, "https://generativelanguage.googleapis.com/v1beta/models");
+        let wrong_path = validate_gemini_endpoint(
+            &policy,
+            "https://generativelanguage.googleapis.com/v1beta/models",
+        );
         assert!(matches!(
             wrong_path,
             Err(ObserverTransportError::InvalidInput { .. })

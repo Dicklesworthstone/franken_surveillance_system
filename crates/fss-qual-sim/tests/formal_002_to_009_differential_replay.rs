@@ -14,9 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use fss_core::belief::BeliefInterval;
-use fss_core::effect::{
-    EffectAuthority, EffectIntent, EffectJournal, EffectState, PreparedEffect,
-};
+use fss_core::effect::{EffectAuthority, EffectIntent, EffectJournal, EffectState, PreparedEffect};
 use fss_core::{
     ContentDigest, ContractError, IdempotencyKey, LedgerAnchor, ObligationId, OperationId,
     SensorId, TimestampNs,
@@ -123,7 +121,8 @@ impl PublishCancellation for AlwaysCancel {
 fn formal_002_and_008_root_last_publication_and_cancellation_replay() -> TestResult {
     let t0 = Instant::now();
     let tmp = OwnedTempDir::new("formal002-008")?;
-    let limits = LocalPublicationLimits::new(16, 16, 16, 64, SpoolLimits::new(16, 16_384, 4096, 64));
+    let limits =
+        LocalPublicationLimits::new(16, 16, 16, 64, SpoolLimits::new(16, 16_384, 4096, 64));
     let mut pub_handle = LocalRootPublisher::open(&tmp.0, limits)?;
 
     // FORMAL-002 negative control: manifest citing un-staged child MUST be refused, leaving 0 visible roots.
@@ -181,21 +180,22 @@ fn formal_003_idempotent_alert_effect_differential_replay() -> TestResult {
     let mut journal = EffectJournal::new();
     let authority = EffectAuthority::new("principal:owner", "effect:alert.notify", Some(7))?;
 
-    let mk_prepared = |op: &str, idem: &str, obl: &str, payload: &[u8]| -> TestResult<PreparedEffect> {
-        let intent = EffectIntent::new(
-            OperationId::parse(op)?,
-            IdempotencyKey::parse(idem)?,
-            "alert.notify",
-            ContentDigest::sha256(payload),
-            ContentDigest::sha256(b"precondition-belief"),
-        )?;
-        Ok(PreparedEffect::new(
-            intent,
-            ObligationId::parse(obl)?,
-            "provider_delivery_observed",
-            TimestampNs(1_000),
-        )?)
-    };
+    let mk_prepared =
+        |op: &str, idem: &str, obl: &str, payload: &[u8]| -> TestResult<PreparedEffect> {
+            let intent = EffectIntent::new(
+                OperationId::parse(op)?,
+                IdempotencyKey::parse(idem)?,
+                "alert.notify",
+                ContentDigest::sha256(payload),
+                ContentDigest::sha256(b"precondition-belief"),
+            )?;
+            Ok(PreparedEffect::new(
+                intent,
+                ObligationId::parse(obl)?,
+                "provider_delivery_observed",
+                TimestampNs(1_000),
+            )?)
+        };
 
     // Key 1: prepare -> idempotent exact retry -> conflicting intent refused -> single commit ->
     // duplicate commit refused -> observed -> reconcile_verified -> post-reconcile commit refused.
@@ -321,12 +321,18 @@ fn formal_004_stale_lease_fence_differential_replay() -> TestResult {
     // Holder B acquires after expiry -> fence strictly increases (`f2 > f1`), anti-zombie refuses f1.
     let lease_b = reg.acquire(res, "holder:b", Some(500), TimestampNs(600))?;
     let f2 = lease_b.fence;
-    assert!(f2 > f1, "FORMAL-004 violated: fence did not strictly increase");
+    assert!(
+        f2 > f1,
+        "FORMAL-004 violated: fence did not strictly increase"
+    );
     assert!(reg.check_fence(res, f1, TimestampNs(650)).is_err());
     reg.check_fence(res, f2, TimestampNs(650))?;
 
     // Single-writer exclusivity: holder C cannot acquire while B is active.
-    assert!(reg.acquire(res, "holder:c", Some(500), TimestampNs(700)).is_err());
+    assert!(
+        reg.acquire(res, "holder:c", Some(500), TimestampNs(700))
+            .is_err()
+    );
 
     // Immediate post-revoke refusal: f2 is permanently rejected after revoke.
     reg.revoke(&lease_b.id)?;
@@ -361,7 +367,10 @@ fn formal_005_belief_interval_and_hull_fusion_differential_replay() -> TestResul
     assert_eq!(a.span(&a)?, a); // idempotence
     assert_eq!(a.span(&b)?, b.span(&a)?); // commutativity
     let inter = a.intersect(&b)?;
-    assert_eq!((inter.lower_micro(), inter.upper_micro()), (350_000, 400_000));
+    assert_eq!(
+        (inter.lower_micro(), inter.upper_micro()),
+        (350_000, 400_000)
+    );
     assert!(a.is_contradiction_with(&c));
     assert!(a.intersect(&c).is_err()); // disjoint contradiction refused!
 
@@ -519,7 +528,8 @@ fn formal_006_007_and_009_deletion_mvcc_and_privacy_mask_replay() -> TestResult 
         privacy_epoch: 1,
         adapter_registry_epoch: 1,
     };
-    let store = MvccProjectionStore::open_empty(&tmp.0, &genesis, ProjectionStoreConfig::default())?;
+    let store =
+        MvccProjectionStore::open_empty(&tmp.0, &genesis, ProjectionStoreConfig::default())?;
     let snap0 = store.try_snapshot_latest()?;
     let pinned0 = store.pin_snapshot(0)?;
     assert_eq!(snap0.anchor.commit_sequence, 0);
@@ -596,7 +606,11 @@ fn rc_t13_daemon_bti_008_live_twin_handoff_and_honest_bti_009_status() -> TestRe
     assert_eq!(report.regimes_verified, 10);
     assert!(report.forecast_digest.starts_with("sha256:"));
     assert!(!report.real_owner_blend_evaluated);
-    assert!(report.real_property_disposition.starts_with("corpus_unavailable:"));
+    assert!(
+        report
+            .real_property_disposition
+            .starts_with("corpus_unavailable:")
+    );
 
     emit_jsonl(&JsonlRecord {
         test_name: "rc_t13_daemon_bti_008_live_twin_handoff_and_honest_bti_009_status",

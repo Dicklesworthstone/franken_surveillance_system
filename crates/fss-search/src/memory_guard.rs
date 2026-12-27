@@ -489,11 +489,7 @@ const EXP2_NEG_SIXTEENTHS_BPS: [u64; 17] = [
 /// binary shifts for whole half-lives and linear interpolation over `EXP2_NEG_SIXTEENTHS_BPS` for
 /// the fractional half-life remainder.
 #[must_use]
-pub fn integer_half_life_decay_bps(
-    base_bps: u16,
-    elapsed_ns: u128,
-    half_life_days: u32,
-) -> u16 {
+pub fn integer_half_life_decay_bps(base_bps: u16, elapsed_ns: u128, half_life_days: u32) -> u16 {
     if base_bps == 0 || half_life_days == 0 {
         return 0;
     }
@@ -925,8 +921,9 @@ impl AntiPatternInversionReceipt {
         }
         let triggering_trauma_score_bps = u16::try_from(dec.u32().map_err(map_e)?)
             .map_err(|_| MemoryError::MalformedWire("trauma score overflow".to_owned()))?;
-        let fid_len = usize::try_from(dec.u64().map_err(map_e)?)
-            .map_err(|_| MemoryError::MalformedWire("trigger_feedback_ids len overflow".to_owned()))?;
+        let fid_len = usize::try_from(dec.u64().map_err(map_e)?).map_err(|_| {
+            MemoryError::MalformedWire("trigger_feedback_ids len overflow".to_owned())
+        })?;
         if fid_len > 256 {
             return Err(MemoryError::BudgetExceeded {
                 bound: "trigger_feedback_ids",
@@ -1053,7 +1050,8 @@ impl TraumaGuardLedger {
                 maximum: MAX_FEEDBACK_ENTRIES,
             });
         }
-        self.feedbacks.insert(feedback.feedback_id.clone(), feedback);
+        self.feedbacks
+            .insert(feedback.feedback_id.clone(), feedback);
         Ok(())
     }
 
@@ -1120,9 +1118,7 @@ impl TraumaGuardLedger {
         else {
             return Err(MemoryError::InvalidInput(format!(
                 "memory '{}' has not crossed anti-pattern inversion threshold (trauma={}bps, harmful={})",
-                source_row.memory_id,
-                assessment.trauma_score_bps,
-                assessment.total_harmful_events
+                source_row.memory_id, assessment.trauma_score_bps, assessment.total_harmful_events
             )));
         };
 

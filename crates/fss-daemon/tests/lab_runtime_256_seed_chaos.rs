@@ -52,10 +52,8 @@ struct TempDir {
 impl TempDir {
     fn new(tag: &str) -> TestResult<Self> {
         let seq = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "fss-rc07-{tag}-{}-{seq}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("fss-rc07-{tag}-{}-{seq}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path)?;
         Ok(Self { path })
@@ -445,7 +443,9 @@ fn rc07_live_bocpd_detects_cadence_drop_and_blackout_within_5s_and_resets_on_rec
     }
     let elapsed_virtual_ns = now_ns - shift_start_ns;
     if supervisor.regime_shifts_detected() <= baseline_shifts {
-        return Err("expected live BOCPD monitor to detect 10x cadence/luminance regime shift".into());
+        return Err(
+            "expected live BOCPD monitor to detect 10x cadence/luminance regime shift".into(),
+        );
     }
     if elapsed_virtual_ns > 5_000_000_000 {
         return Err(format!(
@@ -502,7 +502,9 @@ fn rc07_live_bocpd_detects_cadence_drop_and_blackout_within_5s_and_resets_on_rec
     let flushed_path = supervisor.flush_flight_recorder("rc07_verification")?;
     let flushed_text = fs::read_to_string(&flushed_path)?;
     if !flushed_text.contains("\"event_kind\":\"regime_shift\"") {
-        return Err(format!("flushed flight recorder missing regime_shift record: {flushed_text}").into());
+        return Err(
+            format!("flushed flight recorder missing regime_shift record: {flushed_text}").into(),
+        );
     }
 
     let report = supervisor.shutdown_graceful()?;
@@ -600,7 +602,9 @@ fn rc07_four_camera_ring_saturation_and_affine_obligation_leak_fail_closed() -> 
         .err()
         .ok_or("DaemonRegionTree::drain_and_finalize MUST fail closed when an affine obligation leaked")?;
     if !matches!(fin_err, DaemonError::ShutdownViolation { .. }) {
-        return Err(format!("expected ShutdownViolation on leaked affine token, got {fin_err:?}").into());
+        return Err(
+            format!("expected ShutdownViolation on leaked affine token, got {fin_err:?}").into(),
+        );
     }
 
     logger.emit(

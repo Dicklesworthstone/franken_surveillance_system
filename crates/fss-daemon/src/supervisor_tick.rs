@@ -939,23 +939,24 @@ impl DaemonSupervisor {
                                     });
                                 }
                                 let prev_received_ns = previous.as_ref().map(|p| p.received.0);
-                                let regime_masked_luma: Option<&[u8]> =
-                                    if let Some(health) = slot.health.as_ref() {
-                                        health.masked_luma()
-                                    } else {
-                                        match self.storage.health_frame_binding(
-                                            sid,
-                                            &mut health_bindings,
-                                            &regime_privacy_budget,
-                                            self.regions.storage_pack_cx(),
-                                            self.regions.region_tree(),
-                                        ) {
-                                            Ok(binding) => {
-                                                if frame.pixels.validate(frame.dimensions).is_ok() {
-                                                    frame
-                                                        .pixels
-                                                        .extract_luma_into(&mut regime_luma_scratch);
-                                                    let masked_ok = match binding {
+                                let regime_masked_luma: Option<&[u8]> = if let Some(health) =
+                                    slot.health.as_ref()
+                                {
+                                    health.masked_luma()
+                                } else {
+                                    match self.storage.health_frame_binding(
+                                        sid,
+                                        &mut health_bindings,
+                                        &regime_privacy_budget,
+                                        self.regions.storage_pack_cx(),
+                                        self.regions.region_tree(),
+                                    ) {
+                                        Ok(binding) => {
+                                            if frame.pixels.validate(frame.dimensions).is_ok() {
+                                                frame
+                                                    .pixels
+                                                    .extract_luma_into(&mut regime_luma_scratch);
+                                                let masked_ok = match binding {
                                                         fss_reference::ingest::privacy_mask::MaskBinding::NoPolicy => true,
                                                         fss_reference::ingest::privacy_mask::MaskBinding::Policy(_) => {
                                                             binding
@@ -966,14 +967,14 @@ impl DaemonSupervisor {
                                                                 .is_ok()
                                                         }
                                                     };
-                                                    masked_ok.then_some(regime_luma_scratch.as_slice())
-                                                } else {
-                                                    None
-                                                }
+                                                masked_ok.then_some(regime_luma_scratch.as_slice())
+                                            } else {
+                                                None
                                             }
-                                            Err(_) => None,
                                         }
-                                    };
+                                        Err(_) => None,
+                                    }
+                                };
                                 let regime_events = slot.regime_monitor.observe_frame(
                                     &frame,
                                     regime_masked_luma,

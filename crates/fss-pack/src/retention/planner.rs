@@ -51,7 +51,9 @@ impl TombstoneCommitProof {
             .collect();
         planned_ids.sort_unstable();
         if planned_ids.windows(2).any(|pair| pair[0] == pair[1])
-            || !planned_ids.into_iter().eq(sorted_ids.iter().map(String::as_str))
+            || !planned_ids
+                .into_iter()
+                .eq(sorted_ids.iter().map(String::as_str))
             || committed_digests != batch.reclaimable_digests.iter().copied().collect()
         {
             return Err(PackError::InvalidTombstoneProof {

@@ -838,13 +838,9 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
     ) -> Result<source_coordinator::BootstrapShutdown<'scope, 'task, IO>, Self> {
         let Self { coordinator, phase } = self;
         match phase {
-            Phase::Bootstrap { driver, resources } => {
-                Ok(source_coordinator::BootstrapShutdown::request(
-                    coordinator,
-                    driver,
-                    resources,
-                ))
-            }
+            Phase::Bootstrap { driver, resources } => Ok(
+                source_coordinator::BootstrapShutdown::request(coordinator, driver, resources),
+            ),
             phase => Err(Self { coordinator, phase }),
         }
     }

@@ -402,7 +402,10 @@ fn an_unselected_deleted_frame_with_intact_chunks_refuses_both_container_queries
                 })
         })
         .ok_or("fixture must have a distinct unselected logical frame")?;
-    let witness = f.deployment.publisher_mut().stage_object(b"test member deletion")?;
+    let witness = f
+        .deployment
+        .publisher_mut()
+        .stage_object(b"test member deletion")?;
     let record = TombstoneRecord::new(
         ObjectId::parse("object:test:deleted-container-frame")?,
         Generation(2),

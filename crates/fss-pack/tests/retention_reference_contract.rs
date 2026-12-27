@@ -300,7 +300,10 @@ fn tombstone_proof_requires_exact_plan_membership() -> TestResult {
         (vec!["different"], vec![first, second]),
         (vec!["target", "target"], vec![first, second]),
         (vec!["target"], vec![first]),
-        (vec!["target"], vec![first, second, ContentDigest::sha256(b"third")]),
+        (
+            vec!["target"],
+            vec![first, second, ContentDigest::sha256(b"third")],
+        ),
     ] {
         let proof = fss_pack::TombstoneCommitProof::build(
             &batch,
@@ -309,7 +312,10 @@ fn tombstone_proof_requires_exact_plan_membership() -> TestResult {
             TimestampNs(100),
             None,
         );
-        assert!(matches!(proof, Err(PackError::InvalidTombstoneProof { .. })));
+        assert!(matches!(
+            proof,
+            Err(PackError::InvalidTombstoneProof { .. })
+        ));
     }
     Ok(())
 }
@@ -431,8 +437,7 @@ fn prepared_eviction_allows_metadata_append_and_fences_late_publication() -> Tes
             published
         });
         let metadata_append = appended_rx.recv_timeout(Duration::from_secs(5));
-        let publication_before_commit =
-            published_rx.recv_timeout(Duration::from_millis(100));
+        let publication_before_commit = published_rx.recv_timeout(Duration::from_millis(100));
         let committed = prepared.commit(Some(7));
         let publication = worker.join().map_err(|_| "publication worker panicked")?;
 
@@ -444,7 +449,10 @@ fn prepared_eviction_allows_metadata_append_and_fences_late_publication() -> Tes
             Err(mpsc::RecvTimeoutError::Timeout)
         ));
         committed?.verify()?;
-        assert!(matches!(publication, Err(PackError::EvidenceDeleted { .. })));
+        assert!(matches!(
+            publication,
+            Err(PackError::EvidenceDeleted { .. })
+        ));
         assert!(store.get_root("late")?.is_none());
         assert_eq!(
             store.read_verified(&metadata)?,

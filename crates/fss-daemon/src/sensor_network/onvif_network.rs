@@ -294,8 +294,8 @@ pub fn poll_onvif_pullpoint_vendor_events(
             }
         }
     };
-    let create_req =
-        create_pull_point_request(&events_uri, 60).map_err(|e| OnvifLiveError::Wire(e.to_string()))?;
+    let create_req = create_pull_point_request(&events_uri, 60)
+        .map_err(|e| OnvifLiveError::Wire(e.to_string()))?;
     let (create_xml, _) =
         execute_onvif_soap(transport, events_path, &create_req, now_unix_ns, entropy)?;
     let sub = parse_pull_point_subscription(&create_xml)
@@ -304,11 +304,10 @@ pub fn poll_onvif_pullpoint_vendor_events(
 
     let pull_req =
         pull_messages_request(&sub, 5, 32).map_err(|e| OnvifLiveError::Wire(e.to_string()))?;
-    let (pull_xml, _) =
-        execute_onvif_soap(transport, &sub_path, &pull_req, now_unix_ns, entropy)?;
+    let (pull_xml, _) = execute_onvif_soap(transport, &sub_path, &pull_req, now_unix_ns, entropy)?;
     let source_soap_digest = ContentDigest::sha256(&pull_xml);
-    let doc: EventDocument = parse_pull_messages_response(&pull_xml)
-        .map_err(|e| OnvifLiveError::Wire(e.to_string()))?;
+    let doc: EventDocument =
+        parse_pull_messages_response(&pull_xml).map_err(|e| OnvifLiveError::Wire(e.to_string()))?;
 
     // Explicitly clean up the remote subscription before returning.
     let unsub_req =
@@ -366,7 +365,13 @@ impl OnvifLivePtzController {
         ttl_ns: u64,
         now: TimestampNs,
     ) -> Result<Lease, OnvifLiveError> {
-        Ok(acquire_ptz_lease(leases, &self.policy, holder_region, ttl_ns, now)?)
+        Ok(acquire_ptz_lease(
+            leases,
+            &self.policy,
+            holder_region,
+            ttl_ns,
+            now,
+        )?)
     }
 
     /// Executes the full canonical two-phase leased PTZ move over the live ONVIF SOAP wire:
@@ -497,7 +502,9 @@ impl OnvifLivePtzController {
             return Ok(receipt);
         }
 
-        Err(OnvifLiveError::Wire("PTZ status poll loop exhausted".to_owned()))
+        Err(OnvifLiveError::Wire(
+            "PTZ status poll loop exhausted".to_owned(),
+        ))
     }
 }
 

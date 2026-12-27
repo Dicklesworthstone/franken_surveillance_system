@@ -36,10 +36,7 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "fss-ns4-{label}-{}-{id}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("fss-ns4-{label}-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir)?;
         Ok(Self(dir))
@@ -142,26 +139,62 @@ fn ns4_property_every_single_tuple_field_change_triggers_quarantine_and_digest_c
     // the tuple digest AND fail closed into Quarantined with zero allowed capabilities!
     type Mutator = (&'static str, fn(&mut ExactCompatibilityTuple));
     let mutators: &[Mutator] = &[
-        ("adapter_id", |t| t.adapter_id = "ADP-AOSU-P1MAX-LAB-001".to_owned()),
-        ("device_manufacturer", |t| t.device_manufacturer = "WyzeLabs".to_owned()),
-        ("device_model", |t| t.device_model = "HL_CAM4_PRO".to_owned()),
-        ("hardware_revision", |t| t.hardware_revision = "rev-b".to_owned()),
-        ("device_generation", |t| t.device_generation = "gen:device:wyze-hl-cam4:2".to_owned()),
-        ("firmware_version", |t| t.firmware_version = "4.52.17.27".to_owned()),
-        ("firmware_generation", |t| t.firmware_generation = "gen:fw:4.52.17.27".to_owned()),
-        ("account_generation", |t| t.account_generation = Some("gen:acct:owner-ns4-usw-2".to_owned())),
+        ("adapter_id", |t| {
+            t.adapter_id = "ADP-AOSU-P1MAX-LAB-001".to_owned()
+        }),
+        ("device_manufacturer", |t| {
+            t.device_manufacturer = "WyzeLabs".to_owned()
+        }),
+        ("device_model", |t| {
+            t.device_model = "HL_CAM4_PRO".to_owned()
+        }),
+        ("hardware_revision", |t| {
+            t.hardware_revision = "rev-b".to_owned()
+        }),
+        ("device_generation", |t| {
+            t.device_generation = "gen:device:wyze-hl-cam4:2".to_owned()
+        }),
+        ("firmware_version", |t| {
+            t.firmware_version = "4.52.17.27".to_owned()
+        }),
+        ("firmware_generation", |t| {
+            t.firmware_generation = "gen:fw:4.52.17.27".to_owned()
+        }),
+        ("account_generation", |t| {
+            t.account_generation = Some("gen:acct:owner-ns4-usw-2".to_owned())
+        }),
         ("region", |t| t.region = "us-east".to_owned()),
-        ("application_version", |t| t.application_version = Some("Wyze-3.1.1".to_owned())),
-        ("app_generation", |t| t.app_generation = Some("gen:app:wyze-3.1.1".to_owned())),
-        ("platform", |t| t.platform = "aarch64-unknown-linux-gnu".to_owned()),
-        ("protocol_profile", |t| t.protocol_profile = "tutk-iotc:new;0xcc52;gate-090".to_owned()),
-        ("adapter_generation", |t| t.adapter_generation = "gen:fss1:adapters-v5".to_owned()),
-        ("policy_generation", |t| t.policy_generation = "gen:fss1:policy-v2".to_owned()),
-        ("evidence_generation", |t| t.evidence_generation = "gen:fss1:evidence-v2".to_owned()),
+        ("application_version", |t| {
+            t.application_version = Some("Wyze-3.1.1".to_owned())
+        }),
+        ("app_generation", |t| {
+            t.app_generation = Some("gen:app:wyze-3.1.1".to_owned())
+        }),
+        ("platform", |t| {
+            t.platform = "aarch64-unknown-linux-gnu".to_owned()
+        }),
+        ("protocol_profile", |t| {
+            t.protocol_profile = "tutk-iotc:new;0xcc52;gate-090".to_owned()
+        }),
+        ("adapter_generation", |t| {
+            t.adapter_generation = "gen:fss1:adapters-v5".to_owned()
+        }),
+        ("policy_generation", |t| {
+            t.policy_generation = "gen:fss1:policy-v2".to_owned()
+        }),
+        ("evidence_generation", |t| {
+            t.evidence_generation = "gen:fss1:evidence-v2".to_owned()
+        }),
         ("auth_mode", |t| t.auth_mode = "x25519-aes256gcm".to_owned()),
-        ("crop_geometry", |t| t.crop_geometry = "2560x1440:crop=4,4,2552,1432".to_owned()),
-        ("timestamp_profile", |t| t.timestamp_profile = "device-ms-jitter<=100ms".to_owned()),
-        ("stream_format", |t| t.stream_format = "h264:main:yuv420p:15fps".to_owned()),
+        ("crop_geometry", |t| {
+            t.crop_geometry = "2560x1440:crop=4,4,2552,1432".to_owned()
+        }),
+        ("timestamp_profile", |t| {
+            t.timestamp_profile = "device-ms-jitter<=100ms".to_owned()
+        }),
+        ("stream_format", |t| {
+            t.stream_format = "h264:main:yuv420p:15fps".to_owned()
+        }),
     ];
 
     let mut distinct_digests = BTreeSet::new();
@@ -193,7 +226,10 @@ fn ns4_property_every_single_tuple_field_change_triggers_quarantine_and_digest_c
             CompatibilityLifecycleState::Quarantined,
             "single-field drift on {dim} did not quarantine"
         );
-        assert!(rec.allowed_capabilities.is_empty(), "single-field drift on {dim} leaked capabilities");
+        assert!(
+            rec.allowed_capabilities.is_empty(),
+            "single-field drift on {dim} leaked capabilities"
+        );
         assert!(
             rec.contradictions.iter().any(|m| m.dimension == dim),
             "single-field drift on {dim} missing from contradictions"
@@ -204,16 +240,30 @@ fn ns4_property_every_single_tuple_field_change_triggers_quarantine_and_digest_c
     assert_eq!(distinct_digests.len(), mutators.len() + 1);
 
     // Wildcards, moving aliases, and unknown JSON fields all fail closed.
-    for bad in ["*", "all", "any", "universal", "latest", "nightly", "auto", "head", "current"] {
+    for bad in [
+        "*",
+        "all",
+        "any",
+        "universal",
+        "latest",
+        "nightly",
+        "auto",
+        "head",
+        "current",
+    ] {
         let mut t = base.clone();
         t.firmware_version = bad.to_owned();
-        assert_eq!(t.validate().err().map(|e| e.error_id), Some(ERR_COMPAT_INPUT));
+        assert_eq!(
+            t.validate().err().map(|e| e.error_id),
+            Some(ERR_COMPAT_INPUT)
+        );
     }
-    let unknown_field = format!(
-        "{{\"schema\":\"{ADAPTER_COMPAT_CERT_SCHEMA_V2}\",\"rogueField\":\"x\"}}"
-    );
+    let unknown_field =
+        format!("{{\"schema\":\"{ADAPTER_COMPAT_CERT_SCHEMA_V2}\",\"rogueField\":\"x\"}}");
     assert_eq!(
-        parse_certificate_json(&unknown_field).err().map(|e| e.error_id),
+        parse_certificate_json(&unknown_field)
+            .err()
+            .map(|e| e.error_id),
         Some(ERR_COMPAT_INPUT)
     );
 
@@ -238,8 +288,16 @@ fn ns4_full_18_step_matrix_deterministic_repeatability_and_standalone_verify() -
     let dir2 = TempDir::new("run2")?;
     let cfg = Ns4RunConfig::reference_default(BASE_NS + 2 * DAY_NS);
 
-    let m1 = run_and_publish_ns4_proof_bundle(&dir1.path().join("work"), &dir1.path().join("bundle"), &cfg)?;
-    let m2 = run_and_publish_ns4_proof_bundle(&dir2.path().join("work"), &dir2.path().join("bundle"), &cfg)?;
+    let m1 = run_and_publish_ns4_proof_bundle(
+        &dir1.path().join("work"),
+        &dir1.path().join("bundle"),
+        &cfg,
+    )?;
+    let m2 = run_and_publish_ns4_proof_bundle(
+        &dir2.path().join("work"),
+        &dir2.path().join("bundle"),
+        &cfg,
+    )?;
 
     assert_eq!(m1.scenario_id, NS_4_SCENARIO_ID);
     assert_eq!(m1.steps.len(), NS_4_EXPECTED_STEP_COUNT);
@@ -267,7 +325,12 @@ fn ns4_full_18_step_matrix_deterministic_repeatability_and_standalone_verify() -
 
     // Clean workspace lock check: zero leftover LOCK files or orphaned .tmp files!
     assert!(!dir1.path().join("work/primary_store/compat/LOCK").exists());
-    assert!(!dir1.path().join("work/crash_recovery_store/compat/LOCK").exists());
+    assert!(
+        !dir1
+            .path()
+            .join("work/crash_recovery_store/compat/LOCK")
+            .exists()
+    );
 
     // Standalone verifier passes cleanly.
     let verdict = verify_ns4_proof_bundle(
@@ -288,9 +351,13 @@ fn ns4_full_18_step_matrix_deterministic_repeatability_and_standalone_verify() -
     low_cfg.max_work_units = 50;
     let dir_low = TempDir::new("low_budget")?;
     assert_eq!(
-        run_and_publish_ns4_proof_bundle(&dir_low.path().join("work"), &dir_low.path().join("bundle"), &low_cfg)
-            .err()
-            .map(|e| e.error_id),
+        run_and_publish_ns4_proof_bundle(
+            &dir_low.path().join("work"),
+            &dir_low.path().join("bundle"),
+            &low_cfg
+        )
+        .err()
+        .map(|e| e.error_id),
         Some(ERR_COMPAT_BUDGET_EXHAUSTED)
     );
 
@@ -361,7 +428,9 @@ fn ns4_standalone_verifier_rejects_tamper_expiry_basis_drift_and_cred_injection(
     let d_cred = TempDir::new("cred_tamper")?;
     let b_cred = d_cred.path().join("bundle");
     let _ = run_and_publish_ns4_proof_bundle(&d_cred.path().join("work"), &b_cred, &cfg)?;
-    let mut ev = OpenOptions::new().append(true).open(b_cred.join("events.jsonl"))?;
+    let mut ev = OpenOptions::new()
+        .append(true)
+        .open(b_cred.join("events.jsonl"))?;
     ev.write_all(b"{\"leak\":\"rtsp://admin:BadPass123!@10.0.0.1/live\"}\n")?;
     drop(ev);
     assert_eq!(

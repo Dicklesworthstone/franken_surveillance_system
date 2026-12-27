@@ -170,8 +170,7 @@ fn vector_spend_is_atomic_across_dimensions() -> Result<(), Box<dyn std::error::
     let delta = fss_core::BudgetVector::builder()
         .bytes(5)
         .tokens(50) // overdraft in tokens
-        .build()
-        ?;
+        .build()?;
     assert!(ledger.spend_vector(&delta).is_err());
     // Nothing committed: bytes must not have been debited.
     assert_eq!(
@@ -445,8 +444,7 @@ fn scope_down_refuses_illegal_kind_and_budget_widening() -> Result<(), Box<dyn s
             .tokens(11) // exceeds the parent's 10
             .bytes(100)
             .cpu_millis(1_000)
-            .build()
-            ?,
+            .build()?,
         RootAuthoritySpec {
             trace_id: "trace:test".to_string(),
             operation_id: OperationId::parse("op:greedy")?,

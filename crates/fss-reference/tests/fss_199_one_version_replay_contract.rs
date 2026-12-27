@@ -88,11 +88,8 @@ impl TempDirGuard {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let path = std::env::temp_dir().join(format!(
-            "fss_199_{tag}_{}_{}",
-            std::process::id(),
-            nanos
-        ));
+        let path =
+            std::env::temp_dir().join(format!("fss_199_{tag}_{}_{}", std::process::id(), nanos));
         fs::create_dir_all(&path)?;
         Ok(Self { path })
     }
@@ -108,7 +105,11 @@ impl Drop for TempDirGuard {
     }
 }
 
-fn base_scenario(id: &str, seed: u8, include_contradiction: bool) -> TestResult<OneVersionReplayScenario> {
+fn base_scenario(
+    id: &str,
+    seed: u8,
+    include_contradiction: bool,
+) -> TestResult<OneVersionReplayScenario> {
     let mask = PrivacyMaskRect {
         x: 8,
         y: 8,
@@ -156,9 +157,18 @@ fn fss_199_end_to_end_deterministic_replay_cold_verification_and_contradiction_p
     let pub_b = execute_and_publish_one_version_replay(dir_b.path(), &scen)?;
 
     assert_eq!(pub_a.bundle, pub_b.bundle);
-    assert_eq!(pub_a.atp.published_root_digest, pub_b.atp.published_root_digest);
-    assert_eq!(pub_a.atp.transfer_receipt_digest, pub_b.atp.transfer_receipt_digest);
-    assert_eq!(pub_a.committed_batch.batch_digest, pub_b.committed_batch.batch_digest);
+    assert_eq!(
+        pub_a.atp.published_root_digest,
+        pub_b.atp.published_root_digest
+    );
+    assert_eq!(
+        pub_a.atp.transfer_receipt_digest,
+        pub_b.atp.transfer_receipt_digest
+    );
+    assert_eq!(
+        pub_a.committed_batch.batch_digest,
+        pub_b.committed_batch.batch_digest
+    );
 
     // 2. Verify constitutional invariants across every single stage!
     assert!(pub_a.bundle.media.max_masked_decoded_luma <= 16);
@@ -202,10 +212,16 @@ fn fss_199_end_to_end_deterministic_replay_cold_verification_and_contradiction_p
     )?;
     assert!(verified.media_bytes_reverified);
     assert!(!verified.grants_effect_authority);
-    assert_eq!(verified.published_root_digest, pub_a.atp.published_root_digest);
+    assert_eq!(
+        verified.published_root_digest,
+        pub_a.atp.published_root_digest
+    );
     assert_eq!(verified.bundle_digest, pub_a.bundle.bundle_digest);
     assert_eq!(verified.batch_digest, pub_a.committed_batch.batch_digest);
-    assert_eq!(verified.preserved_contradictions, vec!["contra:west-gate-v1"]);
+    assert_eq!(
+        verified.preserved_contradictions,
+        vec!["contra:west-gate-v1"]
+    );
 
     emit_jsonl(&JsonlRecord {
         test_name: "fss_199_end_to_end_deterministic_replay_cold_verification_and_contradiction_preservation",
@@ -231,7 +247,10 @@ fn fss_199_swapped_root_generation_drift_and_durable_codec_tamper_refusals() -> 
     let scen_2 = base_scenario("east-gate-b", 99, false)?;
     let pub_1 = execute_and_publish_one_version_replay(dir.path(), &scen_1)?;
     let pub_2 = execute_and_publish_one_version_replay(dir.path(), &scen_2)?;
-    assert_ne!(pub_1.atp.published_root_digest, pub_2.atp.published_root_digest);
+    assert_ne!(
+        pub_1.atp.published_root_digest,
+        pub_2.atp.published_root_digest
+    );
     assert!(pub_1.bundle.graph.decision_currently_supported);
 
     let expected_1 = ExpectedOneVersionAnchor {
@@ -324,22 +343,26 @@ fn fss_199_swapped_root_generation_drift_and_durable_codec_tamper_refusals() -> 
     // 4. Durable FSS-109 FSS199R1 v1 wire codec roundtrip + 5 fault injections!
     let wire = pub_1.bundle.to_wire_bytes()?;
     assert_eq!(&wire[..8], &ONE_VERSION_REPLAY_MAGIC);
-    assert_eq!(OneVersionReplayBundle::from_wire_bytes(&wire)?, pub_1.bundle);
+    assert_eq!(
+        OneVersionReplayBundle::from_wire_bytes(&wire)?,
+        pub_1.bundle
+    );
 
     let mut bad_magic = wire.clone();
     bad_magic[0] = b'X';
     assert!(matches!(
         OneVersionReplayBundle::from_wire_bytes(&bad_magic),
-        Err(OneVersionReplayError::Durable(DurableError::BadMagic { .. }))
+        Err(OneVersionReplayError::Durable(
+            DurableError::BadMagic { .. }
+        ))
     ));
     let mut bad_ver = wire.clone();
     bad_ver[11] = 42;
     assert!(matches!(
         OneVersionReplayBundle::from_wire_bytes(&bad_ver),
-        Err(OneVersionReplayError::Durable(DurableError::UnknownVersion {
-            actual: 42,
-            ..
-        }))
+        Err(OneVersionReplayError::Durable(
+            DurableError::UnknownVersion { actual: 42, .. }
+        ))
     ));
     let mut flipped = wire.clone();
     let mid = flipped.len() / 2;
@@ -352,7 +375,9 @@ fn fss_199_swapped_root_generation_drift_and_durable_codec_tamper_refusals() -> 
     ));
     assert!(matches!(
         OneVersionReplayBundle::from_wire_bytes(&wire[..20]),
-        Err(OneVersionReplayError::Durable(DurableError::Truncated { .. }))
+        Err(OneVersionReplayError::Durable(
+            DurableError::Truncated { .. }
+        ))
     ));
     let mut trailing = wire;
     trailing.push(0xFF);
@@ -406,7 +431,10 @@ fn fss_199_cancellation_privacy_mask_authority_budget_and_indeterminate_refusals
         mask_err,
         OneVersionReplayError::AuthorityOrPrivacyRefused(_)
     ));
-    assert_eq!(mask_err.guidance(), ReplayRecoveryGuidance::ReauthorizeOrMask);
+    assert_eq!(
+        mask_err.guidance(),
+        ReplayRecoveryGuidance::ReauthorizeOrMask
+    );
 
     // 2. Cooperative cancellation at EVERY single stage boundary leaves ZERO published root!
     for boundary in [

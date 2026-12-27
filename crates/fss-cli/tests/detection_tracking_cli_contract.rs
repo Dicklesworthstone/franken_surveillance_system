@@ -64,45 +64,51 @@ fn fixture(label: &str) -> TestResult<Fixture> {
         ContentDigest::sha256(MODEL).to_text(),
         "sha256:2b1c64990f1c1820b3bdb77ea32cc25b2fff484db11fe7d68b0e1f04bd2c45c8"
     );
-    let imported = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
+    let imported = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(&root)
+    .args([
+        "--site",
+        "site:track-cli",
+        "--sensor",
+        "sensor:track-cli",
+        "--stream",
+        "stream:track-cli",
+        "--receive-time-ns",
+        "1000000000",
+    ])
+    .arg("--input")
+    .arg(&source)
+    .output()?;
+    success(&imported);
+    let import = field(&imported, "import_identity")?;
+    let mut runs = Vec::new();
+    for segment in 0..3 {
+        let result = Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-infer",
+        ))
+        .arg("run")
         .arg("--root")
         .arg(&root)
         .args([
             "--site",
             "site:track-cli",
-            "--sensor",
-            "sensor:track-cli",
-            "--stream",
-            "stream:track-cli",
-            "--receive-time-ns",
-            "1000000000",
+            "--import-id",
+            &import,
+            "--interpretation",
+            "gray",
+            "--segment",
+            &segment.to_string(),
         ])
-        .arg("--input")
-        .arg(&source)
+        .arg("--model")
+        .arg(&model)
+        .args(["--model-digest", &ContentDigest::sha256(MODEL).to_text()])
         .output()?;
-    success(&imported);
-    let import = field(&imported, "import_identity")?;
-    let mut runs = Vec::new();
-    for segment in 0..3 {
-        let result = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"))
-            .arg("run")
-            .arg("--root")
-            .arg(&root)
-            .args([
-                "--site",
-                "site:track-cli",
-                "--import-id",
-                &import,
-                "--interpretation",
-                "gray",
-                "--segment",
-                &segment.to_string(),
-            ])
-            .arg("--model")
-            .arg(&model)
-            .args(["--model-digest", &ContentDigest::sha256(MODEL).to_text()])
-            .output()?;
         success(&result);
         runs.push(field(&result, "run_identity")?);
     }
@@ -116,7 +122,10 @@ fn fixture(label: &str) -> TestResult<Fixture> {
     })
 }
 fn command(root: &Path, import: &str, action: &str) -> Command {
-    let mut c = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"));
+    let mut c = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-infer",
+    ));
     c.arg(action).arg("--root").arg(root).args([
         "--site",
         "site:track-cli",

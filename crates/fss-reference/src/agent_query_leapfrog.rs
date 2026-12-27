@@ -135,8 +135,10 @@ pub fn execute_conjunctive_multi_camera_query(
 
     // Project committed retained events from the verified DeploymentSnapshot.
     for retained in &snapshot.events {
-        let bucket =
-            MultiCameraJoinView::quantize_time_bucket(retained.event.interval.earliest.0, bucket_ns);
+        let bucket = MultiCameraJoinView::quantize_time_bucket(
+            retained.event.interval.earliest.0,
+            bucket_ns,
+        );
         let tracklet_ids: Vec<String> = if retained.event.track_ids.is_empty() {
             vec![retained.event.event_id.as_str().to_owned()]
         } else {
@@ -204,10 +206,8 @@ pub fn execute_conjunctive_multi_camera_query(
                 native.record.window.earliest.0,
                 bucket_ns,
             );
-            let end_b = MultiCameraJoinView::quantize_time_bucket(
-                native.record.window.latest.0,
-                bucket_ns,
-            );
+            let end_b =
+                MultiCameraJoinView::quantize_time_bucket(native.record.window.latest.0, bucket_ns);
             coverage_gaps.push(CoverageGapRecord {
                 sensor_id: native.record.sensor_id.as_str().to_owned(),
                 zone_id: native.record.zone_id.clone(),
@@ -228,11 +228,10 @@ pub fn execute_conjunctive_multi_camera_query(
             );
             let end_b =
                 MultiCameraJoinView::quantize_time_bucket(src.record.interval.latest.0, bucket_ns);
-            let sensor_id = src
-                .record
-                .frames
-                .first()
-                .map_or_else(|| "sensor:source-coverage".to_owned(), |f| f.sensor_id.as_str().to_owned());
+            let sensor_id = src.record.frames.first().map_or_else(
+                || "sensor:source-coverage".to_owned(),
+                |f| f.sensor_id.as_str().to_owned(),
+            );
             coverage_gaps.push(CoverageGapRecord {
                 sensor_id,
                 zone_id: "source-coverage".to_owned(),

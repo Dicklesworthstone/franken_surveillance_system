@@ -965,15 +965,11 @@ mod sealed_spine {
                             }
                         };
                         fss_codec_h265::simd_kernels::ycbcr420_to_rgb_simd(
-                            simd_color,
-                            w,
-                            h,
-                            &self.luma,
-                            cb,
-                            cr,
+                            simd_color, w, h, &self.luma, cb, cr,
                         )
                     } else {
-                        let mut gray_rgb = Vec::with_capacity(w.saturating_mul(h).saturating_mul(3));
+                        let mut gray_rgb =
+                            Vec::with_capacity(w.saturating_mul(h).saturating_mul(3));
                         for &yv in &self.luma {
                             gray_rgb.push(yv);
                             gray_rgb.push(yv);
@@ -984,8 +980,7 @@ mod sealed_spine {
                     // Re-enforce exact MASK_FILL_RGB on every masked rectangle so even limited-range
                     // YCbCr->RGB scaling never drifts a masked pixel off [16, 16, 16].
                     for &[rx, ry, rw, rh] in &self.metadata.masked_regions {
-                        let (rx, ry, rw, rh) =
-                            (rx as usize, ry as usize, rw as usize, rh as usize);
+                        let (rx, ry, rw, rh) = (rx as usize, ry as usize, rw as usize, rh as usize);
                         let rx_clamped = rx.min(w);
                         for row in ry..ry.saturating_add(rh).min(h) {
                             let start = row * w + rx_clamped;
@@ -1043,7 +1038,10 @@ mod sealed_spine {
         }
 
         /// Validates against a live per-sensor atomic [`MaskEpochGuard`].
-        pub fn validate_against_guard(&self, guard: &MaskEpochGuard) -> Result<(), PrivacyMaskError> {
+        pub fn validate_against_guard(
+            &self,
+            guard: &MaskEpochGuard,
+        ) -> Result<(), PrivacyMaskError> {
             guard.verify(self)
         }
 
@@ -1103,19 +1101,24 @@ mod sealed_spine {
             let mut out = Vec::with_capacity((tw as usize) * (th as usize) * 3);
             for ty in 0..th {
                 let sy0 = ((u64::from(ty) * u64::from(sh)) / u64::from(th)) as u32;
-                let sy1 = (((u64::from(ty + 1) * u64::from(sh)) / u64::from(th)).max(u64::from(sy0 + 1)))
-                    .min(u64::from(sh)) as u32;
+                let sy1 = (((u64::from(ty + 1) * u64::from(sh)) / u64::from(th))
+                    .max(u64::from(sy0 + 1)))
+                .min(u64::from(sh)) as u32;
                 for tx in 0..tw {
                     let sx0 = ((u64::from(tx) * u64::from(sw)) / u64::from(tw)) as u32;
                     let sx1 = (((u64::from(tx + 1) * u64::from(sw)) / u64::from(tw))
                         .max(u64::from(sx0 + 1)))
                     .min(u64::from(sw)) as u32;
-                    let touches_mask = self.metadata.masked_regions.iter().any(|&[mx, my, mw, mh]| {
-                        sx0 < mx.saturating_add(mw)
-                            && mx < sx1
-                            && sy0 < my.saturating_add(mh)
-                            && my < sy1
-                    });
+                    let touches_mask =
+                        self.metadata
+                            .masked_regions
+                            .iter()
+                            .any(|&[mx, my, mw, mh]| {
+                                sx0 < mx.saturating_add(mw)
+                                    && mx < sx1
+                                    && sy0 < my.saturating_add(mh)
+                                    && my < sy1
+                            });
                     if touches_mask {
                         out.extend_from_slice(&MASK_FILL_RGB);
                     } else {

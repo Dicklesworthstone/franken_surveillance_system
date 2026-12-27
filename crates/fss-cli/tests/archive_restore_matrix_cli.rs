@@ -10,9 +10,12 @@ use fss_core::ContentDigest;
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 fn run_archive(args: &[&str]) -> TestResult<(Option<i32>, String, String)> {
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
-        .args(args)
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-archive",
+    ))
+    .args(args)
+    .output()?;
     Ok((
         output.status.code(),
         String::from_utf8(output.stdout)?,

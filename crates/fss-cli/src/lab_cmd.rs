@@ -28,7 +28,8 @@ pub const MAX_RTSP_EPOCHS: usize = 16;
 
 /// Typed action requested of the `fss-lab` binary.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum LabAction {    /// Replay a credential-free recorded RTSP session through the native AVC client.
+pub enum LabAction {
+    /// Replay a credential-free recorded RTSP session through the native AVC client.
     ReplayRtsp {
         /// Local transcript file.
         input: PathBuf,
@@ -175,11 +176,14 @@ pub fn parse_lab_tokens(tokens: &[ArgToken]) -> Result<LabAction, CliError> {
             Ok(LabAction::List)
         }
         "replay-rtsp" => {
-            let input = tokens.get(1).filter(|t| !t.raw.is_empty() && !is_option_shaped(t.as_str())).ok_or_else(|| CliError::MissingValue {
-                option: "replay-rtsp".into(),
-                command: Some("replay-rtsp".into()),
-                expected: "recorded RTSP transcript file".into(),
-            })?;
+            let input = tokens
+                .get(1)
+                .filter(|t| !t.raw.is_empty() && !is_option_shaped(t.as_str()))
+                .ok_or_else(|| CliError::MissingValue {
+                    option: "replay-rtsp".into(),
+                    command: Some("replay-rtsp".into()),
+                    expected: "recorded RTSP transcript file".into(),
+                })?;
             if let Some(extra) = tokens.get(2) {
                 return Err(CliError::TrailingArgument {
                     argument: extra.raw.clone(),
@@ -187,7 +191,9 @@ pub fn parse_lab_tokens(tokens: &[ArgToken]) -> Result<LabAction, CliError> {
                     command: Some("replay-rtsp".into()),
                 });
             }
-            Ok(LabAction::ReplayRtsp { input: PathBuf::from(&input.raw) })
+            Ok(LabAction::ReplayRtsp {
+                input: PathBuf::from(&input.raw),
+            })
         }
         "replay-rtsp-epochs" => {
             let paths = &tokens[1..];

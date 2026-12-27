@@ -969,14 +969,15 @@ pub mod proof_suite {
 
     use crate::encryption::{CipherSuite, EncryptionContextManifest};
     use crate::incident_retrieval::simulator_engine::{
-        CAP_INCIDENT_RETRIEVE, ERR_AUTHORITY, ERR_BASIS_DRIFT, ERR_BUDGET, ERR_CANCELLED, ERR_CORRUPT,
-        ERR_CYCLE_OR_DEPTH, ERR_DURABILITY, ERR_ENCRYPTION, ERR_EXPIRED, ERR_INDETERMINATE,
-        ERR_MISSING, ERR_PRIVACY, ERR_SECRET, ERR_STALE_GEN, ERR_TAMPER, ERR_WITNESS,
-        EncryptionContextBinding, INCIDENT_RETRIEVAL_FORMAT_VERSION, InMemoryArchiveBackend,
-        IncidentRetrievalAuthority, IncidentRetrievalRequest, IncidentRetrievalState,
-        PrivacyRetrievalClass, RetrievalBudget, RetrievalCancelPoint, RetrievalCostRow,
-        RetrievalRecoveryClass, SimulatorArchiveBackend, contains_secret_or_credential_pattern,
-        retrieve_and_verify_incident, verify_retrieval_receipt,
+        CAP_INCIDENT_RETRIEVE, ERR_AUTHORITY, ERR_BASIS_DRIFT, ERR_BUDGET, ERR_CANCELLED,
+        ERR_CORRUPT, ERR_CYCLE_OR_DEPTH, ERR_DURABILITY, ERR_ENCRYPTION, ERR_EXPIRED,
+        ERR_INDETERMINATE, ERR_MISSING, ERR_PRIVACY, ERR_SECRET, ERR_STALE_GEN, ERR_TAMPER,
+        ERR_WITNESS, EncryptionContextBinding, INCIDENT_RETRIEVAL_FORMAT_VERSION,
+        InMemoryArchiveBackend, IncidentRetrievalAuthority, IncidentRetrievalRequest,
+        IncidentRetrievalState, PrivacyRetrievalClass, RetrievalBudget, RetrievalCancelPoint,
+        RetrievalCostRow, RetrievalRecoveryClass, SimulatorArchiveBackend,
+        contains_secret_or_credential_pattern, retrieve_and_verify_incident,
+        verify_retrieval_receipt,
     };
     use crate::planner::{ChunkPolicy, plan_chunks};
     use crate::provider::PublicationState;
@@ -1061,10 +1062,14 @@ pub mod proof_suite {
                 Self::NominalRestoreWithEncryptionAndWitness => {
                     "nominal_restore_with_encryption_and_witness"
                 }
-                Self::DifferentialOracleVsSimulatorParity => "differential_oracle_vs_simulator_parity",
+                Self::DifferentialOracleVsSimulatorParity => {
+                    "differential_oracle_vs_simulator_parity"
+                }
                 Self::EventualLagThenEpochConvergence => "eventual_lag_then_epoch_convergence",
                 Self::CorruptReadbackBitFlipQuarantine => "corrupt_readback_bit_flip_quarantine",
-                Self::TransientOutageBoundedRetryRecovery => "transient_outage_bounded_retry_recovery",
+                Self::TransientOutageBoundedRetryRecovery => {
+                    "transient_outage_bounded_retry_recovery"
+                }
                 Self::RateLimitExhaustionIndeterminate => "rate_limit_exhaustion_indeterminate",
                 Self::LostAckAmbiguousStatePreserved => "lost_ack_ambiguous_state_preserved",
                 Self::PartialMissingAndRetiredChildRootLast => {
@@ -1579,8 +1584,12 @@ pub mod proof_suite {
         let oracle_req = make_request(&corpus, contract_basis_digest, "req:oracle-ref", true);
         let mut oracle_backend = seed_in_memory(&corpus, PublicationState::Replicated);
         let mut oracle_store = InMemoryObjectStore::new(ObjectLimits::default());
-        let oracle_rep =
-            retrieve_and_verify_incident(&oracle_req, &auth, &mut oracle_backend, &mut oracle_store);
+        let oracle_rep = retrieve_and_verify_incident(
+            &oracle_req,
+            &auth,
+            &mut oracle_backend,
+            &mut oracle_store,
+        );
         let oracle_closure_digest = oracle_rep
             .closure_digest
             .ok_or_else(|| format!("reference oracle failed: {:?}", oracle_rep.error_code))?;
@@ -2006,7 +2015,8 @@ pub mod proof_suite {
         // 10. EncryptionRotationValidAndUncoveredRefusal
         {
             let s = seed.wrapping_add(10);
-            let mut req_rot = make_request(&corpus, contract_basis_digest, "req:s10-enc-rot", false);
+            let mut req_rot =
+                make_request(&corpus, contract_basis_digest, "req:s10-enc-rot", false);
             req_rot.encryption_binding = Some(EncryptionContextBinding {
                 expected_manifest_digest: corpus.enc_rotated.digest(),
                 expected_suite: CipherSuite::ChaCha20Poly1305,
@@ -2026,7 +2036,8 @@ pub mod proof_suite {
                 vec![corpus.leaf_a.0, corpus.shared_leaf.0, corpus.metadata.0],
             )
             .map_err(|e| e.to_string())?;
-            let mut req_bad = make_request(&corpus, contract_basis_digest, "req:s10-enc-bad", false);
+            let mut req_bad =
+                make_request(&corpus, contract_basis_digest, "req:s10-enc-bad", false);
             req_bad.encryption_binding = Some(EncryptionContextBinding {
                 expected_manifest_digest: uncov.digest(),
                 expected_suite: CipherSuite::Aes256Gcm,
@@ -2214,7 +2225,8 @@ pub mod proof_suite {
                 verify_retrieval_receipt(&bad_detail, &st).is_err_and(|e| e.code == ERR_TAMPER);
 
             let _ = st.corrupt_for_test(corpus.leaf_a.0);
-            let caught_store = verify_retrieval_receipt(&rep, &st).is_err_and(|e| e.code == ERR_TAMPER);
+            let caught_store =
+                verify_retrieval_receipt(&rep, &st).is_err_and(|e| e.code == ERR_TAMPER);
 
             let passed = ok_before && caught_auth && caught_digest && caught_store;
             add_cost(&mut total_cost, rep.cost);
@@ -2337,7 +2349,9 @@ pub mod proof_suite {
             if !proof.excluded_dimensions.iter().any(|d| d == required_excl) {
                 return Err(RestoreMatrixProofError {
                     code: ERR_TAMPER,
-                    detail: format!("required excluded dimension '{required_excl}' omitted from proof"),
+                    detail: format!(
+                        "required excluded dimension '{required_excl}' omitted from proof"
+                    ),
                 });
             }
         }

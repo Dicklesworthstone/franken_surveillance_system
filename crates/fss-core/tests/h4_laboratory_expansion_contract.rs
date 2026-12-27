@@ -2609,17 +2609,19 @@ fn descriptor_bound_lab_outputs_reject_lone_reparsed_cells() -> Result<(), Box<d
     assert!(!origins.contains(artifact.payload_digest));
     origins.register(&handle, &artifact)?;
     origins.register(&handle, &artifact)?;
-    let observed = |root| KnowledgeCell::new(KnowledgeCellParams {
-        claim_id: "claim:neutral".to_owned(),
-        statement: "A retained observation".to_owned(),
-        knowledge_state: KnowledgeState::Known,
-        provenance: ProvenanceClass::Observed,
-        hypothesis: None,
-        evidence: vec![root],
-        contradictions: Vec::new(),
-        valid_until: None,
-        state_basis: None,
-    });
+    let observed = |root| {
+        KnowledgeCell::new(KnowledgeCellParams {
+            claim_id: "claim:neutral".to_owned(),
+            statement: "A retained observation".to_owned(),
+            knowledge_state: KnowledgeState::Known,
+            provenance: ProvenanceClass::Observed,
+            hypothesis: None,
+            evidence: vec![root],
+            contradictions: Vec::new(),
+            valid_until: None,
+            state_basis: None,
+        })
+    };
     for root in [
         expansion.expansion_digest(),
         artifact.payload_digest,
@@ -2629,17 +2631,26 @@ fn descriptor_bound_lab_outputs_reject_lone_reparsed_cells() -> Result<(), Box<d
     ]
     .into_iter()
     .chain(expansion.intermediates().iter().map(|stage| stage.digest))
-    .chain(expansion.alternate_systems().iter().map(|system| system.quarantine_digest))
-    {
+    .chain(
+        expansion
+            .alternate_systems()
+            .iter()
+            .map(|system| system.quarantine_digest),
+    ) {
         let reparsed = ContentDigest::parse(root.to_string())?;
         for alias in [reparsed, root.with_laboratory(true)] {
             assert!(origins.contains(alias));
-            assert_eq!(origins.check_production_cell(&observed(alias)?),
-                Err(ContractError::ProhibitedEvidencePromotion));
+            assert_eq!(
+                origins.check_production_cell(&observed(alias)?),
+                Err(ContractError::ProhibitedEvidencePromotion)
+            );
         }
     }
-    for input in [handle.subject_digest, expansion.replay_bundle().bundle_digest,
-                  expansion.replay_bundle().environment_digest] {
+    for input in [
+        handle.subject_digest,
+        expansion.replay_bundle().bundle_digest,
+        expansion.replay_bundle().environment_digest,
+    ] {
         assert!(!origins.contains(input));
         origins.check_production_cell(&observed(input)?)?;
     }
@@ -2658,7 +2669,12 @@ fn descriptor_bound_lab_outputs_reject_lone_reparsed_cells() -> Result<(), Box<d
         knowledge_states: BTreeSet::from([KnowledgeState::Known]),
         provenance_classes: BTreeSet::from([ProvenanceClass::Observed]),
         contradictions: Vec::new(),
-        quality: fss_core::SynopsisQuality::new(Completeness::Complete, None, 1, Some(calibration))?,
+        quality: fss_core::SynopsisQuality::new(
+            Completeness::Complete,
+            None,
+            1,
+            Some(calibration),
+        )?,
         omissions: BTreeSet::new(),
         classification: None,
     };

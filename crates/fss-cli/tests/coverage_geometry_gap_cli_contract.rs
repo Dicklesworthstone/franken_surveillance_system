@@ -499,26 +499,29 @@ fn import(
 ) -> TestResult<String> {
     let input = directory.0.join(format!("{name}.media"));
     fs::write(&input, bytes)?;
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(directory.root())
-        .args(["--site", SITE, "--input"])
-        .arg(&input)
-        .args(["--sensor", sensor, "--stream", &format!("stream:{name}")])
-        .args([
-            "--media-format",
-            format,
-            "--receive-time-ns",
-            "10000000000000",
-            "--capture-start-ns",
-            "1000000000",
-            "--capture-uncertainty-ns",
-            "1000000",
-            "--assumed-fps",
-            "10",
-        ])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(directory.root())
+    .args(["--site", SITE, "--input"])
+    .arg(&input)
+    .args(["--sensor", sensor, "--stream", &format!("stream:{name}")])
+    .args([
+        "--media-format",
+        format,
+        "--receive-time-ns",
+        "10000000000000",
+        "--capture-start-ns",
+        "1000000000",
+        "--capture-uncertainty-ns",
+        "1000000",
+        "--assumed-fps",
+        "10",
+    ])
+    .output()?;
     success(&output);
     fs::remove_file(input)?;
     Ok(String::from_utf8(output.stdout)?
@@ -528,13 +531,16 @@ fn import(
 }
 
 fn event(root: &Path, command: &str, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg(command)
-        .arg("--root")
-        .arg(root)
-        .args(["--site", SITE])
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg(command)
+    .arg("--root")
+    .arg(root)
+    .args(["--site", SITE])
+    .args(args)
+    .output()?)
 }
 
 fn watch(

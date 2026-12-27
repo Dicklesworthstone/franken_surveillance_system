@@ -167,8 +167,10 @@ fn emit_jsonl(
         );
         f.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
     }
-    if let (Ok(path), Some(proj)) = (std::env::var("FSS_244_PROJECTIONS_OUT"), extra_json_projection)
-    {
+    if let (Ok(path), Some(proj)) = (
+        std::env::var("FSS_244_PROJECTIONS_OUT"),
+        extra_json_projection,
+    ) {
         let mut f = OpenOptions::new()
             .create(true)
             .append(true)
@@ -205,8 +207,8 @@ fn fss_244_all_eight_witnesses_certification_and_fail_closed_refusal_matrix() ->
         interval_end_ns: 2_000_000_000,
         material_to_predicate: false,
     });
-    let bounded = CertifiedAbsenceObject::evaluate(bounded_in, eval_ns)
-        .map_err(|e| e.to_string())?;
+    let bounded =
+        CertifiedAbsenceObject::evaluate(bounded_in, eval_ns).map_err(|e| e.to_string())?;
     assert_eq!(bounded.completeness, AbsenceCompleteness::BoundedComplete);
     assert!(bounded.is_certified());
     assert_eq!(bounded.exclusions.len(), 1);
@@ -239,7 +241,12 @@ fn fss_244_all_eight_witnesses_certification_and_fail_closed_refusal_matrix() ->
 
     let mut clock_skew = nominal_input(&anchor);
     clock_skew.continuity.clock_uncertainty_ns = 99_000_000;
-    cases.push(("clock_skew", clock_skew, eval_ns, "clock_uncertainty_exceeded"));
+    cases.push((
+        "clock_skew",
+        clock_skew,
+        eval_ns,
+        "clock_uncertainty_exceeded",
+    ));
 
     let mut revoked = nominal_input(&anchor);
     revoked.authorization.revoked = true;
@@ -263,7 +270,12 @@ fn fss_244_all_eight_witnesses_certification_and_fail_closed_refusal_matrix() ->
 
     let mut no_cov = nominal_input(&anchor);
     no_cov.coverage.witnesses.clear();
-    cases.push(("missing_coverage", no_cov, eval_ns, "coverage_witness_missing"));
+    cases.push((
+        "missing_coverage",
+        no_cov,
+        eval_ns,
+        "coverage_witness_missing",
+    ));
 
     let mut wrong_anchor_cov = nominal_input(&anchor);
     let other_anchor = test_anchor(99);
@@ -279,8 +291,10 @@ fn fss_244_all_eight_witnesses_certification_and_fail_closed_refusal_matrix() ->
     ));
 
     let mut missing_sensor = nominal_input(&anchor);
-    missing_sensor.coverage.witnesses =
-        vec![certifying_witness(&anchor, &["zone:driveway:north", "cam:north-01"])];
+    missing_sensor.coverage.witnesses = vec![certifying_witness(
+        &anchor,
+        &["zone:driveway:north", "cam:north-01"],
+    )];
     cases.push((
         "missing_sensor",
         missing_sensor,
@@ -294,7 +308,12 @@ fn fss_244_all_eight_witnesses_certification_and_fail_closed_refusal_matrix() ->
 
     let mut low_recall = nominal_input(&anchor);
     low_recall.model_floor.recall_floor_bps = 8_200;
-    cases.push(("low_recall", low_recall, eval_ns, "model_recall_below_floor"));
+    cases.push((
+        "low_recall",
+        low_recall,
+        eval_ns,
+        "model_recall_below_floor",
+    ));
 
     let mut low_optical = nominal_input(&anchor);
     low_optical.model_floor.observed_effective_pixels = 12;
@@ -457,17 +476,26 @@ fn fss_244_immutable_invalidation_revalidation_and_order_invariance() -> Result<
         "model:yolox-nano:gen-2026-12",
     );
     assert_eq!(rev_calib.completeness, AbsenceCompleteness::Uncertified);
-    assert!(rev_calib
-        .refusal_reasons
-        .contains(&"invalidated:calibration_generation_changed".to_owned()));
+    assert!(
+        rev_calib
+            .refusal_reasons
+            .contains(&"invalidated:calibration_generation_changed".to_owned())
+    );
 
     // Explicit invalidation on late contradictory evidence arrival!
     let contra_dig = ContentDigest::sha256(b"late-arrival:vehicle-plate-crop");
     let inv = base
-        .invalidate("contradictory_evidence_arrived", eval_ns + 50_000, Some(contra_dig))
+        .invalidate(
+            "contradictory_evidence_arrived",
+            eval_ns + 50_000,
+            Some(contra_dig),
+        )
         .map_err(|e| e.to_string())?;
     assert_eq!(inv.completeness, AbsenceCompleteness::Uncertified);
-    assert_eq!(inv.invalidation.invalidating_evidence_digest, Some(contra_dig));
+    assert_eq!(
+        inv.invalidation.invalidating_evidence_digest,
+        Some(contra_dig)
+    );
 
     emit_jsonl(
         "FSS-244::ORDER-INVARIANCE-AND-IMMUTABLE-INVALIDATION",
@@ -503,7 +531,12 @@ fn fss_244_world_envelope_builder_integration_and_durable_wire_codec() -> Result
         .build()
         .map_err(|e| e.to_string())?;
     assert_eq!(built_cert.certified_absences.len(), 1);
-    assert!(built_cert.absence_certifications.iter().all(|c| c.certified));
+    assert!(
+        built_cert
+            .absence_certifications
+            .iter()
+            .all(|c| c.certified)
+    );
     assert!(
         !built_cert
             .envelope
@@ -525,10 +558,12 @@ fn fss_244_world_envelope_builder_integration_and_durable_wire_codec() -> Result
             .contains(UNCERTIFIED_ABSENCE_RESIDUAL_ID),
         "Uncertified/invalidated absence MUST retain protected unobserved-activity residual"
     );
-    assert!(built_uncert
-        .unresolved_dimensions
-        .iter()
-        .any(|d| d.contains("uncertified_absence:abs:driveway:north:001")));
+    assert!(
+        built_uncert
+            .unresolved_dimensions
+            .iter()
+            .any(|d| d.contains("uncertified_absence:abs:driveway:north:001"))
+    );
 
     // 3. Anchor mismatch & tampered absence_digest fail closed in WorldEnvelopeBuilder!
     let foreign_anchor = test_anchor(999);

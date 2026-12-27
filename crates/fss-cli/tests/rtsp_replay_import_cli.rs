@@ -133,10 +133,13 @@ fn approved_avc_and_hevc_replays_reconcile_and_decode_with_the_source_offline() 
         ];
         for command in ["inspect", "verify"] {
             let report = good(
-                Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-                    .arg(command)
-                    .args(&common)
-                    .output()?,
+                Command::new(fss_cli::multicall::test_shim_path(
+                    env!("CARGO_BIN_EXE_fss"),
+                    "fss-file",
+                ))
+                .arg(command)
+                .args(&common)
+                .output()?,
             )?;
             assert!(report.contains(if codec == RtspImportCodec::Avc {
                 "media_format=mp4avc"
@@ -149,20 +152,23 @@ fn approved_avc_and_hevc_replays_reconcile_and_decode_with_the_source_offline() 
             assert_replay_origin(&report, &fixture)?;
         }
         let decoded = good(
-            Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-                .arg("decode")
-                .args(&common)
-                .args([
-                    "--segment",
-                    "0",
-                    "--segment-count",
-                    &fixture.frames.to_string(),
-                    "--interpretation",
-                    "ycbcr",
-                    "--work-units",
-                    "1000000000",
-                ])
-                .output()?,
+            Command::new(fss_cli::multicall::test_shim_path(
+                env!("CARGO_BIN_EXE_fss"),
+                "fss-file",
+            ))
+            .arg("decode")
+            .args(&common)
+            .args([
+                "--segment",
+                "0",
+                "--segment-count",
+                &fixture.frames.to_string(),
+                "--interpretation",
+                "ycbcr",
+                "--work-units",
+                "1000000000",
+            ])
+            .output()?,
         )?;
         assert!(!decoded.is_empty());
         assert_eq!(

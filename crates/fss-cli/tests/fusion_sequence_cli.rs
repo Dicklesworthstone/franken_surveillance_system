@@ -76,7 +76,10 @@ fn invoke(
             steps.join(",")
         ),
     )?;
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-fuse"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-fuse",
+    ));
     command
         .arg("--sequence")
         .arg(input)

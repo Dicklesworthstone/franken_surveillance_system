@@ -103,15 +103,27 @@ mod tests {
     #[test]
     fn preview_and_approved_release_are_distinct() -> Result<(), &'static str> {
         let preview = Options::parse(&words(&[
-            "preview", "--manifest", "site.json", "--event-id", "event:gate", "--json",
+            "preview",
+            "--manifest",
+            "site.json",
+            "--event-id",
+            "event:gate",
+            "--json",
         ]))?;
         assert_eq!(preview.action, Action::Preview);
         assert!(preview.approval.is_none());
         assert!(preview.json);
         let digest = ContentDigest::sha256(b"exact approved closure").to_text();
         let release = Options::parse(&words(&[
-            "release", "--manifest", "site.json", "--root", "/deployment", "--event-id",
-            "event:gate", "--approve", &digest,
+            "release",
+            "--manifest",
+            "site.json",
+            "--root",
+            "/deployment",
+            "--event-id",
+            "event:gate",
+            "--approve",
+            &digest,
         ]))?;
         assert_eq!(release.action, Action::Release);
         assert_eq!(release.approval.map(|value| value.to_text()), Some(digest));
@@ -123,13 +135,58 @@ mod tests {
     fn missing_ambiguous_or_misapplied_approval_is_refused_before_storage_open() {
         let digest = ContentDigest::sha256(b"approval").to_text();
         for input in [
-            words(&["release", "--manifest", "site.json", "--event-id", "event:gate"]),
-            words(&["preview", "--manifest", "site.json", "--event-id", "event:gate", "--approve", &digest]),
-            words(&["release", "--manifest", "site.json", "--event-id", "event:gate", "--approve", &digest, "--approve", &digest]),
-            words(&["release", "--manifest", "site.json", "--event-id", "event:gate", "--approve", "sha256:0000000000000000000000000000000000000000000000000000000000000000"]),
+            words(&[
+                "release",
+                "--manifest",
+                "site.json",
+                "--event-id",
+                "event:gate",
+            ]),
+            words(&[
+                "preview",
+                "--manifest",
+                "site.json",
+                "--event-id",
+                "event:gate",
+                "--approve",
+                &digest,
+            ]),
+            words(&[
+                "release",
+                "--manifest",
+                "site.json",
+                "--event-id",
+                "event:gate",
+                "--approve",
+                &digest,
+                "--approve",
+                &digest,
+            ]),
+            words(&[
+                "release",
+                "--manifest",
+                "site.json",
+                "--event-id",
+                "event:gate",
+                "--approve",
+                "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            ]),
             words(&["preview", "--manifest", "--event-id", "event:gate"]),
-            words(&["preview", "--manifest", "site.json", "--event-id", "event:bad/identity"]),
-            words(&["preview", "--manifest", "site.json", "--event-id", "event:gate", "--token=secret"]),
+            words(&[
+                "preview",
+                "--manifest",
+                "site.json",
+                "--event-id",
+                "event:bad/identity",
+            ]),
+            words(&[
+                "preview",
+                "--manifest",
+                "site.json",
+                "--event-id",
+                "event:gate",
+                "--token=secret",
+            ]),
         ] {
             assert!(Options::parse(&input).is_err());
         }

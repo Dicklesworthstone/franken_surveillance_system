@@ -232,7 +232,12 @@ fn fss_243_world_envelope_builder_preserves_residuals_certifies_absence_and_dete
             alt_benign_lo.clone(),
         ])
         .build()?;
-    assert!(uncertified.absence_certifications.iter().all(|c| !c.certified));
+    assert!(
+        uncertified
+            .absence_certifications
+            .iter()
+            .all(|c| !c.certified)
+    );
     assert!(
         uncertified
             .envelope
@@ -362,8 +367,24 @@ fn fss_243_world_envelope_action_classification_transitions_revalidation_and_wir
     let a1 = anchor(20);
     let w1 = complete_witness(&a1, "zone:entry");
 
-    let w_intrusion = world_cand("world:res:intrusion", "claim:entry", 5, true, true, 400, &[]);
-    let w_benign = world_cand("world:alt:resident", "claim:entry", 1, false, false, 9000, &[]);
+    let w_intrusion = world_cand(
+        "world:res:intrusion",
+        "claim:entry",
+        5,
+        true,
+        true,
+        400,
+        &[],
+    );
+    let w_benign = world_cand(
+        "world:alt:resident",
+        "claim:entry",
+        1,
+        false,
+        false,
+        9000,
+        &[],
+    );
     let w_tamper = world_cand("world:res:tamper", "claim:optic", 4, true, true, 250, &[]);
 
     let all_two = BTreeSet::from([
@@ -481,8 +502,7 @@ fn fss_243_world_envelope_action_classification_transitions_revalidation_and_wir
     assert_eq!(split_wit.kind, WorldEnvelopeTransitionKind::Split);
 
     // Unchanged transition: identical envelope.
-    let unchanged_wit =
-        classify_world_envelope_transition(&built_1.envelope, &built_1.envelope)?;
+    let unchanged_wit = classify_world_envelope_transition(&built_1.envelope, &built_1.envelope)?;
     assert_eq!(unchanged_wit.kind, WorldEnvelopeTransitionKind::Unchanged);
 
     // FSS-109 durable wire roundtrip + fail-closed tamper/truncation/trailing-byte rejection.

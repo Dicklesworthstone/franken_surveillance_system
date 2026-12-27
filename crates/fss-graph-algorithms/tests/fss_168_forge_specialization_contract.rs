@@ -319,7 +319,10 @@ fn fss_168_offline_codegen_lifecycle_aa_ab_parity_and_permutation_invariance() -
         &|| false,
     )?;
     assert_eq!(r1.output_digest, r2.output_digest);
-    assert_eq!(r1.witness.decision_path_digest(), r2.witness.decision_path_digest());
+    assert_eq!(
+        r1.witness.decision_path_digest(),
+        r2.witness.decision_path_digest()
+    );
 
     // 6. Instant rollback via `disable()` -> `DefaultOffDisabled` fallback with identical output.
     artifact.disable();
@@ -550,12 +553,7 @@ fn fss_168_all_fallback_reasons_capability_noninterference_and_faults() -> TestR
     tampered_plan.memory_plan.total_planned_bytes += 1;
     let doc_plan = tampered_plan.doctor(spec.contract_basis_digest, &spec.anchor);
     assert!(!doc_plan.healthy);
-    assert!(
-        doc_plan
-            .findings
-            .iter()
-            .any(|f| f.contains("memory_plan"))
-    );
+    assert!(doc_plan.findings.iter().any(|f| f.contains("memory_plan")));
 
     // Enabled artifact missing parity receipts triggers RunOfflineQualification guidance
     let mut uncertified = artifact.clone();
@@ -590,8 +588,13 @@ fn fss_168_all_fallback_reasons_capability_noninterference_and_faults() -> TestR
     // Visible subgraph (a, b, c) with secret hidden nodes/edges (secret_1..secret_4) produces
     // BIT-IDENTICAL CSR layout digest, BridgeOutput, output_digest, and operation counters.
     let mut visible_only = GraphBuilder::new();
-    visible_only.add_node("cam:a").add_node("cam:b").add_node("cam:c");
-    visible_only.add_edge("cam:a", "cam:b").add_edge("cam:b", "cam:c");
+    visible_only
+        .add_node("cam:a")
+        .add_node("cam:b")
+        .add_node("cam:c");
+    visible_only
+        .add_edge("cam:a", "cam:b")
+        .add_edge("cam:b", "cam:c");
     let g_vis = visible_only.build()?;
 
     let mut with_secrets = GraphBuilder::new();
@@ -617,7 +620,10 @@ fn fss_168_all_fallback_reasons_capability_noninterference_and_faults() -> TestR
         ForgeCsrLayout::compile_capability_filtered(&g_vis, Some(&allowed), 16 * 1024)?;
     let (csr_sec, _) =
         ForgeCsrLayout::compile_capability_filtered(&g_sec, Some(&allowed), 16 * 1024)?;
-    assert_eq!(csr_vis.filtered_graph_digest(), csr_sec.filtered_graph_digest());
+    assert_eq!(
+        csr_vis.filtered_graph_digest(),
+        csr_sec.filtered_graph_digest()
+    );
     assert_eq!(csr_vis.layout_bytes(), csr_sec.layout_bytes());
 
     let res_vis = execute_with_reference_fallback(
@@ -676,12 +682,14 @@ fn fss_168_all_fallback_reasons_capability_noninterference_and_faults() -> TestR
         Err(ForgeError::Graph(GraphError::Cancelled))
     );
     let ticks = AtomicUsize::new(0);
-    let (csr_nested, _) =
-        ForgeCsrLayout::compile_capability_filtered(&nested, None, 16 * 1024)?;
+    let (csr_nested, _) = ForgeCsrLayout::compile_capability_filtered(&nested, None, 16 * 1024)?;
     assert_eq!(
-        execute_specialized_csr_bridges(&csr_nested, nested_root.as_deref(), nested_budget, &|| {
-            ticks.fetch_add(1, Ordering::Relaxed) >= 4
-        }),
+        execute_specialized_csr_bridges(
+            &csr_nested,
+            nested_root.as_deref(),
+            nested_budget,
+            &|| { ticks.fetch_add(1, Ordering::Relaxed) >= 4 }
+        ),
         Err(GraphError::Cancelled)
     );
     let mut staged_cancel = ForgeCompiledArtifact::stage_offline(spec.clone())?.0;
@@ -717,7 +725,10 @@ fn fss_168_all_fallback_reasons_capability_noninterference_and_faults() -> TestR
     // 8. Spec validation & scratch memory plan fail-closed bounds.
     let mut bad_quote = spec.clone();
     bad_quote.artifact_id = "bad\"id".to_owned();
-    assert_eq!(bad_quote.validate(), Err(ForgeError::InvalidSpec("artifact_id")));
+    assert_eq!(
+        bad_quote.validate(),
+        Err(ForgeError::InvalidSpec("artifact_id"))
+    );
     let mut tiny_scratch = spec.clone();
     tiny_scratch.shape_region.max_scratch_bytes = 32;
     assert!(matches!(
@@ -751,7 +762,11 @@ fn fss_168_durable_wire_codec_roundtrip_and_tamper_rejection() -> TestResult {
     assert_eq!(&wire[..8], &FORGE_ARTIFACT_MAGIC);
     let decoded = ForgeCompiledArtifact::from_wire_bytes(&wire)?;
     assert_eq!(decoded, artifact);
-    assert!(decoded.doctor(spec.contract_basis_digest, &spec.anchor).healthy);
+    assert!(
+        decoded
+            .doctor(spec.contract_basis_digest, &spec.anchor)
+            .healthy
+    );
 
     // 1. Bit-flip in payload fails checksum fail-closed.
     let mut flipped = wire.clone();

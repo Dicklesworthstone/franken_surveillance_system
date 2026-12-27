@@ -507,7 +507,9 @@ impl MemoryError {
             Self::NotFound(_) => "ERR-MEMORY-NOT-FOUND-001",
             Self::Cancelled => "ERR-MEMORY-CANCELLED-001",
             Self::Durable(DurableError::BadMagic { .. }) => "ERR-MEMORY-BAD-MAGIC-001",
-            Self::Durable(DurableError::UnknownVersion { .. }) => "ERR-MEMORY-UNSUPPORTED-VERSION-001",
+            Self::Durable(DurableError::UnknownVersion { .. }) => {
+                "ERR-MEMORY-UNSUPPORTED-VERSION-001"
+            }
             Self::Durable(DurableError::ChecksumMismatch { .. }) => {
                 "ERR-MEMORY-CHECKSUM-MISMATCH-001"
             }
@@ -839,8 +841,7 @@ impl ApplicabilityScope {
         let zone_ids = decode_string_set(dec, "zone_ids", MAX_SCOPE_ITEMS)?;
         let device_generations = decode_string_set(dec, "device_generations", MAX_SCOPE_ITEMS)?;
         let model_generations = decode_string_set(dec, "model_generations", MAX_SCOPE_ITEMS)?;
-        let firmware_generations =
-            decode_string_set(dec, "firmware_generations", MAX_SCOPE_ITEMS)?;
+        let firmware_generations = decode_string_set(dec, "firmware_generations", MAX_SCOPE_ITEMS)?;
         let valid_from_ns = TimestampNs(
             dec.i128()
                 .map_err(|e| MemoryError::MalformedWire(e.to_string()))?,
@@ -2247,7 +2248,8 @@ impl OperationalMemoryStore {
             if let Some(row) = self.rows.get_mut(&mem_id) {
                 row.knowledge_state = KnowledgeState::Stale;
                 let tag = format!("source_invalidated:{reason_tag}");
-                if !row.invalidators.contains(&tag) && row.invalidators.len() < MAX_MEMORY_PREDICATES
+                if !row.invalidators.contains(&tag)
+                    && row.invalidators.len() < MAX_MEMORY_PREDICATES
                 {
                     row.invalidators.push(tag);
                 }
@@ -2323,7 +2325,9 @@ impl OperationalMemoryStore {
                 !row.redacted
                     && row.scope.site_id == scope.site_id
                     && row.privacy_class <= scope.max_privacy_class
-                    && scope.granted_capabilities.contains(&row.required_capability)
+                    && scope
+                        .granted_capabilities
+                        .contains(&row.required_capability)
                     && scope.as_of_ns.0 <= row.scope.privacy_ttl_until_ns.0
             })
             .collect();

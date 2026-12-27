@@ -50,8 +50,8 @@ mod tests;
 
 pub use cascade::{
     CascadePolicyConfig, FramePixelInput, MAX_POOL_STREAMS, MotionSamplingPolicy,
-    ReferenceFramePixels, Stage1Decision,
-    StreamActivityState, StreamFrameInput, StreamRegistration, TwoStageCascade,
+    ReferenceFramePixels, Stage1Decision, StreamActivityState, StreamFrameInput,
+    StreamRegistration, TwoStageCascade,
 };
 pub use receipt::{
     BATCH_RECEIPT_DOMAIN, BatchBenchmarkMetrics, BatchExecutionReceipt, CASCADE_RECEIPT_DOMAIN,

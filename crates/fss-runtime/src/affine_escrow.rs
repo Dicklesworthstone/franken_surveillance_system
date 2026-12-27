@@ -166,8 +166,8 @@ impl EscrowLeaseRecord {
         let mut out = BudgetVector::ZERO;
         for dim in METERED {
             let total = read_dim(&self.leased_total, dim);
-            let used = read_dim(&self.settled, dim)
-                .saturating_add(read_dim(&self.committed_unacked, dim));
+            let used =
+                read_dim(&self.settled, dim).saturating_add(read_dim(&self.committed_unacked, dim));
             set_dim(&mut out, dim, total.saturating_sub(used));
         }
         out
@@ -452,12 +452,12 @@ impl EscrowLedgerSnapshot {
             let leased_total = decode_budget_vector(&mut dec)?;
             let settled = decode_budget_vector(&mut dec)?;
             let committed_unacked = decode_budget_vector(&mut dec)?;
-            let created_at_ns = dec
-                .u64()
-                .map_err(|e| EscrowError::CorruptSnapshot(format!("lease_created decode: {e:?}")))?;
-            let expires_at_ns = dec
-                .u64()
-                .map_err(|e| EscrowError::CorruptSnapshot(format!("lease_expires decode: {e:?}")))?;
+            let created_at_ns = dec.u64().map_err(|e| {
+                EscrowError::CorruptSnapshot(format!("lease_created decode: {e:?}"))
+            })?;
+            let expires_at_ns = dec.u64().map_err(|e| {
+                EscrowError::CorruptSnapshot(format!("lease_expires decode: {e:?}"))
+            })?;
             escrow_leases.insert(
                 lease_id,
                 EscrowLeaseRecord {
@@ -540,8 +540,8 @@ impl EscrowLedgerState {
         let escrows = self.sum_escrow_reserved();
         let mut out = BudgetVector::ZERO;
         for dim in METERED {
-            let supply = (read_dim(&self.granted, dim) as u128)
-                + (read_dim(&self.added, dim) as u128);
+            let supply =
+                (read_dim(&self.granted, dim) as u128) + (read_dim(&self.added, dim) as u128);
             let encumbered = (read_dim(&self.settled_debits, dim) as u128)
                 + (read_dim(&live_res, dim) as u128)
                 + (read_dim(&holds, dim) as u128)
@@ -592,12 +592,11 @@ impl EscrowLedgerState {
         reservation_id: u64,
         reason: String,
     ) -> Result<IndeterminateHoldRecord, EscrowError> {
-        let rec = self
-            .live_reservations
-            .remove(&reservation_id)
-            .ok_or(EscrowError::UnknownOrClosedHandle {
+        let rec = self.live_reservations.remove(&reservation_id).ok_or(
+            EscrowError::UnknownOrClosedHandle {
                 handle_id: reservation_id,
-            })?;
+            },
+        )?;
         let hold_id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         let hold = IndeterminateHoldRecord {
@@ -956,12 +955,13 @@ impl EscrowLedger {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let lease = guard
-            .escrow_leases
-            .get_mut(&lease_id)
-            .ok_or(EscrowError::UnknownOrClosedHandle {
-                handle_id: lease_id,
-            })?;
+        let lease =
+            guard
+                .escrow_leases
+                .get_mut(&lease_id)
+                .ok_or(EscrowError::UnknownOrClosedHandle {
+                    handle_id: lease_id,
+                })?;
         let unused = lease.unused();
         for dim in METERED {
             let req = read_dim(&amount, dim);
@@ -1288,7 +1288,10 @@ mod tests {
             .iter()
             .filter(|&&i| simulate_two_consumer_race(i, true).overspent)
             .count();
-        assert_eq!(fenced_overspends, 0, "6/6 fenced interleavings must prevent overspend");
+        assert_eq!(
+            fenced_overspends, 0,
+            "6/6 fenced interleavings must prevent overspend"
+        );
 
         let unfenced_overspends = TwoConsumerInterleaving::ALL_SIX
             .iter()

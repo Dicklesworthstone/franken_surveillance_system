@@ -124,7 +124,11 @@ fn bti_001_to_009_determinism_goal_004_verifier_and_jsonl() -> TestResult {
     assert!(run_a.se3_observed_max_support_error <= run_a.se3_support_tolerance);
 
     let verdict = verify_bti_chain_goal_004(&run_a, now);
-    assert!(verdict.passed, "GOAL-004 verifier failed: {:?}", verdict.reasons);
+    assert!(
+        verdict.passed,
+        "GOAL-004 verifier failed: {:?}",
+        verdict.reasons
+    );
 
     // Negative mutation matrix on GOAL-004 verifier.
     {

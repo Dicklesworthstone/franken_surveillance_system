@@ -1211,15 +1211,19 @@ fn exec_restore(args: &[ArgToken], control: &crate::RequestControl<'_>) -> (Stri
         }
     };
     let cancel_flag = Arc::new(AtomicBool::new(control.is_cancelled()));
-    let mut transport =
-        match build_s3_transport_with_cancel(endpoint, s3_creds, tls_trust, None, Some(cancel_flag))
-        {
-            Ok(t) => t,
-            Err(err) => {
-                vault.lock();
-                return err;
-            }
-        };
+    let mut transport = match build_s3_transport_with_cancel(
+        endpoint,
+        s3_creds,
+        tls_trust,
+        None,
+        Some(cancel_flag),
+    ) {
+        Ok(t) => t,
+        Err(err) => {
+            vault.lock();
+            return err;
+        }
+    };
     if control.is_cancelled() {
         vault.lock();
         return err_json(
@@ -1527,9 +1531,15 @@ fn format_upload_approve_command(
     if endpoint.is_https() {
         parts.push("--https".to_owned());
         if let Some(peer) = endpoint.pinned_peer() {
-            parts.push(format!("--peer {}", shell_quote_if_needed(&peer.to_string())));
+            parts.push(format!(
+                "--peer {}",
+                shell_quote_if_needed(&peer.to_string())
+            ));
         }
-        parts.push(format!("--host {}", shell_quote_if_needed(endpoint.base_host())));
+        parts.push(format!(
+            "--host {}",
+            shell_quote_if_needed(endpoint.base_host())
+        ));
         parts.push(format!("--port {}", endpoint.port()));
         if opts.tls_system_roots {
             parts.push("--system-roots".to_owned());
@@ -1545,7 +1555,10 @@ fn format_upload_approve_command(
         }
     } else {
         if let Some(peer) = endpoint.pinned_peer() {
-            parts.push(format!("--peer {}", shell_quote_if_needed(&peer.to_string())));
+            parts.push(format!(
+                "--peer {}",
+                shell_quote_if_needed(&peer.to_string())
+            ));
         }
         let base_plain_host = opts.s3_host.as_deref().unwrap_or_else(|| endpoint.host());
         parts.push(format!("--host {}", shell_quote_if_needed(base_plain_host)));
@@ -1901,12 +1914,12 @@ pub fn load_tls_trust_policy_inputs(
         let max_ca_bytes = usize::try_from(MAX_CA_PEM_BYTES).unwrap_or(256 * 1024);
         let (raw, total) = crate::vault_cmd::read_bounded_into_zeroizing(&mut file, max_ca_bytes)
             .map_err(|err| {
-                (
-                    "ERR-CLI-MALFORMED-VALUE-001",
-                    format!("failed reading `--ca-pem`: {err}"),
-                    ExitIdentity::MALFORMED_VALUE,
-                )
-            })?;
+            (
+                "ERR-CLI-MALFORMED-VALUE-001",
+                format!("failed reading `--ca-pem`: {err}"),
+                ExitIdentity::MALFORMED_VALUE,
+            )
+        })?;
         if total == 0 || total > max_ca_bytes {
             return Err((
                 "ERR-CLI-MALFORMED-VALUE-001",
@@ -2559,7 +2572,12 @@ mod tests {
         let zero_digest = format!("sha256:{}", "0".repeat(64));
         let bad_manifest = parse_archive_opts(
             "audit",
-            &toks(&["--expected-manifest", &zero_digest, "--manifest-file", "/tmp/m"]),
+            &toks(&[
+                "--expected-manifest",
+                &zero_digest,
+                "--manifest-file",
+                "/tmp/m",
+            ]),
         );
         assert!(bad_manifest.is_err());
 

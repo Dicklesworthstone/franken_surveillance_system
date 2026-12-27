@@ -187,8 +187,16 @@ fn encode_base64(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = u32::from(chunk[0]);
-        let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
-        let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
         let triple = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
         out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
@@ -440,22 +448,33 @@ fn spawn_loopback_tutk_server(
                                     transcript.extend_from_slice(&shd_msg);
                                     let mut flight = Vec::new();
                                     for msg in [&sh_msg, &ske_msg, &shd_msg] {
-                                        flight.extend_from_slice(&pack_record(22, 0, server_seq0, msg));
+                                        flight.extend_from_slice(&pack_record(
+                                            22,
+                                            0,
+                                            server_seq0,
+                                            msg,
+                                        ));
                                         server_seq0 += 1;
                                     }
-                                    let wrapped = proto.wrap_dtls(&flight, ticket, &session_id, CHANNEL_MAIN);
+                                    let wrapped =
+                                        proto.wrap_dtls(&flight, ticket, &session_id, CHANNEL_MAIN);
                                     let _ = sock.send_to(&wrapped, peer);
                                 } else if mtype == 16 && body.len() >= 3 {
                                     transcript.extend_from_slice(&rec.payload);
                                     let id_len = u16::from_be_bytes([body[0], body[1]]) as usize;
                                     if body.len() >= 2 + id_len + 33 {
                                         let mut c_pub = [0u8; 32];
-                                        c_pub.copy_from_slice(&body[2 + id_len + 1..2 + id_len + 33]);
+                                        c_pub.copy_from_slice(
+                                            &body[2 + id_len + 1..2 + id_len + 33],
+                                        );
                                         let shared = x25519(&server_secret, &c_pub);
                                         let mut premaster = Vec::new();
-                                        premaster.extend_from_slice(&(shared.len() as u16).to_be_bytes());
+                                        premaster.extend_from_slice(
+                                            &(shared.len() as u16).to_be_bytes(),
+                                        );
                                         premaster.extend_from_slice(&shared);
-                                        premaster.extend_from_slice(&(psk.len() as u16).to_be_bytes());
+                                        premaster
+                                            .extend_from_slice(&(psk.len() as u16).to_be_bytes());
                                         premaster.extend_from_slice(&psk);
                                         let mut mseed = Vec::with_capacity(64);
                                         mseed.extend_from_slice(&client_random);
@@ -472,7 +491,10 @@ fn spawn_loopback_tutk_server(
                                         master_secret = Some(master);
                                     }
                                 }
-                            } else if rec.content_type == 22 && rec.epoch == 1 && rec.payload.len() >= 16 {
+                            } else if rec.content_type == 22
+                                && rec.epoch == 1
+                                && rec.payload.len() >= 16
+                            {
                                 let Some(master) = &master_secret else {
                                     continue;
                                 };
@@ -481,20 +503,36 @@ fn spawn_loopback_tutk_server(
                                 tag.copy_from_slice(tag_slice);
                                 let nonce = dtls_nonce(&c_iv, 1, rec.seq);
                                 let aad = dtls_aad(1, rec.seq, 22, ct.len());
-                                let Some(plain) = aead_decrypt(&c_key, &nonce, &aad, ct, &tag) else {
+                                let Some(plain) = aead_decrypt(&c_key, &nonce, &aad, ct, &tag)
+                                else {
                                     continue;
                                 };
                                 transcript.extend_from_slice(&plain);
-                                let verify = prf(master, b"server finished", &Sha256::digest(&transcript), 12);
+                                let verify = prf(
+                                    master,
+                                    b"server finished",
+                                    &Sha256::digest(&transcript),
+                                    12,
+                                );
                                 let fin_msg = pack_handshake(20, 3, &verify);
                                 let mut resp = pack_record(20, 0, server_seq0, &[1]);
                                 server_seq0 += 1;
-                                resp.extend_from_slice(&encrypt_record(22, &fin_msg, &s_key, &s_iv, &mut server_seq1));
-                                let wrapped = proto.wrap_dtls(&resp, ticket, &session_id, CHANNEL_MAIN);
+                                resp.extend_from_slice(&encrypt_record(
+                                    22,
+                                    &fin_msg,
+                                    &s_key,
+                                    &s_iv,
+                                    &mut server_seq1,
+                                ));
+                                let wrapped =
+                                    proto.wrap_dtls(&resp, ticket, &session_id, CHANNEL_MAIN);
                                 let _ = sock.send_to(&wrapped, peer);
                                 dtls_ready = true;
                             }
-                        } else if rec.content_type == 23 && rec.epoch == 1 && rec.payload.len() >= 16 {
+                        } else if rec.content_type == 23
+                            && rec.epoch == 1
+                            && rec.payload.len() >= 16
+                        {
                             let (ct, tag_slice) = rec.payload.split_at(rec.payload.len() - 16);
                             let mut tag = [0u8; 16];
                             tag.copy_from_slice(tag_slice);
@@ -514,7 +552,15 @@ fn spawn_loopback_tutk_server(
                                 resp[2..4].copy_from_slice(&AV_VERSION.to_le_bytes());
                                 resp[4] = 0x10;
                                 resp[16..20].copy_from_slice(&20u32.to_le_bytes());
-                                send_appdata(&sock, peer, &resp, &s_key, &s_iv, &mut server_seq1, &session_id);
+                                send_appdata(
+                                    &sock,
+                                    peer,
+                                    &resp,
+                                    &s_key,
+                                    &s_iv,
+                                    &mut server_seq1,
+                                    &session_id,
+                                );
                             } else if let Some(hl_pos) = app.windows(2).position(|w| w == b"HL") {
                                 let hl = &app[hl_pos..];
                                 if hl.len() >= 8 {
@@ -525,27 +571,70 @@ fn spawn_loopback_tutk_server(
                                             let mut p = vec![0u8; 17];
                                             p[0] = 1;
                                             p[1..17].copy_from_slice(&[0x42u8; 16]);
-                                            let io = build_mock_camera_ioctrl(wseq, &build_hl(10001, &p));
+                                            let io = build_mock_camera_ioctrl(
+                                                wseq,
+                                                &build_hl(10001, &p),
+                                            );
                                             wseq += 1;
-                                            send_appdata(&sock, peer, &io, &s_key, &s_iv, &mut server_seq1, &session_id);
+                                            send_appdata(
+                                                &sock,
+                                                peer,
+                                                &io,
+                                                &s_key,
+                                                &s_iv,
+                                                &mut server_seq1,
+                                                &session_id,
+                                            );
                                         }
                                         10002 if !k10003_sent => {
                                             k10003_sent = true;
                                             let info = format!(
                                                 "{{\"connectionRes\":\"1\",\"cameraInfo\":{{\"basicInfo\":{{\"model\":\"{model}\",\"firmware\":\"{fw}\",\"type\":\"normal\"}}}}}}"
                                             );
-                                            let io = build_mock_camera_ioctrl(wseq, &build_hl(10003, info.as_bytes()));
+                                            let io = build_mock_camera_ioctrl(
+                                                wseq,
+                                                &build_hl(10003, info.as_bytes()),
+                                            );
                                             wseq += 1;
-                                            send_appdata(&sock, peer, &io, &s_key, &s_iv, &mut server_seq1, &session_id);
+                                            send_appdata(
+                                                &sock,
+                                                peer,
+                                                &io,
+                                                &s_key,
+                                                &s_iv,
+                                                &mut server_seq1,
+                                                &session_id,
+                                            );
                                         }
                                         10010 if !streamed => {
                                             streamed = true;
-                                            let io = build_mock_camera_ioctrl(wseq, &build_hl(10011, b"ok"));
+                                            let io = build_mock_camera_ioctrl(
+                                                wseq,
+                                                &build_hl(10011, b"ok"),
+                                            );
                                             wseq += 1;
-                                            send_appdata(&sock, peer, &io, &s_key, &s_iv, &mut server_seq1, &session_id);
+                                            send_appdata(
+                                                &sock,
+                                                peer,
+                                                &io,
+                                                &s_key,
+                                                &s_iv,
+                                                &mut server_seq1,
+                                                &session_id,
+                                            );
                                             for (idx, au) in frames.iter().enumerate() {
-                                                let pkt = build_mock_av_video_packet(idx as u32, au, true);
-                                                send_appdata(&sock, peer, &pkt, &s_key, &s_iv, &mut server_seq1, &session_id);
+                                                let pkt = build_mock_av_video_packet(
+                                                    idx as u32, au, true,
+                                                );
+                                                send_appdata(
+                                                    &sock,
+                                                    peer,
+                                                    &pkt,
+                                                    &s_key,
+                                                    &s_iv,
+                                                    &mut server_seq1,
+                                                    &session_id,
+                                                );
                                             }
                                         }
                                         _ => {}
@@ -579,7 +668,11 @@ fn rc_t07_tutk_dtls_loopback_ingest_fw_pinning_and_quarantine() -> TestResult {
     let endpoint = format!("tutk://127.0.0.1:{}/{MOCK_UID}", server.port);
 
     // 1. Fail-closed check: unprovisioned TUTK driver MUST refuse connect without emitting synthetic frames.
-    let entry = manifest_entry("sensor:wyze-front", CameraAdapterKind::Tutk, endpoint.clone())?;
+    let entry = manifest_entry(
+        "sensor:wyze-front",
+        CameraAdapterKind::Tutk,
+        endpoint.clone(),
+    )?;
     let mut unprov = NetworkAdapterDriver::new(&entry);
     assert!(matches!(
         unprov.connect(1),
@@ -609,7 +702,11 @@ fn rc_t07_tutk_dtls_loopback_ingest_fw_pinning_and_quarantine() -> TestResult {
             }
         }
     }
-    assert_eq!(received_frames.len(), 2, "expected 2 live decoded TUTK H.264 frames");
+    assert_eq!(
+        received_frames.len(),
+        2,
+        "expected 2 live decoded TUTK H.264 frames"
+    );
     let fw = drv
         .verified_tutk_firmware()
         .ok_or("verified TUTK firmware identity missing")?;
@@ -617,7 +714,9 @@ fn rc_t07_tutk_dtls_loopback_ingest_fw_pinning_and_quarantine() -> TestResult {
     assert_eq!(fw.firmware, "4.52.17.26");
     assert_eq!(received_frames[0].codec, MediaCodec::H264);
     assert_eq!(received_frames[0].dimensions, [176, 144]);
-    assert!(matches!(received_frames[0].pixels, FramePixelInput::Rgb { ref pixels } if pixels.len() == 176 * 144 * 3));
+    assert!(
+        matches!(received_frames[0].pixels, FramePixelInput::Rgb { ref pixels } if pixels.len() == 176 * 144 * 3)
+    );
     drv.disconnect();
 
     // 3. Adversarial unknown-firmware quarantine (plan §8.8): mismatched firmware fails closed with 0 frames!
@@ -647,7 +746,10 @@ fn rc_t07_tutk_dtls_loopback_ingest_fw_pinning_and_quarantine() -> TestResult {
                 return Err("drifted firmware MUST NEVER emit frames".into());
             }
             SensorDriverEvent::Disconnected(SensorDisconnectReason::DriverError(msg)) => {
-                assert!(msg.contains("quarantine"), "expected quarantine message, got: {msg}");
+                assert!(
+                    msg.contains("quarantine"),
+                    "expected quarantine message, got: {msg}"
+                );
                 quarantined = true;
                 break;
             }
@@ -657,7 +759,10 @@ fn rc_t07_tutk_dtls_loopback_ingest_fw_pinning_and_quarantine() -> TestResult {
             SensorDriverEvent::Idle => thread::sleep(Duration::from_millis(5)),
         }
     }
-    assert!(quarantined, "drifted TUTK firmware did not quarantine fail-closed");
+    assert!(
+        quarantined,
+        "drifted TUTK firmware did not quarantine fail-closed"
+    );
 
     log_step(
         "rc_t07_tutk_dtls_loopback_ingest_fw_pinning_and_quarantine",
@@ -674,7 +779,14 @@ fn rc_t07_tutk_dtls_loopback_ingest_fw_pinning_and_quarantine() -> TestResult {
     Ok(())
 }
 
-fn build_interleaved_rtp(seq: u16, ts: u32, ssrc: u32, pt: u8, marker: bool, payload: &[u8]) -> Vec<u8> {
+fn build_interleaved_rtp(
+    seq: u16,
+    ts: u32,
+    ssrc: u32,
+    pt: u8,
+    marker: bool,
+    payload: &[u8],
+) -> Vec<u8> {
     let rtp_len = 12 + payload.len();
     let mut out = Vec::with_capacity(4 + rtp_len);
     out.push(b'$');
@@ -738,7 +850,14 @@ fn spawn_loopback_rtsps_server(
                 // baseline immediately on seq 101 and delivers every real payload cleanly!
                 let mut seq = 100_u16;
                 for (i, (marker, nal)) in rtp_payloads.iter().enumerate() {
-                    let pkt = build_interleaved_rtp(seq, 90_000 + (i as u32) * 3000, ssrc, 96, *marker, nal);
+                    let pkt = build_interleaved_rtp(
+                        seq,
+                        90_000 + (i as u32) * 3000,
+                        ssrc,
+                        96,
+                        *marker,
+                        nal,
+                    );
                     let _ = tls.write_application_data(&pkt);
                     seq = seq.wrapping_add(1);
                 }
@@ -824,7 +943,8 @@ fn rc_t07_unifi_protect_https_token_refresh_spki_pin_and_rtsps_h264_h265_ingest(
                     body.len()
                 )
             } else {
-                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned()
             };
             let _ = tls.write_application_data(resp.as_bytes());
             let _ = tls.close_notify();
@@ -835,7 +955,10 @@ fn rc_t07_unifi_protect_https_token_refresh_spki_pin_and_rtsps_h264_h265_ingest(
     let entry = manifest_entry(
         "sensor:unifi-g5",
         CameraAdapterKind::UniFiProtect,
-        format!("https://127.0.0.1:{}/proxy/protect/api/cameras", ctrl_addr.port()),
+        format!(
+            "https://127.0.0.1:{}/proxy/protect/api/cameras",
+            ctrl_addr.port()
+        ),
     )?;
     let mut drv = NetworkAdapterDriver::new(&entry)
         .with_vault_credentials(
@@ -847,7 +970,11 @@ fn rc_t07_unifi_protect_https_token_refresh_spki_pin_and_rtsps_h264_h265_ingest(
         .with_unifi_cached_token("expired-stale-token");
     drv.connect(1)
         .map_err(|e| format!("UniFi Protect HTTPS+RTSPS connect: {e:?}"))?;
-    assert_eq!(drv.unifi_token_refreshes(), 1, "expected 1 automatic 401 token refresh");
+    assert_eq!(
+        drv.unifi_token_refreshes(),
+        1,
+        "expected 1 automatic 401 token refresh"
+    );
     assert_eq!(drv.verified_unifi_spki(), Some(pki.leaf_spki));
 
     let mut h264_frame = None;
@@ -981,13 +1108,9 @@ fn rc_t07_onvif_https_media_pullpoint_vendor_claimed_and_leased_ptz_lifecycle() 
             let _ = tcp.set_nonblocking(false);
             let mut rng = LabEntropy::from_seed([0x62; 32]);
             let sk = Ed25519SigningKey::from_seed(leaf_seed);
-            let Ok(mut tls) = Tls13Stream::accept_server_with_alpn(
-                tcp,
-                &chain,
-                &sk,
-                &mut rng,
-                Some(b"http/1.1"),
-            ) else {
+            let Ok(mut tls) =
+                Tls13Stream::accept_server_with_alpn(tcp, &chain, &sk, &mut rng, Some(b"http/1.1"))
+            else {
                 continue;
             };
             let mut req_buf = [0_u8; 8192];
@@ -1045,12 +1168,24 @@ fn rc_t07_onvif_https_media_pullpoint_vendor_claimed_and_leased_ptz_lifecycle() 
     let mut rng = LabEntropy::from_seed([0x63; 32]);
 
     // 1. ONVIF HTTPS Media1 + Media2 discovery over verified RC-19 TLS 1.3
-    let m1 = discover_onvif_media_stream(&transport, "/onvif/media", MediaVersion::Media1, NOW_UNIX_NS, &mut rng)?;
+    let m1 = discover_onvif_media_stream(
+        &transport,
+        "/onvif/media",
+        MediaVersion::Media1,
+        NOW_UNIX_NS,
+        &mut rng,
+    )?;
     assert_eq!(m1.profile_token, "prof-main");
     assert_eq!(m1.stream_uri, "rtsp://127.0.0.1:554/h264");
     assert_eq!(m1.verified_spki, Some(pki.leaf_spki));
 
-    let m2 = discover_onvif_media_stream(&transport, "/onvif/media2", MediaVersion::Media2, NOW_UNIX_NS, &mut rng)?;
+    let m2 = discover_onvif_media_stream(
+        &transport,
+        "/onvif/media2",
+        MediaVersion::Media2,
+        NOW_UNIX_NS,
+        &mut rng,
+    )?;
     assert_eq!(m2.profile_token, "prof-h265");
     assert_eq!(m2.stream_uri, "rtsp://127.0.0.1:554/h265");
 
@@ -1194,7 +1329,10 @@ fn rc_t07_onvif_https_media_pullpoint_vendor_claimed_and_leased_ptz_lifecycle() 
     ) else {
         return Err("expected expired lease refusal".into());
     };
-    assert!(matches!(expired_err, OnvifLiveError::Ptz(PtzLeaseError::Coordinator(_))));
+    assert!(matches!(
+        expired_err,
+        OnvifLiveError::Ptz(PtzLeaseError::Coordinator(_))
+    ));
 
     // 3d. Adversarial concurrent operator override (higher lease fence takes over)!
     let _operator_lease = ptz.acquire_lease(
@@ -1224,7 +1362,10 @@ fn rc_t07_onvif_https_media_pullpoint_vendor_claimed_and_leased_ptz_lifecycle() 
     ) else {
         return Err("expected stale fence refusal".into());
     };
-    assert!(matches!(stale_fence_err, OnvifLiveError::Ptz(PtzLeaseError::Coordinator(_))));
+    assert!(matches!(
+        stale_fence_err,
+        OnvifLiveError::Ptz(PtzLeaseError::Coordinator(_))
+    ));
 
     stop.store(true, Ordering::Relaxed);
     let _ = srv.join();
@@ -1266,15 +1407,32 @@ fn rc_t07_optical_health_smear_defocus_blackout_glare_and_bocpd_telemetry() -> T
             pixels,
         };
         let mut chk = || Ok(());
-        screen_optical_quality_masked_with_checkpoint(frame, OpticalThresholds::default(), &[], &mut chk)
+        screen_optical_quality_masked_with_checkpoint(
+            frame,
+            OpticalThresholds::default(),
+            &[],
+            &mut chk,
+        )
     };
 
     // 1. Sharp high-contrast checkerboard baseline -> clear (no optical findings).
     let sharp: Vec<u8> = (0..h)
-        .flat_map(|y| (0..w).map(move |x| if ((x / 4) + (y / 4)) % 2 == 0 { 200 } else { 40 }))
+        .flat_map(|y| {
+            (0..w).map(move |x| {
+                if ((x / 4) + (y / 4)) % 2 == 0 {
+                    200
+                } else {
+                    40
+                }
+            })
+        })
         .collect();
     let sharp_res = run_screen(&sharp, 1)?;
-    assert!(sharp_res.findings.is_empty(), "sharp scene must have zero optical findings: {:?}", sharp_res.findings);
+    assert!(
+        sharp_res.findings.is_empty(),
+        "sharp scene must have zero optical findings: {:?}",
+        sharp_res.findings
+    );
 
     // 2. Defocus / lens smear (smooth flat luma = 120) -> severe low Laplacian variance finding!
     let smeared = vec![120_u8; n];
@@ -1512,7 +1670,8 @@ fn rc_t07_prometheus_metrics_4cam_load_and_home_assistant_readonly_boundary() ->
     };
     store.update(snapshot.clone());
 
-    let server = PrometheusMetricsServer::start(PrometheusMetricsConfig::loopback(0), store.clone())?;
+    let server =
+        PrometheusMetricsServer::start(PrometheusMetricsConfig::loopback(0), store.clone())?;
     let addr = server.local_addr();
 
     // Concurrent scrapes while snapshot updates simulate 4-camera supervision load.
@@ -1522,18 +1681,32 @@ fn rc_t07_prometheus_metrics_4cam_load_and_home_assistant_readonly_boundary() ->
     assert!(body_resp.starts_with("HTTP/1.1 200 OK\r\n"));
     assert!(body_resp.contains("text/plain; version=0.0.4"));
     for i in 1..=4 {
-        assert!(body_resp.contains(&format!("fss_camera_fps_in{{sensor_id=\"sensor:cam-{i}\"}}")));
-        assert!(body_resp.contains(&format!("fss_camera_streaming{{sensor_id=\"sensor:cam-{i}\"}} 1")));
+        assert!(body_resp.contains(&format!(
+            "fss_camera_fps_in{{sensor_id=\"sensor:cam-{i}\"}}"
+        )));
+        assert!(body_resp.contains(&format!(
+            "fss_camera_streaming{{sensor_id=\"sensor:cam-{i}\"}} 1"
+        )));
     }
     assert!(body_resp.contains("fss_camera_optical_degraded{sensor_id=\"sensor:cam-3\"} 1"));
     assert!(body_resp.contains("fss_camera_bocpd_shifts_total{sensor_id=\"sensor:cam-3\"} 2"));
     assert!(body_resp.contains("fss_daemon_rss_bytes{site_id=\"site:rc-t07-4cam\"}"));
     assert!(body_resp.contains("fss_daemon_leaked_obligations{site_id=\"site:rc-t07-4cam\"} 0"));
-    assert!(!body_resp.contains("Bearer") && !body_resp.contains("password") && !body_resp.contains("secret"));
-    assert!(scrape_ms < 500.0, "loopback /metrics scrape took too long: {scrape_ms:.2} ms");
+    assert!(
+        !body_resp.contains("Bearer")
+            && !body_resp.contains("password")
+            && !body_resp.contains("secret")
+    );
+    assert!(
+        scrape_ms < 500.0,
+        "loopback /metrics scrape took too long: {scrape_ms:.2} ms"
+    );
 
     // Mutating verb MUST return 405 Method Not Allowed!
-    let post_resp = http_raw_request(addr, "POST /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n")?;
+    let post_resp = http_raw_request(
+        addr,
+        "POST /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
+    )?;
     assert!(post_resp.starts_with("HTTP/1.1 405 Method Not Allowed"));
     server.stop();
 
@@ -1546,7 +1719,10 @@ fn rc_t07_prometheus_metrics_4cam_load_and_home_assistant_readonly_boundary() ->
 
     // 3a. Disabled by default -> Err(Disabled)
     let disabled_pub = HomeAssistantPublisher::new(
-        HomeAssistantConfig::disabled(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8123), "127.0.0.1"),
+        HomeAssistantConfig::disabled(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8123),
+            "127.0.0.1",
+        ),
         Some(SecretBytes::new(ha_secret.as_bytes().to_vec())?),
         Some(trust.clone()),
     )?;
@@ -1559,7 +1735,10 @@ fn rc_t07_prometheus_metrics_4cam_load_and_home_assistant_readonly_boundary() ->
         disabled_pub.handle_inbound_control_attempt(b"{\"service\":\"ptz.move\"}"),
         Err(HomeAssistantError::InboundControlForbidden(_))
     ));
-    assert!(!format!("{disabled_pub:?}").contains(ha_secret), "HA token must NEVER appear in Debug");
+    assert!(
+        !format!("{disabled_pub:?}").contains(ha_secret),
+        "HA token must NEVER appear in Debug"
+    );
 
     // 3b. Opt-in outbound read-only MQTT 3.1.1 QoS-0 broker verification (0 SUBSCRIBE frames!)
     let mqtt_listener = TcpListener::bind("127.0.0.1:0")?;

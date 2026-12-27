@@ -75,10 +75,8 @@ struct TempDir {
 impl TempDir {
     fn new(tag: &str) -> TestResult<Self> {
         let seq = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "fss-rct06-adv-{tag}-{}-{seq}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("fss-rct06-adv-{tag}-{}-{seq}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path)?;
         Ok(Self { path })
@@ -253,7 +251,8 @@ fn rc_t06_adversarial_x509_clock_san_pin_ca_and_malformed_der_fail_closed() -> T
 
     // 1. Expired cert (virtual Cx clock > notAfter) -> ERR_TLS_CERT_VERIFY
     {
-        let (addr, h) = spawn_loopback_tls_server(vec![leaf_der.clone(), ca_der.clone()], leaf_seed)?;
+        let (addr, h) =
+            spawn_loopback_tls_server(vec![leaf_der.clone(), ca_der.clone()], leaf_seed)?;
         let cfg = Tls13ClientConfig {
             server_name: "camera.local",
             trust: &trust_ca,
@@ -274,7 +273,8 @@ fn rc_t06_adversarial_x509_clock_san_pin_ca_and_malformed_der_fail_closed() -> T
 
     // 2. Not-yet-valid cert (virtual Cx clock < notBefore) -> ERR_TLS_CERT_VERIFY
     {
-        let (addr, h) = spawn_loopback_tls_server(vec![leaf_der.clone(), ca_der.clone()], leaf_seed)?;
+        let (addr, h) =
+            spawn_loopback_tls_server(vec![leaf_der.clone(), ca_der.clone()], leaf_seed)?;
         let cfg = Tls13ClientConfig {
             server_name: "camera.local",
             trust: &trust_ca,
@@ -289,13 +289,16 @@ fn rc_t06_adversarial_x509_clock_san_pin_ca_and_malformed_der_fail_closed() -> T
             .ok_or("not-yet-valid cert unexpectedly succeeded")?;
         let _ = h.join();
         if err.stable_error_code() != ERR_TLS_CERT_VERIFY {
-            return Err(format!("not-yet-valid cert wrong code: {}", err.stable_error_code()).into());
+            return Err(
+                format!("not-yet-valid cert wrong code: {}", err.stable_error_code()).into(),
+            );
         }
     }
 
     // 3. Wrong DNS hostname -> ERR_TLS_CERT_VERIFY
     {
-        let (addr, h) = spawn_loopback_tls_server(vec![leaf_der.clone(), ca_der.clone()], leaf_seed)?;
+        let (addr, h) =
+            spawn_loopback_tls_server(vec![leaf_der.clone(), ca_der.clone()], leaf_seed)?;
         let cfg = Tls13ClientConfig {
             server_name: "other.example.com",
             trust: &trust_ca,
@@ -316,7 +319,8 @@ fn rc_t06_adversarial_x509_clock_san_pin_ca_and_malformed_der_fail_closed() -> T
 
     // 4. Wrong IP-SAN (`10.0.0.99` vs `IP:127.0.0.1`) -> ERR_TLS_CERT_VERIFY
     {
-        let (addr, h) = spawn_loopback_tls_server(vec![leaf_der.clone(), ca_der.clone()], leaf_seed)?;
+        let (addr, h) =
+            spawn_loopback_tls_server(vec![leaf_der.clone(), ca_der.clone()], leaf_seed)?;
         let cfg = Tls13ClientConfig {
             server_name: "10.0.0.99",
             trust: &trust_ca,
@@ -393,7 +397,11 @@ fn rc_t06_adversarial_x509_clock_san_pin_ca_and_malformed_der_fail_closed() -> T
             .ok_or("untrusted self-signed cert unexpectedly succeeded")?;
         let _ = h.join();
         if err.stable_error_code() != ERR_TLS_CERT_VERIFY {
-            return Err(format!("untrusted self-signed wrong code: {}", err.stable_error_code()).into());
+            return Err(format!(
+                "untrusted self-signed wrong code: {}",
+                err.stable_error_code()
+            )
+            .into());
         }
     }
 
@@ -445,12 +453,15 @@ fn rc_t06_adversarial_x509_clock_san_pin_ca_and_malformed_der_fail_closed() -> T
         if parse_x509_der(&malformed).is_ok() {
             return Err("malformed ASN.1 DER unexpectedly parsed!".into());
         }
-        let verify_err = verify_certificate_chain(&[malformed], &trust_ca, "camera.local", valid_now)
-            .err()
-            .ok_or("malformed DER unexpectedly verified")?;
+        let verify_err =
+            verify_certificate_chain(&[malformed], &trust_ca, "camera.local", valid_now)
+                .err()
+                .ok_or("malformed DER unexpectedly verified")?;
         let tls_err = Tls13Error::Certificate(verify_err);
         if tls_err.stable_error_code() != ERR_TLS_CERT_VERIFY {
-            return Err(format!("malformed DER wrong code: {}", tls_err.stable_error_code()).into());
+            return Err(
+                format!("malformed DER wrong code: {}", tls_err.stable_error_code()).into(),
+            );
         }
     }
 
@@ -553,7 +564,8 @@ fn rc_t06_adversarial_tls12_downgrade_https_redirect_rst_and_slowloris() -> Test
             match connect_tls13_tcp(peer, &cfg, &mut entropy) {
                 Ok(_) => return Err("TLS 1.2 downgrade server unexpectedly succeeded!".into()),
                 Err(Tls13Error::Io(ref e))
-                    if e.kind() == io::ErrorKind::ConnectionRefused && Instant::now() < deadline =>
+                    if e.kind() == io::ErrorKind::ConnectionRefused
+                        && Instant::now() < deadline =>
                 {
                     thread::sleep(Duration::from_millis(25));
                 }
@@ -592,7 +604,9 @@ fn rc_t06_adversarial_tls12_downgrade_https_redirect_rst_and_slowloris() -> Test
         let srv = thread::spawn(move || {
             if let Ok((stream, _)) = listener.accept() {
                 let mut entropy = DeterministicTestEntropy::new([0x72; 32]);
-                if let Ok(mut tls) = Tls13Stream::accept_server(stream, &[cert_der], &sk, &mut entropy) {
+                if let Ok(mut tls) =
+                    Tls13Stream::accept_server(stream, &[cert_der], &sk, &mut entropy)
+                {
                     let mut req = [0_u8; 512];
                     let _ = tls.read(&mut req);
                     let _ = tls.write_all(
@@ -620,10 +634,11 @@ fn rc_t06_adversarial_tls12_downgrade_https_redirect_rst_and_slowloris() -> Test
         let _ = srv.join();
         // FSS transport never silently follows 301 redirects to `http://`; caller sees raw 301
         // and enforces ERR_TLS_DOWNGRADE_REFUSED rather than downgrading transport to plaintext!
-        if !resp_str.contains("301 Moved Permanently")
-            || !resp_str.contains("Location: http://")
-        {
-            return Err(format!("expected raw non-followed 301 downgrade response, got {resp_str}").into());
+        if !resp_str.contains("301 Moved Permanently") || !resp_str.contains("Location: http://") {
+            return Err(format!(
+                "expected raw non-followed 301 downgrade response, got {resp_str}"
+            )
+            .into());
         }
         // Confirm HTTPS->HTTP downgrade classification stays explicit:
         let downgrade_err = Tls13Error::Protocol("HTTPS to HTTP 301 downgrade refused".to_owned());
@@ -689,7 +704,11 @@ fn rc_t06_adversarial_tls12_downgrade_https_redirect_rst_and_slowloris() -> Test
             .err()
             .ok_or("slowloris stall unexpectedly succeeded")?;
         if !err.is_timeout() && t0.elapsed() > Duration::from_secs(2) {
-            return Err(format!("slowloris did not bound cleanly: {err} elapsed={:?}", t0.elapsed()).into());
+            return Err(format!(
+                "slowloris did not bound cleanly: {err} elapsed={:?}",
+                t0.elapsed()
+            )
+            .into());
         }
         let _ = srv.join();
     }

@@ -14,6 +14,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use fss_core::{ContentDigest, DigestAlgorithm, Generation};
+use fss_model_ir::perception_eval_harness::EvalScenarioSlice;
 use fss_qual_sim::model_quality_proof::{
     GATE_080_ID, Gate080ModelQualityExpectedTuple, Gate080ModelQualityProofVerifier,
     Gate080ModelQualityRejection, MAX_WELL_CALIBRATED_BRIER, ModelQualityProofConfig,
@@ -21,7 +22,6 @@ use fss_qual_sim::model_quality_proof::{
     TEST_MODEL_QUALITY_001_ID, run_test_model_quality_001_suite,
     verify_secret_and_media_free_quality_logs,
 };
-use fss_model_ir::perception_eval_harness::EvalScenarioSlice;
 
 fn emit_caplog(step: &str, details_json: &str) {
     println!(
@@ -87,12 +87,12 @@ fn test_model_quality_001_full_family_and_deterministic_rerun() -> Result<(), Bo
     );
 
     // GATE-080 accepts the complete, fresh, calibrated, secret-free manifest.
-    let verdict = Gate080ModelQualityProofVerifier::verify(
-        &run_1,
-        cfg.created_epoch_ms + 5_000,
-        &expected,
-    )?;
-    assert_eq!(verdict.verified_cases, REQUIRED_MODEL_QUALITY_CASE_IDS.len());
+    let verdict =
+        Gate080ModelQualityProofVerifier::verify(&run_1, cfg.created_epoch_ms + 5_000, &expected)?;
+    assert_eq!(
+        verdict.verified_cases,
+        REQUIRED_MODEL_QUALITY_CASE_IDS.len()
+    );
     assert_eq!(verdict.verified_slices, EvalScenarioSlice::ALL.len());
     assert_eq!(verdict.manifest_digest, run_1.manifest_digest);
 
@@ -288,8 +288,7 @@ fn gate080_rejects_expired_partial_skipped_tampered_lab_plane_miscalibrated_and_
     // 13. Non-reproducible semantic divergence rejected.
     let mut diverged = valid.clone();
     diverged.cases[3].semantic_artifact_hash = ContentDigest::sha256(b"diverged-rerun-case3");
-    diverged.cases[3].deterministic_case_digest =
-        diverged.cases[3].compute_deterministic_digest();
+    diverged.cases[3].deterministic_case_digest = diverged.cases[3].compute_deterministic_digest();
     diverged.manifest_digest = diverged.compute_digest();
     assert!(matches!(
         Gate080ModelQualityProofVerifier::verify_deterministic_reproducibility(&valid, &diverged),

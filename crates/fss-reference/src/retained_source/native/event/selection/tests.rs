@@ -2,15 +2,24 @@
 
 use super::*;
 use fss_core::{
-    DecisionPath, EventEvidence, EventId, EventKind, EventState, EvidenceClass, EvidenceEdgeRelation,
-    ProbabilityInterval,
+    DecisionPath, EventEvidence, EventId, EventKind, EventState, EvidenceClass,
+    EvidenceEdgeRelation, ProbabilityInterval,
 };
 
 #[test]
 fn selection_bounds_are_checked_before_scanning() {
-    assert!(matches!(validate_selection(0, &[]), Err(RecordedDecodeError::Limit)));
-    assert!(matches!(validate_selection(5, &[]), Err(RecordedDecodeError::Limit)));
-    assert!(matches!(validate_selection(1, &[0, 1]), Err(RecordedDecodeError::Limit)));
+    assert!(matches!(
+        validate_selection(0, &[]),
+        Err(RecordedDecodeError::Limit)
+    ));
+    assert!(matches!(
+        validate_selection(5, &[]),
+        Err(RecordedDecodeError::Limit)
+    ));
+    assert!(matches!(
+        validate_selection(1, &[0, 1]),
+        Err(RecordedDecodeError::Limit)
+    ));
     assert!(matches!(
         validate_selection(4, &[2, 2]),
         Err(RecordedDecodeError::InvalidReceipt)
@@ -19,8 +28,8 @@ fn selection_bounds_are_checked_before_scanning() {
 }
 
 #[test]
-fn default_selection_gives_each_source_a_frame_before_repeating()
--> Result<(), RecordedDecodeError> {
+fn default_selection_gives_each_source_a_frame_before_repeating() -> Result<(), RecordedDecodeError>
+{
     let candidates = vec![vec![2, 4, 6], vec![1, 3], vec![7]];
     assert_eq!(
         select_frames(&candidates, 4, &[])?,
@@ -97,18 +106,46 @@ fn raw_frame_citations_require_the_exact_digest_and_event_interval()
     let cited = BTreeSet::from([frame]);
     let interval = CaptureInterval::new(TimestampNs(10), TimestampNs(20))?;
     for timestamp in [10, 15, 20] {
-        assert!(matches_cited_frame(&cited, import, interval, TimestampNs(timestamp), frame));
+        assert!(matches_cited_frame(
+            &cited,
+            import,
+            interval,
+            TimestampNs(timestamp),
+            frame
+        ));
         assert!(!matches_cited_frame(
-            &cited, import, interval, TimestampNs(timestamp), uncited,
+            &cited,
+            import,
+            interval,
+            TimestampNs(timestamp),
+            uncited,
         ));
     }
     for timestamp in [9, 21] {
-        assert!(!matches_cited_frame(&cited, import, interval, TimestampNs(timestamp), frame));
+        assert!(!matches_cited_frame(
+            &cited,
+            import,
+            interval,
+            TimestampNs(timestamp),
+            frame
+        ));
     }
     // Repeated bytes identify concrete candidate positions; they do not prove a unique
     // original detector input, so both positions remain eligible inside the interval.
-    assert!(matches_cited_frame(&cited, import, interval, TimestampNs(12), frame));
-    assert!(matches_cited_frame(&cited, import, interval, TimestampNs(18), frame));
+    assert!(matches_cited_frame(
+        &cited,
+        import,
+        interval,
+        TimestampNs(12),
+        frame
+    ));
+    assert!(matches_cited_frame(
+        &cited,
+        import,
+        interval,
+        TimestampNs(18),
+        frame
+    ));
     Ok(())
 }
 
@@ -119,10 +156,34 @@ fn cited_chunk_does_not_expand_the_event_time_window() -> Result<(), fss_core::C
     let frame = ContentDigest::sha256(b"frame inside cited chunk");
     let cited = BTreeSet::from([import]);
     let interval = CaptureInterval::new(TimestampNs(100), TimestampNs(100))?;
-    assert!(matches_cited_frame(&cited, import, interval, TimestampNs(100), frame));
-    assert!(!matches_cited_frame(&cited, import, interval, TimestampNs(99), frame));
-    assert!(!matches_cited_frame(&cited, import, interval, TimestampNs(101), frame));
-    assert!(!matches_cited_frame(&cited, other_import, interval, TimestampNs(100), frame));
+    assert!(matches_cited_frame(
+        &cited,
+        import,
+        interval,
+        TimestampNs(100),
+        frame
+    ));
+    assert!(!matches_cited_frame(
+        &cited,
+        import,
+        interval,
+        TimestampNs(99),
+        frame
+    ));
+    assert!(!matches_cited_frame(
+        &cited,
+        import,
+        interval,
+        TimestampNs(101),
+        frame
+    ));
+    assert!(!matches_cited_frame(
+        &cited,
+        other_import,
+        interval,
+        TimestampNs(100),
+        frame
+    ));
     Ok(())
 }
 
@@ -159,7 +220,11 @@ fn sensor_bound_citations_cannot_move_between_cameras() -> Result<(), fss_core::
             edge(a_frame, Some(a_frame), Some(identity(&a))),
             edge(b_frame, Some(b_frame), Some(identity(&b))),
             edge(shared, Some(shared), None),
-            edge(ContentDigest::sha256(b"no source"), None, Some(identity(&a))),
+            edge(
+                ContentDigest::sha256(b"no source"),
+                None,
+                Some(identity(&a)),
+            ),
             edge(a_frame, Some(a_frame), Some(identity(&a))),
         ],
         model_receipts: vec![],
@@ -170,7 +235,13 @@ fn sensor_bound_citations_cannot_move_between_cameras() -> Result<(), fss_core::
             abstention_reason: None,
         },
     };
-    assert_eq!(cited_for_sensor(&event, &a), BTreeSet::from([a_frame, shared]));
-    assert_eq!(cited_for_sensor(&event, &b), BTreeSet::from([b_frame, shared]));
+    assert_eq!(
+        cited_for_sensor(&event, &a),
+        BTreeSet::from([a_frame, shared])
+    );
+    assert_eq!(
+        cited_for_sensor(&event, &b),
+        BTreeSet::from([b_frame, shared])
+    );
     Ok(())
 }

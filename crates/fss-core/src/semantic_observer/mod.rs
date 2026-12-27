@@ -832,9 +832,7 @@ mod tests {
             supports_world: Some("world:person_fallen".to_owned()),
             falsifier_hint: Some("Person stands up and exits normally.".to_owned()),
             allow_abstain: true,
-            calibration_key: Some(
-                "obs_cal:v1:0123456789abcdef0123456789abcdef".to_owned(),
-            ),
+            calibration_key: Some("obs_cal:v1:0123456789abcdef0123456789abcdef".to_owned()),
         }
     }
 
@@ -849,9 +847,7 @@ mod tests {
         let heatmap = QuantizedHeatmap2d {
             width: 4,
             height: 4,
-            cells_u16: vec![
-                0, 0, 0, 0, 0, 65_535, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            ],
+            cells_u16: vec![0, 0, 0, 0, 0, 65_535, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             mask_applied: true,
             renormalized_over_unmasked: true,
             mask_binding_digest: ContentDigest::sha256(b"mask:v1"),
@@ -1014,8 +1010,14 @@ mod tests {
     #[test]
     fn question_contract_round_trip_and_deterministic_digest() -> TestResult {
         let mut criteria = BTreeMap::new();
-        let _ = criteria.insert("fully_closed".to_owned(), Some("Door touches floor.".to_owned()));
-        let _ = criteria.insert("partially_open".to_owned(), Some("Visible opening.".to_owned()));
+        let _ = criteria.insert(
+            "fully_closed".to_owned(),
+            Some("Door touches floor.".to_owned()),
+        );
+        let _ = criteria.insert(
+            "partially_open".to_owned(),
+            Some("Visible opening.".to_owned()),
+        );
         let mut subset = BTreeSet::new();
         let _ = subset.insert("partially_open".to_owned());
 
@@ -1180,7 +1182,10 @@ mod tests {
         };
         let inj_err = split_contract.validate();
         assert_eq!(
-            inj_err.as_ref().err().map(ObserverContractError::error_code),
+            inj_err
+                .as_ref()
+                .err()
+                .map(ObserverContractError::error_code),
             Some(ERR_OBSERVER_INJECTION_001)
         );
 
@@ -1191,7 +1196,10 @@ mod tests {
         };
         let bio_err = bio_contract.validate();
         assert_eq!(
-            bio_err.as_ref().err().map(ObserverContractError::error_code),
+            bio_err
+                .as_ref()
+                .err()
+                .map(ObserverContractError::error_code),
             Some(ERR_OBSERVER_BIOMETRIC_001)
         );
 
@@ -1307,10 +1315,7 @@ mod tests {
         // Points strictly inside top/bottom padding bars return None, clamped returns 0 / 1_000_000.
         assert_eq!(tf.invert_point_ppm(500_000, 100_000), None);
         assert_eq!(tf.invert_point_ppm(500_000, 900_000), None);
-        assert_eq!(
-            tf.invert_point_ppm_clamped(500_000, 100_000)?,
-            (500_000, 0)
-        );
+        assert_eq!(tf.invert_point_ppm_clamped(500_000, 100_000)?, (500_000, 0));
         assert_eq!(
             tf.invert_point_ppm_clamped(500_000, 900_000)?,
             (500_000, 1_000_000)
@@ -1431,7 +1436,10 @@ mod tests {
             reference_fps_milli: 1_000,
             min_billable_session_secs: 60,
         };
-        assert_eq!(stream_card.estimate_call_micro_usd(0, 0, None, 1, 10)?, 60_000);
+        assert_eq!(
+            stream_card.estimate_call_micro_usd(0, 0, None, 1, 10)?,
+            60_000
+        );
         assert_eq!(stream_card.estimate_call_micro_usd(0, 0, None, 0, 0)?, 0);
 
         let mut budget = ObserverMonetaryBudget {
@@ -1604,9 +1612,8 @@ mod tests {
         );
 
         // 2. Standalone empty (and unsafe) ChoiceSubsetSum keys are refused fail-closed.
-        let empty_key_proj = HypothesisTargetProjection::ChoiceSubsetSum(BTreeSet::from([
-            String::new(),
-        ]));
+        let empty_key_proj =
+            HypothesisTargetProjection::ChoiceSubsetSum(BTreeSet::from([String::new()]));
         assert_eq!(
             empty_key_proj.validate_standalone(),
             Err(ObserverContractError::Sanitize {
@@ -1869,8 +1876,12 @@ mod tests {
 
         // 5. Principal authorization boundary, terminal epoch semantics, and pre-publication
         //    staging framing round-trip.
-        assert!(v2_ledger.is_principal_authorized(&PrincipalId::parse("principal:local-operator")?));
-        assert!(!v2_ledger.is_principal_authorized(&PrincipalId::parse("principal:viewer-readonly")?));
+        assert!(
+            v2_ledger.is_principal_authorized(&PrincipalId::parse("principal:local-operator")?)
+        );
+        assert!(
+            !v2_ledger.is_principal_authorized(&PrincipalId::parse("principal:viewer-readonly")?)
+        );
 
         let mut reset_rec = make_beat(3);
         reset_rec.kind = ObserverOutcomeKind::CameraReset;
@@ -1928,7 +1939,10 @@ mod tests {
             receipt_digest: Some(ContentDigest::sha256(b"beat-receipt-9")),
         };
         let stage_bytes = stage.encode_framed()?;
-        assert_eq!(ObserverOutcomeStageRecord::decode_framed(&stage_bytes)?, stage);
+        assert_eq!(
+            ObserverOutcomeStageRecord::decode_framed(&stage_bytes)?,
+            stage
+        );
         let mut stage_corrupt = stage_bytes.clone();
         stage_corrupt[12] ^= 0xFF;
         assert_eq!(

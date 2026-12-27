@@ -143,7 +143,8 @@ fn discover_rustc_deps() -> TestResult<RustcDeps> {
             break;
         }
     }
-    let profile_dir = profile_dir.ok_or("could not locate Cargo profile directory from current_exe")?;
+    let profile_dir =
+        profile_dir.ok_or("could not locate Cargo profile directory from current_exe")?;
 
     // Classic `deps/` directory if present.
     let classic_deps = profile_dir.join("deps");
@@ -204,10 +205,7 @@ fn discover_rustc_deps() -> TestResult<RustcDeps> {
 }
 
 fn compile_snippet(deps: &RustcDeps, name: &str, source: &str) -> TestResult<(bool, String)> {
-    let scratch = std::env::temp_dir().join(format!(
-        "fss-rct12-cf-{name}-{}",
-        std::process::id()
-    ));
+    let scratch = std::env::temp_dir().join(format!("fss-rct12-cf-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&scratch);
     fs::create_dir_all(&scratch)?;
     let src_path = scratch.join(format!("{name}.rs"));
@@ -371,7 +369,9 @@ pub fn bypass_egress(raw: &SealedRawFrame, guard: &MaskEpochGuard, policy: &Egre
             stderr.as_bytes(),
             "pass",
             None,
-            &format!("rustc rejected bypass `{case_name}` with expected error code in {expected_codes:?}"),
+            &format!(
+                "rustc rejected bypass `{case_name}` with expected error code in {expected_codes:?}"
+            ),
         )?;
     }
 

@@ -22,13 +22,13 @@ use fss_reference::scenario_receipt_verifier::{
     ERR_SCENARIO_VERIFY_OMITTED_EFFECT, ERR_SCENARIO_VERIFY_OMITTED_WARNING,
     ERR_SCENARIO_VERIFY_PRINCIPAL_DIFF, ERR_SCENARIO_VERIFY_PRIVATE_CTX,
     ERR_SCENARIO_VERIFY_READONLY, ERR_SCENARIO_VERIFY_SWAPPED_ROOT,
-    ERR_SCENARIO_VERIFY_TIMELINE_MERGE, ERR_SCENARIO_VERIFY_VIEW_BUDGET,
-    ERR_SCENARIO_VERIFY_WIRE, ERR_SCENARIO_VERIFY_WORK_BUDGET, ERR_SCENARIO_VERIFY_WRITER_RACE,
-    EXPECTED_OPERATION_COUNT, EXPECTED_SCENARIO_COUNT, EXPECTED_VIEW_COUNT, ScenarioDisposition,
-    ScenarioReceiptWireV2, ScenarioRegistries, WriterCommitRecord,
-    build_canonical_15_scenario_bundles, decode_fssr_receipt, downgrade_fssr_v2_to_v1_checked,
-    expected_anchor_for, publish_scenario_root, run_full_15_scenario_cold_matrix,
-    upgrade_fssr_v1_to_v2, verify_published_scenario_cold,
+    ERR_SCENARIO_VERIFY_TIMELINE_MERGE, ERR_SCENARIO_VERIFY_VIEW_BUDGET, ERR_SCENARIO_VERIFY_WIRE,
+    ERR_SCENARIO_VERIFY_WORK_BUDGET, ERR_SCENARIO_VERIFY_WRITER_RACE, EXPECTED_OPERATION_COUNT,
+    EXPECTED_SCENARIO_COUNT, EXPECTED_VIEW_COUNT, ScenarioDisposition, ScenarioReceiptWireV2,
+    ScenarioRegistries, WriterCommitRecord, build_canonical_15_scenario_bundles,
+    decode_fssr_receipt, downgrade_fssr_v2_to_v1_checked, expected_anchor_for,
+    publish_scenario_root, run_full_15_scenario_cold_matrix, upgrade_fssr_v1_to_v2,
+    verify_published_scenario_cold,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -42,10 +42,8 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "fss-rc-t41-{label}-{}-{id}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("fss-rc-t41-{label}-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir)?;
         Ok(Self(dir))
@@ -120,12 +118,8 @@ fn swap_valid_root_all_15_scenarios_refused() -> TestResult {
     let t0 = Instant::now();
     let reg = load_registries()?;
     let tmp = TempDir::new("swap-15")?;
-    let report = run_full_15_scenario_cold_matrix(
-        tmp.path(),
-        &reg,
-        BASE_NS,
-        "principal:cold-auditor-swap",
-    )?;
+    let report =
+        run_full_15_scenario_cold_matrix(tmp.path(), &reg, BASE_NS, "principal:cold-auditor-swap")?;
     assert_eq!(report.substitution_refusals.len(), EXPECTED_SCENARIO_COUNT);
     for (id, code) in &report.substitution_refusals {
         assert_eq!(
@@ -462,9 +456,15 @@ fn effect_authority_in_handoff_private_cache_and_view_budget_refused() -> TestRe
     let mut warm_ctx = ctx.clone();
     warm_ctx.reader_cache_entries = 1;
     assert_eq!(
-        verify_published_scenario_cold(tmp_good.path(), &r_good.slot_name, &a_good, &reg, &warm_ctx)
-            .expect_err("warm cache must fail")
-            .code,
+        verify_published_scenario_cold(
+            tmp_good.path(),
+            &r_good.slot_name,
+            &a_good,
+            &reg,
+            &warm_ctx
+        )
+        .expect_err("warm cache must fail")
+        .code,
         ERR_SCENARIO_VERIFY_CACHE
     );
 
@@ -550,8 +550,9 @@ fn cooperative_cx_cancellation_and_work_budget_refused() -> TestResult {
     // Cooperative cancel at cold_custody_audit
     let mut cancel_ctx = ColdVerifyContext::cold_auditor("principal:cold-cancel", BASE_NS + 1_000);
     cancel_ctx.cancel_at_stage = Some("cold_custody_audit".to_owned());
-    let err_cancel = verify_published_scenario_cold(tmp.path(), &r.slot_name, &a, &reg, &cancel_ctx)
-        .expect_err("cooperative cancellation must stop verification");
+    let err_cancel =
+        verify_published_scenario_cold(tmp.path(), &r.slot_name, &a, &reg, &cancel_ctx)
+            .expect_err("cooperative cancellation must stop verification");
     assert_eq!(err_cancel.code, ERR_SCENARIO_VERIFY_CANCELLED);
 
     // Bounded work budget exhaustion
@@ -644,7 +645,10 @@ fn authorized_cold_replay_and_independent_restarted_consumer_parity() -> TestRes
         );
     }
     for (view_id, vc) in &rep_a.view_counters {
-        assert!(vc.projections_verified >= 1, "view {view_id} must be verified");
+        assert!(
+            vc.projections_verified >= 1,
+            "view {view_id} must be verified"
+        );
         assert!(vc.principal_diffs_justified >= 1);
         assert!(vc.priced_recovery_handles_verified >= 1);
     }

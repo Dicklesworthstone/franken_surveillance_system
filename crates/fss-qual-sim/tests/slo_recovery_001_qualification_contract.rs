@@ -18,14 +18,14 @@ use fss_core::ContentDigest;
 use fss_qual_sim::slo_ingest_001::sha256_prefixed_hex;
 use fss_qual_sim::slo_recovery_001::{
     DEFAULT_DECLARED_BACKLOG_LIMIT, DerivedIndexDisposition, Gate040RecoveryExpectedScope,
-    Gate040RecoveryRejection, REQUIRED_RECOVERY_REGIMES, RECOVERY_RECEIPT_FORMAT_V1,
-    RECOVERY_RECEIPT_FORMAT_V2, RecoveryProfileBounds, RecoveryQualificationError,
+    Gate040RecoveryRejection, RECOVERY_RECEIPT_FORMAT_V1, RECOVERY_RECEIPT_FORMAT_V2,
+    REQUIRED_RECOVERY_REGIMES, RecoveryProfileBounds, RecoveryQualificationError,
     RecoveryReceiptRecord, RecoveryTrialDisposition, RecoveryTrialRegime, SLO_RECOVERY_001_BEAD_ID,
     SLO_RECOVERY_001_CHECKPOINT_COST_ID, SLO_RECOVERY_001_GATE_ID, SLO_RECOVERY_001_ID,
     SLO_RECOVERY_001_MEASUREMENT_SURFACE, SLO_RECOVERY_001_REPLAY_COST_ID,
-    SLO_RECOVERY_001_TARGET_STATEMENT, SloRecovery001FixtureSpec,
-    SloRecovery001PublicStatus, SloRecovery001QualificationManifest,
-    run_reference_slo_recovery_001_campaign, verify_slo_recovery_001_gate_040,
+    SLO_RECOVERY_001_TARGET_STATEMENT, SloRecovery001FixtureSpec, SloRecovery001PublicStatus,
+    SloRecovery001QualificationManifest, run_reference_slo_recovery_001_campaign,
+    verify_slo_recovery_001_gate_040,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -75,9 +75,7 @@ fn escape_json(value: &str) -> String {
     out
 }
 
-fn emit_stage_jsonl(
-    manifest: &SloRecovery001QualificationManifest,
-) -> TestResult {
+fn emit_stage_jsonl(manifest: &SloRecovery001QualificationManifest) -> TestResult {
     let Ok(path) = std::env::var("FSS_RC_T35_JSONL") else {
         return Ok(());
     };
@@ -142,7 +140,10 @@ fn slo_recovery_001_registry_provenance_and_cost_bounds_match_normative_files() 
     assert_eq!(bounds.checkpoint_storage_ops, 8);
     assert_eq!(bounds.replay_max_bytes, 1_048_576);
     assert_eq!(bounds.replay_storage_ops, 16);
-    assert_eq!(bounds.max_replay_tail_batches, DEFAULT_DECLARED_BACKLOG_LIMIT);
+    assert_eq!(
+        bounds.max_replay_tail_batches,
+        DEFAULT_DECLARED_BACKLOG_LIMIT
+    );
 
     // Refusal before positive path: absent cost row or zero limits fail closed.
     assert!(matches!(
@@ -239,7 +240,10 @@ fn slo_recovery_001_reference_campaign_is_deterministic_and_passes_gate_040() ->
         t_p1.replayed_tail_batches,
         DEFAULT_DECLARED_BACKLOG_LIMIT + 1
     );
-    assert_eq!(t_p1.disposition, RecoveryTrialDisposition::RefusedFailClosed);
+    assert_eq!(
+        t_p1.disposition,
+        RecoveryTrialDisposition::RefusedFailClosed
+    );
 
     // Check versioned FSRC v2 receipt persistence + rollback on recovered trial state.
     let receipt = RecoveryReceiptRecord {

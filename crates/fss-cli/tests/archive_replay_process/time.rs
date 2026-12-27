@@ -73,9 +73,12 @@ fn timed_hevc(name: &str) -> Test<(PathBuf, ReplayReceipt)> {
 fn query_help_exposes_explicit_era_pins_and_bounded_historical_time() -> Test {
     let _serial = serial();
     for args in [vec!["help"], vec!["query-replay-utc", "--help"]] {
-        let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-archive"))
-            .args(args)
-            .output()?;
+        let output = Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-archive",
+        ))
+        .args(args)
+        .output()?;
         assert!(output.status.success());
         assert!(output.stderr.is_empty());
         let help = String::from_utf8(output.stdout)?;

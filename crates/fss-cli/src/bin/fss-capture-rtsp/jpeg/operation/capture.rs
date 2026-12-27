@@ -329,7 +329,9 @@ pub(super) fn run(
                             if !archive.media_ready() {
                                 return Err(STATE);
                             }
-                            media(event, None, options, owner, out, report, decode, work, privacy)?
+                            media(
+                                event, None, options, owner, out, report, decode, work, privacy,
+                            )?
                         }
                         JpegClientPoll::AuthenticationRequired { .. } => {
                             request(&mut connection, None, &authority, &mut entropy, report)?
@@ -378,7 +380,9 @@ pub(super) fn run(
                                 if !archive.media_ready() {
                                     return Err(STATE);
                                 }
-                                media(event, None, options, owner, out, report, decode, work, privacy)?;
+                                media(
+                                    event, None, options, owner, out, report, decode, work, privacy,
+                                )?;
                             }
                             return if report.pictures >= options.frames {
                                 Ok(())

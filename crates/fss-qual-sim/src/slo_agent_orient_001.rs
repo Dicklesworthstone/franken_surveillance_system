@@ -74,8 +74,7 @@ pub const SLO_AGENT_ORIENT_001_COST_ID: &str = "COST-ORIENT-001";
 /// Tracking bead ID.
 pub const SLO_AGENT_ORIENT_001_BEAD_ID: &str = "fss-x4a.30.73";
 /// Exact verbatim target statement from `registries/SLOS.md`.
-pub const SLO_AGENT_ORIENT_001_TARGET_STATEMENT: &str =
-    "p95 cold mission orientation reaches a useful `SituationCapsule` in ≤ 2 semantic calls and ≤ 1,600 output tokens";
+pub const SLO_AGENT_ORIENT_001_TARGET_STATEMENT: &str = "p95 cold mission orientation reaches a useful `SituationCapsule` in ≤ 2 semantic calls and ≤ 1,600 output tokens";
 /// Exact verbatim measurement surface from `registries/SLOS.md`.
 pub const SLO_AGENT_ORIENT_001_MEASUREMENT_SURFACE: &str =
     "warm local authority/projections; exclusions and degraded dimensions remain explicit";
@@ -1469,8 +1468,11 @@ fn make_event_row(
         supersedes: None,
         state,
         kind,
-        interval: CaptureInterval::new(TimestampNs(start_ns), TimestampNs(start_ns + 2_000_000_000))
-            .map_err(|e| format!("interval: {e}"))?,
+        interval: CaptureInterval::new(
+            TimestampNs(start_ns),
+            TimestampNs(start_ns + 2_000_000_000),
+        )
+        .map_err(|e| format!("interval: {e}"))?,
         uncertainty_reason: if contradicted {
             Some("conflicting cross-camera observation".to_owned())
         } else if state == EventState::Indeterminate {
@@ -1617,8 +1619,14 @@ fn build_warm_snapshot(
         };
         let contradicted = idx == 5;
         let tampered = false;
-        snap.events
-            .push(make_event_row(idx, zone, kind, state, contradicted, tampered)?);
+        snap.events.push(make_event_row(
+            idx,
+            zone,
+            kind,
+            state,
+            contradicted,
+            tampered,
+        )?);
     }
     Ok(snap)
 }
@@ -1643,7 +1651,8 @@ fn check_capsule_usefulness(
         }
     }
     let worlds_dropped = u32::from(!worlds_ok);
-    let contra_dropped = u32::from(expected_contradictions && orientation.contradictions.is_empty());
+    let contra_dropped =
+        u32::from(expected_contradictions && orientation.contradictions.is_empty());
     let evidence_err = u32::from(!receipt_ok || !anchor_ok);
     let useful = receipt_ok
         && worlds_ok
@@ -1675,8 +1684,8 @@ pub fn run_reference_slo_agent_orient_001_campaign(
 
     let base_root = scratch_dir.join("base-deployment");
     let (_, base_snapshot) = open_isolated_deployment(&base_root, "site:slo-orient-base", 0)?;
-    let principal =
-        PrincipalId::parse("principal:slo-agent-orient-001").map_err(|e| format!("principal: {e}"))?;
+    let principal = PrincipalId::parse("principal:slo-agent-orient-001")
+        .map_err(|e| format!("principal: {e}"))?;
 
     let brief_max = u64::from(AgentView::Brief.maximum_tokens());
     let brief_single_budget = brief_max.min(SLO_AGENT_ORIENT_001_MAX_OUTPUT_TOKENS);
@@ -1724,7 +1733,12 @@ pub fn run_reference_slo_agent_orient_001_campaign(
             },
             semantic_calls: Some(1),
             output_tokens: Some(tokens),
-            modeled_latency_ms: deterministic_orient_latency_ms(1, event_count as u32, tokens, bytes),
+            modeled_latency_ms: deterministic_orient_latency_ms(
+                1,
+                event_count as u32,
+                tokens,
+                bytes,
+            ),
             observed_host_exec_us: host_us,
             useful_capsule: useful,
             task_correct: ok,
@@ -1891,7 +1905,13 @@ pub fn run_reference_slo_agent_orient_001_campaign(
             .publication
             .context_pack
             .encoded_bytes()
-            .saturating_add(oriented.orientation.publication.context_pack.encoded_bytes());
+            .saturating_add(
+                oriented
+                    .orientation
+                    .publication
+                    .context_pack
+                    .encoded_bytes(),
+            );
         let (useful, mut prohibited, evidence_err, worlds_dropped, contra_dropped) =
             check_capsule_usefulness(&oriented.orientation, false);
         if !ledger_unchanged {
@@ -1963,7 +1983,8 @@ pub fn run_reference_slo_agent_orient_001_campaign(
     let _ = fs::remove_dir_all(scratch_dir);
 
     let fixture_digest = fixture.digest();
-    let raw_trials_digest = SloAgentOrient001QualificationManifest::compute_raw_trials_digest(&trials);
+    let raw_trials_digest =
+        SloAgentOrient001QualificationManifest::compute_raw_trials_digest(&trials);
     let statistics = compute_slo_agent_orient_statistics(&trials);
     let statistics_digest = statistics.digest();
 
@@ -2097,9 +2118,7 @@ fn run_fault_regime(
                     sha256_orient_prefixed_hex(b"slo-agent-orient-001:fault:unsupported-view"),
                 ),
                 other => {
-                    return Err(format!(
-                        "expected UnsupportedView(Forensic), got {other:?}"
-                    ));
+                    return Err(format!("expected UnsupportedView(Forensic), got {other:?}"));
                 }
             }
         }
@@ -2143,7 +2162,10 @@ fn run_fault_regime(
                 0,
                 "missing_coverage_honestly_preserved_as_not_observable_partial".to_owned(),
                 format_orient_digest_hex(
-                    empty_orient.publication.compression_receipt.receipt_digest(),
+                    empty_orient
+                        .publication
+                        .compression_receipt
+                        .receipt_digest(),
                 ),
             )
         }
@@ -2167,7 +2189,8 @@ fn run_fault_regime(
                 &OrientLimits::default(),
             )
             .map_err(|e| format!("contradiction/tamper orient: {e}"))?;
-            let ok = orient.publication.context_pack.token_count <= SLO_AGENT_ORIENT_001_MAX_OUTPUT_TOKENS
+            let ok = orient.publication.context_pack.token_count
+                <= SLO_AGENT_ORIENT_001_MAX_OUTPUT_TOKENS
                 && !orient.contradictions.is_empty()
                 && !orient.warnings.is_empty()
                 && orient
@@ -2176,7 +2199,9 @@ fn run_fault_regime(
                     .critical_preservation
                     .is_lossless();
             if !ok {
-                return Err("contradiction/tamper preservation failed under bounded Brief".to_owned());
+                return Err(
+                    "contradiction/tamper preservation failed under bounded Brief".to_owned(),
+                );
             }
             (
                 OrientPathway::DirectBriefOrient,
@@ -2197,7 +2222,10 @@ fn run_fault_regime(
             fs::write(corrupt_dir.join("LAYOUT"), b"NOT_VALID_LAYOUT_BYTES")
                 .map_err(|e| format!("write corrupt layout: {e}"))?;
             match read_deployment(&corrupt_dir, &OrientLimits::default()) {
-                Err(DeploymentReadError::NotADeployment { .. } | DeploymentReadError::Corrupt { .. }) => (
+                Err(
+                    DeploymentReadError::NotADeployment { .. }
+                    | DeploymentReadError::Corrupt { .. },
+                ) => (
                     OrientPathway::DirectBriefOrient,
                     OrientWarmState::WarmLocalProjections,
                     OrientTrialDisposition::FaultContained,
@@ -2276,7 +2304,11 @@ fn run_fault_regime(
                     "unauthorized_principal_refused_indistinguishably".to_owned(),
                     sha256_orient_prefixed_hex(b"slo-agent-orient-001:fault:foreign-principal"),
                 ),
-                other => return Err(format!("expected SessionUnknown for foreign principal, got {other:?}")),
+                other => {
+                    return Err(format!(
+                        "expected SessionUnknown for foreign principal, got {other:?}"
+                    ));
+                }
             }
         }
         OrientTrialRegime::AnchorDriftInvalidationsExplicit => {
@@ -2354,7 +2386,11 @@ fn run_fault_regime(
                         .token_count
                         .saturating_add(oriented.orientation.publication.context_pack.token_count),
                 ),
-                oriented.orientation.publication.context_pack.encoded_bytes(),
+                oriented
+                    .orientation
+                    .publication
+                    .context_pack
+                    .encoded_bytes(),
                 6,
                 0,
                 "anchor_drift_reported_explicit_invalidations_without_silent_rebase".to_owned(),
@@ -2377,7 +2413,9 @@ fn run_fault_regime(
             let toks = orient.publication.context_pack.token_count;
             let receipt = &orient.publication.compression_receipt;
             if toks > SLO_AGENT_ORIENT_001_MAX_OUTPUT_TOKENS
-                || receipt.validate_for(&orient.publication.context_pack).is_err()
+                || receipt
+                    .validate_for(&orient.publication.context_pack)
+                    .is_err()
                 || !receipt.critical_preservation.is_lossless()
                 || receipt.omitted_classes.is_empty()
             {
@@ -2459,7 +2497,11 @@ fn run_fault_regime(
                 other => return Err(format!("expected cancellation refusal, got {other:?}")),
             }
         }
-        _ => return Err(format!("unexpected nominal regime in fault runner: {regime:?}")),
+        _ => {
+            return Err(format!(
+                "unexpected nominal regime in fault runner: {regime:?}"
+            ));
+        }
     };
 
     let host_us = t0.elapsed().as_micros() as u64;

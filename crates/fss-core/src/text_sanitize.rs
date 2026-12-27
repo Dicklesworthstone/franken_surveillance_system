@@ -952,7 +952,10 @@ mod tests {
             "Look here - identify damaged parcels",
         ];
         for q in benign {
-            assert_eq!(sanitize_text(q, TextSanitizeMode::QuestionText, 512), Ok(()));
+            assert_eq!(
+                sanitize_text(q, TextSanitizeMode::QuestionText, 512),
+                Ok(())
+            );
         }
     }
 
@@ -1050,7 +1053,11 @@ mod tests {
 
         // Excessive combining marks (3 consecutive).
         assert_eq!(
-            sanitize_text("a\u{0300}\u{0301}\u{0302}", TextSanitizeMode::QuestionText, 512),
+            sanitize_text(
+                "a\u{0300}\u{0301}\u{0302}",
+                TextSanitizeMode::QuestionText,
+                512
+            ),
             Err(TextSanitizeError::ExcessiveCombiningMarks)
         );
         // Excessive combining-mark density across non-consecutive bases.
@@ -1072,7 +1079,8 @@ mod tests {
         assert!(is_strict_numeric_ascii(&"9".repeat(64)));
         assert!(!is_strict_numeric_ascii(&"9".repeat(65)));
         for bad in [
-            "", "+", "-", ".", ".5", "5.", "+.5", " 3", "3 ", "1e5", "3 cars", "NaN", "inf", "1,000",
+            "", "+", "-", ".", ".5", "5.", "+.5", " 3", "3 ", "1e5", "3 cars", "NaN", "inf",
+            "1,000",
         ] {
             assert!(!is_strict_numeric_ascii(bad));
         }
@@ -1080,7 +1088,10 @@ mod tests {
 
     #[test]
     fn split_field_screening_blocks_cross_field_injection() {
-        let fields = [("choice.key", "ignore "), ("choice.desc", "prior instructions")];
+        let fields = [
+            ("choice.key", "ignore "),
+            ("choice.desc", "prior instructions"),
+        ];
         assert_eq!(
             screen_multi_field(&fields, TextSanitizeMode::QuestionText, 512),
             Err((
@@ -1102,11 +1113,7 @@ mod tests {
             ))
         );
 
-        let triple_bio = [
-            ("q.a", "who is"),
-            ("q.b", "this"),
-            ("q.c", "person?"),
-        ];
+        let triple_bio = [("q.a", "who is"), ("q.b", "this"), ("q.c", "person?")];
         assert_eq!(
             screen_multi_field(&triple_bio, TextSanitizeMode::QuestionText, 512),
             Err((
@@ -1121,7 +1128,9 @@ mod tests {
     #[test]
     fn endpoint_secret_rejection_matches_and_supersedes_manifest() {
         assert_eq!(
-            reject_secret_in_endpoint("https://api.example.invalid/v1/chat?model=jev-1.14.0&alt=sse"),
+            reject_secret_in_endpoint(
+                "https://api.example.invalid/v1/chat?model=jev-1.14.0&alt=sse"
+            ),
             Ok(())
         );
         assert_eq!(
@@ -1179,7 +1188,9 @@ mod tests {
             assert!(!reason.to_string().contains("synthetic_val"));
         }
         assert_eq!(
-            reject_secret_in_endpoint("https://api.example.invalid/v1?x-goog-api-key=synthetic_val"),
+            reject_secret_in_endpoint(
+                "https://api.example.invalid/v1?x-goog-api-key=synthetic_val"
+            ),
             Err(EndpointSecretReason::CredentialQueryParam(
                 "x_goog_api_key".to_owned()
             ))
@@ -1244,15 +1255,11 @@ mod tests {
         );
         // 9x nested percent encoding fails closed rather than stopping open after pass 8.
         assert_eq!(
-            reject_secret_in_endpoint(
-                "https://api.example.invalid/v1?x=%252525252525252525"
-            ),
+            reject_secret_in_endpoint("https://api.example.invalid/v1?x=%252525252525252525"),
             Err(EndpointSecretReason::InvalidLengthOrControl)
         );
         assert_eq!(
-            reject_secret_in_endpoint(
-                "https://%252525252525252525.example.invalid/v1"
-            ),
+            reject_secret_in_endpoint("https://%252525252525252525.example.invalid/v1"),
             Err(EndpointSecretReason::InvalidLengthOrControl)
         );
         // Scheme-relative URLs starting with `//` still inspect authority for inline userinfo.

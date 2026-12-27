@@ -275,7 +275,9 @@ pub fn video_rgb_receipt_with_matrix(
 ) -> RgbDecodeReceipt {
     let mut e = CanonicalEncoder::new();
     e.text(VIDEO_RGB_RECEIPT_DOMAIN);
-    e.digest(ContentDigest::sha256(matrix.transform_identity().as_bytes()));
+    e.digest(ContentDigest::sha256(
+        matrix.transform_identity().as_bytes(),
+    ));
     e.digest(codec_receipt);
     e.digest(i420);
     RgbDecodeReceipt {
@@ -339,30 +341,87 @@ mod tests {
     fn bt709_and_full_range_matrices_reconstruct_primaries_accurately()
     -> Result<(), RecordedDecodeError> {
         // BT.709 limited-range white/black/RGB primaries.
-        assert_eq!(ycbcr_to_rgb(235, 128, 128, VideoColorMatrix::Bt709Limited), [255, 255, 255]);
-        assert_eq!(ycbcr_to_rgb(16, 128, 128, VideoColorMatrix::Bt709Limited), [0, 0, 0]);
-        assert_eq!(ycbcr_to_rgb(63, 102, 240, VideoColorMatrix::Bt709Limited), [255, 1, 0]);
-        assert_eq!(ycbcr_to_rgb(173, 42, 26, VideoColorMatrix::Bt709Limited), [0, 255, 1]);
-        assert_eq!(ycbcr_to_rgb(32, 240, 118, VideoColorMatrix::Bt709Limited), [1, 0, 255]);
+        assert_eq!(
+            ycbcr_to_rgb(235, 128, 128, VideoColorMatrix::Bt709Limited),
+            [255, 255, 255]
+        );
+        assert_eq!(
+            ycbcr_to_rgb(16, 128, 128, VideoColorMatrix::Bt709Limited),
+            [0, 0, 0]
+        );
+        assert_eq!(
+            ycbcr_to_rgb(63, 102, 240, VideoColorMatrix::Bt709Limited),
+            [255, 1, 0]
+        );
+        assert_eq!(
+            ycbcr_to_rgb(173, 42, 26, VideoColorMatrix::Bt709Limited),
+            [0, 255, 1]
+        );
+        assert_eq!(
+            ycbcr_to_rgb(32, 240, 118, VideoColorMatrix::Bt709Limited),
+            [1, 0, 255]
+        );
         // BT.709 differs visibly from BT.601 on HD green (173, 42, 26).
         assert_ne!(
             ycbcr_to_rgb(173, 42, 26, VideoColorMatrix::Bt709Limited),
             ycbcr_to_rgb(173, 42, 26, VideoColorMatrix::Bt601Limited)
         );
         // Full-range endpoints span 0..=255 without studio clipping at 16/235.
-        assert_eq!(ycbcr_to_rgb(0, 128, 128, VideoColorMatrix::Bt601Full), [0, 0, 0]);
-        assert_eq!(ycbcr_to_rgb(255, 128, 128, VideoColorMatrix::Bt601Full), [255, 255, 255]);
-        assert_eq!(ycbcr_to_rgb(16, 128, 128, VideoColorMatrix::Bt601Full), [16, 16, 16]);
-        assert_eq!(ycbcr_to_rgb(182, 30, 12, VideoColorMatrix::Bt709Full), [0, 255, 0]);
-        assert_eq!(VideoColorMatrix::for_dimensions_limited([640, 480]), VideoColorMatrix::Bt601Limited);
-        assert_eq!(VideoColorMatrix::for_dimensions_limited([480, 720]), VideoColorMatrix::Bt601Limited);
-        assert_eq!(VideoColorMatrix::for_dimensions_limited([720, 480]), VideoColorMatrix::Bt601Limited);
-        assert_eq!(VideoColorMatrix::for_dimensions_limited([576, 720]), VideoColorMatrix::Bt601Limited);
-        assert_eq!(VideoColorMatrix::for_dimensions_limited([720, 1280]), VideoColorMatrix::Bt709Limited);
-        assert_eq!(VideoColorMatrix::for_dimensions_limited([1280, 720]), VideoColorMatrix::Bt709Limited);
-        assert_eq!(VideoColorMatrix::for_dimensions_limited([1920, 1080]), VideoColorMatrix::Bt709Limited);
-        assert_eq!(VideoColorMatrix::for_dimensions_limited([1080, 1920]), VideoColorMatrix::Bt709Limited);
-        let rgb = i420_to_rgb_with_matrix(&[173, 173, 173, 173], &[42], &[26], [2, 2], VideoColorMatrix::Bt709Limited)?;
+        assert_eq!(
+            ycbcr_to_rgb(0, 128, 128, VideoColorMatrix::Bt601Full),
+            [0, 0, 0]
+        );
+        assert_eq!(
+            ycbcr_to_rgb(255, 128, 128, VideoColorMatrix::Bt601Full),
+            [255, 255, 255]
+        );
+        assert_eq!(
+            ycbcr_to_rgb(16, 128, 128, VideoColorMatrix::Bt601Full),
+            [16, 16, 16]
+        );
+        assert_eq!(
+            ycbcr_to_rgb(182, 30, 12, VideoColorMatrix::Bt709Full),
+            [0, 255, 0]
+        );
+        assert_eq!(
+            VideoColorMatrix::for_dimensions_limited([640, 480]),
+            VideoColorMatrix::Bt601Limited
+        );
+        assert_eq!(
+            VideoColorMatrix::for_dimensions_limited([480, 720]),
+            VideoColorMatrix::Bt601Limited
+        );
+        assert_eq!(
+            VideoColorMatrix::for_dimensions_limited([720, 480]),
+            VideoColorMatrix::Bt601Limited
+        );
+        assert_eq!(
+            VideoColorMatrix::for_dimensions_limited([576, 720]),
+            VideoColorMatrix::Bt601Limited
+        );
+        assert_eq!(
+            VideoColorMatrix::for_dimensions_limited([720, 1280]),
+            VideoColorMatrix::Bt709Limited
+        );
+        assert_eq!(
+            VideoColorMatrix::for_dimensions_limited([1280, 720]),
+            VideoColorMatrix::Bt709Limited
+        );
+        assert_eq!(
+            VideoColorMatrix::for_dimensions_limited([1920, 1080]),
+            VideoColorMatrix::Bt709Limited
+        );
+        assert_eq!(
+            VideoColorMatrix::for_dimensions_limited([1080, 1920]),
+            VideoColorMatrix::Bt709Limited
+        );
+        let rgb = i420_to_rgb_with_matrix(
+            &[173, 173, 173, 173],
+            &[42],
+            &[26],
+            [2, 2],
+            VideoColorMatrix::Bt709Limited,
+        )?;
         assert_eq!(&rgb[0..3], &[0, 255, 1]);
 
         let src = ContentDigest::sha256(b"src").bytes();

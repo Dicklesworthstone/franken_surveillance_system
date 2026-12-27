@@ -93,10 +93,8 @@ struct OwnedTempDir(PathBuf);
 impl OwnedTempDir {
     fn new(tag: &str) -> TestResult<Self> {
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "fss-rc-t13-{tag}-{}-{seq}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("fss-rc-t13-{tag}-{}-{seq}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir)?;
         Ok(Self(dir))
@@ -303,7 +301,12 @@ fn rc_t13_hybrid_search_capability_and_redaction_prefilter_prevents_all_leaks() 
         latency_ms: u64::try_from(t0.elapsed().as_millis()).unwrap_or(0),
         input_digest: &ContentDigest::sha256(b"porch parcel").to_text(),
         output_digest: &ContentDigest::sha256(
-            format!("hits={},facets={:?}", res_aug.hits.len(), res_aug.facet_counts).as_bytes(),
+            format!(
+                "hits={},facets={:?}",
+                res_aug.hits.len(),
+                res_aug.facet_counts
+            )
+            .as_bytes(),
         )
         .to_text(),
         outcome: "pass",
@@ -348,7 +351,9 @@ fn rc_t13_operational_memory_remembered_never_overrides_observed_and_decays() ->
     assert_eq!(store.status.code(), Some(0));
     let store_json = parse_mcp_reply(&String::from_utf8(store.stdout)?)?;
     assert_eq!(
-        store_json.object().and_then(|o| o.get("provenance")?.text()),
+        store_json
+            .object()
+            .and_then(|o| o.get("provenance")?.text()),
         Some("remembered")
     );
     assert_eq!(
@@ -375,7 +380,10 @@ fn rc_t13_operational_memory_remembered_never_overrides_observed_and_decays() ->
         .output()?;
     assert_eq!(query.status.code(), Some(0));
     let query_str = String::from_utf8(query.stdout)?;
-    assert!(query_str.contains("0.450000"), "expected 10-day half-life decay to 0.45: {query_str}");
+    assert!(
+        query_str.contains("0.450000"),
+        "expected 10-day half-life decay to 0.45: {query_str}"
+    );
 
     // 3. Reconcile contradicting Remembered note against fresh Observed evidence -> Observed WINS!
     let reconcile = Command::new(fss)
@@ -643,9 +651,7 @@ fn rc_t13_export_evidence_offline_verify_under_5s_and_tamper_matrix() -> TestRes
             Some(false)
         );
         assert_eq!(
-            bad_json
-                .object()
-                .and_then(|o| o.get("failingPath")?.text()),
+            bad_json.object().and_then(|o| o.get("failingPath")?.text()),
             Some(tamper_rel),
             "expected exact failingPath `{tamper_rel}`, got: {bad_str}"
         );

@@ -85,7 +85,10 @@ fn assert_matches_10le_oracle(name: &str, stream: &[u8], oracle_text: &str) -> T
         let y10 = pic.luma_10bit().ok_or("missing luma_10bit")?;
         assert_eq!(y10.len(), pic.luma().len());
         for (&s10, &s8) in y10.iter().zip(pic.luma()) {
-            assert!(s10 <= 1023, "{name} frame {idx}: sample out of 10-bit range");
+            assert!(
+                s10 <= 1023,
+                "{name} frame {idx}: sample out of 10-bit range"
+            );
             assert_eq!(s8, ((s10 + 2) >> 2).min(255) as u8);
         }
     }
@@ -161,7 +164,11 @@ fn bounded_engine_main10_pins_v3_generation_and_10bit_lineage() -> TestResult {
         || Generation::from_u64(1),
         || false,
     );
-    assert!(outcome.stopped_by.is_none(), "unexpected stop: {:?}", outcome.stopped_by);
+    assert!(
+        outcome.stopped_by.is_none(),
+        "unexpected stop: {:?}",
+        outcome.stopped_by
+    );
     let (mut flushed, receipt) = engine.finish(true, || Generation::from_u64(1), || false)?;
     let mut all = outcome.pictures;
     all.append(&mut flushed);
@@ -241,8 +248,8 @@ fn simd_kernels_match_scalar_zero_lsb_and_fallback_automatically_on_fault() -> T
         // Deterministic ITU-T H.265 transform matrix check via exact cos64 table values
         let mut m = [[0i32; 32]; 32];
         const COS64: [i32; 33] = [
-            0, 90, 90, 90, 89, 88, 87, 85, 83, 82, 80, 78, 75, 73, 70, 67, 64, 61, 57, 54, 50,
-            46, 43, 38, 36, 31, 25, 22, 18, 13, 9, 4, 0,
+            0, 90, 90, 90, 89, 88, 87, 85, 83, 82, 80, 78, 75, 73, 70, 67, 64, 61, 57, 54, 50, 46,
+            43, 38, 36, 31, 25, 22, 18, 13, 9, 4, 0,
         ];
         for (row, line) in m.iter_mut().enumerate() {
             for (col, val) in line.iter_mut().enumerate() {
@@ -253,7 +260,11 @@ fn simd_kernels_match_scalar_zero_lsb_and_fallback_automatically_on_fault() -> T
                     if idx > 64 {
                         idx = 128 - idx;
                     }
-                    *val = if idx > 32 { -COS64[64 - idx] } else { COS64[idx] };
+                    *val = if idx > 32 {
+                        -COS64[64 - idx]
+                    } else {
+                        COS64[idx]
+                    };
                 }
             }
         }
@@ -273,7 +284,11 @@ fn simd_kernels_match_scalar_zero_lsb_and_fallback_automatically_on_fault() -> T
         let mut checked_out = [0i32; 32];
         inverse_1d_simd(&input, &mut simd_out, n, &matrix, dst);
         inverse_1d_scalar(&input, &mut scalar_out, n, &matrix, dst);
-        assert_eq!(simd_out[..n], scalar_out[..n], "0-LSB mismatch for n={n} dst={dst}");
+        assert_eq!(
+            simd_out[..n],
+            scalar_out[..n],
+            "0-LSB mismatch for n={n} dst={dst}"
+        );
 
         let clean = inverse_1d_checked(&input, &mut checked_out, n, &matrix, dst, 0);
         assert!(clean.simd_executed && !clean.fell_back_to_scalar && clean.max_abs_diff == 0);
@@ -328,7 +343,10 @@ fn simd_kernels_match_scalar_zero_lsb_and_fallback_automatically_on_fault() -> T
     for i in 0..4 {
         let raw_delta = (9 * (q0[i] - p0[i]) - 3 * (q1[i] - p1[i]) + 8) >> 4;
         if raw_delta.abs() >= tc * 10 {
-            assert_eq!((sp0[i], sp1[i], sq0[i], sq1[i]), (p0[i], p1[i], q0[i], q1[i]));
+            assert_eq!(
+                (sp0[i], sp1[i], sq0[i], sq1[i]),
+                (p0[i], p1[i], q0[i], q1[i])
+            );
         } else {
             let d = raw_delta.clamp(-tc, tc);
             let wp0 = (p0[i] + d).clamp(0, max_sample);
@@ -357,7 +375,10 @@ fn simd_kernels_match_scalar_zero_lsb_and_fallback_automatically_on_fault() -> T
     ] {
         let simd_rgb = ycbcr420_to_rgb_simd(spec, w, h, &luma, &cb, &cr);
         let scalar_rgb = ycbcr420_to_rgb_scalar(spec, w, h, &luma, &cb, &cr);
-        assert_eq!(simd_rgb, scalar_rgb, "0-LSB YCbCr->RGB mismatch for {spec:?}");
+        assert_eq!(
+            simd_rgb, scalar_rgb,
+            "0-LSB YCbCr->RGB mismatch for {spec:?}"
+        );
 
         let (checked_rgb, clean) = ycbcr420_to_rgb_checked(spec, w, h, &luma, &cb, &cr, 0);
         assert!(clean.simd_executed && !clean.fell_back_to_scalar && clean.max_abs_diff == 0);
@@ -369,4 +390,3 @@ fn simd_kernels_match_scalar_zero_lsb_and_fallback_automatically_on_fault() -> T
     }
     Ok(())
 }
-

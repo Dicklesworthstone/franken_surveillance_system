@@ -62,10 +62,8 @@ struct TempDir {
 impl TempDir {
     fn new(tag: &str) -> TestResult<Self> {
         let seq = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "fss-rc-t08-{tag}-{}-{seq}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("fss-rc-t08-{tag}-{}-{seq}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path)?;
         Ok(Self { path })
@@ -437,7 +435,10 @@ fn rc_t08_live_tls13_multi_driver_mask_teardown_prompt_injection_and_budget_chao
                 _ => None,
             })
             .ok_or("expected TLS 1.3 SystemOne BeatAccepted")?;
-        let sys_receipt = sys_beat.receipt.as_ref().ok_or("missing SystemOne beat receipt")?;
+        let sys_receipt = sys_beat
+            .receipt
+            .as_ref()
+            .ok_or("missing SystemOne beat receipt")?;
         if sys_receipt.provenance != ProvenanceClass::VendorClaimed
             || sys_receipt.plane_locks != ObserverPlaneLocks::all_locked()
             || sys_beat.reasoning_tokens_unbilled != 144
@@ -456,7 +457,11 @@ fn rc_t08_live_tls13_multi_driver_mask_teardown_prompt_injection_and_budget_chao
             || snap_mask.cameras[0].memory_epoch < 2
             || snap_mask.cameras[0].session_id.is_some()
         {
-            return Err(format!("mask-epoch teardown did not reset session: {:?}", snap_mask.cameras[0]).into());
+            return Err(format!(
+                "mask-epoch teardown did not reset session: {:?}",
+                snap_mask.cameras[0]
+            )
+            .into());
         }
 
         // Hard monetary budget exhaustion halts egress before overspending session_cap_micro_usd.
@@ -714,7 +719,9 @@ fn rc_t08_live_tls13_multi_driver_mask_teardown_prompt_injection_and_budget_chao
             "HTTP 429 TLS 1.3 chaos handled cleanly with zero BeatAccepted and zero leaked sockets",
         )?;
 
-        let seen = server.join().map_err(|_| "TLS 1.3 server thread panicked")??;
+        let seen = server
+            .join()
+            .map_err(|_| "TLS 1.3 server thread panicked")??;
         if seen.len() != 6 {
             return Err(format!("expected 6 TLS 1.3 requests, saw {}", seen.len()).into());
         }

@@ -122,12 +122,18 @@ fn same_model_family_collapses_into_one_cluster_preventing_false_corroboration()
     let elapsed_ms = started.elapsed().as_secs_f64() * 1e3;
 
     // Shared YOLOX model_family MUST merge into 1 cluster (no double counting!).
-    assert_eq!(outcome.clusters.len(), 1, "shared model family must collapse to 1 cluster");
+    assert_eq!(
+        outcome.clusters.len(),
+        1,
+        "shared model family must collapse to 1 cluster"
+    );
     assert_eq!(outcome.supporting_clusters, 1);
     assert!(
         !matches!(
             outcome.decision,
-            Decision::Alert | Decision::AlertDegradedCoverage | Decision::AlertSingleDomainUnconfirmed
+            Decision::Alert
+                | Decision::AlertDegradedCoverage
+                | Decision::AlertSingleDomainUnconfirmed
         ),
         "single model family must never satisfy min_independent_support=2: got {:?}",
         outcome.decision
@@ -196,7 +202,11 @@ fn disjoint_yolox_and_second_verifier_model_families_corroborate_independently()
     let outcome = fuse(&query)?;
     let elapsed_ms = started.elapsed().as_secs_f64() * 1e3;
 
-    assert_eq!(outcome.clusters.len(), 2, "disjoint sensors + disjoint model families -> 2 clusters");
+    assert_eq!(
+        outcome.clusters.len(),
+        2,
+        "disjoint sensors + disjoint model families -> 2 clusters"
+    );
     assert_eq!(outcome.supporting_clusters, 2);
     assert_eq!(outcome.decision, Decision::Alert);
     assert_eq!(outcome.counterfactuals.len(), 2);
@@ -275,7 +285,9 @@ fn second_verifier_disagreement_on_foliage_or_pet_suppresses_alert_and_preserves
     assert!(
         !matches!(
             same_out.decision,
-            Decision::Alert | Decision::AlertDegradedCoverage | Decision::AlertSingleDomainUnconfirmed
+            Decision::Alert
+                | Decision::AlertDegradedCoverage
+                | Decision::AlertSingleDomainUnconfirmed
         ),
         "2nd verifier foliage disagreement must suppress false alert, got {:?}",
         same_out.decision
@@ -349,7 +361,9 @@ fn second_verifier_disagreement_on_foliage_or_pet_suppresses_alert_and_preserves
     assert!(
         !matches!(
             cross_out.decision,
-            Decision::Alert | Decision::AlertDegradedCoverage | Decision::AlertSingleDomainUnconfirmed
+            Decision::Alert
+                | Decision::AlertDegradedCoverage
+                | Decision::AlertSingleDomainUnconfirmed
         ),
         "cross-sensor 2nd verifier disagreement must suppress false alert, got {:?}",
         cross_out.decision

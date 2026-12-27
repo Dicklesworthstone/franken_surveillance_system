@@ -1190,7 +1190,8 @@ fn sweep_start_watermark_preserves_updates_to_an_already_traversed_event_id() ->
 }
 
 #[test]
-fn unreadable_first_incident_does_not_block_later_recovery_and_retries_after_repair() -> TestResult {
+fn unreadable_first_incident_does_not_block_later_recovery_and_retries_after_repair() -> TestResult
+{
     let dir = TestDirectory::new()?;
     let (mut supervisor, _) = start(&dir)?;
     let first = event(
@@ -1226,7 +1227,10 @@ fn unreadable_first_incident_does_not_block_later_recovery_and_retries_after_rep
     let recovered_later = supervisor.notification_outbox(8)?;
     let retained = only_entry(&recovered_later)?;
     assert_eq!(retained.latest.event_id, later.event_id);
-    assert_eq!(retained.latest.commit_sequence, later_receipt.commit_sequence);
+    assert_eq!(
+        retained.latest.commit_sequence,
+        later_receipt.commit_sequence
+    );
     assert_eq!(supervisor.notification_scan.completed_through, completed);
     assert!(supervisor.notification_scan.cursor.is_none());
     assert!(!supervisor.notification_outbox_status().scan_in_progress);
@@ -1249,7 +1253,10 @@ fn unreadable_first_incident_does_not_block_later_recovery_and_retries_after_rep
         .iter()
         .find(|entry| entry.latest.event_id == first.event_id)
         .ok_or("repaired incident was not recovered")?;
-    assert_eq!(repaired.latest.commit_sequence, first_receipt.commit_sequence);
+    assert_eq!(
+        repaired.latest.commit_sequence,
+        first_receipt.commit_sequence
+    );
     assert_eq!(repaired.latest.event_digest, first.revision_digest());
     // Repairing one head is insufficient to clear a diagnostic before the sweep finishes.
     assert_eq!(supervisor.notification_outbox_status().refusal, refusal);
@@ -1266,7 +1273,8 @@ fn unreadable_first_incident_does_not_block_later_recovery_and_retries_after_rep
 }
 
 #[test]
-fn unverified_withheld_successor_never_replaces_retained_incident_or_blocks_another() -> TestResult {
+fn unverified_withheld_successor_never_replaces_retained_incident_or_blocks_another() -> TestResult
+{
     for state in [EventState::Corroborated, EventState::Rejected] {
         let dir = TestDirectory::new()?;
         let (mut supervisor, _) = start(&dir)?;
@@ -1306,7 +1314,10 @@ fn unverified_withheld_successor_never_replaces_retained_incident_or_blocks_anot
             .iter()
             .find(|entry| entry.latest.event_id == later.event_id)
             .ok_or("later incident was blocked by a withheld successor")?;
-        assert_eq!(later_entry.latest.commit_sequence, later_receipt.commit_sequence);
+        assert_eq!(
+            later_entry.latest.commit_sequence,
+            later_receipt.commit_sequence
+        );
         assert_eq!(supervisor.notification_scan.completed_through, completed);
         assert!(supervisor.notification_outbox_status().refusal.is_some());
 

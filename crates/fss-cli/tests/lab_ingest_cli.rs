@@ -75,33 +75,39 @@ impl Drop for Scratch {
 
 /// Run `fss-file import` on `source` into `root` with the extra options (e.g. `--media-format`).
 fn import(root: &Path, source: &Path, extra: &[&str]) -> io::Result<Output> {
-    Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(root)
-        .args(["--site", "site:lab-ingest-cli"])
-        .arg("--input")
-        .arg(source)
-        .args([
-            "--sensor",
-            "sensor:lab-ingest-cli",
-            "--stream",
-            "stream:lab-ingest-cli",
-            "--receive-time-ns",
-            "2000000000",
-        ])
-        .args(extra)
-        .output()
+    Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(root)
+    .args(["--site", "site:lab-ingest-cli"])
+    .arg("--input")
+    .arg(source)
+    .args([
+        "--sensor",
+        "sensor:lab-ingest-cli",
+        "--stream",
+        "stream:lab-ingest-cli",
+        "--receive-time-ns",
+        "2000000000",
+    ])
+    .args(extra)
+    .output()
 }
 
 /// Run another `fss-file` action (`inspect`, `verify`) against an existing root.
 fn action(root: &Path, argv: &[&str]) -> io::Result<Output> {
-    Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .args(argv)
-        .arg("--root")
-        .arg(root)
-        .args(["--site", "site:lab-ingest-cli"])
-        .output()
+    Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .args(argv)
+    .arg("--root")
+    .arg(root)
+    .args(["--site", "site:lab-ingest-cli"])
+    .output()
 }
 
 /// The owner's stream binding for the committed rtpdump fixtures (never sniffed).
@@ -555,22 +561,25 @@ fn foreign_site_lineage_is_refused() -> TestResult {
     let objects_dir = root.join("objects").join("spool").join("objects");
     let before_objects = fs::read_dir(&objects_dir)?.count();
 
-    let foreign = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(&root)
-        .args(["--site", "site:foreign-site"])
-        .arg("--input")
-        .arg(&input)
-        .args([
-            "--sensor",
-            "sensor:lab-ingest-cli",
-            "--stream",
-            "stream:lab-ingest-cli",
-            "--receive-time-ns",
-            "2000000000",
-        ])
-        .output()?;
+    let foreign = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(&root)
+    .args(["--site", "site:foreign-site"])
+    .arg("--input")
+    .arg(&input)
+    .args([
+        "--sensor",
+        "sensor:lab-ingest-cli",
+        "--stream",
+        "stream:lab-ingest-cli",
+        "--receive-time-ns",
+        "2000000000",
+    ])
+    .output()?;
     let after_objects = fs::read_dir(&objects_dir)?.count();
     let pass =
         !foreign.status.success() && foreign.stdout.is_empty() && before_objects == after_objects;

@@ -215,7 +215,7 @@ impl RetentionRingConfig {
     pub fn soft_target_bytes(&self) -> u64 {
         let raw = (u128::from(self.max_total_deployment_bytes)
             * u128::from(self.watermark_soft_pct))
-            .div_ceil(100);
+        .div_ceil(100);
         u64::try_from(raw).unwrap_or(self.max_total_deployment_bytes)
     }
 }

@@ -218,9 +218,7 @@ fn gcm_decrypt(
     let (aad_bits, ct_bits) = check_gcm_lengths(aad.len(), ciphertext.len())?;
 
     let j0 = build_j0(nonce);
-    let expected = compute_tag(
-        round_keys, ghash_h, &j0, aad, ciphertext, aad_bits, ct_bits,
-    );
+    let expected = compute_tag(round_keys, ghash_h, &j0, aad, ciphertext, aad_bits, ct_bits);
     if !constant_time_eq(&expected, tag) {
         return Err(AesGcmError::AuthenticationFailed);
     }

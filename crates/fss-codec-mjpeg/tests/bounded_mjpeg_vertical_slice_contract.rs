@@ -49,12 +49,17 @@ const ORACLE_422: &[u8] = include_bytes!("fixtures/y422.gray");
 const BASELINE_420_RST: &[u8] = include_bytes!("fixtures/y420_restart.jpg");
 const ORACLE_420_RST: &[u8] = include_bytes!("fixtures/y420_restart.gray");
 
-const PROG_420_RST: &[u8] = include_bytes!("fixtures/progressive_jpeg/420_37x29_rst2.progressive.jpg");
-const PROG_420_BASE: &[u8] = include_bytes!("fixtures/progressive_jpeg/420_37x29_rst2.baseline.jpg");
-const PROG_420_ORACLE: &[u8] = include_bytes!("fixtures/progressive_jpeg/420_37x29_rst2.ffmpeg.luma");
+const PROG_420_RST: &[u8] =
+    include_bytes!("fixtures/progressive_jpeg/420_37x29_rst2.progressive.jpg");
+const PROG_420_BASE: &[u8] =
+    include_bytes!("fixtures/progressive_jpeg/420_37x29_rst2.baseline.jpg");
+const PROG_420_ORACLE: &[u8] =
+    include_bytes!("fixtures/progressive_jpeg/420_37x29_rst2.ffmpeg.luma");
 
-const PROG_GRAY: &[u8] = include_bytes!("fixtures/progressive_jpeg/gray_37x29_rst2.progressive.jpg");
-const PROG_GRAY_ORACLE: &[u8] = include_bytes!("fixtures/progressive_jpeg/gray_37x29_rst2.ffmpeg.luma");
+const PROG_GRAY: &[u8] =
+    include_bytes!("fixtures/progressive_jpeg/gray_37x29_rst2.progressive.jpg");
+const PROG_GRAY_ORACLE: &[u8] =
+    include_bytes!("fixtures/progressive_jpeg/gray_37x29_rst2.ffmpeg.luma");
 
 fn emit_caplog(step: &str, start: Instant, expected_json: &str, observed_json: &str) {
     println!(
@@ -90,7 +95,11 @@ fn single_span(bytes: &[u8], ordinal: u64) -> DecodeSourceSpan {
 }
 
 fn assert_within_idct_envelope(observed: &[u8], oracle: &[u8], context: &str) {
-    assert_eq!(observed.len(), oracle.len(), "{context}: pixel count mismatch");
+    assert_eq!(
+        observed.len(),
+        oracle.len(),
+        "{context}: pixel count mismatch"
+    );
     for (idx, (&a, &b)) in observed.iter().zip(oracle).enumerate() {
         assert!(
             a.abs_diff(b) <= 1,
@@ -234,7 +243,11 @@ fn mjpeg_vertical_slice_matches_baseline_progressive_luma_and_rgb_oracles() -> T
             "{name}: BoundedMjpegEngine must match direct decode_luma bit-exactly"
         );
         assert_within_idct_envelope(f1.frame().pixels(), oracle_luma, name);
-        assert_eq!(f1.lineage(), f2.lineage(), "{name}: non-deterministic lineage");
+        assert_eq!(
+            f1.lineage(),
+            f2.lineage(),
+            "{name}: non-deterministic lineage"
+        );
         assert!(!f1.may_claim_source_evidence());
         assert_eq!(f1.lineage().decoder_generation, expected_luma_gen);
         assert_eq!(f1.lineage().pixel_format, MJPEG_LUMA_PIXEL_FORMAT);
@@ -259,7 +272,11 @@ fn mjpeg_vertical_slice_matches_baseline_progressive_luma_and_rgb_oracles() -> T
             RgbDecodeLimits::default(),
             &mut DecodeBudget::new(100_000_000),
         )?;
-        assert_eq!(rgb.frame().pixels(), direct_rgb.pixels(), "{name}: RGB mismatch");
+        assert_eq!(
+            rgb.frame().pixels(),
+            direct_rgb.pixels(),
+            "{name}: RGB mismatch"
+        );
         assert!(!rgb.may_claim_source_evidence());
         assert_eq!(rgb.lineage().decoder_generation, expected_rgb_gen);
         assert_eq!(rgb.lineage().pixel_format, MJPEG_RGB_PIXEL_FORMAT);
@@ -300,7 +317,11 @@ fn mjpeg_vertical_slice_matches_baseline_progressive_luma_and_rgb_oracles() -> T
         || Generation(5),
         || false,
     )?;
-    assert_within_idct_envelope(base_ok.frame().pixels(), PROG_420_ORACLE, "pinned-v1-baseline");
+    assert_within_idct_envelope(
+        base_ok.frame().pixels(),
+        PROG_420_ORACLE,
+        "pinned-v1-baseline",
+    );
 
     let drain1 = luma_engine_1.finish(true, || Generation(5), || false)?;
     let drain2 = luma_engine_2.finish(true, || Generation(5), || false)?;
@@ -333,7 +354,8 @@ fn mjpeg_vertical_slice_matches_baseline_progressive_luma_and_rgb_oracles() -> T
 }
 
 #[test]
-fn mjpeg_concatenated_stream_vertical_slice_cancel_truncation_and_malformed_recovery() -> TestResult {
+fn mjpeg_concatenated_stream_vertical_slice_cancel_truncation_and_malformed_recovery() -> TestResult
+{
     let start = Instant::now();
     let mut stream = Vec::new();
     stream.extend_from_slice(BASELINE_444);
@@ -371,7 +393,11 @@ fn mjpeg_concatenated_stream_vertical_slice_cancel_truncation_and_malformed_reco
     );
     assert_within_idct_envelope(out_luma.frames[0].frame().pixels(), ORACLE_444, "stream-f0");
     assert_within_idct_envelope(out_luma.frames[1].frame().pixels(), ORACLE_422, "stream-f1");
-    assert_within_idct_envelope(out_luma.frames[2].frame().pixels(), ORACLE_420_RST, "stream-f2");
+    assert_within_idct_envelope(
+        out_luma.frames[2].frame().pixels(),
+        ORACLE_420_RST,
+        "stream-f2",
+    );
     let clean_drain = eng_luma.finish(true, || Generation(9), || false)?;
     assert_eq!(clean_drain.frames_emitted, 3);
     assert!(!clean_drain.incomplete_picture_discarded);
@@ -644,7 +670,11 @@ fn mjpeg_fault_authority_stale_budget_lab_digest_quarantine_and_indeterminate() 
             || {
                 let c = gen_calls.get() + 1;
                 gen_calls.set(c);
-                if c == 1 { Generation(3) } else { Generation(99) }
+                if c == 1 {
+                    Generation(3)
+                } else {
+                    Generation(99)
+                }
             },
             || false,
         ),
@@ -678,7 +708,10 @@ fn mjpeg_fault_authority_stale_budget_lab_digest_quarantine_and_indeterminate() 
         ),
         "tiny work budget",
     )?;
-    assert_eq!(budget_err.outcome_kind(), DecodeOutcomeKind::BudgetExhausted);
+    assert_eq!(
+        budget_err.outcome_kind(),
+        DecodeOutcomeKind::BudgetExhausted
+    );
     assert_eq!(
         budget_err.recovery_guidance(),
         DecodeRecoveryGuidance::NarrowBudgetOrLimits

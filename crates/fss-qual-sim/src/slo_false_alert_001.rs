@@ -35,13 +35,13 @@ use std::fmt;
 
 use fss_core::{CanonicalEncoder, ContentDigest, DigestAlgorithm, KnowledgeState, TimestampNs};
 
+use crate::slo_detect_001::wilson_lcb95;
 use fss_model_ir::perception_eval_harness::{
     CascadeDecisionStage, ClipGroundTruth, DatasetSplit, EvalError, EvalHarnessState,
     EvalScenarioSlice, HeldOutClipObservation, PerceptionEvalAuthority, PerceptionEvalCheckpoint,
     PerceptionEvalHarness, PerceptionEvalPolicy, PerceptionEvalReport, SplitProvenanceEntry,
     wilson_ucb95,
 };
-use crate::slo_detect_001::wilson_lcb95;
 
 /// Registered SLO identity (`registries/SLOS.md`).
 pub const SLO_FALSE_ALERT_001_ID: &str = "SLO-FALSE-ALERT-001";
@@ -1540,10 +1540,8 @@ pub fn verify_gate_080_slo_false_alert_001(
                 && (0.0..=1.0).contains(&t.concurrent_threat_recall);
             let rates_ok = if counts_ok {
                 let exp_far = f64::from(t.false_alerts) / t.benign_exposure_property_days;
-                let exp_poisson_ucb = false_alert_rate_poisson_ucb95(
-                    t.false_alerts,
-                    t.benign_exposure_property_days,
-                );
+                let exp_poisson_ucb =
+                    false_alert_rate_poisson_ucb95(t.false_alerts, t.benign_exposure_property_days);
                 let exp_clip_ucb = wilson_ucb95(t.false_alerts, t.benign_clip_count);
                 t.observed_far_per_property_day.is_finite()
                     && (t.observed_far_per_property_day - exp_far).abs() <= 1e-9

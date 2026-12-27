@@ -148,9 +148,27 @@ fn rc_t11_ssi_evidence_hold_vs_retention_delete_write_skew_and_phantom() -> Test
     let seed_batch = oracle_a.prepare_batch(
         BatchId::parse("batch:seed-rc17-ssi")?,
         vec![
-            delta("d-clip-init", "obj:clip-evidence-01", None, 1, Plane::Authority)?,
-            delta("d-holdreg-init", "obj:hold-register-01", None, 1, Plane::Authority)?,
-            delta("d-handoff-init", "obj:handoff-cursor-01", None, 1, Plane::Cognition)?,
+            delta(
+                "d-clip-init",
+                "obj:clip-evidence-01",
+                None,
+                1,
+                Plane::Authority,
+            )?,
+            delta(
+                "d-holdreg-init",
+                "obj:hold-register-01",
+                None,
+                1,
+                Plane::Authority,
+            )?,
+            delta(
+                "d-handoff-init",
+                "obj:handoff-cursor-01",
+                None,
+                1,
+                Plane::Cognition,
+            )?,
         ],
         vec![],
     )?;
@@ -184,8 +202,20 @@ fn rc_t11_ssi_evidence_hold_vs_retention_delete_write_skew_and_phantom() -> Test
         basis_history_root: hist1,
         read_witnesses: vec![pos_clip],
         writes: vec![
-            delta("d-hold-reg-2", "obj:hold-register-01", Some(1), 2, Plane::Authority)?,
-            delta("d-hold-tok-1", "obj:hold-token-99", None, 1, Plane::Authority)?,
+            delta(
+                "d-hold-reg-2",
+                "obj:hold-register-01",
+                Some(1),
+                2,
+                Plane::Authority,
+            )?,
+            delta(
+                "d-hold-tok-1",
+                "obj:hold-token-99",
+                None,
+                1,
+                Plane::Authority,
+            )?,
         ],
         child_roots: vec![d("child:legal-hold-01")],
         authority: auth.clone(),
@@ -220,7 +250,10 @@ fn rc_t11_ssi_evidence_hold_vs_retention_delete_write_skew_and_phantom() -> Test
         vec![delete_intent, hold_intent.clone()],
         false,
     )?;
-    assert_eq!(out_a, out_b, "SSI combining must be bit-identical across submission orders");
+    assert_eq!(
+        out_a, out_b,
+        "SSI combining must be bit-identical across submission orders"
+    );
     assert_eq!(oracle_a.head_history_root(), oracle_b.head_history_root());
 
     let CombiningRoundOutcome::Committed { outcomes, .. } = out_a else {
@@ -271,8 +304,11 @@ fn rc_t11_ssi_evidence_hold_vs_retention_delete_write_skew_and_phantom() -> Test
     let h_hist1 = oracle_hold.head_history_root();
     let held_clip_id = ObjectId::parse("obj:held-clip-02")?;
     let held_reg_id = ObjectId::parse("obj:hold-reg-02")?;
-    let pos_hc =
-        SemanticWitness::Positive(PositiveWitness::from_oracle(&oracle_hold, 1, &held_clip_id)?);
+    let pos_hc = SemanticWitness::Positive(PositiveWitness::from_oracle(
+        &oracle_hold,
+        1,
+        &held_clip_id,
+    )?);
     let pos_hr =
         SemanticWitness::Positive(PositiveWitness::from_oracle(&oracle_hold, 1, &held_reg_id)?);
     let neg_hold_tok2 = SemanticWitness::Negative(NegativeWitness::from_oracle(
@@ -295,11 +331,8 @@ fn rc_t11_ssi_evidence_hold_vs_retention_delete_write_skew_and_phantom() -> Test
         child_roots: vec![d("child:legal-hold-02")],
         authority: auth.clone(),
     };
-    let h_round1 = comb_hold.execute_round_oracle(
-        &mut oracle_hold,
-        vec![legal_hold_commit.clone()],
-        false,
-    )?;
+    let h_round1 =
+        comb_hold.execute_round_oracle(&mut oracle_hold, vec![legal_hold_commit.clone()], false)?;
     assert!(matches!(h_round1, CombiningRoundOutcome::Committed { .. }));
 
     let stale_pos_delete = CommitIntent {
@@ -356,7 +389,12 @@ fn rc_t11_ssi_evidence_hold_vs_retention_delete_write_skew_and_phantom() -> Test
 
     let round2 = comb_hold.execute_round_oracle(
         &mut oracle_hold,
-        vec![stale_pos_delete, phantom_delete, uncert_delete, legal_hold_commit],
+        vec![
+            stale_pos_delete,
+            phantom_delete,
+            uncert_delete,
+            legal_hold_commit,
+        ],
         false,
     )?;
     let CombiningRoundOutcome::NoNewCommit { outcomes: out2, .. } = round2 else {
@@ -413,9 +451,16 @@ fn rc_t11_ssi_overlapping_alerts_handoffs_and_200_round_linearizable_oracle() ->
     ];
     let mut init_deltas = Vec::new();
     for (idx, name) in slot_names.iter().enumerate() {
-        init_deltas.push(delta(&format!("init-{idx}"), name, None, 1, Plane::Authority)?);
+        init_deltas.push(delta(
+            &format!("init-{idx}"),
+            name,
+            None,
+            1,
+            Plane::Authority,
+        )?);
     }
-    let seed_batch = oracle_fwd.prepare_batch(BatchId::parse("batch:seed-lin")?, init_deltas, vec![])?;
+    let seed_batch =
+        oracle_fwd.prepare_batch(BatchId::parse("batch:seed-lin")?, init_deltas, vec![])?;
     oracle_fwd.append(seed_batch.clone())?;
     oracle_rev.append(seed_batch.clone())?;
     oracle_serial.append(seed_batch)?;
@@ -448,8 +493,11 @@ fn rc_t11_ssi_overlapping_alerts_handoffs_and_200_round_linearizable_oracle() ->
             let read_idx = (next_u64() as usize) % slot_names.len();
             let write_idx = (next_u64() as usize) % slot_names.len();
             let read_obj = ObjectId::parse(slot_names[read_idx])?;
-            let read_w =
-                SemanticWitness::Positive(PositiveWitness::from_oracle(&oracle_fwd, seq, &read_obj)?);
+            let read_w = SemanticWitness::Positive(PositiveWitness::from_oracle(
+                &oracle_fwd,
+                seq,
+                &read_obj,
+            )?);
             let prior_g = gens[write_idx];
             intents.push(CommitIntent {
                 intent_id: format!("intent:r{round:03}:k{k}"),
@@ -477,7 +525,10 @@ fn rc_t11_ssi_overlapping_alerts_handoffs_and_200_round_linearizable_oracle() ->
             out_fwd, out_rev,
             "round {round}: reversed submission order diverged"
         );
-        assert_eq!(oracle_fwd.head_history_root(), oracle_rev.head_history_root());
+        assert_eq!(
+            oracle_fwd.head_history_root(),
+            oracle_rev.head_history_root()
+        );
 
         // Verify exact linearizable serial equivalence on the winning subset!
         if let CombiningRoundOutcome::Committed { outcomes, .. } = out_fwd {
@@ -503,8 +554,12 @@ fn rc_t11_ssi_overlapping_alerts_handoffs_and_200_round_linearizable_oracle() ->
             }
             // Replay winning intents cleanly through serial oracle in one deterministic round
             // and verify exact root equality!
-            let serial_out = comb_serial.execute_round_oracle(&mut oracle_serial, winners, false)?;
-            assert!(matches!(serial_out, CombiningRoundOutcome::Committed { .. }));
+            let serial_out =
+                comb_serial.execute_round_oracle(&mut oracle_serial, winners, false)?;
+            assert!(matches!(
+                serial_out,
+                CombiningRoundOutcome::Committed { .. }
+            ));
             assert_eq!(
                 oracle_fwd.head_history_root(),
                 oracle_serial.head_history_root(),
@@ -514,7 +569,10 @@ fn rc_t11_ssi_overlapping_alerts_handoffs_and_200_round_linearizable_oracle() ->
     }
 
     assert!(total_committed >= 200, "expected >= 200 committed intents");
-    assert!(total_aborted >= 50, "expected >= 50 SSI write-skew/write-write aborts");
+    assert!(
+        total_aborted >= 50,
+        "expected >= 50 SSI write-skew/write-write aborts"
+    );
 
     logger.emit(
         "rc_t11_ssi_overlapping_alerts_handoffs_and_200_round_linearizable_oracle",

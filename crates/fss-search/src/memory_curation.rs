@@ -32,8 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fss_core::durable::{DurableError, DurableFormat};
 use fss_core::{
-    CanonicalDecoder, CanonicalEncoder, ContentDigest, DigestAlgorithm, KnowledgeState,
-    TimestampNs,
+    CanonicalDecoder, CanonicalEncoder, ContentDigest, DigestAlgorithm, KnowledgeState, TimestampNs,
 };
 
 use crate::memory::{
@@ -767,7 +766,10 @@ impl CurationLedger {
         validate_id("target_memory_id", &draft.target_memory_id)?;
         validate_id("proposer_principal", &draft.proposer_principal)?;
         validate_text("rationale", &draft.rationale)?;
-        validate_nonzero_sha256("validation_evidence_digest", draft.validation_evidence_digest)?;
+        validate_nonzero_sha256(
+            "validation_evidence_digest",
+            draft.validation_evidence_digest,
+        )?;
 
         if self.proposals.contains_key(&draft.proposal_id) {
             return Err(MemoryError::DuplicateConflict(format!(
@@ -1105,7 +1107,11 @@ impl CurationLedger {
                         target_row.memory_id, assess.trauma_score_bps
                     )));
                 }
-                (MemoryLifecycleState::Accepted, Some(KnowledgeState::Known), true)
+                (
+                    MemoryLifecycleState::Accepted,
+                    Some(KnowledgeState::Known),
+                    true,
+                )
             }
             CurationTransitionKind::Supersede => {
                 let repl_id = prop.replacement_memory_id.as_deref().ok_or_else(|| {
@@ -1151,7 +1157,11 @@ impl CurationLedger {
                         target_row.memory_id, assess.trauma_score_bps
                     )));
                 }
-                (MemoryLifecycleState::Revived, Some(KnowledgeState::Estimated), true)
+                (
+                    MemoryLifecycleState::Revived,
+                    Some(KnowledgeState::Estimated),
+                    true,
+                )
             }
             CurationTransitionKind::Quarantine => (
                 MemoryLifecycleState::Quarantined,

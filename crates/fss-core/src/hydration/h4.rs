@@ -1029,7 +1029,9 @@ impl LaboratoryOutputOrigins {
     /// Creates an empty catalog-scoped origin index.
     #[must_use]
     pub const fn new() -> Self {
-        Self { roots: BTreeSet::new() }
+        Self {
+            roots: BTreeSet::new(),
+        }
     }
 
     /// Records the complete laboratory output closure, after verifying the envelope and
@@ -1051,8 +1053,14 @@ impl LaboratoryOutputOrigins {
         ]
         .into_iter()
         .chain(expansion.intermediates.iter().map(|stage| stage.digest))
-        .chain(expansion.alternate_systems.iter().map(|system| system.quarantine_digest));
-        self.roots.extend(outputs.map(|root| ContentDigest::new(root.algorithm(), root.bytes())));
+        .chain(
+            expansion
+                .alternate_systems
+                .iter()
+                .map(|system| system.quarantine_digest),
+        );
+        self.roots
+            .extend(outputs.map(|root| ContentDigest::new(root.algorithm(), root.bytes())));
         Ok(())
     }
 
@@ -1060,25 +1068,39 @@ impl LaboratoryOutputOrigins {
     /// in-memory laboratory flag is not part of canonical identity.
     #[must_use]
     pub fn contains(&self, root: ContentDigest) -> bool {
-        self.roots.contains(&ContentDigest::new(root.algorithm(), root.bytes()))
+        self.roots
+            .contains(&ContentDigest::new(root.algorithm(), root.bytes()))
     }
 
     /// Checks a production artifact and the evidence used by its canonical H1 facts. H1
     /// contradictions and calibration inputs are inside the synopsis, outside the envelope's
     /// ordinary fact-root set. The caller verifies descriptor binding and access separately.
-    pub fn check_production_artifact(&self, artifact: &HydrationArtifact) -> Result<(), ContractError> {
-        if artifact.is_quarantined() || artifact.proof_roots.iter().any(|&root| self.contains(root)) {
+    pub fn check_production_artifact(
+        &self,
+        artifact: &HydrationArtifact,
+    ) -> Result<(), ContractError> {
+        if artifact.is_quarantined() || artifact.proof_roots.iter().any(|&root| self.contains(root))
+        {
             return Err(ContractError::ProhibitedEvidencePromotion);
         }
         if !self.roots.is_empty() && artifact.has_h1_synopsis_origin() {
             let synopsis = super::H1SemanticSynopsis::from_canonical_bytes(&artifact.payload)?;
-            if synopsis.quality().calibration_digest().is_some_and(|root| self.contains(root))
-                || synopsis.contradictions().iter().any(|contradiction|
-                    contradiction.conflicting_evidence().iter().any(|&root| self.contains(root)))
+            if synopsis
+                .quality()
+                .calibration_digest()
+                .is_some_and(|root| self.contains(root))
+                || synopsis.contradictions().iter().any(|contradiction| {
+                    contradiction
+                        .conflicting_evidence()
+                        .iter()
+                        .any(|&root| self.contains(root))
+                })
             {
                 return Err(ContractError::ProhibitedEvidencePromotion);
             }
-            for cell in synopsis.to_knowledge_cells(&super::H1CellContext::new(synopsis.anchor().clone()))? {
+            for cell in synopsis
+                .to_knowledge_cells(&super::H1CellContext::new(synopsis.anchor().clone()))?
+            {
                 self.check_production_cell(&cell)?;
             }
         }
@@ -1090,9 +1112,13 @@ impl LaboratoryOutputOrigins {
     pub fn check_production_cell(&self, cell: &crate::KnowledgeCell) -> Result<(), ContractError> {
         if cell.is_laboratory_tainted()
             || cell.evidence().iter().any(|reference| {
-                reference.origin == crate::EvidenceOrigin::Laboratory || self.contains(reference.digest)
+                reference.origin == crate::EvidenceOrigin::Laboratory
+                    || self.contains(reference.digest)
             })
-            || cell.contradictions().iter().any(|&root| self.contains(root))
+            || cell
+                .contradictions()
+                .iter()
+                .any(|&root| self.contains(root))
         {
             return Err(ContractError::ProhibitedEvidencePromotion);
         }

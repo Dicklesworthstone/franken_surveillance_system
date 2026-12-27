@@ -46,8 +46,8 @@ use fss_core::{
     EvidenceDelta, EvidenceDeltaBatch, LedgerAnchor, ObjectId, Plane, TimestampNs, sha256,
 };
 
-use fss_ledger::epochs::checkpoint_file_path;
 use crate::slo_ingest_001::{format_digest_hex, sha256_prefixed_hex};
+use fss_ledger::epochs::checkpoint_file_path;
 use fss_ledger::{
     AppendPhase, CheckpointSummary, DerivedCacheKind, DerivedGenerationPin, DerivedHighWaterState,
     DurableLedgerError, DurableReferenceLedger, ERR_LEDGER_DURABLE_BATCH_ID_CONFLICT_001,
@@ -178,7 +178,9 @@ impl fmt::Display for RecoveryQualificationError {
             Self::LossyRollbackRefused(detail) => {
                 write!(f, "lossless rollback to v1 refused: {detail}")
             }
-            Self::Execution(detail) => write!(f, "recovery qualification execution error: {detail}"),
+            Self::Execution(detail) => {
+                write!(f, "recovery qualification execution error: {detail}")
+            }
         }
     }
 }
@@ -320,9 +322,7 @@ fn parse_cost_row_vector(
     };
     let slo_needle = format!("\"{required_slo}\"");
     if !block.contains(&slo_needle) {
-        return Err(RecoveryQualificationError::MissingOrInvalidProfileBound {
-            field: "slo_ids",
-        });
+        return Err(RecoveryQualificationError::MissingOrInvalidProfileBound { field: "slo_ids" });
     }
     let Some(vec_line) = block
         .lines()
@@ -724,7 +724,8 @@ impl RecoveryReceiptRecord {
                 reason: "invalid_site_lineage",
             });
         }
-        if self.authority_state_root.is_laboratory() || self.authority_history_root.is_laboratory() {
+        if self.authority_state_root.is_laboratory() || self.authority_history_root.is_laboratory()
+        {
             return Err(RecoveryQualificationError::ReceiptCodec {
                 reason: "laboratory_digest_forbidden",
             });
@@ -888,11 +889,13 @@ impl RecoveryReceiptRecord {
                     reason: "decode_v2_ordinal_flag",
                 })?
             {
-                rec.first_serviceable_query_ordinal = Some(dec.u64().map_err(|_| {
-                    RecoveryQualificationError::ReceiptCodec {
-                        reason: "decode_v2_ordinal",
-                    }
-                })?);
+                rec.first_serviceable_query_ordinal =
+                    Some(
+                        dec.u64()
+                            .map_err(|_| RecoveryQualificationError::ReceiptCodec {
+                                reason: "decode_v2_ordinal",
+                            })?,
+                    );
             }
             if dec
                 .bool()
@@ -900,11 +903,13 @@ impl RecoveryReceiptRecord {
                     reason: "decode_v2_digest_flag",
                 })?
             {
-                rec.first_serviceable_query_digest = Some(dec.digest().map_err(|_| {
-                    RecoveryQualificationError::ReceiptCodec {
-                        reason: "decode_v2_digest",
-                    }
-                })?);
+                rec.first_serviceable_query_digest =
+                    Some(
+                        dec.digest()
+                            .map_err(|_| RecoveryQualificationError::ReceiptCodec {
+                                reason: "decode_v2_digest",
+                            })?,
+                    );
             }
             if dec
                 .bool()
@@ -973,11 +978,10 @@ fn frame_receipt(
     tag: &[u8],
     body: &[u8],
 ) -> Result<Vec<u8>, RecoveryQualificationError> {
-    let body_len = u32::try_from(body.len()).map_err(|_| {
-        RecoveryQualificationError::ReceiptCodec {
+    let body_len =
+        u32::try_from(body.len()).map_err(|_| RecoveryQualificationError::ReceiptCodec {
             reason: "body_len_overflow",
-        }
-    })?;
+        })?;
     let total = 10_usize
         .checked_add(body.len())
         .and_then(|n| n.checked_add(32))
@@ -1339,14 +1343,15 @@ impl SloRecovery001Statistics {
 
         for t in trials {
             covered_regimes.insert(t.regime);
-            total_excluded_uncommitted_tail_bytes =
-                total_excluded_uncommitted_tail_bytes.saturating_add(t.excluded_uncommitted_tail_bytes);
+            total_excluded_uncommitted_tail_bytes = total_excluded_uncommitted_tail_bytes
+                .saturating_add(t.excluded_uncommitted_tail_bytes);
             total_duplicate_attempts =
                 total_duplicate_attempts.saturating_add(t.duplicate_attempt_count);
             match t.disposition {
                 RecoveryTrialDisposition::RecoveredVerifiedWithinBudget => {
                     verified_recovery_trials += 1;
-                    max_passing_tail_batches = max_passing_tail_batches.max(t.replayed_tail_batches);
+                    max_passing_tail_batches =
+                        max_passing_tail_batches.max(t.replayed_tail_batches);
                     max_passing_replayed_bytes = max_passing_replayed_bytes.max(t.replayed_bytes);
                 }
                 RecoveryTrialDisposition::RefusedFailClosed => {
@@ -1682,8 +1687,7 @@ pub fn verify_slo_recovery_001_gate_040(
             });
         }
         if trial.regime == RecoveryTrialRegime::NewerDerivedIndexSubstitutionRejected
-            && trial.derived_index_disposition
-                != DerivedIndexDisposition::NewerDerivedIndexRejected
+            && trial.derived_index_disposition != DerivedIndexDisposition::NewerDerivedIndexRejected
         {
             rejections.push(Gate040RecoveryRejection::NewerDerivedIndexNotRejected);
         }
@@ -1953,11 +1957,20 @@ fn measure_cold_and_warm_readonly(
     oracle: &IndependentPrefixOracle,
     grant: &AuthorizedRecoveryReadGrant,
     now_ns: u64,
-) -> Result<(fss_ledger::EpochLedgerInspection, u64, u64, u64, u64, ContentDigest), RecoveryQualificationError>
-{
-    grant
-        .authorize(now_ns)
-        .map_err(|reason| RecoveryQualificationError::Execution(format!("grant_refused:{reason}")))?;
+) -> Result<
+    (
+        fss_ledger::EpochLedgerInspection,
+        u64,
+        u64,
+        u64,
+        u64,
+        ContentDigest,
+    ),
+    RecoveryQualificationError,
+> {
+    grant.authorize(now_ns).map_err(|reason| {
+        RecoveryQualificationError::Execution(format!("grant_refused:{reason}"))
+    })?;
     let t_cold = Instant::now();
     let cold_inspected = inspect_epochs_readonly(ledger_dir, site_lineage)
         .map_err(|e| RecoveryQualificationError::Execution(e.to_string()))?;
@@ -2152,13 +2165,11 @@ fn trial_backlog_boundary(
 
     // Independently verify checkpoint file on disk before reopening.
     let cp_path = checkpoint_file_path(&dir.join("checkpoints"), cp_summary.commit_sequence);
-    let (verified_cp, _) = read_and_verify_checkpoint(
-        &cp_path,
-        Some(cp_summary.commit_sequence),
-        &site,
-        true,
-    )
-    .map_err(|e| RecoveryQualificationError::Execution(format!("checkpoint_corrupt:{e:?}")))?;
+    let (verified_cp, _) =
+        read_and_verify_checkpoint(&cp_path, Some(cp_summary.commit_sequence), &site, true)
+            .map_err(|e| {
+                RecoveryQualificationError::Execution(format!("checkpoint_corrupt:{e:?}"))
+            })?;
     if verified_cp.commit_sequence != cp_summary.commit_sequence
         || verified_cp.merkle_state_root != cp_summary.merkle_state_root
     {
@@ -2285,7 +2296,9 @@ fn trial_crash_before_checkpoint_rename(
 
     // Simulate process loss BEFORE atomic rename of checkpoint at ordinal 6 by leaving an
     // uncommitted staged `.seq-00000000000000000006.fssc.tmp` partial artifact on disk.
-    let staged_tmp = dir.join("checkpoints").join(".seq-00000000000000000006.fssc.tmp");
+    let staged_tmp = dir
+        .join("checkpoints")
+        .join(".seq-00000000000000000006.fssc.tmp");
     let staged_bytes = b"FSSC\x00\x02UNCOMMITTED_STAGED_CHECKPOINT_PRE_RENAME";
     fs::write(&staged_tmp, staged_bytes)
         .map_err(|e| RecoveryQualificationError::Execution(e.to_string()))?;
@@ -2400,7 +2413,9 @@ fn trial_crash_after_checkpoint_torn_tail(
         let size_after = f
             .seek(SeekFrom::End(0))
             .map_err(|e| RecoveryQualificationError::Execution(e.to_string()))?;
-        let target_len = size_before.saturating_add(16).min(size_after.saturating_sub(1));
+        let target_len = size_before
+            .saturating_add(16)
+            .min(size_after.saturating_sub(1));
         f.set_len(target_len)
             .map_err(|e| RecoveryQualificationError::Execution(e.to_string()))?;
         f.sync_all()
@@ -2734,12 +2749,9 @@ fn trial_duplicate_retry_and_conflict(
         // 2. Conflicting payload reusing committed BatchId on DurableReferenceLedger MUST return
         //    ERR-LEDGER-DURABLE-BATCH-ID-CONFLICT-001.
         let v1_path = dir.join("conflict_check.fssj");
-        let mut durable = DurableReferenceLedger::open(
-            &v1_path,
-            site,
-            IncompleteTailPolicy::Reject,
-        )
-        .map_err(|e| RecoveryQualificationError::Execution(e.to_string()))?;
+        let mut durable =
+            DurableReferenceLedger::open(&v1_path, site, IncompleteTailPolicy::Reject)
+                .map_err(|e| RecoveryQualificationError::Execution(e.to_string()))?;
         let d_a = make_delta("dup", "event_revision", "v1-a", None, 1, 1)?;
         let v1_b1 = durable
             .prepare_batch(b1.batch_id.clone(), vec![d_a], vec![])
@@ -2859,10 +2871,8 @@ fn trial_revoked_grant_then_authorized(
             .is_err();
 
     // 2. Expired grant MUST also be refused.
-    let expired = AuthorizedRecoveryReadGrant::valid(
-        "principal:expired-reader",
-        Some(spec.issued_at_ns),
-    );
+    let expired =
+        AuthorizedRecoveryReadGrant::valid("principal:expired-reader", Some(spec.issued_at_ns));
     let expired_refused =
         measure_cold_and_warm_readonly(dir, site, &oracle, &expired, spec.issued_at_ns + 1_000)
             .is_err();
@@ -2888,10 +2898,7 @@ fn trial_revoked_grant_then_authorized(
         verified_ordinal: inspected.head_anchor.commit_sequence,
         loaded_checkpoint_ordinal: cp_ord,
         quarantined_checkpoints: 0,
-        replayed_tail_batches: inspected
-            .head_anchor
-            .commit_sequence
-            .saturating_sub(cp_ord),
+        replayed_tail_batches: inspected.head_anchor.commit_sequence.saturating_sub(cp_ord),
         replayed_bytes,
         excluded_uncommitted_tail_bytes: 0,
         duplicate_attempt_count: 0,
@@ -3038,8 +3045,7 @@ fn trial_newer_derived_index_rejected(
         } else {
             RecoveryTrialDisposition::FailedContractViolation
         },
-        detail_tag: "newer_derived_index_rejected_cursor_ahead_of_head_rebuild_required"
-            .to_owned(),
+        detail_tag: "newer_derived_index_rejected_cursor_ahead_of_head_rebuild_required".to_owned(),
     })
 }
 

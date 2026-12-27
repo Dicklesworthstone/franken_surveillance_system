@@ -308,7 +308,8 @@ fn cancellation_withholds_hashing_and_reconstruction_results() -> TestResult {
 }
 
 #[test]
-fn explicit_m2ts_receipts_reconstruct_original_coordinates_and_bind_opaque_prefixes() -> TestResult {
+fn explicit_m2ts_receipts_reconstruct_original_coordinates_and_bind_opaque_prefixes() -> TestResult
+{
     for source in [AVC, HEVC] {
         let standard = TsExtractionReceipt::from_extraction(&video(source)?)?;
         let framed = m2ts(source);

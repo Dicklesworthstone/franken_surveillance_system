@@ -812,13 +812,11 @@ impl ObserverTranscriptDisposition {
                 }
                 Ok(())
             }
-            Self::ExplicitOmission(reason) => {
-                validate_bounded_ascii_text(
-                    reason,
-                    "transcript_disposition.explicit_omission",
-                    MAX_OBSERVER_LINEAGE_FIELD_BYTES,
-                )
-            }
+            Self::ExplicitOmission(reason) => validate_bounded_ascii_text(
+                reason,
+                "transcript_disposition.explicit_omission",
+                MAX_OBSERVER_LINEAGE_FIELD_BYTES,
+            ),
         }
     }
 
@@ -974,7 +972,11 @@ impl ObserverOutcomeRecord {
             "shared_provenance_domain",
             MAX_OUTCOME_SHARED_DOMAIN_BYTES,
         )?;
-        validate_bounded_ascii_text(&self.summary_tag, "summary_tag", MAX_OUTCOME_SUMMARY_TAG_BYTES)?;
+        validate_bounded_ascii_text(
+            &self.summary_tag,
+            "summary_tag",
+            MAX_OUTCOME_SUMMARY_TAG_BYTES,
+        )?;
         if let Some(action) = &self.observer_recommended_action {
             validate_bounded_ascii_text(
                 action,
@@ -1088,7 +1090,8 @@ impl ObserverOutcomeRecord {
         dec: &mut CanonicalDecoder<'_>,
         version: u16,
     ) -> Result<Self, ObserverOutcomeDecodeError> {
-        let map_ce = |err: ContractError| ObserverOutcomeDecodeError::InvalidRecord(err.to_string());
+        let map_ce =
+            |err: ContractError| ObserverOutcomeDecodeError::InvalidRecord(err.to_string());
         let record_seq = dec.u64().map_err(map_ce)?;
         let recorded_at_ns = dec.i128().map_err(map_ce)?;
         let kind = ObserverOutcomeKind::from_tag(dec.u8().map_err(map_ce)?).map_err(map_ce)?;
@@ -1235,7 +1238,11 @@ impl ObserverOutcomeLedger {
         let mut deduped = Vec::with_capacity(principals.len());
         let mut seen = BTreeSet::new();
         for p in principals {
-            validate_bounded_ascii_text(&p, "authorized_principal", MAX_OBSERVER_LINEAGE_FIELD_BYTES)?;
+            validate_bounded_ascii_text(
+                &p,
+                "authorized_principal",
+                MAX_OBSERVER_LINEAGE_FIELD_BYTES,
+            )?;
             if seen.insert(p.clone()) {
                 deduped.push(p);
             }
@@ -1369,7 +1376,8 @@ impl ObserverOutcomeLedger {
     pub fn rollback_to_v1_checked(&self) -> Result<Vec<u8>, ObserverOutcomeDecodeError> {
         self.validate_ledger()?;
         for record in &self.records {
-            if record.kind == ObserverOutcomeKind::AdjudicationDerived || record.has_v2_only_fields()
+            if record.kind == ObserverOutcomeKind::AdjudicationDerived
+                || record.has_v2_only_fields()
             {
                 return Err(ObserverOutcomeDecodeError::LossyRollbackRefused(format!(
                     "record_seq={} carries v2-only witnessed-case or advisory metadata",
@@ -1484,7 +1492,8 @@ impl ObserverOutcomeLedger {
             ],
             MAX_OBSERVER_OUTCOMES_FILE_BYTES,
         )?;
-        let map_ce = |err: ContractError| ObserverOutcomeDecodeError::InvalidRecord(err.to_string());
+        let map_ce =
+            |err: ContractError| ObserverOutcomeDecodeError::InvalidRecord(err.to_string());
         let mut dec = CanonicalDecoder::new(payload);
         let next_seq = dec.u64().map_err(map_ce)?;
         let principal_count = usize::try_from(dec.u32().map_err(map_ce)?)
@@ -1497,7 +1506,11 @@ impl ObserverOutcomeLedger {
         let mut authorized_principals = Vec::with_capacity(principal_count);
         for _ in 0..principal_count {
             let p = dec.text().map_err(map_ce)?.to_owned();
-            validate_bounded_ascii_text(&p, "authorized_principal", MAX_OBSERVER_LINEAGE_FIELD_BYTES)?;
+            validate_bounded_ascii_text(
+                &p,
+                "authorized_principal",
+                MAX_OBSERVER_LINEAGE_FIELD_BYTES,
+            )?;
             authorized_principals.push(p);
         }
         let record_count = usize::try_from(dec.u32().map_err(map_ce)?)
@@ -1603,7 +1616,8 @@ impl ObserverOutcomeStageRecord {
             )],
             MAX_OBSERVER_OUTCOMES_STAGING_BYTES,
         )?;
-        let map_ce = |err: ContractError| ObserverOutcomeDecodeError::InvalidRecord(err.to_string());
+        let map_ce =
+            |err: ContractError| ObserverOutcomeDecodeError::InvalidRecord(err.to_string());
         let mut dec = CanonicalDecoder::new(payload);
         let staged_at_ns = dec.i128().map_err(map_ce)?;
         let kind = ObserverOutcomeKind::from_tag(dec.u8().map_err(map_ce)?).map_err(map_ce)?;
@@ -1673,9 +1687,13 @@ fn frame_outcome_bytes(
     let total_len = OUTCOME_HEADER_LEN
         .checked_add(payload.len())
         .and_then(|n| n.checked_add(OUTCOME_CHECKSUM_LEN))
-        .ok_or(ObserverOutcomeDecodeError::BoundExceeded("framed_file_bytes"))?;
+        .ok_or(ObserverOutcomeDecodeError::BoundExceeded(
+            "framed_file_bytes",
+        ))?;
     if total_len > max_file_bytes {
-        return Err(ObserverOutcomeDecodeError::BoundExceeded("framed_file_bytes"));
+        return Err(ObserverOutcomeDecodeError::BoundExceeded(
+            "framed_file_bytes",
+        ));
     }
     let payload_len = u32::try_from(payload.len())
         .map_err(|_| ObserverOutcomeDecodeError::BoundExceeded("framed_payload_len"))?;
@@ -1699,7 +1717,9 @@ fn unframe_outcome_bytes<'a>(
     max_file_bytes: usize,
 ) -> Result<(u16, &'a [u8]), ObserverOutcomeDecodeError> {
     if bytes.len() > max_file_bytes {
-        return Err(ObserverOutcomeDecodeError::BoundExceeded("framed_file_bytes"));
+        return Err(ObserverOutcomeDecodeError::BoundExceeded(
+            "framed_file_bytes",
+        ));
     }
     if bytes.len() < OUTCOME_HEADER_LEN + OUTCOME_CHECKSUM_LEN {
         return Err(ObserverOutcomeDecodeError::Truncated);
@@ -1715,7 +1735,9 @@ fn unframe_outcome_bytes<'a>(
     let expected_total = OUTCOME_HEADER_LEN
         .checked_add(payload_len)
         .and_then(|n| n.checked_add(OUTCOME_CHECKSUM_LEN))
-        .ok_or(ObserverOutcomeDecodeError::BoundExceeded("framed_file_bytes"))?;
+        .ok_or(ObserverOutcomeDecodeError::BoundExceeded(
+            "framed_file_bytes",
+        ))?;
     if bytes.len() < expected_total {
         return Err(ObserverOutcomeDecodeError::Truncated);
     }
@@ -1733,5 +1755,8 @@ fn unframe_outcome_bytes<'a>(
     if stored_checksum != expected_checksum.bytes() {
         return Err(ObserverOutcomeDecodeError::ChecksumMismatch);
     }
-    Ok((version, &bytes[OUTCOME_HEADER_LEN..OUTCOME_HEADER_LEN + payload_len]))
+    Ok((
+        version,
+        &bytes[OUTCOME_HEADER_LEN..OUTCOME_HEADER_LEN + payload_len],
+    ))
 }

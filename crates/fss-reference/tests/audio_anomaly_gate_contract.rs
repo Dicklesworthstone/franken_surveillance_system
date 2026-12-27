@@ -24,7 +24,10 @@ fn inv008_default_policy_hard_off_decodes_zero_bytes_and_emits_zero_features() -
     let sensor = SensorId::parse("sensor:front-door-01")?;
 
     let policy = AudioOptInPolicy::default();
-    assert!(!policy.audio_enabled, "INV-008: audio MUST be hard-off by default");
+    assert!(
+        !policy.audio_enabled,
+        "INV-008: audio MUST be hard-off by default"
+    );
     assert!(policy.capability.is_none());
 
     let mut gate = AudioAnomalyGate::new(
@@ -182,7 +185,8 @@ fn tampered_or_unscoped_audio_capability_fails_closed_with_zero_bytes_decoded() 
 }
 
 #[test]
-fn signed_opt_in_g711_and_aac_lc_classify_real_ffmpeg_fixtures_with_zero_pcm_retention() -> TestResult {
+fn signed_opt_in_g711_and_aac_lc_classify_real_ffmpeg_fixtures_with_zero_pcm_retention()
+-> TestResult {
     // Verify G.711 ITU-T boundary codepoints (bit-exact with FFmpeg).
     assert_eq!(g711_mulaw_decode_sample(0xFF), 0);
     assert_eq!(g711_mulaw_decode_sample(0x7F), 0);
@@ -356,7 +360,12 @@ fn signed_opt_in_g711_and_aac_lc_classify_real_ffmpeg_fixtures_with_zero_pcm_ret
 
     // Malformed / truncated AAC ADTS fails closed with zero panic!
     assert_eq!(
-        gate.process_packet(AudioCodecKind::AacLc, 16_000, 8_000_000, &[0xFF, 0xF1, 0x00]),
+        gate.process_packet(
+            AudioCodecKind::AacLc,
+            16_000,
+            8_000_000,
+            &[0xFF, 0xF1, 0x00]
+        ),
         Err(AudioGateError::MalformedAudio)
     );
     assert_eq!(gate.total_raw_pcm_retained_bytes(), 0);
@@ -368,7 +377,8 @@ fn signed_opt_in_g711_and_aac_lc_classify_real_ffmpeg_fixtures_with_zero_pcm_ret
 fn h265_main10_picture_seals_directly_into_masked_frame_view_with_simd_rgb() -> TestResult {
     let stream =
         include_bytes!("../../fss-codec-h265/tests/fixtures/decode/main10_ipb_sao_deblock.h265");
-    let mut decoder = fss_codec_h265::Decoder::new_main10(fss_codec_h265::DecoderLimits::default())?;
+    let mut decoder =
+        fss_codec_h265::Decoder::new_main10(fss_codec_h265::DecoderLimits::default())?;
     let mut pics = decoder.decode_annex_b(stream)?;
     pics.extend(decoder.finish()?);
     let pic = pics.first().ok_or("missing Main10 picture")?;

@@ -10,7 +10,10 @@ fn resume_at(
     authority: ContentDigest,
     flags: &[(&str, &str)],
 ) -> TestResult<Output> {
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ));
     command
         .args(["supervise", "--resume", "yes", "--root"])
         .arg(&f.root)
@@ -311,22 +314,25 @@ fn resume_refuses_unknown_foreign_stale_and_override_inputs_without_creating_wor
     assert_eq!(state(&f, "owned")?, original);
 
     let absent_root = f.directory.0.join("resume-must-not-initialize");
-    let absent = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["supervise", "--resume", "yes", "--root"])
-        .arg(&absent_root)
-        .args([
-            "--site",
-            SITE,
-            "--session",
-            &session,
-            "--subscription",
-            "owned",
-            "--authority-root",
-            &f.authority.to_text(),
-            "--inspect",
-            "yes",
-        ])
-        .output()?;
+    let absent = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["supervise", "--resume", "yes", "--root"])
+    .arg(&absent_root)
+    .args([
+        "--site",
+        SITE,
+        "--session",
+        &session,
+        "--subscription",
+        "owned",
+        "--authority-root",
+        &f.authority.to_text(),
+        "--inspect",
+        "yes",
+    ])
+    .output()?;
     refusal(&absent);
     assert!(
         !absent_root.exists(),
@@ -369,30 +375,36 @@ fn resumed_pending_native_delivery_still_obeys_deleted_generation_excluded_sourc
     );
     remove_configuration(&f)?;
 
-    let deletion = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["delete", "plan", "--root"])
-        .arg(&f.root)
-        .args([
-            "--site",
-            SITE,
-            "--import-id",
-            &f.cameras[0].import.to_text(),
-        ])
-        .output()?;
+    let deletion = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["delete", "plan", "--root"])
+    .arg(&f.root)
+    .args([
+        "--site",
+        SITE,
+        "--import-id",
+        &f.cameras[0].import.to_text(),
+    ])
+    .output()?;
     success(&deletion);
     let deletion = report(&deletion)?;
-    let committed = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["delete", "commit", "--root"])
-        .arg(&f.root)
-        .args([
-            "--site",
-            SITE,
-            "--plan",
-            text(&deletion, "plan_digest")?,
-            "--approve",
-            text(&deletion, "approval_digest")?,
-        ])
-        .output()?;
+    let committed = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["delete", "commit", "--root"])
+    .arg(&f.root)
+    .args([
+        "--site",
+        SITE,
+        "--plan",
+        text(&deletion, "plan_digest")?,
+        "--approve",
+        text(&deletion, "approval_digest")?,
+    ])
+    .output()?;
     success(&committed);
     f.refresh_authority()?;
     let canonical = canonical_inventory(&f)?;

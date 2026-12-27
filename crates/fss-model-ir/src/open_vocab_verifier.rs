@@ -47,6 +47,7 @@ use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 
+pub use fss_core::VerifierIndependenceClass;
 use fss_core::media_pressure::{MediaDegradationRung, MediaSchedulingLane};
 use fss_core::text_sanitize::{
     TextSanitizeError, TextSanitizeMode, is_forbidden_control_or_format, sanitize_text,
@@ -55,7 +56,6 @@ use fss_core::{
     CanonicalDecoder, CanonicalEncoder, Completeness, ContentDigest, Generation, KnowledgeState,
     ProvenanceClass, ResourcePressure, TimestampNs,
 };
-pub use fss_core::VerifierIndependenceClass;
 
 use crate::detector_segmenter::SCORE_PPM_SCALE;
 use crate::openset_novelty::{NoveltySignalClass, exact_cosine_distance_ppm};
@@ -153,11 +153,9 @@ pub fn validate_bounded_concept_query(query: &str) -> Result<(), OpenVocabError>
                 "biometric or identity query forbidden by INV-018",
             ))
         }
-        Err(TextSanitizeError::DisallowedChar) => {
-            Err(OpenVocabError::PromptInjectionQuarantined(
-                "concept query contains characters outside safe concept alphabet",
-            ))
-        }
+        Err(TextSanitizeError::DisallowedChar) => Err(OpenVocabError::PromptInjectionQuarantined(
+            "concept query contains characters outside safe concept alphabet",
+        )),
     }
 }
 

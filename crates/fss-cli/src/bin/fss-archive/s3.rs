@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use fss_cli::agent_json::{budget, object, string};
+use fss_cli::pack_archive_cmd::load_tls_trust_policy_inputs;
 use fss_cli::{
     ERR_CLI_DUPLICATE_OPTION, ERR_CLI_INVALID_UNICODE, ERR_CLI_MALFORMED_VALUE,
     ERR_CLI_MISSING_VALUE, ERR_CLI_RUNTIME_FAILURE, ERR_CLI_UNKNOWN_OPTION, ExitIdentity,
@@ -42,7 +43,6 @@ use fss_object::multipart::{
 use fss_object::planner::{ChunkPolicy, MIN_PART_SIZE, plan_chunks};
 use fss_object::upload_journal::{FileUploadJournal, UploadJournalLimits};
 use fss_object::uploader::{StagedUpload, minimum_upload_budget};
-use fss_cli::pack_archive_cmd::load_tls_trust_policy_inputs;
 use fss_reference::s3_upload::{
     NativeS3Transport, S3AddressingStyle, S3Clock, S3Credentials, S3Endpoint, S3Error, S3Limits,
     S3ObjectLockMode, S3ObjectLockPolicy,
@@ -347,10 +347,7 @@ fn parse_s3_endpoint<'a>(
         || values.contains_key("--pin-spki");
     let explicit_port = opt_text("--port")?
         .map(|raw| {
-            if raw.is_empty()
-                || raw.starts_with('0')
-                || !raw.bytes().all(|b| b.is_ascii_digit())
-            {
+            if raw.is_empty() || raw.starts_with('0') || !raw.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(malformed("--port must be an integer in 1..=65535"));
             }
             let p = raw
@@ -383,7 +380,9 @@ fn parse_s3_endpoint<'a>(
             (None, Some(p)) => p,
             (None, None) => 443,
         };
-        let pin_spki = opt_text("--pin-spki")?.map(parse_sha256_digest).transpose()?;
+        let pin_spki = opt_text("--pin-spki")?
+            .map(parse_sha256_digest)
+            .transpose()?;
         let trust = load_tls_trust_policy_inputs(
             flags.contains("--system-roots"),
             ca_pem_path,
@@ -417,8 +416,9 @@ fn parse_s3_endpoint<'a>(
     };
 
     if let Some(raw_style) = opt_text("--addressing-style")? {
-        let style = S3AddressingStyle::parse(raw_style)
-            .map_err(|_| malformed("invalid --addressing-style (expected path or virtual-hosted)"))?;
+        let style = S3AddressingStyle::parse(raw_style).map_err(|_| {
+            malformed("invalid --addressing-style (expected path or virtual-hosted)")
+        })?;
         endpoint = endpoint
             .with_addressing_style(style)
             .map_err(|_| malformed("endpoint or bucket incompatible with --addressing-style"))?;
@@ -435,9 +435,7 @@ fn parse_s3_endpoint<'a>(
                     malformed("invalid --object-lock-mode (expected GOVERNANCE or COMPLIANCE)")
                 })?;
                 let lock = S3ObjectLockPolicy::new(mode, raw_until).map_err(|_| {
-                    malformed(
-                        "invalid --object-lock-retain-until (expected YYYY-MM-DDTHH:MM:SSZ)",
-                    )
+                    malformed("invalid --object-lock-retain-until (expected YYYY-MM-DDTHH:MM:SSZ)")
                 })?;
                 if require_future_lock {
                     let now = wall_now()?;

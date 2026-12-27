@@ -27,21 +27,18 @@ use fss_core::{
 use fss_graph_algorithms::coverage::{CoverageObservation, SensorCoverageProjection};
 use fss_graph_algorithms::d_separation::{CausalDag, DSeparationBudget};
 use fss_graph_algorithms::failure_domains::{FailureDomain, FailureDomainKind};
-use fss_graph_algorithms::projection::{
-    AbsenceBoundary, GraphUniverse, ProjectionAuthorityScope,
-};
+use fss_graph_algorithms::projection::{AbsenceBoundary, GraphUniverse, ProjectionAuthorityScope};
 use fss_reference::certified_absence::{
     AbsenceAuthorizationWitness, AbsenceContinuityWitness, AbsenceCoverageWitnessRef,
-    AbsenceDomainSpec, AbsenceInvalidationWitness, AbsenceModelFloorWitness,
-    AbsenceValidityWindow, CertifiedAbsenceInput, CertifiedAbsenceObject,
+    AbsenceDomainSpec, AbsenceInvalidationWitness, AbsenceModelFloorWitness, AbsenceValidityWindow,
+    CertifiedAbsenceInput, CertifiedAbsenceObject,
 };
 use fss_reference::world_envelope_builder::{
     MAX_PROTECTED_RESIDUALS, WorldCandidate, WorldEnvelopeBuilderError,
 };
 use fss_reference::world_frontier_generator::{
-    CorroborationGroup, FrontierGenerationBudget, FrontierGenerationReceipt,
-    ModelAbstentionSignal, WORLD_FRONTIER_WIRE_MAGIC, WorldFrontierError, WorldFrontierGenerator,
-    WorldSynthesisKind,
+    CorroborationGroup, FrontierGenerationBudget, FrontierGenerationReceipt, ModelAbstentionSignal,
+    WORLD_FRONTIER_WIRE_MAGIC, WorldFrontierError, WorldFrontierGenerator, WorldSynthesisKind,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -128,7 +125,10 @@ fn build_test_causal_dag(
     Ok(dag)
 }
 
-fn uncertified_absence(a: &LedgerAnchor, id: &str) -> Result<CertifiedAbsenceObject, Box<dyn Error>> {
+fn uncertified_absence(
+    a: &LedgerAnchor,
+    id: &str,
+) -> Result<CertifiedAbsenceObject, Box<dyn Error>> {
     let w = CoverageWitness {
         anchor: a.clone(),
         authorized_domain: BTreeSet::from(["zone:north".to_owned(), "cam:north-1".to_owned()]),
@@ -322,8 +322,16 @@ fn fss_245_causal_shared_failure_domain_accounting_and_residual_synthesis() -> T
         .find(|x| x.group_id == "corrob:ab-shared")
         .ok_or("missing corrob:ab-shared account")?;
     assert_eq!(ab_acc.independence_status, "confounded_by_shared_domains");
-    assert!(ab_acc.shared_fork_causes.contains("failure/network/poe-sw-1"));
-    assert!(ab_acc.shared_fork_causes.contains("failure/power/breaker-1"));
+    assert!(
+        ab_acc
+            .shared_fork_causes
+            .contains("failure/network/poe-sw-1")
+    );
+    assert!(
+        ab_acc
+            .shared_fork_causes
+            .contains("failure/power/breaker-1")
+    );
     assert_eq!(ab_acc.d_separation_receipt_digests.len(), 1);
     let shared_rid = "world:residual:shared-failure:corrob:ab-shared";
     assert!(retained.contains(shared_rid));
@@ -352,10 +360,8 @@ fn fss_245_causal_shared_failure_domain_accounting_and_residual_synthesis() -> T
     assert!(retained.contains("world:alt:conflict:claim:rear:subject"));
 
     // 4. Redacted causal view MUST downgrade to `uncertified_partial_view` and synthesize residual!
-    let redacted_dag = build_test_causal_dag(
-        &a,
-        &["failure/network/poe-sw-1", "failure/power/breaker-1"],
-    )?;
+    let redacted_dag =
+        build_test_causal_dag(&a, &["failure/network/poe-sw-1", "failure/power/breaker-1"])?;
     let partial_frontier = WorldFrontierGenerator::new("obj:redacted-check", a.clone())?
         .with_causal_dag(&redacted_dag)
         .with_corroboration_groups([CorroborationGroup {
@@ -382,8 +388,8 @@ fn fss_245_causal_shared_failure_domain_accounting_and_residual_synthesis() -> T
 }
 
 #[test]
-fn fss_245_protected_high_loss_retention_and_omission_counterfactual_safety_promotion()
--> TestResult {
+fn fss_245_protected_high_loss_retention_and_omission_counterfactual_safety_promotion() -> TestResult
+{
     let a = anchor(55);
     let cov = CoverageWitness {
         anchor: a.clone(),
@@ -429,10 +435,38 @@ fn fss_245_protected_high_loss_retention_and_omission_counterfactual_safety_prom
         .with_coverage_witnesses([cov.clone()])
         .with_affordances([aff])
         .with_candidates([
-            world_cand("world:alt:top-benign", "claim:benign:1", 1, false, false, 9_500),
-            world_cand("world:alt:mid-benign", "claim:benign:2", 1, false, false, 8_000),
-            world_cand("world:alt:low-unsafe", "claim:unsafe:3", 1, false, false, 150),
-            world_cand("world:residual:high-loss", "claim:intrusion:4", 5, true, true, 50),
+            world_cand(
+                "world:alt:top-benign",
+                "claim:benign:1",
+                1,
+                false,
+                false,
+                9_500,
+            ),
+            world_cand(
+                "world:alt:mid-benign",
+                "claim:benign:2",
+                1,
+                false,
+                false,
+                8_000,
+            ),
+            world_cand(
+                "world:alt:low-unsafe",
+                "claim:unsafe:3",
+                1,
+                false,
+                false,
+                150,
+            ),
+            world_cand(
+                "world:residual:high-loss",
+                "claim:intrusion:4",
+                5,
+                true,
+                true,
+                50,
+            ),
         ])
         .generate()?;
 
@@ -443,7 +477,10 @@ fn fss_245_protected_high_loss_retention_and_omission_counterfactual_safety_prom
     assert!(!retained.contains("world:alt:mid-benign"));
     assert_eq!(frontier.receipt.action_safety_promotion_count, 1);
     assert_eq!(
-        frontier.receipt.world_provenance.get("world:alt:low-unsafe"),
+        frontier
+            .receipt
+            .world_provenance
+            .get("world:alt:low-unsafe"),
         Some(&WorldSynthesisKind::DecisionCriticalActionSafetyPromotion)
     );
     assert_eq!(frontier.receipt.omitted_alternatives.len(), 1);

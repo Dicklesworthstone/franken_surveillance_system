@@ -180,9 +180,7 @@ fn retain_until_header_matches(actual: &str, expected: &str) -> bool {
     let Some((prefix, frac)) = body.split_once('.') else {
         return false;
     };
-    prefix == base_expected
-        && (1..=9).contains(&frac.len())
-        && frac.bytes().all(|b| b == b'0')
+    prefix == base_expected && (1..=9).contains(&frac.len()) && frac.bytes().all(|b| b == b'0')
 }
 
 fn parse_iso8601_utc_second(raw: &str) -> Option<i64> {
@@ -538,8 +536,7 @@ impl S3Endpoint {
             return Err(S3Error::Configuration);
         };
         if port == 0
-            || pinned_peer
-                .is_some_and(|addr| addr.port() != port || is_forbidden_s3_ip(addr.ip()))
+            || pinned_peer.is_some_and(|addr| addr.port() != port || is_forbidden_s3_ip(addr.ip()))
             || !validate_s3_common_parts(region, bucket, key)
             || (trust.trusted_ca_certs_der.is_empty() && trust.pinned_leaf_spki_sha256.is_empty())
             || trust.pinned_leaf_spki_sha256.iter().any(|d| {
@@ -745,8 +742,7 @@ impl S3Endpoint {
                 let bucket_ok = if is_https {
                     !self.bucket.contains('.') && is_valid_s3_dns_label(&self.bucket)
                 } else {
-                    !self.bucket.contains("..")
-                        && self.bucket.split('.').all(is_valid_s3_dns_label)
+                    !self.bucket.contains("..") && self.bucket.split('.').all(is_valid_s3_dns_label)
                 };
                 if !bucket_ok {
                     return Err(S3Error::Configuration);
@@ -1750,14 +1746,32 @@ mod pass2_object_lock_tests {
         assert!(retain_until_header_matches("2030-01-01T00:00:00Z", exp));
         assert!(retain_until_header_matches("2030-01-01T00:00:00.0Z", exp));
         assert!(retain_until_header_matches("2030-01-01T00:00:00.000Z", exp));
-        assert!(retain_until_header_matches("2030-01-01T00:00:00.000000Z", exp));
-        assert!(retain_until_header_matches("2030-01-01T00:00:00.000000000Z", exp));
+        assert!(retain_until_header_matches(
+            "2030-01-01T00:00:00.000000Z",
+            exp
+        ));
+        assert!(retain_until_header_matches(
+            "2030-01-01T00:00:00.000000000Z",
+            exp
+        ));
         // Non-zero fractional seconds, empty dot, >9 digits, missing Z, or shifted second must fail.
-        assert!(!retain_until_header_matches("2030-01-01T00:00:00.001Z", exp));
-        assert!(!retain_until_header_matches("2029-12-31T23:59:59.999Z", exp));
+        assert!(!retain_until_header_matches(
+            "2030-01-01T00:00:00.001Z",
+            exp
+        ));
+        assert!(!retain_until_header_matches(
+            "2029-12-31T23:59:59.999Z",
+            exp
+        ));
         assert!(!retain_until_header_matches("2030-01-01T00:00:00.Z", exp));
-        assert!(!retain_until_header_matches("2030-01-01T00:00:00.0000000000Z", exp));
-        assert!(!retain_until_header_matches("2030-01-01T00:00:00.000+00:00", exp));
+        assert!(!retain_until_header_matches(
+            "2030-01-01T00:00:00.0000000000Z",
+            exp
+        ));
+        assert!(!retain_until_header_matches(
+            "2030-01-01T00:00:00.000+00:00",
+            exp
+        ));
     }
 
     #[test]
@@ -1825,14 +1839,28 @@ mod pass2_object_lock_tests {
             );
         }
 
-        let vhost = S3Endpoint::new(peer, "LOCALHOST:9000", "us-east-1", "archive", "k", approval)?
-            .with_addressing_style(S3AddressingStyle::VirtualHosted)?;
+        let vhost = S3Endpoint::new(
+            peer,
+            "LOCALHOST:9000",
+            "us-east-1",
+            "archive",
+            "k",
+            approval,
+        )?
+        .with_addressing_style(S3AddressingStyle::VirtualHosted)?;
         assert_eq!(vhost.host(), "archive.localhost:9000");
 
         for bad_bucket in ["a..b", "a.-b", "a-.b", "192.168.1.1", "10.0.00.1"] {
             assert_eq!(
-                S3Endpoint::new(peer, "localhost:9000", "us-east-1", bad_bucket, "k", approval)
-                    .err(),
+                S3Endpoint::new(
+                    peer,
+                    "localhost:9000",
+                    "us-east-1",
+                    bad_bucket,
+                    "k",
+                    approval
+                )
+                .err(),
                 Some(S3Error::Configuration),
                 "bucket `{bad_bucket}` must be rejected"
             );

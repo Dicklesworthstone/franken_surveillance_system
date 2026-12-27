@@ -14,9 +14,9 @@ use std::time::Instant;
 use fss_core::{ContentDigest, TimestampNs};
 use fss_qual_sim::slo_model_001::{
     ModelProfileBounds, ModelQualificationError, ModelQualificationReceiptRecord,
-    REQUIRED_SLO_MODEL_001_REGIMES, SLO_MODEL_001_COST_ID, SLO_MODEL_001_GATE_ID,
-    SLO_MODEL_001_ID, SLO_MODEL_001_MEASUREMENT_SURFACE, SLO_MODEL_001_TARGET_STATEMENT,
-    SLO_MODEL_RECEIPT_VERSION_1, SLO_MODEL_RECEIPT_VERSION_2, run_reference_slo_model_001_campaign,
+    REQUIRED_SLO_MODEL_001_REGIMES, SLO_MODEL_001_COST_ID, SLO_MODEL_001_GATE_ID, SLO_MODEL_001_ID,
+    SLO_MODEL_001_MEASUREMENT_SURFACE, SLO_MODEL_001_TARGET_STATEMENT, SLO_MODEL_RECEIPT_VERSION_1,
+    SLO_MODEL_RECEIPT_VERSION_2, run_reference_slo_model_001_campaign,
     verify_slo_model_001_gate_050,
 };
 
@@ -136,20 +136,10 @@ fn slo_model_001_campaign_determinism_gate_050_verifier_and_jsonl() -> TestResul
 
     // 2. Execute two independent deterministic campaigns with identical seed & verify bit-identical
     //    structural digests across every bound stage (excluding wall-clock elapsed_ms).
-    let run_a = run_reference_slo_model_001_campaign(
-        &bounds,
-        now,
-        AUTHORITY_GEN,
-        SEED,
-        "rc-t34-contract",
-    )?;
-    let run_b = run_reference_slo_model_001_campaign(
-        &bounds,
-        now,
-        AUTHORITY_GEN,
-        SEED,
-        "rc-t34-contract",
-    )?;
+    let run_a =
+        run_reference_slo_model_001_campaign(&bounds, now, AUTHORITY_GEN, SEED, "rc-t34-contract")?;
+    let run_b =
+        run_reference_slo_model_001_campaign(&bounds, now, AUTHORITY_GEN, SEED, "rc-t34-contract")?;
 
     assert_eq!(
         run_a.join_report.package_root_digest,
@@ -305,7 +295,8 @@ fn fsmq_v1_v2_on_disk_migration_and_checked_rollback_cold_reader() -> TestResult
     let dir = OwnedTempDir::new("fsmq-disk")?;
     let root = workspace_root();
     let cost_toml_bytes = fs::read(root.join("architecture/operation_cost_registry.toml"))?;
-    let bounds = ModelProfileBounds::from_registry_toml(&String::from_utf8(cost_toml_bytes.clone())?)?;
+    let bounds =
+        ModelProfileBounds::from_registry_toml(&String::from_utf8(cost_toml_bytes.clone())?)?;
     let now = TimestampNs(1_700_000_500_000_000_000);
     let manifest = run_reference_slo_model_001_campaign(
         &bounds,

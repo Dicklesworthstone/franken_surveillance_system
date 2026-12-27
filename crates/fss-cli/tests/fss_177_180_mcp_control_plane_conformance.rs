@@ -328,28 +328,31 @@ fn seed_certified_quiet_coverage(dep: &TempDeployment) -> TestResult {
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let capture_start = now_ns.saturating_sub(10_000_000_000);
-    let imp = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .args(["import", "--root"])
-        .arg(&dep.root)
-        .args(["--site", SITE_ID, "--input"])
-        .arg(&mjpeg_path)
-        .args([
-            "--sensor",
-            "sensor:wp180-quiet",
-            "--stream",
-            "stream:wp180-quiet",
-            "--media-format",
-            "mjpeg",
-            "--receive-time-ns",
-            &now_ns.to_string(),
-            "--capture-start-ns",
-            &capture_start.to_string(),
-            "--capture-uncertainty-ns",
-            "1000000",
-            "--assumed-fps",
-            "10",
-        ])
-        .output()?;
+    let imp = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .args(["import", "--root"])
+    .arg(&dep.root)
+    .args(["--site", SITE_ID, "--input"])
+    .arg(&mjpeg_path)
+    .args([
+        "--sensor",
+        "sensor:wp180-quiet",
+        "--stream",
+        "stream:wp180-quiet",
+        "--media-format",
+        "mjpeg",
+        "--receive-time-ns",
+        &now_ns.to_string(),
+        "--capture-start-ns",
+        &capture_start.to_string(),
+        "--capture-uncertainty-ns",
+        "1000000",
+        "--assumed-fps",
+        "10",
+    ])
+    .output()?;
     if !imp.status.success() {
         return Err(format!(
             "fss-file import failed: {}",
@@ -362,20 +365,23 @@ fn seed_certified_quiet_coverage(dep: &TempDeployment) -> TestResult {
         .find_map(|line| line.strip_prefix("import_identity=").map(str::to_owned))
         .ok_or("missing import_identity from fss-file")?;
     let watch_args = ["watch", "--root"];
-    let preview = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(watch_args)
-        .arg(&dep.root)
-        .args([
-            "--site",
-            SITE_ID,
-            "--import-id",
-            &import_id,
-            "--interpretation",
-            "gray",
-            "--zone",
-            "door:64,0,32,32",
-        ])
-        .output()?;
+    let preview = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(watch_args)
+    .arg(&dep.root)
+    .args([
+        "--site",
+        SITE_ID,
+        "--import-id",
+        &import_id,
+        "--interpretation",
+        "gray",
+        "--zone",
+        "door:64,0,32,32",
+    ])
+    .output()?;
     if !preview.status.success() {
         return Err(format!(
             "fss-event watch preview failed: {}",
@@ -385,22 +391,25 @@ fn seed_certified_quiet_coverage(dep: &TempDeployment) -> TestResult {
     }
     let preview_val = parse_mcp_reply(String::from_utf8(preview.stdout)?.trim_end())?;
     let approval = text(&preview_val, &["coverage", "approval_digest"])?.to_owned();
-    let retained = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(watch_args)
-        .arg(&dep.root)
-        .args([
-            "--site",
-            SITE_ID,
-            "--import-id",
-            &import_id,
-            "--interpretation",
-            "gray",
-            "--zone",
-            "door:64,0,32,32",
-            "--retain-coverage",
-            &approval,
-        ])
-        .output()?;
+    let retained = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(watch_args)
+    .arg(&dep.root)
+    .args([
+        "--site",
+        SITE_ID,
+        "--import-id",
+        &import_id,
+        "--interpretation",
+        "gray",
+        "--zone",
+        "door:64,0,32,32",
+        "--retain-coverage",
+        &approval,
+    ])
+    .output()?;
     if !retained.status.success() {
         return Err(format!(
             "fss-event watch retain failed: {}",
@@ -1194,7 +1203,9 @@ fn fss_180_prohibit_shell_sql_vendor_codec_model_drone_mcp_escape_hatches() -> T
     //    all remaining forbidden JSON-RPC methods -> 100% refused with -32601!
     let res_list = mcp.send_and_read(r#"{"jsonrpc":"2.0","id":198,"method":"resources/list"}"#)?;
     assert_eq!(
-        field(&res_list, &["result", "resources"])?.array().map(<[_]>::len),
+        field(&res_list, &["result", "resources"])?
+            .array()
+            .map(<[_]>::len),
         Some(14),
         "resources/list must expose strictly the 14 compiled-in tool schema resources"
     );

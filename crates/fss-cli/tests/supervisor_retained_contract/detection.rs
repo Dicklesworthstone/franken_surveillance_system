@@ -260,16 +260,19 @@ impl DetectionFixture {
         let bytes = encode(request);
         let path = self.directory.0.join("detection-plan.json");
         fs::write(&path, &bytes)?;
-        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-            .args(["supervise", "--root"])
-            .arg(&self.root)
-            .args(["--site", SITE, "--detection-plan"])
-            .arg(path)
-            .args([
-                "--detection-digest",
-                &ContentDigest::sha256(bytes.as_bytes()).to_text(),
-            ])
-            .output()?)
+        Ok(Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ))
+        .args(["supervise", "--root"])
+        .arg(&self.root)
+        .args(["--site", SITE, "--detection-plan"])
+        .arg(path)
+        .args([
+            "--detection-digest",
+            &ContentDigest::sha256(bytes.as_bytes()).to_text(),
+        ])
+        .output()?)
     }
 
     fn refuses_without_mutation(&self, request: &Value) -> TestResult<Output> {
@@ -961,38 +964,44 @@ fn retained_frozen_health_withholds_early_detection_and_invalidates_prior_advice
 fn current_privacy_and_import_deletion_withdraw_direct_detector_advice() -> TestResult {
     let mut fixture = DetectionFixture::new("detection-withdrawal", 2, 1, false, None)?;
     success(&fixture.run(&fixture.request()?)?);
-    let preview = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["privacy-mask", "declare", "--root"])
-        .arg(&fixture.root)
-        .args([
-            "--site",
-            SITE,
-            "--sensor",
-            &fixture.cameras[0].sensor,
-            "--resolution",
-            "64x48",
-            "--rect",
-            "0,0,1,1",
-        ])
-        .output()?;
+    let preview = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["privacy-mask", "declare", "--root"])
+    .arg(&fixture.root)
+    .args([
+        "--site",
+        SITE,
+        "--sensor",
+        &fixture.cameras[0].sensor,
+        "--resolution",
+        "64x48",
+        "--rect",
+        "0,0,1,1",
+    ])
+    .output()?;
     success(&preview);
     let preview = report(&preview)?;
-    let declared = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["privacy-mask", "declare", "--root"])
-        .arg(&fixture.root)
-        .args([
-            "--site",
-            SITE,
-            "--sensor",
-            &fixture.cameras[0].sensor,
-            "--resolution",
-            "64x48",
-            "--rect",
-            "0,0,1,1",
-            "--approve",
-            text(&preview, "approval_digest")?,
-        ])
-        .output()?;
+    let declared = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["privacy-mask", "declare", "--root"])
+    .arg(&fixture.root)
+    .args([
+        "--site",
+        SITE,
+        "--sensor",
+        &fixture.cameras[0].sensor,
+        "--resolution",
+        "64x48",
+        "--rect",
+        "0,0,1,1",
+        "--approve",
+        text(&preview, "approval_digest")?,
+    ])
+    .output()?;
     success(&declared);
     fixture.refresh_authority()?;
     let mut request = fixture.request()?;
@@ -1027,30 +1036,36 @@ fn current_privacy_and_import_deletion_withdraw_direct_detector_advice() -> Test
     let (historical_request, historical_sources) =
         retained_detection_sources(&fixture, &second_only)?;
     validate_detection_sources(&fixture, &historical_request, &historical_sources)?;
-    let deletion = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["delete", "plan", "--root"])
-        .arg(&fixture.root)
-        .args([
-            "--site",
-            SITE,
-            "--import-id",
-            &fixture.cameras[1].import.to_text(),
-        ])
-        .output()?;
+    let deletion = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["delete", "plan", "--root"])
+    .arg(&fixture.root)
+    .args([
+        "--site",
+        SITE,
+        "--import-id",
+        &fixture.cameras[1].import.to_text(),
+    ])
+    .output()?;
     success(&deletion);
     let deletion = report(&deletion)?;
-    let committed = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["delete", "commit", "--root"])
-        .arg(&fixture.root)
-        .args([
-            "--site",
-            SITE,
-            "--plan",
-            text(&deletion, "plan_digest")?,
-            "--approve",
-            text(&deletion, "approval_digest")?,
-        ])
-        .output()?;
+    let committed = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["delete", "commit", "--root"])
+    .arg(&fixture.root)
+    .args([
+        "--site",
+        SITE,
+        "--plan",
+        text(&deletion, "plan_digest")?,
+        "--approve",
+        text(&deletion, "approval_digest")?,
+    ])
+    .output()?;
     success(&committed);
     fixture.refresh_authority()?;
     fields(discovery_plan(&mut second_only)?)?.insert(
@@ -1106,7 +1121,10 @@ fn detector_discovery_admission_precedes_any_creation_of_an_absent_deployment() 
     let plan = directory.0.join("not-a-plan.json");
     fs::write(&plan, b"not JSON")?;
     let base = || {
-        let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"));
+        let mut command = Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ));
         command
             .args(["supervise", "--root"])
             .arg(&root)

@@ -32,7 +32,9 @@ use std::fmt;
 use std::path::Path;
 
 use fss_core::json_input::{self, Value};
-use fss_core::{CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder, ContentDigest};
+use fss_core::{
+    CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder, ContentDigest,
+};
 use fss_object::{HostSpoolIo, ObjectManifest, SpoolLimits};
 use fss_publication::custody_audit::{CustodyAuditLimits, audit_local_roots};
 use fss_publication::{
@@ -190,8 +192,9 @@ impl ScenarioRegistries {
         let stable_str = std::str::from_utf8(&stable_bytes).map_err(|e| {
             ScenarioVerifyError::registry(format!("utf8 stable_id_resolution.json: {e}"))
         })?;
-        let ops_str = std::str::from_utf8(&ops_bytes)
-            .map_err(|e| ScenarioVerifyError::registry(format!("utf8 agent_operations.json: {e}")))?;
+        let ops_str = std::str::from_utf8(&ops_bytes).map_err(|e| {
+            ScenarioVerifyError::registry(format!("utf8 agent_operations.json: {e}"))
+        })?;
         let views_str = std::str::from_utf8(&views_bytes)
             .map_err(|e| ScenarioVerifyError::registry(format!("utf8 agent_views.json: {e}")))?;
 
@@ -205,8 +208,9 @@ impl ScenarioRegistries {
         ops_json: &str,
         views_json: &str,
     ) -> Result<Self, ScenarioVerifyError> {
-        let stable_val = json_input::parse(stable_json)
-            .map_err(|e| ScenarioVerifyError::registry(format!("parse stable_id_resolution: {e}")))?;
+        let stable_val = json_input::parse(stable_json).map_err(|e| {
+            ScenarioVerifyError::registry(format!("parse stable_id_resolution: {e}"))
+        })?;
         let ops_val = json_input::parse(ops_json)
             .map_err(|e| ScenarioVerifyError::registry(format!("parse agent_operations: {e}")))?;
         let views_val = json_input::parse(views_json)
@@ -1138,11 +1142,13 @@ impl ScenarioReceiptBundle {
                     policy_rule: "POL-PRINCIPAL-SCOPE-001".to_owned(),
                     principal_scoped: true,
                 });
-                consumer_proj.withheld_private_state.push(WithheldPrivateState {
-                    item_id: format!("withheld:{}:{}", self.scenario_id, self.branch_id),
-                    reason: "principal_scope_isolation".to_owned(),
-                    recovery_handle_id: format!("hydrate:{}:{vid}", self.scenario_id),
-                });
+                consumer_proj
+                    .withheld_private_state
+                    .push(WithheldPrivateState {
+                        item_id: format!("withheld:{}:{}", self.scenario_id, self.branch_id),
+                        reason: "principal_scope_isolation".to_owned(),
+                        recovery_handle_id: format!("hydrate:{}:{vid}", self.scenario_id),
+                    });
                 consumer_proj.recovery_handles.push(PricedRecoveryHandle {
                     handle_id: format!("hydrate:{}:{vid}", self.scenario_id),
                     token_cost: 420,
@@ -1592,8 +1598,9 @@ pub fn verify_published_scenario_cold(
     }
 
     step("cold_read_verified")?;
-    let _slot = SlotName::parse(slot_name)
-        .map_err(|e| ScenarioVerifyError::publication(format!("invalid slot `{slot_name}`: {e}")))?;
+    let _slot = SlotName::parse(slot_name).map_err(|e| {
+        ScenarioVerifyError::publication(format!("invalid slot `{slot_name}`: {e}"))
+    })?;
     let manifest_bytes = read_verified(publish_dir, visible.root, 2 * 1024 * 1024)
         .map_err(|e| ScenarioVerifyError::publication(format!("cold read manifest failed: {e}")))?;
     let manifest = ObjectManifest::from_canonical_bytes(&manifest_bytes)
@@ -2411,8 +2418,9 @@ pub fn build_canonical_15_scenario_bundles(
         let branch_id = format!("branch:{}:v1", sp.id.to_ascii_lowercase());
         let session_id = format!("sess:{}:{ordinal:02}", sp.id.to_ascii_lowercase());
         let producer_principal = format!("principal:mission-driver-{ordinal:02}");
-        let fixture_digest =
-            ContentDigest::sha256(format!("fixture:{}:{}:{}", sp.id, sp.legacy, sp.title).as_bytes());
+        let fixture_digest = ContentDigest::sha256(
+            format!("fixture:{}:{}:{}", sp.id, sp.legacy, sp.title).as_bytes(),
+        );
         let title_digest = registries
             .collision_resolutions
             .get(sp.id)
@@ -2523,7 +2531,13 @@ pub fn build_canonical_15_scenario_bundles(
             fence_epoch: ordinal * 10 + 1,
             lease_id,
             commit_digest: ContentDigest::sha256(
-                format!("commit:{}:{}:{}", sp.id, branch_id, b3.batch_digest.to_text()).as_bytes(),
+                format!(
+                    "commit:{}:{}:{}",
+                    sp.id,
+                    branch_id,
+                    b3.batch_digest.to_text()
+                )
+                .as_bytes(),
             ),
             authorized: true,
         }];
@@ -2598,19 +2612,19 @@ pub fn build_canonical_15_scenario_bundles(
             );
         }
 
-        let upstream_blocker = sp.upstream_blocker.map(|(bid, bead, reason)| {
-            ExplicitScenarioBlocker {
-                blocker_id: bid.to_owned(),
-                owning_bead: bead.to_owned(),
-                reason: reason.to_owned(),
-                priced_recovery: PricedRecoveryHandle {
-                    handle_id: format!("unblock:{bead}:{}", sp.id),
-                    token_cost: 1200,
-                    latency_ms: 500,
-                    required_capability: "CAP-AGENT-SESSION-READ-001".to_owned(),
-                },
-            }
-        });
+        let upstream_blocker =
+            sp.upstream_blocker
+                .map(|(bid, bead, reason)| ExplicitScenarioBlocker {
+                    blocker_id: bid.to_owned(),
+                    owning_bead: bead.to_owned(),
+                    reason: reason.to_owned(),
+                    priced_recovery: PricedRecoveryHandle {
+                        handle_id: format!("unblock:{bead}:{}", sp.id),
+                        token_cost: 1200,
+                        latency_ms: 500,
+                        required_capability: "CAP-AGENT-SESSION-READ-001".to_owned(),
+                    },
+                });
 
         bundles.push(ScenarioReceiptBundle {
             scenario_id: sp.id.to_owned(),
@@ -2656,8 +2670,14 @@ pub fn run_full_15_scenario_cold_matrix(
 
     // Publish each scenario into its own isolated root-last publication directory (distinct
     // branches & roots, never merging timelines).
-    let mut published: BTreeMap<String, (std::path::PathBuf, PublishedScenarioRoot, ScenarioReceiptBundle)> =
-        BTreeMap::new();
+    let mut published: BTreeMap<
+        String,
+        (
+            std::path::PathBuf,
+            PublishedScenarioRoot,
+            ScenarioReceiptBundle,
+        ),
+    > = BTreeMap::new();
     for b in bundles {
         let dir = publish_root.join(b.scenario_id.to_ascii_lowercase());
         let pub_root = publish_scenario_root(&dir, &b)?;
@@ -2744,13 +2764,8 @@ pub fn run_full_15_scenario_cold_matrix(
         substitution_refusals.insert(ns_id.clone(), swapped_err.code);
 
         // 2. POSITIVE OR EXPLICITLY BLOCKED COLD READ:
-        let verified = verify_published_scenario_cold(
-            dir,
-            &pub_root.slot_name,
-            &anchor,
-            registries,
-            &ctx,
-        )?;
+        let verified =
+            verify_published_scenario_cold(dir, &pub_root.slot_name, &anchor, registries, &ctx)?;
 
         if let Some(sc) = scenario_counters.get_mut(ns_id) {
             sc.refused_substitutions = sc.refused_substitutions.saturating_add(1);
@@ -3011,7 +3026,9 @@ fn encode_v1_body(v1: &ScenarioReceiptWireV1, enc: &mut CanonicalEncoder) {
     enc.bool(v1.explicitly_blocked);
 }
 
-fn decode_v1_body(dec: &mut CanonicalDecoder<'_>) -> Result<ScenarioReceiptWireV1, ScenarioVerifyError> {
+fn decode_v1_body(
+    dec: &mut CanonicalDecoder<'_>,
+) -> Result<ScenarioReceiptWireV1, ScenarioVerifyError> {
     Ok(ScenarioReceiptWireV1 {
         scenario_id: dec_str(dec, "v1.scenario_id")?,
         branch_id: dec_str(dec, "v1.branch_id")?,
@@ -3058,7 +3075,9 @@ pub fn decode_fssr_receipt(bytes: &[u8]) -> Result<DecodedFssrReceipt, ScenarioV
     let declared_len = u32::from_le_bytes([bytes[6], bytes[7], bytes[8], bytes[9]]) as usize;
     let body = &bytes[10..payload_end];
     if body.len() != declared_len {
-        return Err(ScenarioVerifyError::wire("FSSR declared body length mismatch"));
+        return Err(ScenarioVerifyError::wire(
+            "FSSR declared body length mismatch",
+        ));
     }
 
     let mut dec = CanonicalDecoder::new(body);
@@ -3160,10 +3179,8 @@ mod tests {
     impl TempDir {
         fn new(label: &str) -> Self {
             let n = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!(
-                "fss-rc48-{label}-{}-{n}",
-                std::process::id()
-            ));
+            let dir =
+                std::env::temp_dir().join(format!("fss-rc48-{label}-{}-{n}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).expect("create temp dir");
             Self(dir)
@@ -3201,17 +3218,29 @@ mod tests {
             reg.collision_resolutions["NS-9"].title_digest,
             reg.collision_resolutions["NS-14"].title_digest
         );
-        assert!(reg.effectful_capabilities.contains("CAP-AGENT-PLAN-COMMIT-001"));
+        assert!(
+            reg.effectful_capabilities
+                .contains("CAP-AGENT-PLAN-COMMIT-001")
+        );
         assert!(reg.effectful_capabilities.contains("CAP-AGENT-CANCEL-001"));
-        assert!(!reg.effectful_capabilities.contains("CAP-AGENT-SESSION-READ-001"));
+        assert!(
+            !reg.effectful_capabilities
+                .contains("CAP-AGENT-SESSION-READ-001")
+        );
     }
 
     #[test]
     fn refuses_valid_root_swap_across_ns9_and_ns14_collisions() {
         let reg = load_registries();
         let bundles = build_canonical_15_scenario_bundles(&reg, BASE_NS).expect("build bundles");
-        let ns9 = bundles.iter().find(|b| b.scenario_id == "NS-9").expect("NS-9");
-        let ns14 = bundles.iter().find(|b| b.scenario_id == "NS-14").expect("NS-14");
+        let ns9 = bundles
+            .iter()
+            .find(|b| b.scenario_id == "NS-9")
+            .expect("NS-9");
+        let ns14 = bundles
+            .iter()
+            .find(|b| b.scenario_id == "NS-14")
+            .expect("NS-14");
 
         let tmp = TempDir::new("ns9-ns14-swap");
         let d9 = tmp.0.join("ns9");
@@ -3229,7 +3258,7 @@ mod tests {
 
     #[test]
     fn refuses_omitted_contradiction_pending_effect_expired_lease_writer_race_lost_ack_and_effect_auth()
-    {
+     {
         let reg = load_registries();
         let bundles = build_canonical_15_scenario_bundles(&reg, BASE_NS).expect("build bundles");
         let base_ns14 = bundles
@@ -3340,13 +3369,9 @@ mod tests {
     fn full_15_scenario_matrix_and_fssr_v1_v2_migration_and_rollback() {
         let reg = load_registries();
         let tmp = TempDir::new("full-15-matrix");
-        let report = run_full_15_scenario_cold_matrix(
-            &tmp.0,
-            &reg,
-            BASE_NS,
-            "principal:cold-auditor-99",
-        )
-        .expect("full 15-scenario cold matrix");
+        let report =
+            run_full_15_scenario_cold_matrix(&tmp.0, &reg, BASE_NS, "principal:cold-auditor-99")
+                .expect("full 15-scenario cold matrix");
 
         assert_eq!(report.scenario_counters.len(), 15);
         assert_eq!(report.operation_counters.len(), 14);
@@ -3379,8 +3404,16 @@ mod tests {
         );
 
         let (v1, omissions) = downgrade_fssr_v2_to_v1_checked(&v2);
-        assert!(omissions.omitted_fields.contains(&"legacy_alias".to_owned()));
-        assert!(omissions.omitted_fields.contains(&"title_digest".to_owned()));
+        assert!(
+            omissions
+                .omitted_fields
+                .contains(&"legacy_alias".to_owned())
+        );
+        assert!(
+            omissions
+                .omitted_fields
+                .contains(&"title_digest".to_owned())
+        );
         assert!(
             omissions
                 .omitted_fields
@@ -3405,7 +3438,9 @@ mod tests {
         let last = corrupt.len() - 1;
         corrupt[last] ^= 0xFF;
         assert_eq!(
-            decode_fssr_receipt(&corrupt).expect_err("corrupt trailer").code,
+            decode_fssr_receipt(&corrupt)
+                .expect_err("corrupt trailer")
+                .code,
             ERR_SCENARIO_VERIFY_WIRE
         );
     }

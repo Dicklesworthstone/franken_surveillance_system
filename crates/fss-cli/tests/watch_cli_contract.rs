@@ -87,23 +87,26 @@ fn import(name: &str, bytes: &[u8], format: &str) -> TestResult<(OwnedDirectory,
     let root = directory.0.join("deployment");
     let input = directory.0.join("recording.bin");
     fs::write(&input, bytes)?;
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(&root)
-        .args(["--site", "site:watch-cli", "--input"])
-        .arg(&input)
-        .args([
-            "--sensor",
-            "sensor:watch-cli",
-            "--stream",
-            "stream:watch-cli",
-            "--receive-time-ns",
-            "1000000000",
-            "--media-format",
-            format,
-        ])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(&root)
+    .args(["--site", "site:watch-cli", "--input"])
+    .arg(&input)
+    .args([
+        "--sensor",
+        "sensor:watch-cli",
+        "--stream",
+        "stream:watch-cli",
+        "--receive-time-ns",
+        "1000000000",
+        "--media-format",
+        format,
+    ])
+    .output()?;
     success(&output);
     let id = String::from_utf8(output.stdout)?
         .lines()
@@ -120,22 +123,25 @@ fn watch(
     zone: &str,
     extra: &[&str],
 ) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg("watch")
-        .arg("--root")
-        .arg(root)
-        .args([
-            "--site",
-            "site:watch-cli",
-            "--import-id",
-            id,
-            "--interpretation",
-            interpretation,
-            "--zone",
-            zone,
-        ])
-        .args(extra)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg("watch")
+    .arg("--root")
+    .arg(root)
+    .args([
+        "--site",
+        "site:watch-cli",
+        "--import-id",
+        id,
+        "--interpretation",
+        interpretation,
+        "--zone",
+        zone,
+    ])
+    .args(extra)
+    .output()?)
 }
 
 /// Value of the first `"key":` in the JSON report: a bare number or the quoted string body.
@@ -360,11 +366,14 @@ fn published_watch_event_reads_via_fss_event_before_and_after_privacy_mask_and_e
     assert_eq!(json_field(&published, "status")?, "published");
 
     // 1. fss-event read verifies the published event:watch: custody chain directly.
-    let read_before = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["read", "--root"])
-        .arg(&root)
-        .args(["--site", "site:watch-cli", "--event-id", &event_id])
-        .output()?;
+    let read_before = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["read", "--root"])
+    .arg(&root)
+    .args(["--site", "site:watch-cli", "--event-id", &event_id])
+    .output()?;
     success(&read_before);
     let before_stdout = String::from_utf8(read_before.stdout)?;
     assert!(
@@ -388,45 +397,54 @@ fn published_watch_event_reads_via_fss_event_before_and_after_privacy_mask_and_e
 
     // 2. Declare a later privacy mask on the same sensor; fss-event read must NOT misreport
     //    history corruption and must explicitly surface historical_mask_generation_changed=true.
-    let mask_preview = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["privacy-mask", "declare", "--root"])
-        .arg(&root)
-        .args([
-            "--site",
-            "site:watch-cli",
-            "--sensor",
-            "sensor:watch-cli",
-            "--resolution",
-            "96x48",
-            "--rect",
-            "0,32,16,16",
-        ])
-        .output()?;
+    let mask_preview = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["privacy-mask", "declare", "--root"])
+    .arg(&root)
+    .args([
+        "--site",
+        "site:watch-cli",
+        "--sensor",
+        "sensor:watch-cli",
+        "--resolution",
+        "96x48",
+        "--rect",
+        "0,32,16,16",
+    ])
+    .output()?;
     success(&mask_preview);
     let approval = json_field(&mask_preview, "approval_digest")?;
-    let mask_commit = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["privacy-mask", "declare", "--root"])
-        .arg(&root)
-        .args([
-            "--site",
-            "site:watch-cli",
-            "--sensor",
-            "sensor:watch-cli",
-            "--resolution",
-            "96x48",
-            "--rect",
-            "0,32,16,16",
-            "--approve",
-            &approval,
-        ])
-        .output()?;
+    let mask_commit = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["privacy-mask", "declare", "--root"])
+    .arg(&root)
+    .args([
+        "--site",
+        "site:watch-cli",
+        "--sensor",
+        "sensor:watch-cli",
+        "--resolution",
+        "96x48",
+        "--rect",
+        "0,32,16,16",
+        "--approve",
+        &approval,
+    ])
+    .output()?;
     success(&mask_commit);
 
-    let read_after = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(["read", "--root"])
-        .arg(&root)
-        .args(["--site", "site:watch-cli", "--event-id", &event_id])
-        .output()?;
+    let read_after = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(["read", "--root"])
+    .arg(&root)
+    .args(["--site", "site:watch-cli", "--event-id", &event_id])
+    .output()?;
     success(&read_after);
     let after_stdout = String::from_utf8(read_after.stdout)?;
     assert!(

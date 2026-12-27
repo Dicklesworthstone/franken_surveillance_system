@@ -370,9 +370,7 @@ impl CxTimerBoundary {
             if remaining.is_zero() {
                 return Ok(());
             }
-            let guard = lock
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let _ = cv.wait_timeout(guard, remaining.min(step));
         }
     }

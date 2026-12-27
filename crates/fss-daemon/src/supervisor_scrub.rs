@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use fss_ipc::{BoundedControlOp, ControlOutcomeReceipt, ControlPostcondition, ScrubObservationVerdict};
+use fss_ipc::{
+    BoundedControlOp, ControlOutcomeReceipt, ControlPostcondition, ScrubObservationVerdict,
+};
 use fss_pack::{PackScrubReport, ScrubVerdict};
 
 use super::DaemonSupervisor;
@@ -16,15 +18,21 @@ impl DaemonSupervisor {
         if !self.active_scrub_operations.is_empty() || self.pending_scrub_operations.is_empty() {
             return Ok(());
         }
-        let shared = self.control_shared.as_ref().ok_or_else(|| DaemonError::InvalidConfig {
-            detail: "requested scrub lost its control owner".into(),
-        })?;
+        let shared = self
+            .control_shared
+            .as_ref()
+            .ok_or_else(|| DaemonError::InvalidConfig {
+                detail: "requested scrub lost its control owner".into(),
+            })?;
         // Fence the original requests once. A later admission must not inherit work
         // performed before its dispatch. Keep unattempted requests owned on error.
         self.pending_scrub_operations.reverse();
         while let Some(operation) = self.pending_scrub_operations.pop() {
-            if let Err(cause) = shared.record_control_progress(&operation, ControlProgress::DispatchStarted) {
-                self.indeterminate_control_operations.push(operation.clone());
+            if let Err(cause) =
+                shared.record_control_progress(&operation, ControlProgress::DispatchStarted)
+            {
+                self.indeterminate_control_operations
+                    .push(operation.clone());
                 self.request_shutdown();
                 return Err(DaemonError::ControlExecutionIndeterminate {
                     operation_id: operation,
@@ -52,12 +60,18 @@ impl DaemonSupervisor {
             return Ok(());
         }
 
-        let shared = self.control_shared.as_ref().map(Arc::clone).ok_or_else(|| DaemonError::InvalidConfig {
-            detail: "requested scrub lost its control owner".into(),
-        })?;
+        let shared = self
+            .control_shared
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or_else(|| DaemonError::InvalidConfig {
+                detail: "requested scrub lost its control owner".into(),
+            })?;
         let anchor = self.storage.projection().try_snapshot_latest()?.anchor();
         let approval_digest = control_op_approval_digest(
-            &self.manifest.site_id, BoundedControlOp::TriggerScrub, None,
+            &self.manifest.site_id,
+            BoundedControlOp::TriggerScrub,
+            None,
         );
         let verdict = match report.verdict {
             ScrubVerdict::Clean => ScrubObservationVerdict::Clean,
@@ -76,15 +90,19 @@ impl DaemonSupervisor {
         // Release each ID only after both durable writes. On error shutdown retains
         // this operation and the unfinished tail for reconciliation.
         while let Some(operation) = self.active_scrub_operations.last() {
-            let result = shared.record_control_outcome(ControlOutcomeReceipt {
-                operation_id: operation.clone(),
-                approval_digest,
-                target_camera_id: None,
-                observed_commit_sequence: anchor.commit_sequence,
-                observed_history_root: anchor.history_root,
-                observed_state_root: anchor.authority_root,
-                postcondition: postcondition.clone(),
-            }).and_then(|()| shared.record_control_progress(operation, ControlProgress::SubsystemReturned));
+            let result = shared
+                .record_control_outcome(ControlOutcomeReceipt {
+                    operation_id: operation.clone(),
+                    approval_digest,
+                    target_camera_id: None,
+                    observed_commit_sequence: anchor.commit_sequence,
+                    observed_history_root: anchor.history_root,
+                    observed_state_root: anchor.authority_root,
+                    postcondition: postcondition.clone(),
+                })
+                .and_then(|()| {
+                    shared.record_control_progress(operation, ControlProgress::SubsystemReturned)
+                });
             if let Err(cause) = result {
                 return Err(DaemonError::ControlExecutionIndeterminate {
                     operation_id: operation.clone(),

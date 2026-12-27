@@ -376,9 +376,12 @@ fn open_http_response_stops_at_approved_prefix_and_retains_exact_cold_replay() -
     assert_eq!(archive_bytes(&fixture.archive)?, originals);
     assert_eq!(fixture.journals()?, journals);
 
-    let imported_again = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-import-http"))
-        .args(&import_args[1..])
-        .output()?;
+    let imported_again = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-import-http",
+    ))
+    .args(&import_args[1..])
+    .output()?;
     good(&imported_again);
     let imported_again = parse(std::str::from_utf8(&imported_again.stdout)?)?;
     assert_eq!(text(&imported_again, &["kind"])?, "imported");

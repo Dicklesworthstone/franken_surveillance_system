@@ -435,7 +435,8 @@ fn offline_budget_charges_physical_inventory_in_addition_to_the_selected_graph()
 }
 
 #[test]
-fn offline_copy_holds_source_lock_through_publication_and_retries_from_staged_children() -> TestResult {
+fn offline_copy_holds_source_lock_through_publication_and_retries_from_staged_children()
+-> TestResult {
     let a = Directory::new()?;
     let b = Directory::new()?;
     let source = a.open()?;
@@ -466,7 +467,10 @@ fn offline_copy_holds_source_lock_through_publication_and_retries_from_staged_ch
     let mut torn = valid.clone();
     torn.extend_from_slice(&[0xfe, 0xca]);
     fs::write(&log, &torn)?;
-    assert!(dest.copy_root_from_offline(&a.0, id, pin, 4, LIMIT, || Ok(())).is_err());
+    assert!(
+        dest.copy_root_from_offline(&a.0, id, pin, 4, LIMIT, || Ok(()))
+            .is_err()
+    );
     assert_eq!(fs::read(&log)?, torn);
     assert!(dest.get_root(id)?.is_none());
     fs::write(log, valid)?;

@@ -493,7 +493,10 @@ impl Fixture {
             reason.into(),
         ];
         let before = self.journals()?;
-        let preview = success(&execute_binary(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-review"), &args)?)?;
+        let preview = success(&execute_binary(
+            fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-review"),
+            &args,
+        )?)?;
         let proposed = field(&preview, "result")?;
         assert_eq!(text(proposed, "status")?, "proposed");
         assert_eq!(field(proposed, "published")?.boolean(), Some(false));
@@ -554,7 +557,10 @@ impl Drop for OwnedChild {
     }
 }
 fn execute(args: &[OsString]) -> Test<Output> {
-    execute_binary(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-export"), args)
+    execute_binary(
+        fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-export"),
+        args,
+    )
 }
 
 fn execute_binary(binary: impl AsRef<std::ffi::OsStr>, args: &[OsString]) -> Test<Output> {

@@ -67,23 +67,26 @@ fn fixture(label: &str) -> TestResult<Fixture> {
     assert_eq!(ContentDigest::sha256(MODEL).to_text(), MODEL_DIGEST);
     fs::write(&source, [JPEG, JPEG, JPEG].concat())?;
     fs::write(&model, MODEL)?;
-    let result = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(&root)
-        .args([
-            "--site",
-            "site:analyze-cli",
-            "--sensor",
-            "sensor:analyze-cli",
-            "--stream",
-            "stream:analyze-cli",
-            "--receive-time-ns",
-            "1000000000",
-        ])
-        .arg("--input")
-        .arg(&source)
-        .output()?;
+    let result = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(&root)
+    .args([
+        "--site",
+        "site:analyze-cli",
+        "--sensor",
+        "sensor:analyze-cli",
+        "--stream",
+        "stream:analyze-cli",
+        "--receive-time-ns",
+        "1000000000",
+    ])
+    .arg("--input")
+    .arg(&source)
+    .output()?;
     success(&result);
     let import = field(&result, "import_identity")?;
     Ok(Fixture {
@@ -95,7 +98,10 @@ fn fixture(label: &str) -> TestResult<Fixture> {
     })
 }
 fn command(f: &Fixture, report: &Path, frames: usize, from_file: bool) -> Command {
-    let mut c = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"));
+    let mut c = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-infer",
+    ));
     c.arg("analyze")
         .arg("--root")
         .arg(&f.root)
@@ -196,22 +202,25 @@ fn one_command_report_replays_without_external_inputs_and_prepares_an_event() ->
     assert_eq!(field(&repeated, "model_work_charged")?, "0");
     assert_eq!(snapshot(&f.root)?, before);
     let event_path = f.dir.0.join("candidate.json");
-    let prepared = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .arg("prepare")
-        .arg("--root")
-        .arg(&f.root)
-        .args(["--site", "site:analyze-cli"])
-        .arg("--report")
-        .arg(&repeated_path)
-        .args([
-            "--report-digest",
-            &field(&repeated, "report_digest")?,
-            "--track",
-            &field(&repeated, "track")?,
-        ])
-        .arg("--event-out")
-        .arg(&event_path)
-        .output()?;
+    let prepared = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .arg("prepare")
+    .arg("--root")
+    .arg(&f.root)
+    .args(["--site", "site:analyze-cli"])
+    .arg("--report")
+    .arg(&repeated_path)
+    .args([
+        "--report-digest",
+        &field(&repeated, "report_digest")?,
+        "--track",
+        &field(&repeated, "track")?,
+    ])
+    .arg("--event-out")
+    .arg(&event_path)
+    .output()?;
     success(&prepared);
     let json = fs::read_to_string(event_path)?;
     assert!(json.contains("\"state\":\"indeterminate\""));

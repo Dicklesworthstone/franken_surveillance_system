@@ -27,7 +27,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     fs::write(&out_path, &built.archive_bytes)?;
 
-    println!("Wrote {} ({} bytes)", out_path.display(), built.archive_bytes.len());
+    println!(
+        "Wrote {} ({} bytes)",
+        out_path.display(),
+        built.archive_bytes.len()
+    );
     println!("archive_digest={}", built.archive_digest.to_text());
     println!("source_onnx_digest={}", built.source_onnx_digest.to_text());
     println!("graph_digest={}", built.graph_digest.to_text());

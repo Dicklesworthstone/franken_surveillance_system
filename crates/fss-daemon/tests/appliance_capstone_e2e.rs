@@ -45,9 +45,7 @@ use asupersync::types::Budget as AsupersyncBudget;
 use fss_codec_jpeg_encode::{EncodeBudget, EncodeConfig, EncodeLimits, PixelFormat, encode_jpeg};
 use fss_codec_mjpeg::color::{RgbDecodeLimits, decode_rgb_v1};
 use fss_codec_mjpeg::{ComponentInterpretation, DecodeBudget};
-use fss_core::effect::{
-    EffectAuthority, EffectIntent, EffectJournal, EffectState, PreparedEffect,
-};
+use fss_core::effect::{EffectAuthority, EffectIntent, EffectJournal, EffectState, PreparedEffect};
 use fss_core::{
     CaptureInterval, ContentDigest, EffectState as CoreEffectState, EvidenceDelta, IdempotencyKey,
     ObjectId, ObjectRevision, ObligationId, ObligationState, OperationId, Plane, SensorId,
@@ -64,10 +62,9 @@ use fss_fusion::{
     Calibration, CalibrationFoldSource, Coverage, EProcessConfig,
     ERR_INV074_SILENT_PROMOTION_REFUSED, EvidenceItem, FusionPolicy, FusionQuery,
     HeldoutIdentityManifest, IlluminationRegime, LabeledCalibrationSample, LlrInterval,
-    LoggedDecisionRecord, MondrianConformalCalibrator, MondrianConformalVerdict,
-    MondrianSliceKey, Observability, PolicyPromotionGate, RegimeShiftSignal, ScoreCalibration,
-    SequentialEProcess, Severity, StreamingThreatEProcess, WeatherRegime,
-    evaluate_off_policy_shadow,
+    LoggedDecisionRecord, MondrianConformalCalibrator, MondrianConformalVerdict, MondrianSliceKey,
+    Observability, PolicyPromotionGate, RegimeShiftSignal, ScoreCalibration, SequentialEProcess,
+    Severity, StreamingThreatEProcess, WeatherRegime, evaluate_off_policy_shadow,
 };
 use fss_ledger::{
     CombiningRoundOutcome, CommitIntent, ConflictKind, DeterministicCommitCombiner,
@@ -114,10 +111,7 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(tag: &str) -> TestResult<Self> {
         let seq = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "fss-rc22-{tag}-{}-{seq}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("fss-rc22-{tag}-{}-{seq}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir)?;
         Ok(Self(dir))
@@ -333,25 +327,30 @@ fn rc22_stage2_asupersync_privacy_spine_bocpd_tls13_and_audio_closure() -> TestR
     let report_slot: Arc<Mutex<Option<Result<DaemonShutdownReport, DaemonError>>>> =
         Arc::new(Mutex::new(None));
     let out_slot = Arc::clone(&report_slot);
-    let (tid, _) = lab.state.create_task(root_region, AsupersyncBudget::INFINITE, async move {
-        let res = match asupersync::Cx::current() {
-            Some(cx) => {
-                supervisor
-                    .run_until_stopped_async(&cx, Some(4), Duration::ZERO)
-                    .await
+    let (tid, _) = lab
+        .state
+        .create_task(root_region, AsupersyncBudget::INFINITE, async move {
+            let res = match asupersync::Cx::current() {
+                Some(cx) => {
+                    supervisor
+                        .run_until_stopped_async(&cx, Some(4), Duration::ZERO)
+                        .await
+                }
+                None => Err(DaemonError::io(
+                    "rc22_lab_cx",
+                    std::io::Error::other("missing ambient asupersync::Cx"),
+                )),
+            };
+            if let Ok(mut g) = out_slot.lock() {
+                *g = Some(res);
             }
-            None => Err(DaemonError::io(
-                "rc22_lab_cx",
-                std::io::Error::other("missing ambient asupersync::Cx"),
-            )),
-        };
-        if let Ok(mut g) = out_slot.lock() {
-            *g = Some(res);
-        }
-    })?;
+        })?;
     lab.scheduler.lock().schedule(tid, 0);
     let _steps = lab.run_until_quiescent();
-    assert!(lab.is_quiescent(), "LabRuntime must reach quiescence cleanly");
+    assert!(
+        lab.is_quiescent(),
+        "LabRuntime must reach quiescence cleanly"
+    );
     assert!(
         lab.check_invariants().is_empty(),
         "LabRuntime invariants violated: {:?}",
@@ -443,7 +442,10 @@ fn rc22_stage2_asupersync_privacy_spine_bocpd_tls13_and_audio_closure() -> TestR
         .iter()
         .filter(|px| px[0] > 200 && px[1] < 40 && px[2] > 200)
         .count();
-    assert_eq!(leaks, 0, "INV-017 violated: {leaks} magenta canary pixels leaked");
+    assert_eq!(
+        leaks, 0,
+        "INV-017 violated: {leaks} magenta canary pixels leaked"
+    );
 
     emit_capstone_jsonl(&CapstoneRecord {
         stage: "stage_2_ingest",
@@ -466,7 +468,10 @@ fn rc22_stage2_asupersync_privacy_spine_bocpd_tls13_and_audio_closure() -> TestR
         ts += 100_000_000;
         let frame = synthetic_camera_frame(&bocpd_sid, seq, ts, 160)?;
         let evs = mon.observe_frame(&frame, Some(frame.pixels.as_bytes()), prev, true);
-        assert!(evs.is_empty(), "baseline emitted false BOCPD shift at seq={seq}");
+        assert!(
+            evs.is_empty(),
+            "baseline emitted false BOCPD shift at seq={seq}"
+        );
         prev = Some(ts);
     }
     let fault_start = ts;
@@ -549,7 +554,8 @@ fn rc22_stage2_asupersync_privacy_spine_bocpd_tls13_and_audio_closure() -> TestR
         .map_err(|e| e.to_string())?;
         let mut buf = [0_u8; 16];
         tls.read_exact(&mut buf).map_err(|e| e.to_string())?;
-        tls.write_all(b"RC22-TLS13-OK!").map_err(|e| e.to_string())?;
+        tls.write_all(b"RC22-TLS13-OK!")
+            .map_err(|e| e.to_string())?;
         Ok(buf.to_vec())
     });
     let client_tcp = TcpStream::connect(addr)?;
@@ -629,14 +635,20 @@ fn rc22_stage3_conformal_eprocess_dbsp_ssi_alerts_and_twin_handoff() -> TestResu
         reason: "blackout_shift".to_owned(),
     };
     let frozen_v = cal.evaluate_slice(&slice, model_gen, 200_000, Some(&shift))?;
-    assert!(matches!(frozen_v, MondrianConformalVerdict::RegimeShiftFrozen { .. }));
+    assert!(matches!(
+        frozen_v,
+        MondrianConformalVerdict::RegimeShiftFrozen { .. }
+    ));
 
     // Streaming e-process rapid confirmation on threat vs INV-074 unsigned proposal refusal.
     let mut eproc = StreamingThreatEProcess::new(0.15, 2.0, 0.05)?;
     for _ in 0..8 {
         eproc.observe(0.88)?;
     }
-    assert!(eproc.alerted(), "streaming threat e-process must confirm sustained threat");
+    assert!(
+        eproc.alerted(),
+        "streaming threat e-process must confirm sustained threat"
+    );
 
     let shadow_recs = vec![
         LoggedDecisionRecord {
@@ -739,7 +751,10 @@ fn rc22_stage3_conformal_eprocess_dbsp_ssi_alerts_and_twin_handoff() -> TestResu
     // 3. SSI DeterministicCommitCombiner blocks retention-delete racing active evidence-hold (`INV-012`).
     let t_ssi = Instant::now();
     let ssi_dir = TempDir::new("stage3-ssi")?;
-    let pack = Arc::new(PackStore::open(ssi_dir.path().join("packs"), PackConfig::default())?);
+    let pack = Arc::new(PackStore::open(
+        ssi_dir.path().join("packs"),
+        PackConfig::default(),
+    )?);
     let ledger = MerkleEpochLedger::open(
         ssi_dir.path().join("ledger"),
         "site:rc22-ssi",
@@ -822,12 +837,7 @@ fn rc22_stage3_conformal_eprocess_dbsp_ssi_alerts_and_twin_handoff() -> TestResu
         basis_anchor: anchor_1.clone(),
         basis_history_root: hist_1,
         read_witnesses: vec![SemanticWitness::Positive(PositiveWitness::seal(
-            anchor_1,
-            hist_1,
-            obj_hold,
-            rev_h1,
-            1,
-            None,
+            anchor_1, hist_1, obj_hold, rev_h1, 1, None,
         )?)],
         writes: vec![d_d2.clone()],
         child_roots: vec![d_d2.payload_digest],
@@ -927,7 +937,10 @@ fn rc22_stage3_conformal_eprocess_dbsp_ssi_alerts_and_twin_handoff() -> TestResu
         &["poe:switch-1", "model:mobilenet"],
     ])?;
     assert!(
-        !matches!(shared_dec.outcome, CorroborationOutcome::Corroborated { .. }),
+        !matches!(
+            shared_dec.outcome,
+            CorroborationOutcome::Corroborated { .. }
+        ),
         "INV-055 violated: shared PoE switch allowed multi-sensor corroboration"
     );
     let disjoint_dec = run_corrob(&[
@@ -935,7 +948,10 @@ fn rc22_stage3_conformal_eprocess_dbsp_ssi_alerts_and_twin_handoff() -> TestResu
         &["poe:switch-b", "model:mobilenet"],
     ])?;
     assert!(
-        matches!(disjoint_dec.outcome, CorroborationOutcome::Corroborated { .. }),
+        matches!(
+            disjoint_dec.outcome,
+            CorroborationOutcome::Corroborated { .. }
+        ),
         "expected pairwise-disjoint 2-camera detections to corroborate: {:?}",
         disjoint_dec.outcome
     );
@@ -957,7 +973,13 @@ fn rc22_stage3_conformal_eprocess_dbsp_ssi_alerts_and_twin_handoff() -> TestResu
         TimestampNs(1_000),
     )?;
     let _ = journal.prepare_effect(prepared, auth)?;
-    let _ = journal.transition(&op_id, EffectState::Committed, TimestampNs(2_000), None, None)?;
+    let _ = journal.transition(
+        &op_id,
+        EffectState::Committed,
+        TimestampNs(2_000),
+        None,
+        None,
+    )?;
     let indet = journal.mark_indeterminate(&op_id, TimestampNs(3_000), "webhook_ack_timeout")?;
     assert_eq!(indet.state, EffectState::Indeterminate);
 
@@ -1173,7 +1195,10 @@ fn rc22_stage4_and_5_agent_index_scale_ptz_lease_and_deletion_closure() -> TestR
         TimestampNs(BASE_NS),
         false,
     )?;
-    assert!(held_plan.is_blocked(), "FORMAL-006 violated: held root was not blocked");
+    assert!(
+        held_plan.is_blocked(),
+        "FORMAL-006 violated: held root was not blocked"
+    );
 
     // Unheld root + reachable child plan executes to UnreachabilityVerified!
     let unheld_plan = DeletionClosureExecutor::plan_closure(

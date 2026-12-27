@@ -677,7 +677,9 @@ impl FrontierGenerationReceipt {
                 dec.u32()
                     .map_err(|e| WorldFrontierError::Durable(e.to_string()))?,
             )
-            .map_err(|_| WorldFrontierError::Durable("plausibility_bps out of u16 range".to_owned()))?;
+            .map_err(|_| {
+                WorldFrontierError::Durable("plausibility_bps out of u16 range".to_owned())
+            })?;
             let consequence_severity = dec
                 .u8()
                 .map_err(|e| WorldFrontierError::Durable(e.to_string()))?;
@@ -947,7 +949,12 @@ impl GeneratedWorldFrontier {
             res_items.join(","),
             str_arr(env.common_invariants.iter().map(String::as_str)),
             unres_items.join(","),
-            str_arr(self.built.discriminator_affordance_ids.iter().map(String::as_str)),
+            str_arr(
+                self.built
+                    .discriminator_affordance_ids
+                    .iter()
+                    .map(String::as_str)
+            ),
             str_arr(cov_handles.iter().map(String::as_str)),
             sel_json,
             esc(&self.built.envelope_digest.to_string()),
@@ -1094,7 +1101,10 @@ impl<'a> WorldFrontierGenerator<'a> {
     /// Adds candidate [`ActionAffordance`]s used for omission-counterfactual safety protection
     /// and envelope classification.
     #[must_use]
-    pub fn with_affordances(mut self, affordances: impl IntoIterator<Item = ActionAffordance>) -> Self {
+    pub fn with_affordances(
+        mut self,
+        affordances: impl IntoIterator<Item = ActionAffordance>,
+    ) -> Self {
         self.affordances.extend(affordances);
         self
     }
@@ -1345,10 +1355,8 @@ impl<'a> WorldFrontierGenerator<'a> {
                     abs.domain_spec.absence_id
                 );
                 if seen_ids.insert(wid.clone()) {
-                    world_provenance.insert(
-                        wid.clone(),
-                        WorldSynthesisKind::UncertifiedAbsenceResidual,
-                    );
+                    world_provenance
+                        .insert(wid.clone(), WorldSynthesisKind::UncertifiedAbsenceResidual);
                     residual_required_clamps.insert(
                         wid.clone(),
                         BTreeSet::from(["clamp:absence-uncertified".to_owned()]),
@@ -1640,7 +1648,11 @@ pub fn verify_frontier_invariants_oracle(
                 res.world_id
             )));
         }
-        if !frontier.receipt.world_provenance.contains_key(&res.world_id) {
+        if !frontier
+            .receipt
+            .world_provenance
+            .contains_key(&res.world_id)
+        {
             return Err(WorldFrontierError::OracleInvariantViolation(format!(
                 "adversarial residual {} missing provenance record",
                 res.world_id

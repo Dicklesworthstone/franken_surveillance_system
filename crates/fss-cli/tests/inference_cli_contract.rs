@@ -50,27 +50,33 @@ fn field(output: &Output, name: &str) -> TestResult<String> {
         .ok_or_else(|| std::io::Error::other(format!("missing field {name}")).into())
 }
 fn import(root: &Path, source: &Path) -> TestResult<String> {
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(root)
-        .args(["--site", "site:inference-cli"])
-        .arg("--input")
-        .arg(source)
-        .args([
-            "--sensor",
-            "sensor:inference-cli",
-            "--stream",
-            "stream:inference-cli",
-            "--receive-time-ns",
-            "1000000000",
-        ])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(root)
+    .args(["--site", "site:inference-cli"])
+    .arg("--input")
+    .arg(source)
+    .args([
+        "--sensor",
+        "sensor:inference-cli",
+        "--stream",
+        "stream:inference-cli",
+        "--receive-time-ns",
+        "1000000000",
+    ])
+    .output()?;
     success(&output);
     field(&output, "import_identity")
 }
 fn command(root: &Path, action: &str, import: &str) -> Command {
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-infer"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-infer",
+    ));
     command.arg(action).arg("--root").arg(root).args([
         "--site",
         "site:inference-cli",

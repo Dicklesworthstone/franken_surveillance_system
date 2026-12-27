@@ -9,9 +9,9 @@
 //! regions straight from masked YUV420 (respecting pinned [`ColorimetrySpec`]) into resized NCHW
 //! F32 [`Tensor`]s ready for Stage 3a detectors or the second `.fmpk` crop verifier.
 
+use std::simd::Simd;
 use std::simd::cmp::SimdOrd;
 use std::simd::num::SimdUint;
-use std::simd::Simd;
 use std::sync::Arc;
 
 use fss_core::Generation;
@@ -253,7 +253,11 @@ pub fn extract_roi_nchw_f32_tensor(
 
     let w_src = fw as usize;
     let cw_src = fw.div_ceil(2) as usize;
-    let scale = if unit_scale { 1.0_f32 / 255.0_f32 } else { 1.0_f32 };
+    let scale = if unit_scale {
+        1.0_f32 / 255.0_f32
+    } else {
+        1.0_f32
+    };
     let plane = dst_w * dst_h;
     let mut nchw = vec![0.0_f32; 3 * plane];
 

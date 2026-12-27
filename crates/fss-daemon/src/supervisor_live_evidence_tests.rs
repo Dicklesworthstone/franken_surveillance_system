@@ -2,9 +2,7 @@
 //! Complete native supervisor publication and invalidation across real perception epochs.
 
 use fss_core::{EventHypothesis, TimestampNs};
-use fss_pack::{
-    RetentionCandidate, RetentionPlanOutcome, RetentionRingConfig, plan_retention,
-};
+use fss_pack::{RetentionCandidate, RetentionPlanOutcome, RetentionRingConfig, plan_retention};
 use fss_reference::ingest::live_corroborate::verify_live_explanation;
 use fss_reference::ingest::osd_mask::ImageRect;
 
@@ -18,7 +16,13 @@ fn warm(supervisor: &mut DaemonSupervisor) -> TestResult {
 }
 
 fn motion(control: &SyntheticCameraControl, track: u64) -> TestResult {
-    control.inject_motion(ImageRect::new(10, 10, 12, 12)?, "person", 930_000, None, track);
+    control.inject_motion(
+        ImageRect::new(10, 10, 12, 12)?,
+        "person",
+        930_000,
+        None,
+        track,
+    );
     Ok(())
 }
 
@@ -36,33 +40,58 @@ fn cross_epoch_native_incident_reopens_with_complete_matched_explanation() -> Te
     motion(&controls[1], 202)?;
     let later = supervisor.step_tick(START_NS + 400_000_000)?;
     let decision = later.decisions.first().ok_or("matched incident missing")?;
-    let event = decision.outcome.event().ok_or("live event missing")?.clone();
-    let proof = decision.retained_proof().ok_or("complete explanation missing")?;
+    let event = decision
+        .outcome
+        .event()
+        .ok_or("live event missing")?
+        .clone();
+    let proof = decision
+        .retained_proof()
+        .ok_or("complete explanation missing")?;
     let root = proof.explanation_digest();
     let expected = proof.objects().to_vec();
     for (digest, bytes) in &expected {
-        assert_eq!(supervisor.storage.pack_store().read_verified(digest)?, *bytes);
+        assert_eq!(
+            supervisor.storage.pack_store().read_verified(digest)?,
+            *bytes
+        );
     }
     let explained = verify_live_explanation(&event, root, &expected)?;
-    assert!(explained.observations.iter().any(|observation| {
-        observation.source_capsule_digest == source
-    }), "the prior epoch's full observation must be in the retained decision closure");
+    assert!(
+        explained
+            .observations
+            .iter()
+            .any(|observation| { observation.source_capsule_digest == source }),
+        "the prior epoch's full observation must be in the retained decision closure"
+    );
     assert!(event.evidence.iter().any(|edge| edge.digest == root));
     let manifest = supervisor.manifest.clone();
     let shutdown = supervisor.shutdown_graceful()?;
     assert_eq!(shutdown.active_tasks, 0);
     assert_eq!(shutdown.leaked_obligations, 0);
-    assert!(controls.iter().all(|control| control.active_session_count() == 0));
+    assert!(
+        controls
+            .iter()
+            .all(|control| control.active_session_count() == 0)
+    );
 
     let reopened = crate::StorageEngine::open(&manifest, Some(&dir.0))?;
     let snapshot = reopened.projection().try_snapshot_latest()?;
-    let projected = snapshot.get_event(&event.event_id).ok_or("persisted event missing")?;
+    let projected = snapshot
+        .get_event(&event.event_id)
+        .ok_or("persisted event missing")?;
     let bytes = reopened.pack_store().read_verified(&projected.event_root)?;
     let persisted = EventHypothesis::from_revision_bytes(&bytes)?;
     assert_eq!(persisted, event);
-    let retained = expected.iter().map(|(digest, _)| {
-        reopened.pack_store().read_verified(digest).map(|bytes| (*digest, bytes))
-    }).collect::<Result<Vec<_>, _>>()?;
+    let retained = expected
+        .iter()
+        .map(|(digest, _)| {
+            reopened
+                .pack_store()
+                .read_verified(digest)
+                .map(|bytes| (*digest, bytes))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let recovered = verify_live_explanation(&persisted, root, &retained)?;
     assert_eq!(recovered.observations, explained.observations);
     assert_eq!(recovered.fusion_outcome, explained.fusion_outcome);
@@ -100,18 +129,31 @@ fn deleted_earlier_window_source_cannot_join_or_survive_failed_publication() -> 
     else {
         return Err("logical source deletion fixture was not selected".into());
     };
-    let deleted = supervisor.storage.pack_store().commit_eviction_tombstones(&batch, None)?;
+    let deleted = supervisor
+        .storage
+        .pack_store()
+        .commit_eviction_tombstones(&batch, None)?;
     assert!(deleted.covers_digest(&source));
 
     motion(&controls[1], 202)?;
     assert!(supervisor.step_tick(START_NS + 400_000_000).is_err());
     assert_eq!(supervisor.perception.corroborator().window_len(), 0);
-    assert!(supervisor.storage.projection().try_snapshot_latest()?
-        .query_events(&Default::default(), 1).entries.is_empty());
+    assert!(
+        supervisor
+            .storage
+            .projection()
+            .try_snapshot_latest()?
+            .query_events(&Default::default(), 1)
+            .entries
+            .is_empty()
+    );
     let next = supervisor.step_tick(START_NS + 500_000_000)?;
     assert!(next.frames_received >= 2);
     assert!(next.frames_committed >= 2);
-    assert!(next.decisions.is_empty(), "failed proof custody must clear every future match");
+    assert!(
+        next.decisions.is_empty(),
+        "failed proof custody must clear every future match"
+    );
     let shutdown = supervisor.shutdown_graceful()?;
     assert_eq!(shutdown.active_tasks, 0);
     assert_eq!(shutdown.leaked_obligations, 0);

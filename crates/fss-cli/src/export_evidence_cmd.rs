@@ -263,15 +263,15 @@ pub fn parse_export_evidence_args(tokens: &[ArgToken]) -> Result<ExportEvidenceC
                 index: 0,
             }
         })?,
-        Some((raw, index)) => PrincipalId::parse(raw.clone()).map_err(|_| {
-            CliError::MalformedValue {
+        Some((raw, index)) => {
+            PrincipalId::parse(raw.clone()).map_err(|_| CliError::MalformedValue {
                 option: "--principal".to_owned(),
                 value: raw,
                 reason: "invalid principal identifier".to_owned(),
                 command: Some(CMD.to_owned()),
                 index,
-            }
-        })?,
+            })?
+        }
     };
     Ok(ExportEvidenceCommand::Export(ExportEvidenceArgs {
         root,
@@ -425,8 +425,13 @@ fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     }
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, bytes).map_err(|e| format!("failed writing `{}`: {e}", tmp.display()))?;
-    fs::rename(&tmp, path)
-        .map_err(|e| format!("failed renaming `{}` -> `{}`: {e}", tmp.display(), path.display()))?;
+    fs::rename(&tmp, path).map_err(|e| {
+        format!(
+            "failed renaming `{}` -> `{}`: {e}",
+            tmp.display(),
+            path.display()
+        )
+    })?;
     Ok(())
 }
 
@@ -459,7 +464,10 @@ fn execute_export(args: &ExportEvidenceArgs) -> (String, ExitIdentity) {
                 ("htmlBytes", summary.html_bytes.to_string()),
                 ("pdfBytes", summary.pdf_bytes.to_string()),
                 ("elapsedMs", elapsed_ms.to_string()),
-                ("renderer", string("fss-markdown-report-v1 (IMP-FMD-PUBLISH-001)")),
+                (
+                    "renderer",
+                    string("fss-markdown-report-v1 (IMP-FMD-PUBLISH-001)"),
+                ),
             ]);
             (out, ExitIdentity::SUCCESS)
         }
@@ -625,7 +633,9 @@ fn export_bundle_inner(args: &ExportEvidenceArgs) -> Result<ExportSummary, Strin
         ("zones", array(&zone_rows)),
         (
             "honestyRule",
-            string("Every unobserved or gapped interval is recorded explicitly and never certifies physical absence."),
+            string(
+                "Every unobserved or gapped interval is recorded explicitly and never certifies physical absence.",
+            ),
         ),
     ]);
     let coverage_bytes = format!("{coverage_json}\n").into_bytes();
@@ -691,7 +701,9 @@ fn export_bundle_inner(args: &ExportEvidenceArgs) -> Result<ExportSummary, Strin
     }
 
     md.push_str("## 4. Offline Verification Instructions\n\n");
-    md.push_str("Run `fss export-evidence --verify <bundle-dir> --json` with zero network access.\n");
+    md.push_str(
+        "Run `fss export-evidence --verify <bundle-dir> --json` with zero network access.\n",
+    );
 
     let md_bytes = md.as_bytes().to_vec();
     write_file_atomic(&args.out.join("report.md"), &md_bytes)?;
@@ -953,10 +965,7 @@ fn verify_bundle_inner(bundle: &Path) -> Result<VerifySuccess, VerifyFailure> {
                 reason: "unsafe bundle file path rejected fail-closed".to_owned(),
             });
         }
-        let expected_sha = obj
-            .get("sha256")
-            .and_then(Value::text)
-            .unwrap_or_default();
+        let expected_sha = obj.get("sha256").and_then(Value::text).unwrap_or_default();
         let disk_bytes = fs::read(bundle.join(rel)).map_err(|e| VerifyFailure {
             error_id: "ERR-EVIDENCE-MISSING-001",
             failing_path: rel.to_owned(),
@@ -1047,10 +1056,7 @@ fn verify_bundle_inner(bundle: &Path) -> Result<VerifySuccess, VerifyFailure> {
             actual_digest: "non-object".to_owned(),
             reason: "malformed merkle leaf".to_owned(),
         })?;
-        let chunk_rel = lobj
-            .get("path")
-            .and_then(Value::text)
-            .unwrap_or_default();
+        let chunk_rel = lobj.get("path").and_then(Value::text).unwrap_or_default();
         let expected_leaf = lobj
             .get("leafDigest")
             .and_then(Value::text)

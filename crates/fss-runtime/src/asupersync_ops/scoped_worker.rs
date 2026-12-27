@@ -258,9 +258,10 @@ impl WorkerGroupBounds {
         max_active_workers: usize,
         drain_timeout: Duration,
     ) -> Result<Self, ScopedWorkerError> {
-        let region_id = RegionId::new(region_label).map_err(|_| ScopedWorkerError::InvalidBounds {
-            detail: "region_label must be a valid RegionId",
-        })?;
+        let region_id =
+            RegionId::new(region_label).map_err(|_| ScopedWorkerError::InvalidBounds {
+                detail: "region_label must be a valid RegionId",
+            })?;
         Self::new(
             region_id,
             name_prefix,

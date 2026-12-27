@@ -550,11 +550,8 @@ impl OpenAiCompatObserver {
     }
 
     fn effective_unix_ns(&self, now_instant: Instant) -> TimestampNs {
-        let advanced = advance_explicit_unix_ns_at(
-            self.config.clock_unix_ns,
-            self.clock_anchor,
-            now_instant,
-        );
+        let advanced =
+            advance_explicit_unix_ns_at(self.config.clock_unix_ns, self.clock_anchor, now_instant);
         TimestampNs(advanced.0.max(self.max_observed_unix_ns.0))
     }
 
@@ -864,7 +861,9 @@ impl OpenAiCompatObserver {
                 out.push('}');
                 for frame in &req.frames {
                     let b64 = Zeroizing::new(encode_base64_std(frame.encoded_jpeg_bytes()));
-                    out.push_str(r#",{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"#);
+                    out.push_str(
+                        r#",{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"#,
+                    );
                     out.push_str(&b64);
                     out.push_str(r#""}}"#);
                 }
@@ -904,7 +903,9 @@ impl OpenAiCompatObserver {
             }
             OpenAiApiVariant::ResponsesApi => {
                 // Hard privacy invariant: OpenAI Responses API MUST unconditionally opt out of storage.
-                out.push_str(r#","store":false,"temperature":0,"stream":false,"max_output_tokens":"#);
+                out.push_str(
+                    r#","store":false,"temperature":0,"stream":false,"max_output_tokens":"#,
+                );
                 out.push_str(&self.config.max_output_tokens.to_string());
                 out.push_str(r#","instructions":"#);
                 push_json_string(&mut out, UNTRUSTED_SCENE_TEXT_PREAMBLE);
@@ -940,12 +941,11 @@ impl OpenAiCompatObserver {
     ) -> Result<ObserverBeatReceipt, ObserverTransportError> {
         let max_bytes = self.config.http_config.max_body_bytes;
         let root = parse_json_bounded(&resp.body, max_bytes)?;
-        let raw_model = root
-            .get("model")
-            .and_then(JsonVal::as_str)
-            .ok_or_else(|| ObserverTransportError::ProtocolError {
+        let raw_model = root.get("model").and_then(JsonVal::as_str).ok_or_else(|| {
+            ObserverTransportError::ProtocolError {
                 detail: "openai_compat response missing concrete 'model' string".to_owned(),
-            })?;
+            }
+        })?;
         let resolved_model = validate_resolved_model(raw_model, &self.config.lineage_template)?;
 
         let (payload_val, input_tokens, output_tokens, reasoning_tokens, provider_latency_ms) =
@@ -1204,11 +1204,13 @@ fn extract_openai_usage(root: &JsonVal) -> Result<(u64, u64, Option<u64>), Obser
         .or_else(|| usage.get("reasoning_tokens"));
     let reasoning_tokens = match raw_reasoning {
         None | Some(JsonVal::Null) => None,
-        Some(v) => Some(v.as_u64().ok_or_else(|| {
-            ObserverTransportError::ProtocolError {
-                detail: "openai_compat reasoning_tokens must be a non-negative integer".to_owned(),
-            }
-        })?),
+        Some(v) => Some(
+            v.as_u64()
+                .ok_or_else(|| ObserverTransportError::ProtocolError {
+                    detail: "openai_compat reasoning_tokens must be a non-negative integer"
+                        .to_owned(),
+                })?,
+        ),
     };
     Ok((input_tokens, output_tokens, reasoning_tokens))
 }
@@ -1250,7 +1252,9 @@ fn push_structured_output_field(
                     out.push_str("}}");
                 }
                 OpenAiApiVariant::ChatCompletions | OpenAiApiVariant::OllamaChat => {
-                    out.push_str(r#","response_format":{"type":"json_schema","json_schema":{"name":"#);
+                    out.push_str(
+                        r#","response_format":{"type":"json_schema","json_schema":{"name":"#,
+                    );
                     push_json_string(out, OBSERVER_ANSWERS_SCHEMA_NAME);
                     out.push_str(r#","strict":true,"schema":"#);
                     out.push_str(&schema);
@@ -1611,11 +1615,12 @@ pub(crate) fn mint_direct_secret_lease(
     current_generation: u64,
     now_unix_ns: TimestampNs,
 ) -> Result<DirectSecretLease, ObserverTransportError> {
-    let next_gen = current_generation.checked_add(1).ok_or_else(|| {
-        ObserverTransportError::InvalidInput {
-            detail: "observer secret lease generation overflow (u64::MAX)".to_owned(),
-        }
-    })?;
+    let next_gen =
+        current_generation
+            .checked_add(1)
+            .ok_or_else(|| ObserverTransportError::InvalidInput {
+                detail: "observer secret lease generation overflow (u64::MAX)".to_owned(),
+            })?;
     let expires = now_unix_ns
         .0
         .checked_add(i128::from(MAX_SECRET_LEASE_TTL_NS))
@@ -1752,7 +1757,9 @@ pub(crate) const fn direct_retention_class(
 ) -> ProviderRetentionClass {
     match tier {
         ObserverExecutionTier::LocalPureRustFmpk => ProviderRetentionClass::LocalInProcessNone,
-        ObserverExecutionTier::OwnerHostedLanSidecar => ProviderRetentionClass::OwnerLanNoThirdParty,
+        ObserverExecutionTier::OwnerHostedLanSidecar => {
+            ProviderRetentionClass::OwnerLanNoThirdParty
+        }
         ObserverExecutionTier::ExternalCloudApi => {
             if allow_provider_logging {
                 ProviderRetentionClass::ExternalLoggingEnabled
@@ -2285,7 +2292,8 @@ fn parse_single_question_answer(
                         .ok_or_else(|| ObserverTransportError::ProtocolError {
                             detail: "choice probability value must be a JSON number".to_owned(),
                         })?;
-                let _ = probabilities_ppm.insert(k.clone(), parse_json_probability_to_ppm(raw_num)?);
+                let _ =
+                    probabilities_ppm.insert(k.clone(), parse_json_probability_to_ppm(raw_num)?);
             }
             let selected = raw
                 .get("selected")
@@ -2356,18 +2364,21 @@ fn parse_single_question_answer(
             ..
         } => {
             let confidence_ppm = parse_optional_confidence_ppm(raw)?;
-            let val_field = raw
-                .get("value")
-                .ok_or_else(|| ObserverTransportError::ProtocolError {
-                    detail: "number answer missing 'value' field".to_owned(),
-                })?;
+            let val_field =
+                raw.get("value")
+                    .ok_or_else(|| ObserverTransportError::ProtocolError {
+                        detail: "number answer missing 'value' field".to_owned(),
+                    })?;
             let explicit_raw = match raw.get("raw_text") {
                 None | Some(JsonVal::Null) => None,
-                Some(v) => Some(v.as_str().ok_or_else(|| {
-                    ObserverTransportError::ProtocolError {
-                        detail: "number answer 'raw_text' must be a JSON string".to_owned(),
-                    }
-                })?),
+                Some(v) => {
+                    Some(
+                        v.as_str()
+                            .ok_or_else(|| ObserverTransportError::ProtocolError {
+                                detail: "number answer 'raw_text' must be a JSON string".to_owned(),
+                            })?,
+                    )
+                }
             };
             let (value_milli, raw_text) = match val_field {
                 JsonVal::Null => {
@@ -2383,7 +2394,8 @@ fn parse_single_question_answer(
                             detail: "number answer falls outside contract range".to_owned(),
                         });
                     }
-                    let raw_text = validated_numeric_raw_text(lexeme.as_str(), parsed, explicit_raw)?;
+                    let raw_text =
+                        validated_numeric_raw_text(lexeme.as_str(), parsed, explicit_raw)?;
                     (Some(parsed), raw_text)
                 }
                 JsonVal::Str(text) => {
@@ -2717,6 +2729,7 @@ mod tests {
     use fss_core::{CaptureInterval, ClockBasis, ProvenanceClass, SensorId};
     use fss_vault::LabEntropy;
 
+    use super::super::ObserverReasoningMode;
     use super::super::http_pool::test_support::{
         CapturedHttpRequest, LoopbackTlsFixture, encode_chunked_body, serve_loopback_tls_requests,
     };
@@ -2725,7 +2738,6 @@ mod tests {
         DEFAULT_ZERO_PROVIDER_RETENTION_POLICY_ID, SYNTHETIC_PROBE_SENSOR_ID,
         build_synthetic_probe_frame_280x280,
     };
-    use super::super::ObserverReasoningMode;
     use super::*;
 
     fn count_unescaped_quotes(line: &str) -> usize {
@@ -2862,7 +2874,11 @@ mod tests {
                     question_id: "q_score".to_owned(),
                     spec: QuestionSpec::Score {
                         instructions: "Rate doorway obstruction.".to_owned(),
-                        levels: vec!["none".to_owned(), "partial".to_owned(), "blocked".to_owned()],
+                        levels: vec![
+                            "none".to_owned(),
+                            "partial".to_owned(),
+                            "blocked".to_owned(),
+                        ],
                     },
                     temporal_support: TemporalSupportClass::SingleFrameObservable,
                     target_projection: HypothesisTargetProjection::ScoreTailAtLeast(1),
@@ -3036,16 +3052,14 @@ mod tests {
 
         let inner1 = r#"{"answers":{"q_noul":{"type":"noul","yes":0.8,"no":0.2},"q_choice":{"type":"choice","selected":"parcel","probabilities":{"parcel":0.9,"empty":0.1},"confidence":0.85},"q_score":{"type":"score","selected":1,"probabilities":[0.1,0.75,0.15]},"q_num":{"type":"number","value":2.25},"q_box":{"type":"box","boxes":[{"left":0.1,"top":0.2,"right":0.6,"bottom":0.8,"label":"parcel"}]}}}"#;
         let inner2 = r#"{"answers":{"q_noul":{"abstained":true,"reason_code":"occluded_view"},"q_choice":{"type":"choice","selected":"empty","probabilities":{"parcel":0.25,"empty":0.75}},"q_score":{"type":"score","selected":0,"probabilities":[0.9,0.1,0]},"q_num":{"type":"number","value":0},"q_box":{"type":"box","boxes":[{"left":100,"top":200,"right":500,"bottom":700}]}}}"#;
-        let mut resp1 = String::from(
-            r#"{"model":"gpt-4.1-mini-2025-04-14","choices":[{"message":{"content":"#,
-        );
+        let mut resp1 =
+            String::from(r#"{"model":"gpt-4.1-mini-2025-04-14","choices":[{"message":{"content":"#);
         push_json_string(&mut resp1, inner1);
         resp1.push_str(
             r#"},"logprobs":{"content":[]}}],"usage":{"prompt_tokens":1000,"completion_tokens":100,"completion_tokens_details":{"reasoning_tokens":64}}}"#,
         );
-        let mut resp2 = String::from(
-            r#"{"model":"gpt-4.1-mini-2025-04-14","choices":[{"message":{"content":"#,
-        );
+        let mut resp2 =
+            String::from(r#"{"model":"gpt-4.1-mini-2025-04-14","choices":[{"message":{"content":"#);
         push_json_string(&mut resp2, inner2);
         resp2.push_str(
             r#"}}],"usage":{"prompt_tokens":1000,"completion_tokens":100,"completion_tokens_details":{"reasoning_tokens":888888}}}"#,
@@ -3204,8 +3218,8 @@ mod tests {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
             let addr = listener.local_addr()?;
             let policy = ObserverDnsPolicy::lan_sidecar_default();
-            let endpoint =
-                policy.validate_endpoint(&format!("https://lan-gpu.local:{}{path}", addr.port()))?;
+            let endpoint = policy
+                .validate_endpoint(&format!("https://lan-gpu.local:{}{path}", addr.port()))?;
             let cfg = OpenAiCompatConfig {
                 endpoint,
                 dns_policy: policy,
@@ -3489,7 +3503,10 @@ mod tests {
             .evaluate_with_entropy(&req, &|| false, &mut entropy)
             .err()
             .ok_or("expected quarantine refusal")?;
-        assert!(matches!(second, ObserverTransportError::AuthRejected { .. }));
+        assert!(matches!(
+            second,
+            ObserverTransportError::AuthRejected { .. }
+        ));
         assert_eq!(obs.total_connections_opened(), opened_before);
 
         // Rotating token clears quarantine.
@@ -3635,7 +3652,9 @@ mod tests {
         let gram = build_answers_gbnf_grammar(&contract);
         let root_line = gram.lines().next().ok_or("missing root line")?;
         assert_eq!(count_unescaped_quotes(root_line) % 2, 0);
-        assert!(root_line.starts_with("root ::= \"{\" ws \"\\\"answers\\\"\" ws \":\" ws \"{\" ws "));
+        assert!(
+            root_line.starts_with("root ::= \"{\" ws \"\\\"answers\\\"\" ws \":\" ws \"{\" ws ")
+        );
         assert!(root_line.ends_with("\"}\" ws \"}\" ws"));
         assert!(root_line.contains("q\\\\\\\"a\\\\\\\\b\\\\u000ac\\\\u000dd\\\\u0009e\\\\u007f"));
         assert!(!root_line.bytes().any(|b| b < 0x20 || b == 0x7f));
@@ -3732,7 +3751,9 @@ mod tests {
 
         // Trigger HTTP 401 quarantine: active lease is revoked and same/older leases cannot bypass.
         let req = build_request(single_noul_contract()?, false, Some(r#"{"k":1}"#), 1)?;
-        let raw_401 = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndeny".to_vec();
+        let raw_401 =
+            b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndeny"
+                .to_vec();
         let _ = std::thread::scope(|s| {
             let h = s.spawn(|| {
                 serve_loopback_tls_requests(
@@ -3756,8 +3777,12 @@ mod tests {
             }
             OpenAiAuthMode::NoneLocalLan => return Err("expected BearerVaultLease".into()),
         }
-        let replay_g3 =
-            DirectSecretLease::new(Zeroizing::new("TEST-KEY-G3-REPLAY".to_owned()), 3, base_ns, exp)?;
+        let replay_g3 = DirectSecretLease::new(
+            Zeroizing::new("TEST-KEY-G3-REPLAY".to_owned()),
+            3,
+            base_ns,
+            exp,
+        )?;
         assert!(matches!(
             obs.set_bearer_lease(lease_g1),
             Err(ObserverTransportError::LeaseExpired { .. })
@@ -3800,7 +3825,8 @@ mod tests {
     #[test]
     fn non_json_error_trims_leading_whitespace_and_5xx_maps_server_error() {
         let padded = format!("{}{CANARY_KEY}", " ".repeat(495));
-        let c500 = classify_direct_http_error(500, padded.as_bytes(), None, Some(CANARY_KEY), false);
+        let c500 =
+            classify_direct_http_error(500, padded.as_bytes(), None, Some(CANARY_KEY), false);
         assert!(matches!(
             c500.error,
             ObserverTransportError::ServerError { status: 500, .. }
@@ -3908,7 +3934,8 @@ mod tests {
         // Number.raw_text tainting and consistency with parsed numeric value.
         let contract = five_question_contract()?;
         let num_q = &contract.questions[3];
-        let null_spoof = parse_json_bounded(br#"{"type":"number","value":null,"raw_text":"42"}"#, 1024)?;
+        let null_spoof =
+            parse_json_bounded(br#"{"type":"number","value":null,"raw_text":"42"}"#, 1024)?;
         assert!(matches!(
             parse_single_question_answer(num_q, &null_spoof)?,
             ObserverAnswerValue::Number {
@@ -3918,8 +3945,10 @@ mod tests {
                 ..
             } if raw_text == "null"
         ));
-        let non_num_spoof =
-            parse_json_bounded(br#"{"type":"number","value":"approx 3","raw_text":"3"}"#, 1024)?;
+        let non_num_spoof = parse_json_bounded(
+            br#"{"type":"number","value":"approx 3","raw_text":"3"}"#,
+            1024,
+        )?;
         assert!(matches!(
             parse_single_question_answer(num_q, &non_num_spoof)?,
             ObserverAnswerValue::Number {
@@ -3929,18 +3958,24 @@ mod tests {
                 ..
             } if raw_text == "approx 3"
         ));
-        let diverge_num = parse_json_bounded(br#"{"type":"number","value":2.25,"raw_text":"9.99"}"#, 1024)?;
+        let diverge_num =
+            parse_json_bounded(br#"{"type":"number","value":2.25,"raw_text":"9.99"}"#, 1024)?;
         assert!(matches!(
             parse_single_question_answer(num_q, &diverge_num),
             Err(ObserverTransportError::ProtocolError { .. })
         ));
-        let diverge_str =
-            parse_json_bounded(br#"{"type":"number","value":"2.25","raw_text":"9.99"}"#, 1024)?;
+        let diverge_str = parse_json_bounded(
+            br#"{"type":"number","value":"2.25","raw_text":"9.99"}"#,
+            1024,
+        )?;
         assert!(matches!(
             parse_single_question_answer(num_q, &diverge_str),
             Err(ObserverTransportError::ProtocolError { .. })
         ));
-        let match_num = parse_json_bounded(br#"{"type":"number","value":2.25,"raw_text":"2.250"}"#, 1024)?;
+        let match_num = parse_json_bounded(
+            br#"{"type":"number","value":2.25,"raw_text":"2.250"}"#,
+            1024,
+        )?;
         assert!(matches!(
             parse_single_question_answer(num_q, &match_num)?,
             ObserverAnswerValue::Number {
@@ -3991,7 +4026,10 @@ mod tests {
 
         // Request ID echoing active secret is scrubbed to None.
         let leaked_id = format!("req-{CANARY_KEY}-tail");
-        assert_eq!(extract_safe_request_id(Some(&leaked_id), Some(CANARY_KEY)), None);
+        assert_eq!(
+            extract_safe_request_id(Some(&leaked_id), Some(CANARY_KEY)),
+            None
+        );
         assert_eq!(
             extract_safe_request_id(Some("req-clean-1"), Some(CANARY_KEY)).as_deref(),
             Some("req-clean-1")
@@ -4089,7 +4127,8 @@ mod tests {
         let canary = "secret_canary_value_99";
         let body_1033 = format!("x{}{canary}", "\n".repeat(1010));
         assert_eq!(body_1033.len(), 1033);
-        let c_1033 = classify_direct_http_error(500, body_1033.as_bytes(), None, Some(canary), false);
+        let c_1033 =
+            classify_direct_http_error(500, body_1033.as_bytes(), None, Some(canary), false);
         assert!(!c_1033.error.to_string().contains("secret_canary"));
 
         let body_65542 = format!("{}{canary}", " ".repeat(65_520));
@@ -4099,8 +4138,7 @@ mod tests {
         assert!(!c_65542.error.to_string().contains("secret_canary"));
 
         // [A-H2] + [A-M3] Two-step rotation works both unquarantined and after quarantine.
-        let policy =
-            ObserverDnsPolicy::lan_sidecar_default().with_insecure_loopback_sidecar(true);
+        let policy = ObserverDnsPolicy::lan_sidecar_default().with_insecure_loopback_sidecar(true);
         let endpoint = policy.validate_endpoint("http://127.0.0.1:18082/v1/chat/completions")?;
         let base_ns = TimestampNs(1_760_000_000_000_000_000);
         let exp = TimestampNs(base_ns.0 + 60_000_000_000);
@@ -4224,8 +4262,14 @@ mod tests {
             "\"minItems\"",
             "\"maxItems\"",
         ] {
-            assert!(!strict_raw.contains(kw), "strict schema unexpectedly contained {kw}");
-            assert!(full_raw.contains(kw), "full schema missing expected constraint {kw}");
+            assert!(
+                !strict_raw.contains(kw),
+                "strict schema unexpectedly contained {kw}"
+            );
+            assert!(
+                full_raw.contains(kw),
+                "full schema missing expected constraint {kw}"
+            );
         }
         Ok(())
     }

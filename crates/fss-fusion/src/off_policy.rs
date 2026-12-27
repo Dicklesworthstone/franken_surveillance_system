@@ -9,9 +9,7 @@
 
 use std::fmt;
 
-use fss_core::{
-    CanonicalEncoder, ContentDigest, LearningClass, LearningProposal, PromotionState,
-};
+use fss_core::{CanonicalEncoder, ContentDigest, LearningClass, LearningProposal, PromotionState};
 
 use crate::mondrian::RegimeShiftSignal;
 
@@ -392,10 +390,7 @@ impl PolicyPromotionGate {
 
         if sig.approver_principal.trim().is_empty()
             || sig.signature_hex.trim().len() < 16
-            || !sig
-                .signature_hex
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit())
+            || !sig.signature_hex.bytes().all(|b| b.is_ascii_hexdigit())
         {
             return Err(OffPolicyError::SilentPromotionRefused {
                 error_code: ERR_INV074_SILENT_PROMOTION_REFUSED,

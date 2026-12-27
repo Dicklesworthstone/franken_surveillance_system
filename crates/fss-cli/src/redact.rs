@@ -116,7 +116,10 @@ fn is_attached_sensitive_short_flag_bytes(bytes: &[u8]) -> bool {
     prefix.len() > 2
         && prefix[0] == b'-'
         && prefix[1] != b'-'
-        && prefix[1..].iter().copied().any(is_sensitive_short_flag_byte)
+        && prefix[1..]
+            .iter()
+            .copied()
+            .any(is_sensitive_short_flag_byte)
 }
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
@@ -861,8 +864,14 @@ mod tests {
     #[test]
     fn pass5_flag_with_embedded_sensitive_key_hides_value_prefix() {
         for (raw, expected) in [
-            ("--custom-flag=CANARY_SECRET-key=1", "--custom-flag=[REDACTED]"),
-            ("--custom-flag=CANARY_SECRET&token=1", "--custom-flag=[REDACTED]"),
+            (
+                "--custom-flag=CANARY_SECRET-key=1",
+                "--custom-flag=[REDACTED]",
+            ),
+            (
+                "--custom-flag=CANARY_SECRET&token=1",
+                "--custom-flag=[REDACTED]",
+            ),
             ("-a=CANARY_SECRET-key=1", "-a=[REDACTED]"),
             ("--rtsp://u:CANARY_SECRET@host=val", "[REDACTED]"),
         ] {
@@ -877,7 +886,10 @@ mod tests {
 
         let raw_os_uri_opt = safe_os_repr(b"--rtsp://u:CANARY_SECRET@host=val\xff", 64);
         assert_eq!(raw_os_uri_opt, "[REDACTED]");
-        assert!(!raw_os_uri_opt.contains("CANARY_SECRET"), "{raw_os_uri_opt}");
+        assert!(
+            !raw_os_uri_opt.contains("CANARY_SECRET"),
+            "{raw_os_uri_opt}"
+        );
 
         let raw_os_short = safe_os_repr(b"-a=CANARY_SECRET&token=1\xff", 64);
         assert_eq!(raw_os_short, "-a=[REDACTED]");
@@ -943,9 +955,16 @@ mod tests {
                 "safe_os_repr({raw})"
             );
             let wide: Vec<u16> = raw.encode_utf16().collect();
-            assert_eq!(safe_utf16_repr(&wide, 64), "[REDACTED]", "safe_utf16_repr({raw})");
+            assert_eq!(
+                safe_utf16_repr(&wide, 64),
+                "[REDACTED]",
+                "safe_utf16_repr({raw})"
+            );
         }
-        assert_eq!(redact_argument_bounded("-vkCANARY_SECRET", 5), "[REDA...[truncated]");
+        assert_eq!(
+            redact_argument_bounded("-vkCANARY_SECRET", 5),
+            "[REDA...[truncated]"
+        );
         assert_eq!(redact_argument("-kCANARY_SECRET"), "-k[REDACTED]");
         assert_eq!(redact_argument("-KCANARY_SECRET"), "-K[REDACTED]");
         assert_eq!(redact_argument("-p=secret"), "-p=[REDACTED]");

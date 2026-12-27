@@ -36,9 +36,9 @@ use fss_reference::{
 use super::super::h2::{H2HydrationRequest, hydrate_h2};
 use super::super::h3::{H3HydrationRequest, hydrate_h3};
 use super::super::{
-    CAP_AGENT_HYDRATE_H2, CAP_AGENT_HYDRATE_H3, CapabilityGrantContext,
-    DEFAULT_H3_JPEG_QUALITY, H3Limits, MAX_HYDRATION_READ_BYTES, MAX_HYDRATION_READ_OBJECTS,
-    build_readonly_cx, open_readonly_source,
+    CAP_AGENT_HYDRATE_H2, CAP_AGENT_HYDRATE_H3, CapabilityGrantContext, DEFAULT_H3_JPEG_QUALITY,
+    H3Limits, MAX_HYDRATION_READ_BYTES, MAX_HYDRATION_READ_OBJECTS, build_readonly_cx,
+    open_readonly_source,
 };
 use super::*;
 
@@ -139,7 +139,8 @@ impl Fixture {
             &root,
             &OpenSessionRequest {
                 mission: "Verify exact retained hydration descriptors".into(),
-                objective: "Bind metadata projection to the native session and H0 descriptor".into(),
+                objective: "Bind metadata projection to the native session and H0 descriptor"
+                    .into(),
                 principal: principal.clone(),
                 view: AgentView::Brief,
                 token_budget: 100_000,
@@ -160,7 +161,14 @@ impl Fixture {
             continuation: None,
         };
         let h0 = hydrate_event_evidence(&root, &native_request, &|| false)?;
-        Ok(Self { directory, root, cx, native_request, h0, opening_root })
+        Ok(Self {
+            directory,
+            root,
+            cx,
+            native_request,
+            h0,
+            opening_root,
+        })
     }
 
     fn h2(&self) -> H2HydrationRequest {
@@ -211,7 +219,12 @@ impl Fixture {
         request.budget_tokens = 16_000;
         request.expected_descriptor = Some(self.h0.descriptor.descriptor_digest);
         request.continuation = Some(
-            self.h0.response.receipt.continuation.clone().ok_or("missing native H0 cursor")?,
+            self.h0
+                .response
+                .receipt
+                .continuation
+                .clone()
+                .ok_or("missing native H0 cursor")?,
         );
         Ok(request)
     }
@@ -239,7 +252,10 @@ impl Fixture {
     }
 
     fn pin_store(&self, store: &DurableSessionStore) -> Test {
-        fs::write(self.pin_path(), format!("{}\n", store.committed_root().to_text()))?;
+        fs::write(
+            self.pin_path(),
+            format!("{}\n", store.committed_root().to_text()),
+        )?;
         Ok(())
     }
 
@@ -250,7 +266,8 @@ impl Fixture {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         fs::remove_file(
-            self.root.join("objects")
+            self.root
+                .join("objects")
                 .join(fss_publication::LOCAL_SPOOL_DIR)
                 .join(fss_object::SPOOL_OBJECTS_DIR)
                 .join(name),
@@ -298,7 +315,10 @@ fn actual_h0_descriptor_admits_h2_without_mutating_its_session() -> Test {
     let fixture = Fixture::new("actual-h0")?;
     let before = fixture.session_bytes()?;
     let answer = hydrate_h2(&fixture.h2(), &|| false)?;
-    assert_eq!(answer.anchor_token, fixture.native_request.expected_anchor.as_str());
+    assert_eq!(
+        answer.anchor_token,
+        fixture.native_request.expected_anchor.as_str()
+    );
     assert!(answer.graph_neighborhood.is_some());
     assert!(!answer.to_json().contains(std::str::from_utf8(SOURCE)?));
     assert_eq!(fixture.session_bytes()?, before);
@@ -312,10 +332,16 @@ fn wrong_pin_refuses_h2_and_h3_before_missing_selected_provenance() -> Test {
     let before = fixture.session_bytes()?;
     let mut h2 = fixture.h2();
     h2.expected_descriptor = Some(ContentDigest::sha256(b"wrong-h0-descriptor"));
-    assert!(matches!(hydrate_h2(&h2, &|| false), Err(HydrationError::AnchorMismatch(_))));
+    assert!(matches!(
+        hydrate_h2(&h2, &|| false),
+        Err(HydrationError::AnchorMismatch(_))
+    ));
     let mut h3 = fixture.h3();
     h3.expected_descriptor = h2.expected_descriptor;
-    assert!(matches!(hydrate_h3(&h3, &|| false), Err(HydrationError::AnchorMismatch(_))));
+    assert!(matches!(
+        hydrate_h3(&h3, &|| false),
+        Err(HydrationError::AnchorMismatch(_))
+    ));
     assert_eq!(fixture.session_bytes()?, before);
     Ok(())
 }
@@ -327,11 +353,17 @@ fn supplied_pin_requires_existing_session_and_exact_generation() -> Test {
     let mut request = fixture.h2();
     request.session_id = None;
     request.session_generation = None;
-    assert!(matches!(hydrate_h2(&request, &|| false), Err(HydrationError::InvalidRequest(_))));
+    assert!(matches!(
+        hydrate_h2(&request, &|| false),
+        Err(HydrationError::InvalidRequest(_))
+    ));
 
     let mut request = fixture.h2();
     request.session_generation = Some(fixture.native_request.generation + 1);
-    assert!(matches!(hydrate_h2(&request, &|| false), Err(HydrationError::AnchorMismatch(_))));
+    assert!(matches!(
+        hydrate_h2(&request, &|| false),
+        Err(HydrationError::AnchorMismatch(_))
+    ));
 
     let mut request = fixture.h2();
     request.principal = PrincipalId::parse("principal:foreign-descriptor-reader")?;
@@ -345,14 +377,25 @@ fn incomplete_session_scope_and_import_descriptor_are_explicitly_refused() -> Te
     let mut h2 = fixture.h2();
     h2.expected_descriptor = None;
     h2.session_id = None;
-    assert!(matches!(hydrate_h2(&h2, &|| false), Err(HydrationError::InvalidRequest(_))));
+    assert!(matches!(
+        hydrate_h2(&h2, &|| false),
+        Err(HydrationError::InvalidRequest(_))
+    ));
 
     let mut h2 = fixture.h2();
-    h2.target = HydrationTarget::Import { import_id: ContentDigest::sha256(b"import-id") };
-    assert!(matches!(hydrate_h2(&h2, &|| false), Err(HydrationError::InvalidRequest(_))));
+    h2.target = HydrationTarget::Import {
+        import_id: ContentDigest::sha256(b"import-id"),
+    };
+    assert!(matches!(
+        hydrate_h2(&h2, &|| false),
+        Err(HydrationError::InvalidRequest(_))
+    ));
     let mut h3 = fixture.h3();
     h3.target = h2.target;
-    assert!(matches!(hydrate_h3(&h3, &|| false), Err(HydrationError::InvalidRequest(_))));
+    assert!(matches!(
+        hydrate_h3(&h3, &|| false),
+        Err(HydrationError::InvalidRequest(_))
+    ));
     Ok(())
 }
 
@@ -363,11 +406,17 @@ fn session_presence_cannot_replace_the_required_h2_or_h3_grant() -> Test {
     let mut h2 = fixture.h2();
     h2.expected_descriptor = None;
     h2.capabilities.granted_capabilities.clear();
-    assert!(matches!(hydrate_h2(&h2, &|| false), Err(HydrationError::CapabilityDenied(_))));
+    assert!(matches!(
+        hydrate_h2(&h2, &|| false),
+        Err(HydrationError::CapabilityDenied(_))
+    ));
     let mut h3 = fixture.h3();
     h3.expected_descriptor = None;
     h3.capabilities.granted_capabilities.clear();
-    assert!(matches!(hydrate_h3(&h3, &|| false), Err(HydrationError::CapabilityDenied(_))));
+    assert!(matches!(
+        hydrate_h3(&h3, &|| false),
+        Err(HydrationError::CapabilityDenied(_))
+    ));
     Ok(())
 }
 
@@ -379,9 +428,14 @@ fn journal_root_and_complete_tail_are_required_even_without_a_descriptor_pin() -
             0 => fs::remove_file(fixture.pin_path())?,
             1 => fs::write(
                 fixture.pin_path(),
-                format!("{}\n", ContentDigest::sha256(b"foreign-session-root").to_text()),
+                format!(
+                    "{}\n",
+                    ContentDigest::sha256(b"foreign-session-root").to_text()
+                ),
             )?,
-            _ => fs::OpenOptions::new().append(true).open(fixture.journal_path())?
+            _ => fs::OpenOptions::new()
+                .append(true)
+                .open(fixture.journal_path())?
                 .write_all(&[0xff])?,
         }
         let journal = fs::read(fixture.journal_path())?;
@@ -401,9 +455,15 @@ fn journal_root_and_complete_tail_are_required_even_without_a_descriptor_pin() -
 #[test]
 fn revoked_session_is_refused_with_explicit_grants_and_no_descriptor_pin() -> Test {
     let fixture = Fixture::new("revoked")?;
-    let grant = authority(&fixture.native_request.principal, vec![CAP_SESSION_CANCEL.into()])?;
+    let grant = authority(
+        &fixture.native_request.principal,
+        vec![CAP_SESSION_CANCEL.into()],
+    )?;
     let proposal = cancel_session(
-        &fixture.root, &fixture.native_request.session_id, &grant, None,
+        &fixture.root,
+        &fixture.native_request.session_id,
+        &grant,
+        None,
     )?;
     cancel_session(
         &fixture.root,
@@ -426,20 +486,32 @@ fn revoked_session_is_refused_with_explicit_grants_and_no_descriptor_pin() -> Te
 fn native_expiry_tombstone_cannot_be_resurrected_by_read_only_hydration() -> Test {
     let fixture = Fixture::new("expired")?;
     let mut store = fixture.open_store()?;
-    assert!(store.session(
-        &fixture.native_request.principal,
-        &fixture.native_request.session_id,
-        TimestampNs(fixture.h0.session.expires_at_ns),
-    ).is_err());
+    assert!(
+        store
+            .session(
+                &fixture.native_request.principal,
+                &fixture.native_request.session_id,
+                TimestampNs(fixture.h0.session.expires_at_ns),
+            )
+            .is_err()
+    );
     fixture.pin_store(&store)?;
     drop(store);
     let before = fixture.session_bytes()?;
     let retained = inspect_session_bytes(
-        &before.0, DurableSessionLimits::default(), WorkClaimLimits::default(),
+        &before.0,
+        DurableSessionLimits::default(),
+        WorkClaimLimits::default(),
     )?;
-    assert!(retained.sessions.iter().any(|entry|
-        entry.session.session_id == fixture.native_request.session_id && entry.closed
-    ));
+    assert!(
+        retained
+            .sessions
+            .iter()
+            .any(
+                |entry| entry.session.session_id == fixture.native_request.session_id
+                    && entry.closed
+            )
+    );
     let mut request = fixture.h2();
     request.expected_descriptor = None;
     assert_session_refusal(hydrate_h2(&request, &|| false).expect_err("expired session"));
@@ -452,7 +524,9 @@ fn revoked_native_read_grant_is_not_rescued_by_explicit_hydration_capability() -
     let fixture = Fixture::new("narrowed-read-grant")?;
     let mut store = fixture.open_store()?;
     let session = store.session(
-        &fixture.native_request.principal, &fixture.native_request.session_id, TimestampNs(20),
+        &fixture.native_request.principal,
+        &fixture.native_request.session_id,
+        TimestampNs(20),
     )?;
     let mut capabilities = session.capabilities.clone();
     capabilities.remove("CAP-AGENT-SESSION-READ-001");
@@ -480,7 +554,11 @@ fn revoked_native_read_grant_is_not_rescued_by_explicit_hydration_capability() -
 
 struct FixedRuntimeTime(TimestampNs);
 impl SessionTimeAuthority for FixedRuntimeTime {
-    fn observe(&self, _root: &Path, _principal: &PrincipalId) -> Result<TimestampNs, SessionTimeError> {
+    fn observe(
+        &self,
+        _root: &Path,
+        _principal: &PrincipalId,
+    ) -> Result<TimestampNs, SessionTimeError> {
         Ok(self.0)
     }
 }
@@ -516,7 +594,9 @@ fn all_session_reads_share_owner_budget_and_final_observation_has_no_caller_call
     let fixture = Fixture::new("metering")?;
     let request = fixture.h2();
     let cx = build_readonly_cx(
-        &fixture.root, &request.principal, &request.capabilities.granted_capabilities,
+        &fixture.root,
+        &request.principal,
+        &request.capabilities.granted_capabilities,
     )?;
     let probes = AtomicU64::new(0);
     let probe = || {
@@ -552,26 +632,38 @@ fn session_read_limits_are_enforced_before_io_and_failed_allowance_cannot_reopen
     let fixture = Fixture::new("bounded-session")?;
     let request = fixture.h2();
     let cx = build_readonly_cx(
-        &fixture.root, &request.principal, &request.capabilities.granted_capabilities,
+        &fixture.root,
+        &request.principal,
+        &request.capabilities.granted_capabilities,
     )?;
     let baseline = open_readonly_source(&fixture.root, &cx, &|| false)?.usage();
     let object_limit = usize::try_from(baseline.read_objects)? + 1;
     let owner = ImmutableRetainedSource::open(
-        &fixture.root, limits(MAX_HYDRATION_READ_BYTES, object_limit), &cx,
+        &fixture.root,
+        limits(MAX_HYDRATION_READ_BYTES, object_limit),
+        &cx,
     )?;
     assert!(admit(&owner, scope(&request)).is_err());
     assert_eq!(owner.usage().read_objects, object_limit as u64);
     assert!(owner.revalidate().is_err());
     let poisoned_usage = owner.usage();
-    assert!(owner.observe_session_metadata(
-        &request.principal, request.session_id.as_ref().ok_or("session missing")?,
-    ).is_err());
+    assert!(
+        owner
+            .observe_session_metadata(
+                &request.principal,
+                request.session_id.as_ref().ok_or("session missing")?,
+            )
+            .is_err()
+    );
     assert_eq!(owner.usage(), poisoned_usage);
 
     // One byte less than the first ROOT payload is enough to refuse before reading it.
-    let byte_limit = usize::try_from(baseline.read_bytes)? + fs::read(fixture.pin_path())?.len() - 1;
+    let byte_limit =
+        usize::try_from(baseline.read_bytes)? + fs::read(fixture.pin_path())?.len() - 1;
     let owner = ImmutableRetainedSource::open(
-        &fixture.root, limits(byte_limit, MAX_HYDRATION_READ_OBJECTS), &cx,
+        &fixture.root,
+        limits(byte_limit, MAX_HYDRATION_READ_OBJECTS),
+        &cx,
     )?;
     assert!(admit(&owner, scope(&request)).is_err());
     assert!(owner.usage().read_bytes <= byte_limit as u64);
@@ -585,13 +677,18 @@ fn legitimate_native_disclosure_between_admission_and_release_invalidates_the_gu
     let fixture = Fixture::new("journal-drift")?;
     let request = fixture.h2();
     let cx = build_readonly_cx(
-        &fixture.root, &request.principal, &request.capabilities.granted_capabilities,
+        &fixture.root,
+        &request.principal,
+        &request.capabilities.granted_capabilities,
     )?;
     let owner = open_readonly_source(&fixture.root, &cx, &|| false)?;
     let guard = admit(&owner, scope(&request))?;
     hydrate_event_evidence(&fixture.root, &fixture.next_h1()?, &|| false)?;
     owner.revalidate()?;
-    assert!(matches!(guard.revalidate(&owner), Err(HydrationError::AnchorMismatch(_))));
+    assert!(matches!(
+        guard.revalidate(&owner),
+        Err(HydrationError::AnchorMismatch(_))
+    ));
     Ok(())
 }
 
@@ -618,7 +715,10 @@ fn final_h2_guard_rejects_session_mutation_from_the_last_source_callback() -> Te
         }
         false
     });
-    assert!(changed.load(Ordering::Relaxed), "fixture native journal mutation must commit");
+    assert!(
+        changed.load(Ordering::Relaxed),
+        "fixture native journal mutation must commit"
+    );
     assert!(matches!(answer, Err(HydrationError::AnchorMismatch(_))));
     Ok(())
 }
@@ -630,14 +730,20 @@ fn supplied_session_requires_current_workspace_anchor_even_without_a_descriptor(
     event.event_id = EventId::parse("event:new-head-after-session")?;
     let mut deployment = ReferenceDeployment::open(&fixture.root, SITE, &fixture.cx)?;
     deployment.publish_event(
-        &ReferencePolicyDecision { event, action: ReferencePolicyAction::Hold },
+        &ReferencePolicyDecision {
+            event,
+            action: ReferencePolicyAction::Hold,
+        },
         &fixture.cx,
     )?;
     drop(deployment);
     let mut request = fixture.h2();
     request.expected_descriptor = None;
     request.expected_anchor = None;
-    assert!(matches!(hydrate_h2(&request, &|| false), Err(HydrationError::AnchorMismatch(_))));
+    assert!(matches!(
+        hydrate_h2(&request, &|| false),
+        Err(HydrationError::AnchorMismatch(_))
+    ));
     Ok(())
 }
 
@@ -647,7 +753,9 @@ fn final_session_observation_rejects_new_uncommitted_authority_or_effect_tail() 
         let fixture = Fixture::new("final-tail")?;
         let request = fixture.h2();
         let cx = build_readonly_cx(
-            &fixture.root, &request.principal, &request.capabilities.granted_capabilities,
+            &fixture.root,
+            &request.principal,
+            &request.capabilities.granted_capabilities,
         )?;
         let owner = open_readonly_source(&fixture.root, &cx, &|| false)?;
         let guard = admit(&owner, scope(&request))?;
@@ -655,7 +763,11 @@ fn final_session_observation_rejects_new_uncommitted_authority_or_effect_tail() 
 
         let path = fixture.root.join(relative);
         fs::create_dir_all(path.parent().ok_or("missing journal parent")?)?;
-        fs::OpenOptions::new().append(true).create(true).open(&path)?.write_all(&[0xff])?;
+        fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&path)?
+            .write_all(&[0xff])?;
         // Ordinary orientation can still describe the last committed prefix with uncertainty.
         let observed = read_deployment(&fixture.root, &OrientLimits::default())?;
         assert!(observed.ledger_tail_uncommitted || observed.effect_tail_uncommitted);
@@ -670,22 +782,35 @@ fn valid_ancestor_root_pin_change_is_not_hidden_by_an_unchanged_journal_tip() ->
     let fixture = Fixture::new("pin-drift")?;
     let request = fixture.h2();
     let cx = build_readonly_cx(
-        &fixture.root, &request.principal, &request.capabilities.granted_capabilities,
+        &fixture.root,
+        &request.principal,
+        &request.capabilities.granted_capabilities,
     )?;
     let owner = open_readonly_source(&fixture.root, &cx, &|| false)?;
     let guard = admit(&owner, scope(&request))?;
-    let original = &guard.session.as_ref().ok_or("missing guard session")?.observed;
+    let original = &guard
+        .session
+        .as_ref()
+        .ok_or("missing guard session")?
+        .observed;
     assert_ne!(original.pinned_root, fixture.opening_root);
 
     // A retained ancestor pin is legal native crash-recovery input, but is still an exact
     // dependency of this already admitted request and cannot change silently across passes.
-    fs::write(fixture.pin_path(), format!("{}\n", fixture.opening_root.to_text()))?;
+    fs::write(
+        fixture.pin_path(),
+        format!("{}\n", fixture.opening_root.to_text()),
+    )?;
     let current = owner.observe_session_metadata(
-        &request.principal, request.session_id.as_ref().ok_or("session missing")?,
+        &request.principal,
+        request.session_id.as_ref().ok_or("session missing")?,
     )?;
     assert_eq!(current.journal_root, original.journal_root);
     assert_eq!(current.pinned_root, fixture.opening_root);
     owner.revalidate()?;
-    assert!(matches!(guard.revalidate(&owner), Err(HydrationError::AnchorMismatch(_))));
+    assert!(matches!(
+        guard.revalidate(&owner),
+        Err(HydrationError::AnchorMismatch(_))
+    ));
     Ok(())
 }

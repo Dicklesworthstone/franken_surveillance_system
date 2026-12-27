@@ -64,14 +64,26 @@ pub(super) fn json(outcome: &Outcome, cleanup_refusal: Option<&str>) -> String {
             "\"bytes_deleted\":0,\"other_holds_unchanged\":true,",
             "\"retention_maintenance_required_for_reclamation\":true}}"
         ),
-        quoted(action), quoted(&plan.deployment_id),
-        quoted(&plan.deployment_root_digest.to_text()), quoted(&plan.contract_basis_digest.to_text()),
-        quoted(&plan.principal_id), quoted(plan.event_id.as_str()), plan.event_revision,
-        quoted(&plan.event_digest.to_text()), quoted(plan.state.as_str()),
-        plan.head.commit_sequence, quoted(&plan.head.history_root.to_text()),
-        quoted(&plan.head.authority_root.to_text()), quoted(&plan.approval_digest.to_text()),
-        plan.holds.len(), holds, released, receipt, optional(refresh_failure),
-        optional(cleanup_refusal), outcome.requires_recovery() || cleanup_refusal.is_some(),
+        quoted(action),
+        quoted(&plan.deployment_id),
+        quoted(&plan.deployment_root_digest.to_text()),
+        quoted(&plan.contract_basis_digest.to_text()),
+        quoted(&plan.principal_id),
+        quoted(plan.event_id.as_str()),
+        plan.event_revision,
+        quoted(&plan.event_digest.to_text()),
+        quoted(plan.state.as_str()),
+        plan.head.commit_sequence,
+        quoted(&plan.head.history_root.to_text()),
+        quoted(&plan.head.authority_root.to_text()),
+        quoted(&plan.approval_digest.to_text()),
+        plan.holds.len(),
+        holds,
+        released,
+        receipt,
+        optional(refresh_failure),
+        optional(cleanup_refusal),
+        outcome.requires_recovery() || cleanup_refusal.is_some(),
     )
 }
 
@@ -85,25 +97,45 @@ pub(super) fn text(outcome: &Outcome, cleanup_refusal: Option<&str>) -> String {
     };
     let mut result = format!(
         "fss-daemon event holds site={} event={} revision={} state={} head={}\n",
-        plan.deployment_id, plan.event_id, plan.event_revision, plan.state.as_str(),
+        plan.deployment_id,
+        plan.event_id,
+        plan.event_revision,
+        plan.state.as_str(),
         plan.head.commit_sequence,
     );
     if let Some(report) = report {
         let _ = writeln!(result, "Released {} event holds.", report.released_holds);
         if let Some(receipt) = &report.receipt {
-            let _ = writeln!(result, "Committed sequence={} history_root={}",
-                receipt.commit_sequence, receipt.history_root.to_text());
+            let _ = writeln!(
+                result,
+                "Committed sequence={} history_root={}",
+                receipt.commit_sequence,
+                receipt.history_root.to_text()
+            );
         }
         if let Some(error) = &report.retention_refresh_failure {
             let _ = writeln!(result, "Retention refresh requires attention: {error}");
         }
     } else {
-        let _ = writeln!(result, "{} active event holds selected for release.", plan.holds.len());
-        let _ = writeln!(result, "Approval: --approve {}", plan.approval_digest.to_text());
+        let _ = writeln!(
+            result,
+            "{} active event holds selected for release.",
+            plan.holds.len()
+        );
+        let _ = writeln!(
+            result,
+            "Approval: --approve {}",
+            plan.approval_digest.to_text()
+        );
     }
     for hold in &plan.holds {
-        let _ = writeln!(result, "hold={} target={} generation={}",
-            hold.hold_id, hold.target_digest.to_text(), hold.generation);
+        let _ = writeln!(
+            result,
+            "hold={} target={} generation={}",
+            hold.hold_id,
+            hold.target_digest.to_text(),
+            hold.generation
+        );
     }
     if let Some(error) = cleanup_refusal {
         let _ = writeln!(result, "Storage cleanup requires attention: {error}");
@@ -165,7 +197,9 @@ fn committed_text(committed: &CommittedRelease, cleanup_refusal: Option<&str>) -
     if let Some(error) = cleanup_refusal {
         let _ = writeln!(result, "Storage cleanup requires attention: {error}");
     }
-    result.push_str("The canonical receipt remains authoritative. This command deletes no footage.\n");
+    result.push_str(
+        "The canonical receipt remains authoritative. This command deletes no footage.\n",
+    );
     result
 }
 
@@ -178,14 +212,17 @@ mod tests {
         json_input,
     };
     use fss_daemon::DaemonError;
-    use fss_daemon::storage::{EventHoldReleaseEntry, EventHoldReleasePreview, EventHoldReleaseReport};
+    use fss_daemon::storage::{
+        EventHoldReleaseEntry, EventHoldReleasePreview, EventHoldReleaseReport,
+    };
     use fss_ledger::CommitReceipt;
     use fss_projection_store::{CombinerError, ProjectionAnchor, ProjectionError};
 
     use super::*;
 
     #[test]
-    fn rendered_release_retains_approval_scope_and_cleanup_uncertainty() -> Result<(), Box<dyn std::error::Error>> {
+    fn rendered_release_retains_approval_scope_and_cleanup_uncertainty()
+    -> Result<(), Box<dyn std::error::Error>> {
         let digest = ContentDigest::sha256(b"event hold fixture");
         let plan = EventHoldReleasePreview {
             deployment_id: "site:quoted\"scope".to_owned(),
@@ -197,12 +234,16 @@ mod tests {
             event_digest: digest,
             state: EventState::Resolved,
             head: ProjectionAnchor {
-                commit_sequence: 40, authority_root: digest, history_root: digest,
+                commit_sequence: 40,
+                authority_root: digest,
+                history_root: digest,
                 high_water_digest: digest,
             },
             holds: vec![EventHoldReleaseEntry {
-                hold_id: "hold:event-gop:fixture".to_owned(), target_digest: digest,
-                generation: 1, committed_sequence: 2,
+                hold_id: "hold:event-gop:fixture".to_owned(),
+                target_digest: digest,
+                generation: 1,
+                committed_sequence: 2,
                 validity: CaptureInterval::new(TimestampNs(1), TimestampNs(2))?,
             }],
             approval_digest: digest,
@@ -210,12 +251,20 @@ mod tests {
         let rendered = json(&Outcome::Preview(plan.clone()), None);
         let value = json_input::parse(&rendered)?;
         let object = value.object().ok_or("missing preview object")?;
-        assert_eq!(object["deployment_id"].text(), Some(plan.deployment_id.as_str()));
-        assert_eq!(object["approval_digest"].text(), Some(digest.to_text().as_str()));
+        assert_eq!(
+            object["deployment_id"].text(),
+            Some(plan.deployment_id.as_str())
+        );
+        assert_eq!(
+            object["approval_digest"].text(),
+            Some(digest.to_text().as_str())
+        );
         assert_eq!(object["hold_count"].integer(), Some(1));
         assert_eq!(object["bytes_deleted"].integer(), Some(0));
         let outcome = Outcome::Release(EventHoldReleaseReport {
-            preview: plan, released_holds: 0, receipt: None,
+            preview: plan,
+            released_holds: 0,
+            receipt: None,
             retention_refresh_failure: Some("ERR-STORAGE-READ-001".to_owned()),
         });
         let rendered = json(&outcome, Some("ERR-DAEMON-STORAGE-001"));
@@ -223,8 +272,14 @@ mod tests {
         let object = value.object().ok_or("missing release object")?;
         assert_eq!(object["action"].text(), Some("release"));
         assert_eq!(object["released_holds"].integer(), Some(0));
-        assert_eq!(object["retention_refresh_failure"].text(), Some("ERR-STORAGE-READ-001"));
-        assert_eq!(object["cleanup_refusal"].text(), Some("ERR-DAEMON-STORAGE-001"));
+        assert_eq!(
+            object["retention_refresh_failure"].text(),
+            Some("ERR-STORAGE-READ-001")
+        );
+        assert_eq!(
+            object["cleanup_refusal"].text(),
+            Some("ERR-DAEMON-STORAGE-001")
+        );
         assert_eq!(object["recovery_required"].boolean(), Some(true));
         assert!(text(&outcome, None).contains("deletes no footage"));
         Ok(())
@@ -246,11 +301,15 @@ mod tests {
         });
         let event = EventId::parse("event:gate")?;
         let outcome = super::super::release_outcome(
-            Err(DaemonError::Combiner(CombinerError::CommittedProjectionFailed {
-                receipt: Arc::clone(&receipt),
-                checkpoint_failure: Some(Arc::from("checkpoint refused")),
-                source: Arc::new(ProjectionError::InvalidRequest("projection fixture refusal")),
-            })),
+            Err(DaemonError::Combiner(
+                CombinerError::CommittedProjectionFailed {
+                    receipt: Arc::clone(&receipt),
+                    checkpoint_failure: Some(Arc::from("checkpoint refused")),
+                    source: Arc::new(ProjectionError::InvalidRequest(
+                        "projection fixture refusal",
+                    )),
+                },
+            )),
             &event,
             digest,
         )?;
@@ -262,12 +321,26 @@ mod tests {
         assert_eq!(object["recovery_required"].boolean(), Some(true));
         assert_eq!(object["released_holds"], json_input::Value::Null);
         assert_eq!(object["event_id"].text(), Some(event.as_str()));
-        assert_eq!(object["checkpoint_failure"].text(), Some("checkpoint refused"));
-        assert_eq!(object["cleanup_refusal"].text(), Some("ERR-DAEMON-STORAGE-001"));
-        let retained = object["release_receipt"].object().ok_or("lost durable receipt")?;
-        assert_eq!(retained["commit_sequence"].integer(), Some(i128::from(receipt.sequence)));
+        assert_eq!(
+            object["checkpoint_failure"].text(),
+            Some("checkpoint refused")
+        );
+        assert_eq!(
+            object["cleanup_refusal"].text(),
+            Some("ERR-DAEMON-STORAGE-001")
+        );
+        let retained = object["release_receipt"]
+            .object()
+            .ok_or("lost durable receipt")?;
+        assert_eq!(
+            retained["commit_sequence"].integer(),
+            Some(i128::from(receipt.sequence))
+        );
         assert_eq!(retained["batch_id"].text(), Some(receipt.batch_id.as_str()));
-        assert_eq!(retained["batch_digest"].text(), Some(digest.to_text().as_str()));
+        assert_eq!(
+            retained["batch_digest"].text(),
+            Some(digest.to_text().as_str())
+        );
         let message = text(&outcome, None);
         assert!(message.contains("release committed"));
         assert!(message.contains("Projection recovery is required"));

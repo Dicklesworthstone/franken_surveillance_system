@@ -213,9 +213,12 @@ fn screen_option(args: &mut Vec<OsString>, enabled: bool) {
 }
 
 fn run(args: &[OsString]) -> Test<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-event",
+    ))
+    .args(args)
+    .output()?)
 }
 
 fn good(args: &[OsString]) -> Test<(String, Value)> {

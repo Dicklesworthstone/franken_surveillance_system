@@ -633,9 +633,7 @@ fn object_identity_is_validated_before_any_authority_or_media_work() {
 fn verify_s3_object_with_bytes_succeeds_over_tls13_virtual_hosted_and_refuses_wrong_ca() {
     use fss_reference::notify::ed25519::Ed25519SigningKey;
     use fss_reference::notify::tls13::Tls13Stream;
-    use fss_reference::notify::x509::{
-        CertBuilderParams, TlsTrustPolicy, build_ed25519_x509_der,
-    };
+    use fss_reference::notify::x509::{CertBuilderParams, TlsTrustPolicy, build_ed25519_x509_der};
     use fss_reference::s3_upload::S3AddressingStyle;
     use fss_reference::s3_upload::verification::{
         verification_with_bytes_budget, verify_s3_object_with_bytes,

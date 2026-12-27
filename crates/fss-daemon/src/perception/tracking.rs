@@ -208,7 +208,10 @@ impl LiveTracking {
         if generation == 0 || sequence == 0 || StreamId::parse(stream_id).is_err() {
             return Err(TrackingError::InvalidFrame);
         }
-        let source = self.sources.get(sensor).ok_or(TrackingError::UnknownSensor)?;
+        let source = self
+            .sources
+            .get(sensor)
+            .ok_or(TrackingError::UnknownSensor)?;
         let Some(last) = &source.last else {
             return Ok(false);
         };
@@ -297,8 +300,7 @@ impl LiveTracking {
                     || frame.host_receive_ns.saturating_sub(last.host_receive_ns)
                         > MAX_TRACK_IDLE_NS
                     || frame.media_pts_ns.saturating_sub(last.media_pts_ns) > MAX_TRACK_IDLE_NS
-                    || offset.abs_diff(previous_offset)
-                        > u128::from(frame.clock_step_threshold_ns);
+                    || offset.abs_diff(previous_offset) > u128::from(frame.clock_step_threshold_ns);
             } else {
                 reset = true;
                 reset_clock = true;
@@ -323,10 +325,9 @@ impl LiveTracking {
                     return Err(TrackingError::InvalidDetection);
                 }
             } else {
-                source.classes.insert(
-                    detection.class_index,
-                    ClassTracker::new(detection.label)?,
-                );
+                source
+                    .classes
+                    .insert(detection.class_index, ClassTracker::new(detection.label)?);
             }
         }
         let mut assignments = Vec::with_capacity(detections.len());
@@ -375,7 +376,9 @@ impl LiveTracking {
                 });
             }
         }
-        source.classes.retain(|_, class| !class.public_ids.is_empty());
+        source
+            .classes
+            .retain(|_, class| !class.public_ids.is_empty());
         assignments.sort_unstable_by_key(|assignment| assignment.detection_index);
         if assignments.len() != detections.len()
             || assignments

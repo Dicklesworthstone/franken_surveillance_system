@@ -143,11 +143,7 @@ fn parse_sha256_flag(
     Ok(digest)
 }
 
-fn parse_resolution(
-    command: &str,
-    raw: &str,
-    index: usize,
-) -> Result<[u32; 2], CliError> {
+fn parse_resolution(command: &str, raw: &str, index: usize) -> Result<[u32; 2], CliError> {
     let parts: Vec<&str> = raw.split(['x', 'X', ',']).collect();
     if parts.len() != 2 {
         return Err(malformed(
@@ -566,14 +562,14 @@ fn parse_cli_ops_intent(tokens: &[ArgToken], is_commit: bool) -> Result<FssComma
         principal_raw.unwrap_or_else(|| crate::orient_cmd::DEFAULT_PRINCIPAL.to_owned()),
     )
     .map_err(|_| {
-            malformed(
-                command,
-                "--principal",
-                "[redacted]",
-                "principal identity must be 1..128 characters of [A-Za-z0-9._:-]",
-                0,
-            )
-        })?;
+        malformed(
+            command,
+            "--principal",
+            "[redacted]",
+            "principal identity must be 1..128 characters of [A-Za-z0-9._:-]",
+            0,
+        )
+    })?;
     let session_id = session_raw
         .map(|raw| {
             SessionId::parse(raw).map_err(|_| {

@@ -134,12 +134,15 @@ impl Fixture {
     }
 
     fn run_as(&self, site: &str, event: &str, extra: &[&str]) -> TestResult<Output> {
-        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-custody"))
-            .args(["audit", "--root"])
-            .arg(&self.root)
-            .args(["--site", site, "--event-id", event])
-            .args(extra)
-            .output()?)
+        Ok(Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-custody",
+        ))
+        .args(["audit", "--root"])
+        .arg(&self.root)
+        .args(["--site", site, "--event-id", event])
+        .args(extra)
+        .output()?)
     }
 }
 impl Drop for Fixture {

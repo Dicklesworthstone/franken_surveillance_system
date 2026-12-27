@@ -230,8 +230,10 @@ impl CompressedVideoTrack {
                 let profile_idc = sps_rbsp[0];
                 let profile_compat = sps_rbsp[1];
                 let level_idc = sps_rbsp[2];
-                let sps_len = u16::try_from(sps.len()).map_err(|_| MatroskaMuxError::ParameterSet)?;
-                let pps_len = u16::try_from(pps.len()).map_err(|_| MatroskaMuxError::ParameterSet)?;
+                let sps_len =
+                    u16::try_from(sps.len()).map_err(|_| MatroskaMuxError::ParameterSet)?;
+                let pps_len =
+                    u16::try_from(pps.len()).map_err(|_| MatroskaMuxError::ParameterSet)?;
                 let mut out = Vec::with_capacity(16 + sps.len() + pps.len());
                 out.extend_from_slice(&[
                     1,              // configurationVersion
@@ -545,7 +547,9 @@ pub fn mux_compressed_mkv(
         .default_duration_ns
         .map(|ns| ns.div_ceil(config.timestamp_scale_ns).max(1))
         .unwrap_or(1);
-    let total_duration_ticks = max_pts.saturating_sub(min_pts).saturating_add(last_frame_ticks);
+    let total_duration_ticks = max_pts
+        .saturating_sub(min_pts)
+        .saturating_add(last_frame_ticks);
 
     let info_elem = build_info_element(config.timestamp_scale_ns, total_duration_ticks)?;
     let tracks_elem = build_tracks_element(config, &codec_private)?;
@@ -796,7 +800,10 @@ fn read_ebml_header(bytes: &[u8], offset: usize) -> Result<(u32, usize, usize), 
     Ok((id, size_pos + size_len, size_usize))
 }
 
-fn classify_nal(track: &CompressedVideoTrack, nal: &[u8]) -> Result<(bool, bool, bool), MatroskaMuxError> {
+fn classify_nal(
+    track: &CompressedVideoTrack,
+    nal: &[u8],
+) -> Result<(bool, bool, bool), MatroskaMuxError> {
     match track {
         CompressedVideoTrack::Avc { .. } => {
             if (nal[0] & 0x80) != 0 {
@@ -879,9 +886,17 @@ fn build_info_element(
 ) -> Result<Vec<u8>, MatroskaMuxError> {
     let mut body = Vec::with_capacity(80);
     write_unsigned(&mut body, ID_TIMESTAMP_SCALE, timestamp_scale_ns)?;
-    write_element(&mut body, ID_DURATION, &(duration_ticks as f64).to_be_bytes())?;
+    write_element(
+        &mut body,
+        ID_DURATION,
+        &(duration_ticks as f64).to_be_bytes(),
+    )?;
     write_element(&mut body, ID_MUXING_APP, b"fss-container")?;
-    write_element(&mut body, ID_WRITING_APP, b"fss-container-matroska-avc-hevc")?;
+    write_element(
+        &mut body,
+        ID_WRITING_APP,
+        b"fss-container-matroska-avc-hevc",
+    )?;
     let mut elem = Vec::with_capacity(body.len() + 8);
     write_element(&mut elem, ID_INFO, &body)?;
     Ok(elem)

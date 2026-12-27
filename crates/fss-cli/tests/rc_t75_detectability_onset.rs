@@ -72,13 +72,26 @@ fn make_record(
 }
 
 #[test]
-fn case_1_paired_legacy_550_vs_independent_onset_50_and_never_imputes_missing_onset() -> TestResult {
+fn case_1_paired_legacy_550_vs_independent_onset_50_and_never_imputes_missing_onset() -> TestResult
+{
     // Truth [100, 700], detection at 650, with [100, 599] gap:
     // - Legacy v1 delay is 550 (with or without gap).
     // - Exact adjudicated onset 600 yields delay [50, 50].
     // - Missing onset with gap [100, 599] MUST remain UnresolvedOnset (NEVER imputed to 600!).
-    let with_onset = make_record("ep-exact", (100, 700), Some((100, 599)), Some((600, 600)), Some((650, 650)))?;
-    let missing_onset = make_record("ep-missing-onset", (100, 700), Some((100, 599)), None, Some((650, 650)))?;
+    let with_onset = make_record(
+        "ep-exact",
+        (100, 700),
+        Some((100, 599)),
+        Some((600, 600)),
+        Some((650, 650)),
+    )?;
+    let missing_onset = make_record(
+        "ep-missing-onset",
+        (100, 700),
+        Some((100, 599)),
+        None,
+        Some((650, 650)),
+    )?;
 
     let rep = evaluate_detectability_delays(&[with_onset, missing_onset], 100, true, &|| false)?;
     rep.verify_digest()?;
@@ -89,12 +102,16 @@ fn case_1_paired_legacy_550_vs_independent_onset_50_and_never_imputes_missing_on
     assert_eq!(rep.deadline_upper_support, 2);
     assert!(matches!(
         rep.median_status,
-        DelayQuantileStatus::UnknownTailCensored { unknown_tail_count: 1 }
+        DelayQuantileStatus::UnknownTailCensored {
+            unknown_tail_count: 1
+        }
     ));
 
     let row_exact = &rep.rows[0];
     assert_eq!(row_exact.legacy_truth_relative_delay_ns, Some(550));
-    let enc = row_exact.detection_delay_enclosure.ok_or("missing enclosure")?;
+    let enc = row_exact
+        .detection_delay_enclosure
+        .ok_or("missing enclosure")?;
     assert_eq!(enc.lower_ns, 50);
     assert_eq!(enc.upper_ns, 50);
     assert_eq!(enc.order, DelaySignOrder::NonNegative);
@@ -107,7 +124,8 @@ fn case_1_paired_legacy_550_vs_independent_onset_50_and_never_imputes_missing_on
 }
 
 #[test]
-fn case_2_signed_enclosure_oracle_offset_invariance_widening_and_cross_clock_refusal() -> TestResult {
+fn case_2_signed_enclosure_oracle_offset_invariance_widening_and_cross_clock_refusal() -> TestResult
+{
     let cb = basis_a();
     let onset = SignedIntervalNs::new(580, 620)?;
     let det = SignedIntervalNs::new(610, 640)?;
@@ -117,7 +135,8 @@ fn case_2_signed_enclosure_oracle_offset_invariance_widening_and_cross_clock_ref
     };
 
     // 2a. Exact match against exhaustive discrete clock assignment oracle!
-    let enc = compute_signed_delay_enclosure("ep-straddle", "candidate_detection", &cb, onset, &sw)?;
+    let enc =
+        compute_signed_delay_enclosure("ep-straddle", "candidate_detection", &cb, onset, &sw)?;
     let (ora_lo, ora_hi) = exhaustive_clock_assignment_enclosure(onset, det);
     assert_eq!((enc.lower_ns, enc.upper_ns), (ora_lo, ora_hi));
     assert_eq!(enc.lower_ns, -10); // NEVER clamped to zero!
@@ -141,8 +160,13 @@ fn case_2_signed_enclosure_oracle_offset_invariance_widening_and_cross_clock_ref
 
     // 2c. Widening uncertainty window CANNOT narrow the guaranteed range!
     let widened_onset = onset.widen_by(15)?;
-    let enc_widened =
-        compute_signed_delay_enclosure("ep-straddle", "candidate_detection", &cb, widened_onset, &sw)?;
+    let enc_widened = compute_signed_delay_enclosure(
+        "ep-straddle",
+        "candidate_detection",
+        &cb,
+        widened_onset,
+        &sw,
+    )?;
     assert!(enc_widened.lower_ns <= enc.lower_ns);
     assert!(enc_widened.upper_ns >= enc.upper_ns);
 
@@ -173,18 +197,53 @@ fn case_2_signed_enclosure_oracle_offset_invariance_widening_and_cross_clock_ref
 }
 
 #[test]
-fn case_3_censored_misses_disputes_lost_ack_and_dropping_slow_miss_invalidates_digest() -> TestResult {
-    let ep_fast = make_record("ep-1-fast", (0, 200), None, Some((100, 100)), Some((120, 120)))?;
-    let ep_overlap = make_record("ep-2-overlap", (0, 200), None, Some((100, 120)), Some((150, 200)))?;
+fn case_3_censored_misses_disputes_lost_ack_and_dropping_slow_miss_invalidates_digest() -> TestResult
+{
+    let ep_fast = make_record(
+        "ep-1-fast",
+        (0, 200),
+        None,
+        Some((100, 100)),
+        Some((120, 120)),
+    )?;
+    let ep_overlap = make_record(
+        "ep-2-overlap",
+        (0, 200),
+        None,
+        Some((100, 120)),
+        Some((150, 200)),
+    )?;
     let mut ep_censored = make_record("ep-3-censored", (0, 200), None, Some((100, 100)), None)?;
     ep_censored.censored_dropped_suffix = true;
     let ep_missed = make_record("ep-4-missed", (0, 200), None, Some((100, 100)), None)?;
-    let mut ep_disputed = make_record("ep-5-disputed", (0, 200), None, Some((100, 100)), Some((140, 140)))?;
-    ep_disputed.onset.adjudication_conflicts.push("annotator_a_vs_b".to_owned());
-    let mut ep_lost_ack = make_record("ep-6-lost-ack", (0, 200), None, Some((100, 100)), Some((130, 130)))?;
+    let mut ep_disputed = make_record(
+        "ep-5-disputed",
+        (0, 200),
+        None,
+        Some((100, 100)),
+        Some((140, 140)),
+    )?;
+    ep_disputed
+        .onset
+        .adjudication_conflicts
+        .push("annotator_a_vs_b".to_owned());
+    let mut ep_lost_ack = make_record(
+        "ep-6-lost-ack",
+        (0, 200),
+        None,
+        Some((100, 100)),
+        Some((130, 130)),
+    )?;
     ep_lost_ack.lost_acknowledgement = true;
 
-    let all = vec![ep_fast, ep_overlap, ep_censored, ep_missed, ep_disputed, ep_lost_ack];
+    let all = vec![
+        ep_fast,
+        ep_overlap,
+        ep_censored,
+        ep_missed,
+        ep_disputed,
+        ep_lost_ack,
+    ];
     let rep_full = evaluate_detectability_delays(&all, 60, true, &|| false)?;
     rep_full.verify_digest()?;
     assert_eq!(rep_full.observable_denominator, 6);
@@ -197,7 +256,9 @@ fn case_3_censored_misses_disputes_lost_ack_and_dropping_slow_miss_invalidates_d
     assert_eq!(rep_full.lost_ack_count, 1);
     assert!(matches!(
         rep_full.median_status,
-        DelayQuantileStatus::UnknownTailCensored { unknown_tail_count: 4 }
+        DelayQuantileStatus::UnknownTailCensored {
+            unknown_tail_count: 4
+        }
     ));
 
     // Dropping the slow/missed episode MUST produce a strictly different report_digest!
@@ -211,7 +272,13 @@ fn case_3_censored_misses_disputes_lost_ack_and_dropping_slow_miss_invalidates_d
     // EarlyCandidate and AmbiguousOrder MUST NEVER claim guaranteed_within_deadline == true
     // even when upper_ns <= deadline_ns!
     let ep_early = make_record("ep-early", (0, 200), None, Some((100, 120)), Some((70, 90)))?;
-    let ep_ambig = make_record("ep-ambig", (0, 200), None, Some((100, 120)), Some((110, 130)))?;
+    let ep_ambig = make_record(
+        "ep-ambig",
+        (0, 200),
+        None,
+        Some((100, 120)),
+        Some((110, 130)),
+    )?;
     let rep_order = evaluate_detectability_delays(&[ep_early, ep_ambig], 100, true, &|| false)?;
     rep_order.verify_digest()?;
     assert_eq!(rep_order.early_candidate_count, 1);
@@ -223,7 +290,13 @@ fn case_3_censored_misses_disputes_lost_ack_and_dropping_slow_miss_invalidates_d
     }
 
     // Mutating observation_policy_id or clock_basis MUST change report_digest!
-    let ep_b1 = make_record("ep-basis", (0, 200), None, Some((100, 100)), Some((120, 120)))?;
+    let ep_b1 = make_record(
+        "ep-basis",
+        (0, 200),
+        None,
+        Some((100, 100)),
+        Some((120, 120)),
+    )?;
     let mut ep_b2 = ep_b1.clone();
     ep_b2.onset.observation_policy_id = "obs-pol-v2".to_owned();
     let mut ep_b3 = ep_b1.clone();

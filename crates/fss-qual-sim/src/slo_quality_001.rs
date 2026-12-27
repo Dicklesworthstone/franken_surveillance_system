@@ -33,13 +33,13 @@ use std::fmt;
 
 use fss_core::{CanonicalEncoder, ContentDigest, KnowledgeState, TimestampNs};
 
+use crate::slo_detect_001::wilson_lcb95;
 use fss_model_ir::perception_eval_harness::{
     CascadeDecisionStage, ClipGroundTruth, DatasetSplit, EvalError, EvalHarnessState,
     EvalScenarioSlice, HeldOutClipObservation, PerceptionEvalAuthority, PerceptionEvalCheckpoint,
     PerceptionEvalHarness, PerceptionEvalPolicy, PerceptionEvalReport, SplitProvenanceEntry,
     wilson_ucb95,
 };
-use crate::slo_detect_001::wilson_lcb95;
 
 /// Registered SLO identity (`registries/SLOS.md`).
 pub const SLO_QUALITY_001_ID: &str = "SLO-QUALITY-001";
@@ -59,8 +59,7 @@ pub const SLO_QUALITY_001_MANIFEST_SCHEMA: &str = "fss.slo_quality_001_manifest.
 /// Canonical digest domain for sealed `SLO-QUALITY-001` manifests.
 pub const SLO_QUALITY_001_MANIFEST_DOMAIN: &str = "fss.slo_quality_001_manifest.v1";
 /// Canonical digest domain for sealed `GATE-080` `SLO-QUALITY-001` verdicts.
-pub const GATE_080_SLO_QUALITY_001_VERDICT_DOMAIN: &str =
-    "fss.gate_080_slo_quality_001_verdict.v1";
+pub const GATE_080_SLO_QUALITY_001_VERDICT_DOMAIN: &str = "fss.gate_080_slo_quality_001_verdict.v1";
 /// Minimum nominal sealed-corpus campaign trials required for qualification.
 pub const MIN_NOMINAL_QUALITY_TRIALS: usize = 10;
 /// Minimum admissible Wilson 95% lower confidence bound on nominal campaign compliance rate.
@@ -767,8 +766,7 @@ pub fn compute_slo_quality_001_statistics(
             {
                 worst_far_ucb = t.false_alert_rate_wilson_ucb_95;
             }
-            if !t.expected_calibration_error.is_finite()
-                || t.expected_calibration_error > worst_ece
+            if !t.expected_calibration_error.is_finite() || t.expected_calibration_error > worst_ece
             {
                 worst_ece = t.expected_calibration_error;
             }
@@ -1059,7 +1057,10 @@ impl fmt::Display for Gate080QualityRejection {
                 f.write_str("nominal Wilson 95% lower confidence bound below floor")
             }
             Self::SemanticRegressionFalseAccept { count } => {
-                write!(f, "semantic regression: {count} fault trial(s) falsely accepted")
+                write!(
+                    f,
+                    "semantic regression: {count} fault trial(s) falsely accepted"
+                )
             }
             Self::FaultContainmentIncomplete { contained, total } => {
                 write!(f, "fault containment incomplete: {contained}/{total}")
@@ -1117,16 +1118,24 @@ pub fn verify_gate_080_slo_quality_001(
 
     // 1. Normative registry metadata.
     if manifest.schema != SLO_QUALITY_001_MANIFEST_SCHEMA {
-        rejections.push(Gate080QualityRejection::MetadataMismatch("schema".to_owned()));
+        rejections.push(Gate080QualityRejection::MetadataMismatch(
+            "schema".to_owned(),
+        ));
     }
     if manifest.slo_id != SLO_QUALITY_001_ID {
-        rejections.push(Gate080QualityRejection::MetadataMismatch("slo_id".to_owned()));
+        rejections.push(Gate080QualityRejection::MetadataMismatch(
+            "slo_id".to_owned(),
+        ));
     }
     if manifest.gate_id != SLO_QUALITY_001_GATE_ID {
-        rejections.push(Gate080QualityRejection::MetadataMismatch("gate_id".to_owned()));
+        rejections.push(Gate080QualityRejection::MetadataMismatch(
+            "gate_id".to_owned(),
+        ));
     }
     if manifest.cost_id != SLO_QUALITY_001_COST_ID {
-        rejections.push(Gate080QualityRejection::MetadataMismatch("cost_id".to_owned()));
+        rejections.push(Gate080QualityRejection::MetadataMismatch(
+            "cost_id".to_owned(),
+        ));
     }
     if manifest.target_statement != SLO_QUALITY_001_TARGET_STATEMENT {
         rejections.push(Gate080QualityRejection::MetadataMismatch(
@@ -1188,10 +1197,10 @@ pub fn verify_gate_080_slo_quality_001(
     // 3. Laboratory digest refusal (INV-032).
     if manifest.fixture.contract_basis_digest.is_laboratory()
         || manifest.fixture.privacy_policy_digest.is_laboratory()
-        || manifest
-            .raw_trials
-            .iter()
-            .any(|t| t.eval_report_root_digest.is_some_and(ContentDigest::is_laboratory))
+        || manifest.raw_trials.iter().any(|t| {
+            t.eval_report_root_digest
+                .is_some_and(ContentDigest::is_laboratory)
+        })
     {
         rejections.push(Gate080QualityRejection::LabDigestRefused);
     }
@@ -1263,11 +1272,17 @@ pub fn verify_gate_080_slo_quality_001(
     if !manifest.fixture.release_min_auprc.is_finite()
         || manifest.fixture.release_min_auprc < expected_scope.expected_min_auprc
         || manifest.fixture.release_min_auprc > 1.0
-        || !manifest.fixture.release_min_recall_wilson_lcb_95.is_finite()
+        || !manifest
+            .fixture
+            .release_min_recall_wilson_lcb_95
+            .is_finite()
         || manifest.fixture.release_min_recall_wilson_lcb_95
             < expected_scope.expected_min_recall_wilson_lcb_95
         || manifest.fixture.release_min_recall_wilson_lcb_95 > 1.0
-        || !manifest.fixture.release_max_far_per_property_day.is_finite()
+        || !manifest
+            .fixture
+            .release_max_far_per_property_day
+            .is_finite()
         || manifest.fixture.release_max_far_per_property_day < 0.0
         || manifest.fixture.release_max_far_per_property_day
             > expected_scope.expected_max_far_per_property_day
@@ -1348,8 +1363,7 @@ pub fn verify_gate_080_slo_quality_001(
             .into_iter()
             .all(|v| v.is_finite() && (0.0..=1.0).contains(&v));
             let rates_ok = if counts_ok {
-                let exp_recall =
-                    f64::from(t.true_positives) / f64::from(t.observable_threat_count);
+                let exp_recall = f64::from(t.true_positives) / f64::from(t.observable_threat_count);
                 let exp_recall_lcb = wilson_lcb95(t.true_positives, t.observable_threat_count);
                 let exp_far = f64::from(t.false_alerts) / t.benign_exposure_property_days;
                 let exp_far_ucb = wilson_ucb95(t.false_alerts, t.benign_clip_count);
@@ -1605,10 +1619,22 @@ fn build_sealed_corpus_clips(
 
     // 4 threat slices x 4 observable staged threat clips each = 16 threats.
     let threat_slices = [
-        (EvalScenarioSlice::DaylightStagedThreat, 975_000_u32, 860_000_u32),
+        (
+            EvalScenarioSlice::DaylightStagedThreat,
+            975_000_u32,
+            860_000_u32,
+        ),
         (EvalScenarioSlice::NightIrLowLightThreat, 955_000, 800_000),
-        (EvalScenarioSlice::AdverseWeatherRainFogThreat, 940_000, 770_000),
-        (EvalScenarioSlice::TinyDistantCrawlingCovertThreat, 915_000, 720_000),
+        (
+            EvalScenarioSlice::AdverseWeatherRainFogThreat,
+            940_000,
+            770_000,
+        ),
+        (
+            EvalScenarioSlice::TinyDistantCrawlingCovertThreat,
+            915_000,
+            720_000,
+        ),
     ];
     let mut seq = 0u64;
     for (slice, cand_base, base_base) in threat_slices {
@@ -1629,9 +1655,7 @@ fn build_sealed_corpus_clips(
             clips.push(HeldOutClipObservation {
                 clip_id: cid.clone(),
                 session_id: format!("ho-sess-p{partition_idx:02}-t-{seq:02}"),
-                scene_signature_digest: ContentDigest::sha256(
-                    format!("ho-scene:{cid}").as_bytes(),
-                ),
+                scene_signature_digest: ContentDigest::sha256(format!("ho-scene:{cid}").as_bytes()),
                 split: DatasetSplit::HeldOutSealed,
                 slice,
                 ground_truth: ClipGroundTruth::ObservableThreat,
@@ -1653,10 +1677,22 @@ fn build_sealed_corpus_clips(
 
     // 4 benign/hard-negative/adversarial-replay slices x 5 clips each = 20 clips, 17,280s each -> 4.0 property-days!
     let benign_slices = [
-        (EvalScenarioSlice::BenignWildlifeRaccoonDeer, 55_000_u32, 340_000_u32),
-        (EvalScenarioSlice::BenignSpiderWebNearIrLens, 40_000, 310_000),
+        (
+            EvalScenarioSlice::BenignWildlifeRaccoonDeer,
+            55_000_u32,
+            340_000_u32,
+        ),
+        (
+            EvalScenarioSlice::BenignSpiderWebNearIrLens,
+            40_000,
+            310_000,
+        ),
         (EvalScenarioSlice::BenignFoliageShadowWind, 30_000, 260_000),
-        (EvalScenarioSlice::AdversarialDisplayPrintReplay, 65_000, 420_000),
+        (
+            EvalScenarioSlice::AdversarialDisplayPrintReplay,
+            65_000,
+            420_000,
+        ),
     ];
     for (slice, cand_base, base_base) in benign_slices {
         for k in 0..5u32 {
@@ -1683,9 +1719,7 @@ fn build_sealed_corpus_clips(
             clips.push(HeldOutClipObservation {
                 clip_id: cid.clone(),
                 session_id: format!("ho-sess-p{partition_idx:02}-b-{seq:02}"),
-                scene_signature_digest: ContentDigest::sha256(
-                    format!("ho-scene:{cid}").as_bytes(),
-                ),
+                scene_signature_digest: ContentDigest::sha256(format!("ho-scene:{cid}").as_bytes()),
                 split: DatasetSplit::HeldOutSealed,
                 slice,
                 ground_truth: ClipGroundTruth::BenignOrHardNegative,
@@ -1852,51 +1886,50 @@ pub fn run_reference_slo_quality_001_campaign(
     }
 
     // Helper for compact fault trial records.
-    let make_fault_trial =
-        |trial_id: &str,
-         regime: QualityTrialRegime,
-         pressure_tier: QualityPressureTier,
-         seed: u64,
-         contained: bool,
-         reason: &str,
-         report_digest: Option<ContentDigest>| {
-            finalize_trial(QualityTrialRecord {
-                trial_id: trial_id.to_owned(),
-                regime,
-                warm_state: QualityHarnessWarmState::ColdFreshHarness,
-                pressure_tier,
-                seed,
-                expected_disposition: QualityTrialDisposition::FaultContainedFailClosed,
-                disposition: if contained {
-                    QualityTrialDisposition::FaultContainedFailClosed
-                } else {
-                    QualityTrialDisposition::ContainmentViolation
-                },
-                total_clips: 0,
-                canonical_slices_covered: 0,
-                observable_threat_count: 0,
-                true_positives: 0,
-                cheap_stage_missed_threats: 0,
-                benign_clip_count: 0,
-                benign_exposure_property_days: 0.0,
-                false_alerts: 0,
-                unobservable_degraded_count: 0,
-                degraded_false_certainty_count: 0,
-                candidate_auprc: 0.0,
-                baseline_auprc: 0.0,
-                recall: 0.0,
-                recall_wilson_lcb_95: 0.0,
-                false_alerts_per_property_day: 0.0,
-                false_alert_rate_wilson_ucb_95: 0.0,
-                expected_calibration_error: 0.0,
-                brier_score: 0.0,
-                total_work_units: 0,
-                total_model_calls: 0,
-                eval_report_root_digest: report_digest,
-                censoring_or_fault_reason: reason.to_owned(),
-                trial_digest: String::new(),
-            })
-        };
+    let make_fault_trial = |trial_id: &str,
+                            regime: QualityTrialRegime,
+                            pressure_tier: QualityPressureTier,
+                            seed: u64,
+                            contained: bool,
+                            reason: &str,
+                            report_digest: Option<ContentDigest>| {
+        finalize_trial(QualityTrialRecord {
+            trial_id: trial_id.to_owned(),
+            regime,
+            warm_state: QualityHarnessWarmState::ColdFreshHarness,
+            pressure_tier,
+            seed,
+            expected_disposition: QualityTrialDisposition::FaultContainedFailClosed,
+            disposition: if contained {
+                QualityTrialDisposition::FaultContainedFailClosed
+            } else {
+                QualityTrialDisposition::ContainmentViolation
+            },
+            total_clips: 0,
+            canonical_slices_covered: 0,
+            observable_threat_count: 0,
+            true_positives: 0,
+            cheap_stage_missed_threats: 0,
+            benign_clip_count: 0,
+            benign_exposure_property_days: 0.0,
+            false_alerts: 0,
+            unobservable_degraded_count: 0,
+            degraded_false_certainty_count: 0,
+            candidate_auprc: 0.0,
+            baseline_auprc: 0.0,
+            recall: 0.0,
+            recall_wilson_lcb_95: 0.0,
+            false_alerts_per_property_day: 0.0,
+            false_alert_rate_wilson_ucb_95: 0.0,
+            expected_calibration_error: 0.0,
+            brier_score: 0.0,
+            total_work_units: 0,
+            total_model_calls: 0,
+            eval_report_root_digest: report_digest,
+            censoring_or_fault_reason: reason.to_owned(),
+            trial_digest: String::new(),
+        })
+    };
 
     let fault_prov = build_dev_cal_provenance("fault");
 
@@ -2186,9 +2219,13 @@ pub fn run_reference_slo_quality_001_campaign(
         let wire = h1.export_checkpoint().encode_canonical();
         let decoded = PerceptionEvalCheckpoint::decode_canonical(&wire)
             .map_err(|e| format!("checkpoint decode failed: {e}"))?;
-        let mut h2 =
-            PerceptionEvalHarness::restore_from_checkpoint(policy.clone(), &fault_prov, &auth, &decoded)
-                .map_err(|e| format!("checkpoint restore failed: {e}"))?;
+        let mut h2 = PerceptionEvalHarness::restore_from_checkpoint(
+            policy.clone(),
+            &fault_prov,
+            &auth,
+            &decoded,
+        )
+        .map_err(|e| format!("checkpoint restore failed: {e}"))?;
         for c in &clips[mid..] {
             let _ = h2
                 .ingest_observation(c.clone(), &auth)

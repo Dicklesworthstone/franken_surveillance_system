@@ -626,10 +626,11 @@ pub(crate) fn verify_client_socket_unchanged(
     socket_path: &Path,
     expected: &ValidatedClientSocket,
 ) -> Result<(), IpcError> {
-    let root_meta = fs::symlink_metadata(deployment_root).map_err(|err| IpcError::InsecurePath {
-        path: deployment_root.to_path_buf(),
-        reason: format!("deployment root unavailable after connect: {}", err.kind()),
-    })?;
+    let root_meta =
+        fs::symlink_metadata(deployment_root).map_err(|err| IpcError::InsecurePath {
+            path: deployment_root.to_path_buf(),
+            reason: format!("deployment root unavailable after connect: {}", err.kind()),
+        })?;
     if root_meta.file_type().is_symlink()
         || !root_meta.file_type().is_dir()
         || root_meta.dev() != expected.root_inode.dev
@@ -730,7 +731,10 @@ fn current_process_credentials(socket_path: &Path) -> Result<PeerCredentials, Ip
         .map_err(|err| IpcError::InsecurePermissions {
             path: socket_path.to_path_buf(),
             mode: OWNER_ONLY_SOCKET_MODE,
-            reason: format!("failed querying current process credentials: {}", err.kind()),
+            reason: format!(
+                "failed querying current process credentials: {}",
+                err.kind()
+            ),
         })?;
     if cred.uid == u32::MAX {
         return Err(IpcError::InsecurePermissions {
@@ -930,10 +934,8 @@ mod peer_cred_tests {
 
     fn current_process_uid() -> Result<u32, Box<dyn std::error::Error>> {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let probe_dir = std::env::temp_dir().join(format!(
-            "fss-ipc-uid-probe-{}-{nanos}",
-            std::process::id()
-        ));
+        let probe_dir =
+            std::env::temp_dir().join(format!("fss-ipc-uid-probe-{}-{nanos}", std::process::id()));
         let uid = validate_or_create_run_dir(&probe_dir)?;
         let _ = fs::remove_dir(&probe_dir);
         Ok(uid)
@@ -975,7 +977,10 @@ mod peer_cred_tests {
 
         // Sentinel u32::MAX must also fail closed with ERR_IPC_SECURITY_VIOLATION_001.
         let sentinel = verify_peer_uid(&a, sock_path, u32::MAX);
-        assert!(matches!(sentinel, Err(IpcError::InsecurePermissions { .. })));
+        assert!(matches!(
+            sentinel,
+            Err(IpcError::InsecurePermissions { .. })
+        ));
         if let Err(err) = sentinel {
             assert_eq!(err.error_id(), ERR_IPC_SECURITY_VIOLATION_001);
         }
@@ -991,11 +996,8 @@ mod peer_cred_tests {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         // Use `/tmp` directly because remote test harnesses may set a long `TMPDIR`
         // that pushes the Unix socket path past `SUN_LEN` (108 bytes on Linux).
-        let base = std::path::PathBuf::from(format!(
-            "/tmp/fi-{}-{:x}",
-            std::process::id(),
-            nanos as u64
-        ));
+        let base =
+            std::path::PathBuf::from(format!("/tmp/fi-{}-{:x}", std::process::id(), nanos as u64));
         let root = base.join("d");
         let run_dir = default_run_dir(&root);
         let sock_path = default_socket_path(&root);

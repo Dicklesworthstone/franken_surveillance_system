@@ -16,9 +16,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 
 use fss_core::{ContentDigest, Generation, SensorId};
-use fss_model_ir::{
-    AttrValue, AttributeMap, GraphNode, ModelIrGraph, OpCode, TensorPort,
-};
+use fss_model_ir::{AttrValue, AttributeMap, GraphNode, ModelIrGraph, OpCode, TensorPort};
 use fss_reference::crop_verifier_package::{
     CROP_VERIFIER_IMAGE_INPUT, CROP_VERIFIER_LOGITS_OUTPUT, CROP_VERIFIER_MODEL_FAMILY_DOMAIN,
     CROP_VERIFIER_PACKAGE_V1, CROP_VERIFIER_PACKAGE_V1_SHA256, CropVerifierClass,
@@ -67,8 +65,7 @@ fn make_person_crop() -> TestResult<Tensor> {
         for x in 0..64 {
             let in_head = (26..38).contains(&x) && (6..18).contains(&y);
             let in_torso = (22..42).contains(&x) && (18..44).contains(&y);
-            let in_legs =
-                ((24..31).contains(&x) || (33..40).contains(&x)) && (44..60).contains(&y);
+            let in_legs = ((24..31).contains(&x) || (33..40).contains(&x)) && (44..60).contains(&y);
             let (r, g, b) = if in_head || in_torso || in_legs {
                 (0.14_f32, 0.13_f32, 0.15_f32)
             } else {
@@ -101,9 +98,17 @@ fn egraph_conv_batchnorm_fold_matches_unfused_within_1e6() -> TestResult {
     let var: Vec<f32> = (0..c_out).map(|c| 0.25 + 0.1 * c as f32).collect();
     let eps = 1e-5_f32;
 
-    let (fused_w, fused_b) =
-        fold_conv_batchnorm_weights(&weights, Some(&bias), c_out, &gamma, &beta, &mean, &var, eps)
-            .ok_or("fold_conv_batchnorm_weights returned None")?;
+    let (fused_w, fused_b) = fold_conv_batchnorm_weights(
+        &weights,
+        Some(&bias),
+        c_out,
+        &gamma,
+        &beta,
+        &mean,
+        &var,
+        eps,
+    )
+    .ok_or("fold_conv_batchnorm_weights returned None")?;
 
     let input: Vec<f32> = (0..(c_in * h * w))
         .map(|i| (((i * 19 + 7) % 53) as f32 - 26.0) * 0.05)
@@ -117,10 +122,30 @@ fn egraph_conv_batchnorm_fold_matches_unfused_within_1e6() -> TestResult {
     attrs.insert("groups".into(), AttrValue::Int(1));
 
     let graph = ModelIrGraph::builder("test:conv-bn:v1", g)
-        .add_input(TensorPort::new("x", DType::F32, Shape::new(vec![1, c_in, h, w])?, g)?)
-        .add_input(TensorPort::new("w", DType::F32, Shape::new(vec![c_out, c_in, 3, 3])?, g)?)
-        .add_input(TensorPort::new("b", DType::F32, Shape::new(vec![c_out])?, g)?)
-        .add_output(TensorPort::new("y", DType::F32, Shape::new(vec![1, c_out, h, w])?, g)?)
+        .add_input(TensorPort::new(
+            "x",
+            DType::F32,
+            Shape::new(vec![1, c_in, h, w])?,
+            g,
+        )?)
+        .add_input(TensorPort::new(
+            "w",
+            DType::F32,
+            Shape::new(vec![c_out, c_in, 3, 3])?,
+            g,
+        )?)
+        .add_input(TensorPort::new(
+            "b",
+            DType::F32,
+            Shape::new(vec![c_out])?,
+            g,
+        )?)
+        .add_output(TensorPort::new(
+            "y",
+            DType::F32,
+            Shape::new(vec![1, c_out, h, w])?,
+            g,
+        )?)
         .add_node(GraphNode::new(
             "n0",
             OpCode::Conv2d,
@@ -221,31 +246,110 @@ fn egraph_focus2x2_matches_8_slice_concat_0_ulp() -> TestResult {
     concat_attrs.insert("axis".into(), AttrValue::Int(1));
 
     let graph = ModelIrGraph::builder("test:focus2x2:v1", g)
-        .add_input(TensorPort::new("x", DType::F32, Shape::new(dims.to_vec())?, g)?)
-        .add_output(TensorPort::new("y", DType::F32, Shape::new(vec![1, 12, 4, 4])?, g)?)
-        .add_node(GraphNode::new("s0y", OpCode::Slice, "slice_0y", vec!["x".into()], vec!["y0".into()], slice_attrs(2, 0, 8))?)
-        .add_node(GraphNode::new("s0x", OpCode::Slice, "slice_0x", vec!["y0".into()], vec!["q0".into()], slice_attrs(3, 0, 8))?)
-        .add_node(GraphNode::new("s1y", OpCode::Slice, "slice_1y", vec!["x".into()], vec!["y1".into()], slice_attrs(2, 1, 8))?)
-        .add_node(GraphNode::new("s1x", OpCode::Slice, "slice_1x", vec!["y1".into()], vec!["q1".into()], slice_attrs(3, 0, 8))?)
-        .add_node(GraphNode::new("s2y", OpCode::Slice, "slice_2y", vec!["x".into()], vec!["y2".into()], slice_attrs(2, 0, 8))?)
-        .add_node(GraphNode::new("s2x", OpCode::Slice, "slice_2x", vec!["y2".into()], vec!["q2".into()], slice_attrs(3, 1, 8))?)
-        .add_node(GraphNode::new("s3y", OpCode::Slice, "slice_3y", vec!["x".into()], vec!["y3".into()], slice_attrs(2, 1, 8))?)
-        .add_node(GraphNode::new("s3x", OpCode::Slice, "slice_3x", vec!["y3".into()], vec!["q3".into()], slice_attrs(3, 1, 8))?)
-        .add_node(GraphNode::new("cat", OpCode::Concat, "focus_concat", vec!["q0".into(), "q1".into(), "q2".into(), "q3".into()], vec!["y".into()], concat_attrs)?)
+        .add_input(TensorPort::new(
+            "x",
+            DType::F32,
+            Shape::new(dims.to_vec())?,
+            g,
+        )?)
+        .add_output(TensorPort::new(
+            "y",
+            DType::F32,
+            Shape::new(vec![1, 12, 4, 4])?,
+            g,
+        )?)
+        .add_node(GraphNode::new(
+            "s0y",
+            OpCode::Slice,
+            "slice_0y",
+            vec!["x".into()],
+            vec!["y0".into()],
+            slice_attrs(2, 0, 8),
+        )?)
+        .add_node(GraphNode::new(
+            "s0x",
+            OpCode::Slice,
+            "slice_0x",
+            vec!["y0".into()],
+            vec!["q0".into()],
+            slice_attrs(3, 0, 8),
+        )?)
+        .add_node(GraphNode::new(
+            "s1y",
+            OpCode::Slice,
+            "slice_1y",
+            vec!["x".into()],
+            vec!["y1".into()],
+            slice_attrs(2, 1, 8),
+        )?)
+        .add_node(GraphNode::new(
+            "s1x",
+            OpCode::Slice,
+            "slice_1x",
+            vec!["y1".into()],
+            vec!["q1".into()],
+            slice_attrs(3, 0, 8),
+        )?)
+        .add_node(GraphNode::new(
+            "s2y",
+            OpCode::Slice,
+            "slice_2y",
+            vec!["x".into()],
+            vec!["y2".into()],
+            slice_attrs(2, 0, 8),
+        )?)
+        .add_node(GraphNode::new(
+            "s2x",
+            OpCode::Slice,
+            "slice_2x",
+            vec!["y2".into()],
+            vec!["q2".into()],
+            slice_attrs(3, 1, 8),
+        )?)
+        .add_node(GraphNode::new(
+            "s3y",
+            OpCode::Slice,
+            "slice_3y",
+            vec!["x".into()],
+            vec!["y3".into()],
+            slice_attrs(2, 1, 8),
+        )?)
+        .add_node(GraphNode::new(
+            "s3x",
+            OpCode::Slice,
+            "slice_3x",
+            vec!["y3".into()],
+            vec!["q3".into()],
+            slice_attrs(3, 1, 8),
+        )?)
+        .add_node(GraphNode::new(
+            "cat",
+            OpCode::Concat,
+            "focus_concat",
+            vec!["q0".into(), "q1".into(), "q2".into(), "q3".into()],
+            vec!["y".into()],
+            concat_attrs,
+        )?)
         .build_and_validate()?;
 
     let cx = ScalarExecCx::new();
     let x_t = Tensor::from_values(Shape::new(dims.to_vec())?, &input, g)?;
-    let scalar_y = ScalarExecutor::run(&graph, &[("x", x_t.clone())], ExecBudget::unlimited(), &cx)?
-        .get_output("y")
-        .ok_or("missing scalar y")?
-        .to_vec::<f32>()?;
+    let scalar_y =
+        ScalarExecutor::run(&graph, &[("x", x_t.clone())], ExecBudget::unlimited(), &cx)?
+            .get_output("y")
+            .ok_or("missing scalar y")?
+            .to_vec::<f32>()?;
     assert_eq!(focus_out.len(), scalar_y.len());
     for (a, b) in focus_out.iter().zip(scalar_y.iter()) {
-        assert_eq!(a.to_bits(), b.to_bits(), "Focus2x2 must be 0-ULP bit-identical");
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "Focus2x2 must be 0-ULP bit-identical"
+        );
     }
 
-    let qgraph = OptimizedQuantGraph::prepare(&graph, &BTreeMap::new(), QuantExecMode::FastF32Simd, &cx)?;
+    let qgraph =
+        OptimizedQuantGraph::prepare(&graph, &BTreeMap::new(), QuantExecMode::FastF32Simd, &cx)?;
     assert_eq!(qgraph.fusion_receipt().focus_matches.len(), 1);
     assert_eq!(qgraph.fusion_receipt().eliminated_nodes.len(), 8);
     let mut arena = QuantScratchArena::for_graph(&qgraph, ExecThreads::SINGLE);
@@ -263,7 +367,11 @@ fn egraph_focus2x2_matches_8_slice_concat_0_ulp() -> TestResult {
         .ok_or("missing q y")?
         .to_vec::<f32>()?;
     for (a, b) in q_y.iter().zip(scalar_y.iter()) {
-        assert_eq!(a.to_bits(), b.to_bits(), "QuantGraph Focus2x2 must be 0-ULP exact");
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "QuantGraph Focus2x2 must be 0-ULP exact"
+        );
     }
     Ok(())
 }
@@ -294,7 +402,10 @@ fn pinned_second_crop_verifier_matches_builder_threads_and_fallbacks() -> TestRe
     // 1. ScalarExecutor vs OptimizedGraph 0-ULP bit-exact parity!
     let scalar_foliage = pkg.predict_scalar(&foliage, &cx)?;
     let scalar_person = pkg.predict_scalar(&person, &cx)?;
-    assert_eq!(scalar_foliage.predicted_class, CropVerifierClass::BenignFoliage);
+    assert_eq!(
+        scalar_foliage.predicted_class,
+        CropVerifierClass::BenignFoliage
+    );
     assert_eq!(scalar_person.predicted_class, CropVerifierClass::Person);
 
     let opt = pkg.prepare_optimized(&cx)?;
@@ -309,7 +420,11 @@ fn pinned_second_crop_verifier_matches_builder_threads_and_fallbacks() -> TestRe
         .ok_or("missing opt logits")?
         .to_vec::<f32>()?;
     for (a, b) in opt_logits.iter().zip(scalar_person.logits.iter()) {
-        assert_eq!(a.to_bits(), b.to_bits(), "OptimizedGraph must match ScalarExecutor 0-ULP");
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "OptimizedGraph must match ScalarExecutor 0-ULP"
+        );
     }
 
     // 2. All 3 OptimizedQuantGraph modes: thread determinism (1,2,4,8), 0 steady-state reallocs,
@@ -349,7 +464,10 @@ fn pinned_second_crop_verifier_matches_builder_threads_and_fallbacks() -> TestRe
             bits_by_t.push(output_bits(out_t)?);
         }
         for b in &bits_by_t[1..] {
-            assert_eq!(&bits_by_t[0], b, "mode {mode:?} must be bit-identical across threads 1/2/4/8");
+            assert_eq!(
+                &bits_by_t[0], b,
+                "mode {mode:?} must be bit-identical across threads 1/2/4/8"
+            );
         }
 
         let (pf, fb_f) = VerifiedCropVerifierPackage::predict_quantized(
@@ -410,7 +528,11 @@ fn pinned_second_crop_verifier_matches_builder_threads_and_fallbacks() -> TestRe
         .ok_or("missing fallback logits")?
         .to_vec::<f32>()?;
     for (a, b) in corrupt_logits.iter().zip(scalar_person.logits.iter()) {
-        assert_eq!(a.to_bits(), b.to_bits(), "corrupt scale fallback must match ScalarExecutor 0-ULP");
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "corrupt scale fallback must match ScalarExecutor 0-ULP"
+        );
     }
     Ok(())
 }
@@ -462,17 +584,13 @@ fn stage2_roi_crop_operates_zero_copy_on_masked_luma_and_refuses_stale_epoch() -
     let roi = rep.active_roi.ok_or("expected active ROI")?;
     assert!(roi.x <= 112 && roi.x + roi.width >= 160);
     assert!(roi.y <= 80 && roi.y + roi.height >= 144);
-    assert!(!f_cur.rgb_materialized(), "luma motion crop must not materialize full RGB");
+    assert!(
+        !f_cur.rgb_materialized(),
+        "luma motion crop must not materialize full RGB"
+    );
 
-    let crop_t = extract_roi_nchw_f32_tensor(
-        &f_cur,
-        roi,
-        64,
-        64,
-        true,
-        Generation(1),
-        Some(&guard),
-    )?;
+    let crop_t =
+        extract_roi_nchw_f32_tensor(&f_cur, roi, 64, 64, true, Generation(1), Some(&guard))?;
     assert_eq!(crop_t.shape().dims(), &[1, 3, 64, 64]);
     assert!(
         !f_cur.rgb_materialized(),
@@ -481,9 +599,10 @@ fn stage2_roi_crop_operates_zero_copy_on_masked_luma_and_refuses_stale_epoch() -
 
     // Advance mask epoch -> stale frame MUST fail closed!
     guard.bump(ContentDigest::sha256(b"new-policy"))?;
-    let stale_err = detect_active_roi_luma_simd(&f_cur, &f_ref, Some(&guard), RoiCropConfig::default())
-        .err()
-        .ok_or("expected stale mask epoch refusal")?;
+    let stale_err =
+        detect_active_roi_luma_simd(&f_cur, &f_ref, Some(&guard), RoiCropConfig::default())
+            .err()
+            .ok_or("expected stale mask epoch refusal")?;
     assert!(matches!(
         stale_err,
         RoiCropError::Privacy(PrivacyMaskError::StaleMaskEpoch { .. })

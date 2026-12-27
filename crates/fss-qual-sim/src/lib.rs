@@ -28,7 +28,10 @@ fn harness_profile(dir: &Path) -> &Path {
 /// `FSS_BIN_<UPPER_SNAKE>` override for sealed replay runners.
 #[must_use]
 pub fn resolve_workspace_bin(bin_name: &str) -> PathBuf {
-    let env_key = format!("FSS_BIN_{}", bin_name.to_ascii_uppercase().replace('-', "_"));
+    let env_key = format!(
+        "FSS_BIN_{}",
+        bin_name.to_ascii_uppercase().replace('-', "_")
+    );
     if let Some(explicit) = std::env::var_os(&env_key)
         && !explicit.is_empty()
     {

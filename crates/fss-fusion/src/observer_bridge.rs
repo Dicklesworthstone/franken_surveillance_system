@@ -149,9 +149,8 @@ const OBSERVER_FAMILY_PREFIX: &str = "observer:fam:";
 const EGRESS_PREFIX: &str = "egress:";
 const LOWER_HEX: &[u8; 16] = b"0123456789abcdef";
 
-const _: () = assert!(
-    MAX_OBSERVER_FAILURE_DOMAINS + MAX_INFRA_FAILURE_DOMAINS == MAX_DOMAINS_PER_ITEM
-);
+const _: () =
+    assert!(MAX_OBSERVER_FAILURE_DOMAINS + MAX_INFRA_FAILURE_DOMAINS == MAX_DOMAINS_PER_ITEM);
 const _: () = assert!(CALIBRATION_KEY_LEN <= MAX_CALIBRATION_GENERATION_LEN);
 
 fn append_lower_hex(bytes: &[u8], out: &mut String) {
@@ -321,7 +320,10 @@ impl ObserverCalibrationManifest {
     /// Compares `lineage.resolved_model` against this manifest's pinned `resolved_model`,
     /// returning `Some(`[`ObserverModelDriftDetected`]`)` on any mismatch.
     #[must_use]
-    pub fn check_model_drift(&self, lineage: &ObserverLineage) -> Option<ObserverModelDriftDetected> {
+    pub fn check_model_drift(
+        &self,
+        lineage: &ObserverLineage,
+    ) -> Option<ObserverModelDriftDetected> {
         if lineage.resolved_model == self.resolved_model {
             None
         } else {
@@ -674,7 +676,11 @@ pub fn calibrate_score_bracket(
             "score bracket [{lo_ppm}, {hi_ppm}] must satisfy 0 <= lo <= hi <= {MAX_SCORE_PPM}"
         )));
     }
-    let generation = format!("{}@{}", calibration.generation, calibration.digest.to_text());
+    let generation = format!(
+        "{}@{}",
+        calibration.generation,
+        calibration.digest.to_text()
+    );
     if !valid_text(&calibration.generation)
         || calibration.generation.len() > MAX_CALIBRATION_GENERATION_LEN
         || !valid_text(&generation)
@@ -908,11 +914,7 @@ fn validate_answer_matches_question(
             } else {
                 Err(FusionError::InvalidInput(format!(
                     "Heatmap2d dimensions {}x{} do not match question {:?} grid {}x{}",
-                    heatmap.width,
-                    heatmap.height,
-                    question.question_id,
-                    grid_width,
-                    grid_height
+                    heatmap.width, heatmap.height, question.question_id, grid_width, grid_height
                 )))
             }
         }
@@ -1505,9 +1507,11 @@ pub fn fuse_with_dual_axis(query: &FusionQuery) -> Result<DualAxisFusionReport, 
         .evidence
         .iter()
         .filter_map(|item| match (&item.observability, &item.calibration) {
-            (Observability::Observed, Calibration::Calibrated { llr, .. }) => {
-                Some((item, *llr, effective_domains(&item.sensor, &item.failure_domains)))
-            }
+            (Observability::Observed, Calibration::Calibrated { llr, .. }) => Some((
+                item,
+                *llr,
+                effective_domains(&item.sensor, &item.failure_domains),
+            )),
             _ => None,
         })
         .collect();
@@ -1933,7 +1937,9 @@ impl EpisodeObserverEProcess {
         sensor: &str,
         gap_ns: u64,
     ) -> UniqueSourceStepOutcome {
-        self.reset_regime(to_eprocess_reset_reason_with_context(reason, sensor, gap_ns))
+        self.reset_regime(to_eprocess_reset_reason_with_context(
+            reason, sensor, gap_ns,
+        ))
     }
 
     /// Exports the frozen v1 binary checkpoint of the wrapped [`UniqueSourceEProcess`].
@@ -2028,10 +2034,7 @@ pub enum DriftCheckProbeKind {
 /// - [`TemporalSupportClass::EpisodicMemoryDependent`]: **forbids `SingleFrame`** (and bursts);
 ///   allows **only** `PairedAnchorAndCurrent` so single-frame checks never wipe episodic history.
 #[must_use]
-pub const fn is_probe_eligible(
-    support: &TemporalSupportClass,
-    probe: DriftCheckProbeKind,
-) -> bool {
+pub const fn is_probe_eligible(support: &TemporalSupportClass, probe: DriftCheckProbeKind) -> bool {
     match *support {
         TemporalSupportClass::SingleFrameObservable => match probe {
             DriftCheckProbeKind::SingleFrame | DriftCheckProbeKind::PairedAnchorAndCurrent => true,
@@ -2262,7 +2265,8 @@ impl DriftQuotaTracker {
         match kind {
             DriftQuotaKind::PeriodicHygiene => {
                 if self.last_periodic_ns.is_some_and(|last| {
-                    now_ns >= last && now_ns.abs_diff(last) < (self.min_periodic_interval_ns as u128)
+                    now_ns >= last
+                        && now_ns.abs_diff(last) < (self.min_periodic_interval_ns as u128)
                 }) {
                     return Ok(false);
                 }
@@ -2274,7 +2278,8 @@ impl DriftQuotaTracker {
                 Ok(true)
             }
             DriftQuotaKind::FlipOrInjection => {
-                if self.reserved_timestamps_ns.len() >= self.reserved_flip_and_injection_cap as usize
+                if self.reserved_timestamps_ns.len()
+                    >= self.reserved_flip_and_injection_cap as usize
                 {
                     return Ok(false);
                 }
@@ -2650,10 +2655,7 @@ fn classify_drift_answers<'a>(
                 value_milli: None, ..
             },
         )
-        | (
-            ObserverAnswerValue::Boxes2d { .. },
-            ObserverAnswerValue::Boxes2d { .. },
-        )
+        | (ObserverAnswerValue::Boxes2d { .. }, ObserverAnswerValue::Boxes2d { .. })
         | (ObserverAnswerValue::Heatmap2d(_), ObserverAnswerValue::Heatmap2d(_)) => {
             Ok(DriftAnswerComparison::Inconclusive)
         }
@@ -2749,10 +2751,14 @@ impl DriftMonitor {
     ///
     /// Returns [`FusionError::InvalidInput`] if either answer fails validation, `now_ns` moves
     /// backward, or streaming and stateless answer variants/keys are incompatible.
-    pub fn evaluate(&mut self, input: DriftCheckInput<'_>) -> Result<DriftCheckVerdict, FusionError> {
-        input.temporal_support.validate().map_err(|err| {
-            FusionError::InvalidInput(format!("invalid temporal_support: {err}"))
-        })?;
+    pub fn evaluate(
+        &mut self,
+        input: DriftCheckInput<'_>,
+    ) -> Result<DriftCheckVerdict, FusionError> {
+        input
+            .temporal_support
+            .validate()
+            .map_err(|err| FusionError::InvalidInput(format!("invalid temporal_support: {err}")))?;
         input.streaming_answer.validate().map_err(|err| {
             FusionError::InvalidInput(format!("invalid streaming drift answer: {err}"))
         })?;
@@ -2760,7 +2766,10 @@ impl DriftMonitor {
             FusionError::InvalidInput(format!("invalid stateless drift answer: {err}"))
         })?;
         if self.last_now_ns.is_some_and(|prev| input.now_ns < prev)
-            || self.quota.last_now_ns.is_some_and(|prev| input.now_ns < prev)
+            || self
+                .quota
+                .last_now_ns
+                .is_some_and(|prev| input.now_ns < prev)
         {
             return Err(FusionError::InvalidInput(
                 "drift monitor monotonic timestamp moved backward".to_owned(),
@@ -3667,7 +3676,10 @@ mod tests {
                 observed_grayscale_only: false,
             }),
         )?;
-        assert!(matches!(ok_out.item.calibration, Calibration::Calibrated { .. }));
+        assert!(matches!(
+            ok_out.item.calibration,
+            Calibration::Calibrated { .. }
+        ));
         assert_eq!(ok_out.knowledge_state, KnowledgeState::Estimated);
         assert!(ok_out.model_drift.is_none());
 
@@ -3774,7 +3786,10 @@ mod tests {
         )?;
         match calibrate_score_bracket(&cal, 4_999, 5_001)? {
             Calibration::Calibrated { llr, .. } => {
-                assert!(llr.hi() < 0, "benign Choice must yield negative LLR: {llr:?}");
+                assert!(
+                    llr.hi() < 0,
+                    "benign Choice must yield negative LLR: {llr:?}"
+                );
             }
             Calibration::Uncalibrated { reason } => return Err(reason.into()),
         }
@@ -3838,7 +3853,10 @@ mod tests {
         };
         match project_answer(&HypothesisTargetProjection::ScoreNormalizedMean, &uniform3)? {
             ProjectedScore::Bracket { lo_ppm, hi_ppm } => {
-                assert!(lo_ppm <= 500_000 && 500_000 <= hi_ppm, "[{lo_ppm}, {hi_ppm}]");
+                assert!(
+                    lo_ppm <= 500_000 && 500_000 <= hi_ppm,
+                    "[{lo_ppm}, {hi_ppm}]"
+                );
             }
             other => return Err(format!("unexpected {other:?}").into()),
         }
@@ -3917,7 +3935,10 @@ mod tests {
             total_mass_ppm: 0,
         });
         assert_eq!(
-            project_answer(&HypothesisTargetProjection::NonNumericAdvisoryOnly, &heatmap)?,
+            project_answer(
+                &HypothesisTargetProjection::NonNumericAdvisoryOnly,
+                &heatmap
+            )?,
             ProjectedScore::AdvisoryOnly {
                 reason: "observer_advisory_spatial_only".to_owned()
             }
@@ -3967,7 +3988,11 @@ mod tests {
         assert_ne!(alone_outcome.decision, Decision::Reject);
         assert_eq!(alone_outcome.decision, Decision::RetainSilently);
         assert!(alone_outcome.reasons.contains(&Reason::AbsenceNotCertified));
-        assert!(alone_outcome.uncalibrated.contains(&"obs:abstain:1".to_owned()));
+        assert!(
+            alone_outcome
+                .uncalibrated
+                .contains(&"obs:abstain:1".to_owned())
+        );
 
         // Even paired with a strongly negative calibrated sibling, Abstained still blocks Reject!
         let neg_sibling =
@@ -3980,7 +4005,11 @@ mod tests {
         let paired_outcome = fuse(&paired_query)?;
         assert_ne!(paired_outcome.decision, Decision::Reject);
         assert_eq!(paired_outcome.decision, Decision::RetainSilently);
-        assert!(paired_outcome.reasons.contains(&Reason::AbsenceNotCertified));
+        assert!(
+            paired_outcome
+                .reasons
+                .contains(&Reason::AbsenceNotCertified)
+        );
         assert!(
             paired_outcome
                 .reasons
@@ -4038,8 +4067,17 @@ mod tests {
         let lineage_b = sample_lineage("google", "gemini-2", "gemini-2.5-pro-001");
         let long_session = "s".repeat(500);
         let ten_infra = [
-            "infra:0", "infra:1", "infra:2", "infra:3", "infra:4", "infra:5", "infra:6",
-            "infra:7", "infra:8", "infra:9", "infra:0", // duplicate must dedupe!
+            "infra:0",
+            "infra:1",
+            "infra:2",
+            "infra:3",
+            "infra:4",
+            "infra:5",
+            "infra:6",
+            "infra:7",
+            "infra:8",
+            "infra:9",
+            "infra:0",            // duplicate must dedupe!
             "egress:wan-primary", // must divert to availability_ablation_tags!
         ];
         let built_a = build_observer_failure_domains(ObserverDomainParams {
@@ -4051,7 +4089,12 @@ mod tests {
         })?;
         assert_eq!(built_a.failure_domains.len(), MAX_DOMAINS_PER_ITEM);
         assert!(built_a.failure_domains.iter().all(|d| d.len() <= MAX_TEXT));
-        assert!(built_a.failure_domains.iter().all(|d| !d.starts_with("egress:")));
+        assert!(
+            built_a
+                .failure_domains
+                .iter()
+                .all(|d| !d.starts_with("egress:"))
+        );
         assert_eq!(built_a.failure_domains[0], "observer:prov:respan");
         assert_eq!(built_a.failure_domains[1], "observer:fam:span-03");
         assert_eq!(built_a.failure_domains[2], "observer:bb:span-03-bb");
@@ -4062,7 +4105,10 @@ mod tests {
         assert_eq!(built_a.failure_domains[5], "observer:fpre:span-03:512x85");
         assert_eq!(
             built_a.availability_ablation_tags,
-            vec!["egress:wan-backup".to_owned(), "egress:wan-primary".to_owned()]
+            vec![
+                "egress:wan-backup".to_owned(),
+                "egress:wan-primary".to_owned()
+            ]
         );
 
         // Family-scoped preprocess slot does NOT collide across distinct model families!
@@ -4093,8 +4139,8 @@ mod tests {
 
         // 11th distinct infra domain rejected fail-closed!
         let eleven_infra = [
-            "infra:0", "infra:1", "infra:2", "infra:3", "infra:4", "infra:5", "infra:6",
-            "infra:7", "infra:8", "infra:9", "infra:10",
+            "infra:0", "infra:1", "infra:2", "infra:3", "infra:4", "infra:5", "infra:6", "infra:7",
+            "infra:8", "infra:9", "infra:10",
         ];
         assert!(
             build_observer_failure_domains(ObserverDomainParams {
@@ -4123,7 +4169,9 @@ mod tests {
         let ablate_query = make_query("hyp:wan", LlrInterval::point(0)?, vec![ablate_item]);
         let ablation = ablate(
             &ablate_query,
-            &[AblationTarget::FailureDomain("egress:wan-backup".to_owned())],
+            &[AblationTarget::FailureDomain(
+                "egress:wan-backup".to_owned(),
+            )],
         )?;
         assert_eq!(ablation.unavailable_evidence(), &["obs:wan".to_owned()]);
         Ok(())
@@ -4251,12 +4299,14 @@ mod tests {
             ],
         );
         let report_contra = fuse_with_dual_axis(&q_contra)?;
-        assert_eq!(report_contra.verdict, CorroborationAxisVerdict::Contradicted);
+        assert_eq!(
+            report_contra.verdict,
+            CorroborationAxisVerdict::Contradicted
+        );
         assert!(!report_contra.verdict.is_corroborated());
 
         // Weakly opposing item [-150, 0] in its own cluster also blocks Corroborated!
-        let weak_contra =
-            calibrated_evidence("rear/pir", "pir:rear", &["infra:pir-bus"], -150, 0)?;
+        let weak_contra = calibrated_evidence("rear/pir", "pir:rear", &["infra:pir-bus"], -150, 0)?;
         let q_weak_contra = make_query(
             "hyp:weak-contra",
             LlrInterval::point(0)?,
@@ -4268,7 +4318,12 @@ mod tests {
         );
 
         // 4. Shared site UPS across all 4 items breaks disjointness!
-        let mut shared_items = vec![front_span.clone(), front_yolox, side_span, side_yolox.clone()];
+        let mut shared_items = vec![
+            front_span.clone(),
+            front_yolox,
+            side_span,
+            side_yolox.clone(),
+        ];
         for item in &mut shared_items {
             item.failure_domains.insert("power:site-ups".to_owned());
         }
@@ -4363,7 +4418,10 @@ mod tests {
         let src1 = ContentDigest::sha256(b"beat-source-1");
         let b1 = BTreeMap::from([("b1".to_owned(), Some(src1))]);
         let (_, s1) = ep.observe_step(&q1, &b1)?;
-        assert_eq!(s1.admissions()[0].disposition(), SourceDisposition::Admitted);
+        assert_eq!(
+            s1.admissions()[0].disposition(),
+            SourceDisposition::Admitted
+        );
         assert_eq!(s1.step().accumulated_llr, LlrInterval::new(600, 700)?);
         assert!(!ep.saw_clamp_hit());
         assert_eq!(
@@ -4407,8 +4465,13 @@ mod tests {
             ..full_qual
         };
         let mut ceil_ep = EpisodeObserverEProcess::new("hyp:ep", wide_cfg, 16, no_arl_qual)?;
-        let big =
-            calibrated_evidence("big1", "cam:front", &["observer:fam:span-03"], 12_000, 12_000)?;
+        let big = calibrated_evidence(
+            "big1",
+            "cam:front",
+            &["observer:fam:span-03"],
+            12_000,
+            12_000,
+        )?;
         let _ = ceil_ep.observe_step(
             &make_query("hyp:ep", LlrInterval::point(0)?, vec![big]),
             &BTreeMap::from([("big1".to_owned(), Some(ContentDigest::sha256(b"big-1")))]),
@@ -4420,11 +4483,8 @@ mod tests {
         );
 
         // Reset disqualifies test supermartingale.
-        let _ = ep.reset_observer_regime(
-            &ObserverResetReason::RecurrentDriftDetected,
-            "cam:front",
-            0,
-        );
+        let _ =
+            ep.reset_observer_regime(&ObserverResetReason::RecurrentDriftDetected, "cam:front", 0);
         assert_eq!(ep.reset_count(), 1);
         assert!(matches!(
             ep.validity_status(),
@@ -4525,7 +4585,10 @@ mod tests {
             &single,
             DriftCheckProbeKind::MultiFrameBurst { frame_count: 0 }
         ));
-        assert!(!is_probe_eligible(&motion, DriftCheckProbeKind::SingleFrame));
+        assert!(!is_probe_eligible(
+            &motion,
+            DriftCheckProbeKind::SingleFrame
+        ));
         assert!(!is_probe_eligible(
             &motion,
             DriftCheckProbeKind::MultiFrameBurst { frame_count: 1 }
@@ -4546,7 +4609,10 @@ mod tests {
             &motion,
             DriftCheckProbeKind::PairedAnchorAndCurrent
         ));
-        assert!(!is_probe_eligible(&episodic, DriftCheckProbeKind::SingleFrame));
+        assert!(!is_probe_eligible(
+            &episodic,
+            DriftCheckProbeKind::SingleFrame
+        ));
         assert!(!is_probe_eligible(
             &episodic,
             DriftCheckProbeKind::MultiFrameBurst { frame_count: 3 }
@@ -4603,7 +4669,8 @@ mod tests {
         }
         assert_eq!(mon.consecutive_conflicts(), 0);
         assert_eq!(
-            mon.quota().remaining(DriftQuotaKind::FlipOrInjection, 10 * SEC_NS),
+            mon.quota()
+                .remaining(DriftQuotaKind::FlipOrInjection, 10 * SEC_NS),
             8
         );
 
@@ -4617,7 +4684,10 @@ mod tests {
         // 5th periodic within 1 hour refused:
         assert!(!quota.try_consume(DriftQuotaKind::PeriodicHygiene, 2_400 * SEC_NS)?);
         // Reserve untouched: all 8 flip/injection checks remain available!
-        assert_eq!(quota.remaining(DriftQuotaKind::FlipOrInjection, 2_400 * SEC_NS), 8);
+        assert_eq!(
+            quota.remaining(DriftQuotaKind::FlipOrInjection, 2_400 * SEC_NS),
+            8
+        );
         for i in 0..8 {
             assert!(quota.try_consume(DriftQuotaKind::FlipOrInjection, (2_400 + i) * SEC_NS)?);
         }
@@ -4739,7 +4809,10 @@ mod tests {
                 calibrated_intervals: None,
             })
         };
-        assert_eq!(step_conflict(0)?, DriftCheckVerdict::ConflictObserved { consecutive: 1 });
+        assert_eq!(
+            step_conflict(0)?,
+            DriftCheckVerdict::ConflictObserved { consecutive: 1 }
+        );
         assert_eq!(
             step_conflict(1)?,
             DriftCheckVerdict::ResetTriggered {
@@ -4749,7 +4822,10 @@ mod tests {
         );
         // Inside 30s cooldown: refused without burning quota!
         assert_eq!(step_conflict(20)?, DriftCheckVerdict::CooldownActive);
-        assert_eq!(step_conflict(31)?, DriftCheckVerdict::ConflictObserved { consecutive: 1 });
+        assert_eq!(
+            step_conflict(31)?,
+            DriftCheckVerdict::ConflictObserved { consecutive: 1 }
+        );
         assert_eq!(
             step_conflict(32)?,
             DriftCheckVerdict::ResetTriggered {
@@ -4758,7 +4834,10 @@ mod tests {
             }
         );
         assert_eq!(step_conflict(151)?, DriftCheckVerdict::CooldownActive);
-        assert_eq!(step_conflict(152)?, DriftCheckVerdict::ConflictObserved { consecutive: 1 });
+        assert_eq!(
+            step_conflict(152)?,
+            DriftCheckVerdict::ConflictObserved { consecutive: 1 }
+        );
         assert_eq!(
             step_conflict(153)?,
             DriftCheckVerdict::ResetTriggered {
@@ -4767,10 +4846,19 @@ mod tests {
             }
         );
         assert_eq!(step_conflict(752)?, DriftCheckVerdict::CooldownActive);
-        assert_eq!(step_conflict(753)?, DriftCheckVerdict::ConflictObserved { consecutive: 1 });
-        assert_eq!(step_conflict(754)?, DriftCheckVerdict::ObserverDriftPersistent);
+        assert_eq!(
+            step_conflict(753)?,
+            DriftCheckVerdict::ConflictObserved { consecutive: 1 }
+        );
+        assert_eq!(
+            step_conflict(754)?,
+            DriftCheckVerdict::ObserverDriftPersistent
+        );
         // Remains latched until explicit operator clear:
-        assert_eq!(step_conflict(10_000)?, DriftCheckVerdict::ObserverDriftPersistent);
+        assert_eq!(
+            step_conflict(10_000)?,
+            DriftCheckVerdict::ObserverDriftPersistent
+        );
         assert!(ladder.is_persistent_drift_latched());
         ladder.clear_persistent_latch();
         assert!(!ladder.is_persistent_drift_latched());
@@ -4893,8 +4981,8 @@ mod tests {
                 *slot += 1;
             }
             // Note: rounding nearest for uniform 1/L sets every entry to round(1e6/L).
-            let nearest = ((u64::from(MAX_SCORE_PPM) * 2 + levels as u64) / (2 * levels as u64))
-                as u32;
+            let nearest =
+                ((u64::from(MAX_SCORE_PPM) * 2 + levels as u64) / (2 * levels as u64)) as u32;
             let rounded_uniform = vec![nearest; levels];
             let ans = ObserverAnswerValue::Score {
                 selected_level: 0,
@@ -5039,10 +5127,7 @@ mod tests {
             question_id: "q_choice".to_owned(),
             spec: QuestionSpec::Choice {
                 instructions: "Check gate status.".to_owned(),
-                criteria: BTreeMap::from([
-                    ("closed".to_owned(), None),
-                    ("open".to_owned(), None),
-                ]),
+                criteria: BTreeMap::from([("closed".to_owned(), None), ("open".to_owned(), None)]),
             },
             temporal_support: TemporalSupportClass::SingleFrameObservable,
             target_projection: HypothesisTargetProjection::ChoiceSubsetSum(
@@ -5191,14 +5276,7 @@ mod tests {
             }),
         };
         assert!(matches!(
-            project_answer_to_evidence(
-                "obs:h1:hm-dim",
-                &receipt,
-                &hm_q,
-                &bad_hm,
-                domains,
-                None,
-            ),
+            project_answer_to_evidence("obs:h1:hm-dim", &receipt, &hm_q, &bad_hm, domains, None,),
             Err(FusionError::InvalidInput(_))
         ));
         Ok(())
@@ -5376,7 +5454,10 @@ mod tests {
                 "expected no model_drift for {label}, got {:?}",
                 out.model_drift
             );
-            assert!(matches!(out.item.calibration, Calibration::Uncalibrated { .. }));
+            assert!(matches!(
+                out.item.calibration,
+                Calibration::Uncalibrated { .. }
+            ));
         }
         Ok(())
     }
@@ -5448,7 +5529,8 @@ mod tests {
                 700,
                 900,
             )?;
-            let report = fuse_with_dual_axis(&make_query("hyp:l5", LlrInterval::point(0)?, vec![a, b]))?;
+            let report =
+                fuse_with_dual_axis(&make_query("hyp:l5", LlrInterval::point(0)?, vec![a, b]))?;
             assert!(
                 matches!(
                     &report.verdict,
@@ -5541,8 +5623,12 @@ mod tests {
             yes_ppm: 100_000,
             local_bbox: Some(make_bbox(305_000, 200_000, 505_000, 800_000)),
         };
-        let flip_a =
-            detect_abrupt_negative_flip(&[benign_horiz.clone(), suspicious_vert.clone()], &curr_vert, true, &cfg)?;
+        let flip_a = detect_abrupt_negative_flip(
+            &[benign_horiz.clone(), suspicious_vert.clone()],
+            &curr_vert,
+            true,
+            &cfg,
+        )?;
         let flip_b =
             detect_abrupt_negative_flip(&[suspicious_vert, benign_horiz], &curr_vert, true, &cfg)?;
         assert_eq!(flip_a, flip_b);
@@ -5635,12 +5721,18 @@ mod tests {
         };
         let choice_ab = ObserverAnswerValue::Choice {
             selected: "a".to_owned(),
-            probabilities_ppm: BTreeMap::from([("a".to_owned(), 500_000), ("b".to_owned(), 500_000)]),
+            probabilities_ppm: BTreeMap::from([
+                ("a".to_owned(), 500_000),
+                ("b".to_owned(), 500_000),
+            ]),
             confidence_ppm: None,
         };
         let choice_ac = ObserverAnswerValue::Choice {
             selected: "a".to_owned(),
-            probabilities_ppm: BTreeMap::from([("a".to_owned(), 500_000), ("c".to_owned(), 500_000)]),
+            probabilities_ppm: BTreeMap::from([
+                ("a".to_owned(), 500_000),
+                ("c".to_owned(), 500_000),
+            ]),
             confidence_ppm: None,
         };
         for (s_ans, r_ans) in [

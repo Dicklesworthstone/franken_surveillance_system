@@ -2024,12 +2024,8 @@ fn stale_catalog_cannot_restore_erased_keys_or_discard_a_new_envelope() -> TestR
     let path = dir.path.join("keys.fskc");
     let mut entropy = LabEntropy::from_seed([0x41; 32]);
     let kek = make_kek(1, "snapshot-site", 0x21)?;
-    let mut owner = KeyEnvelopeCatalog::open_or_create(
-        &path,
-        kek.epoch(),
-        kek.scope(),
-        DurabilityMode::Fsync,
-    )?;
+    let mut owner =
+        KeyEnvelopeCatalog::open_or_create(&path, kek.epoch(), kek.scope(), DurabilityMode::Fsync)?;
     let pack = PackId::new(1, 1);
     let (first, _) = owner.create_and_wrap_dek(&kek, &mut entropy, &[pack], TimestampNs(1))?;
     let mut stale = KeyEnvelopeCatalog::open_existing(&path, DurabilityMode::Fsync)?;
@@ -2043,14 +2039,21 @@ fn stale_catalog_cannot_restore_erased_keys_or_discard_a_new_envelope() -> TestR
     ));
     // Even an apparently redundant binding requires the key to still exist.
     assert!(stale.bind_pack_to_dek(first.dek_id(), pack).is_err());
-    assert!(stale.create_and_wrap_dek(&kek, &mut entropy, &[pack], TimestampNs(4)).is_err());
+    assert!(
+        stale
+            .create_and_wrap_dek(&kek, &mut entropy, &[pack], TimestampNs(4))
+            .is_err()
+    );
     assert_eq!(fs::read(&path)?, committed);
     let current = KeyEnvelopeCatalog::open_existing(&path, DurabilityMode::Fsync)?;
     assert!(matches!(
         current.unwrap_dek(first.dek_id(), &kek),
         Err(PackError::CryptoKeyErased { .. })
     ));
-    assert_eq!(current.unwrap_dek(second.dek_id(), &kek)?.dek_id(), second.dek_id());
+    assert_eq!(
+        current.unwrap_dek(second.dek_id(), &kek)?.dek_id(),
+        second.dek_id()
+    );
     Ok(())
 }
 
@@ -2059,12 +2062,8 @@ fn competing_catalog_writers_have_exactly_one_durable_winner() -> TestResult {
     let dir = TempDir::new("catalog-race")?;
     let path = dir.path.join("keys.fskc");
     let kek = make_kek(1, "race-site", 0x31)?;
-    let initial = KeyEnvelopeCatalog::open_or_create(
-        &path,
-        kek.epoch(),
-        kek.scope(),
-        DurabilityMode::Fsync,
-    )?;
+    let initial =
+        KeyEnvelopeCatalog::open_or_create(&path, kek.epoch(), kek.scope(), DurabilityMode::Fsync)?;
     let peer = KeyEnvelopeCatalog::open_existing(&path, DurabilityMode::Fsync)?;
     let barrier = std::sync::Barrier::new(2);
     let mut winners = Vec::new();
@@ -2104,13 +2103,10 @@ fn catalog_creation_refuses_dangling_writer_lock_symlink() -> TestResult {
     let target = outside.path.join("never-created");
     std::os::unix::fs::symlink(&target, dir.path.join(".keys.fskc.writer.lock"))?;
     let kek = make_kek(1, "lock-site", 0x51)?;
-    assert!(KeyEnvelopeCatalog::open_or_create(
-        &path,
-        kek.epoch(),
-        kek.scope(),
-        DurabilityMode::Fsync,
-    )
-    .is_err());
+    assert!(
+        KeyEnvelopeCatalog::open_or_create(&path, kek.epoch(), kek.scope(), DurabilityMode::Fsync,)
+            .is_err()
+    );
     assert!(!target.try_exists()?);
     assert!(!path.try_exists()?);
     Ok(())

@@ -82,7 +82,8 @@ fn verify_observation(
     })?;
     if built.descriptor.descriptor_digest != expected {
         return Err(HydrationError::AnchorMismatch(
-            "H0 descriptor differs from the current event revision, session expiry or anchor".into(),
+            "H0 descriptor differs from the current event revision, session expiry or anchor"
+                .into(),
         ));
     }
     Ok(())
@@ -125,7 +126,10 @@ pub(super) fn admit(
         }
     }
     let Some(session_id) = scope.session_id else {
-        if !scope.explicit_capabilities.contains(scope.required_capability) {
+        if !scope
+            .explicit_capabilities
+            .contains(scope.required_capability)
+        {
             return Err(HydrationError::CapabilityDenied(format!(
                 "missing required capability {}",
                 scope.required_capability
@@ -136,15 +140,21 @@ pub(super) fn admit(
     let observed = owner
         .observe_session_metadata(scope.principal, session_id)
         .map_err(|_| session_refusal())?;
-    if scope.session_generation.is_some_and(|generation| {
-        generation != observed.session.symbol_table_generation
-    }) {
+    if scope
+        .session_generation
+        .is_some_and(|generation| generation != observed.session.symbol_table_generation)
+    {
         return Err(HydrationError::AnchorMismatch(
             "hydration session symbol-table generation changed".into(),
         ));
     }
-    if !scope.explicit_capabilities.contains(scope.required_capability)
-        && !observed.session.capabilities.contains(scope.required_capability)
+    if !scope
+        .explicit_capabilities
+        .contains(scope.required_capability)
+        && !observed
+            .session
+            .capabilities
+            .contains(scope.required_capability)
     {
         return Err(HydrationError::CapabilityDenied(format!(
             "admitted session and explicit grants lack required capability {}",
@@ -180,10 +190,7 @@ impl DescriptorGuard {
             ));
         }
         let current = owner
-            .observe_session_metadata(
-                &pinned.principal,
-                &pinned.observed.session.session_id,
-            )
+            .observe_session_metadata(&pinned.principal, &pinned.observed.session.session_id)
             .map_err(|_| session_refusal())?;
         let original = &pinned.observed;
         if current.session != original.session
@@ -195,12 +202,7 @@ impl DescriptorGuard {
                 "session, grants or pinned journal changed during hydration".into(),
             ));
         }
-        verify_observation(
-            owner,
-            &pinned.target,
-            pinned.expected_descriptor,
-            &current,
-        )
+        verify_observation(owner, &pinned.target, pinned.expected_descriptor, &current)
     }
 }
 

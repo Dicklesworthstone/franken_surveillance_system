@@ -282,7 +282,10 @@ fn fss_171_provenance_authority_secret_state_and_refusal_matrix() -> TestResult 
         "zone:west-gate",
         &anchor,
     ))?;
-    assert_eq!(store.insert_row(row.clone(), true), Err(MemoryError::Cancelled));
+    assert_eq!(
+        store.insert_row(row.clone(), true),
+        Err(MemoryError::Cancelled)
+    );
     store.insert_row(row.clone(), false)?;
     // Exact-digest replay is idempotent!
     store.insert_row(row.clone(), false)?;
@@ -416,7 +419,10 @@ fn fss_171_prefiltered_noninterference_contradictions_and_source_invalidation() 
     base_store.insert_edge(e_sup2, false)?;
     base_store.insert_edge(e_contra, false)?;
 
-    assert_eq!(base_store.verify_acceptance_backing("mem:routine-raccoon")?, 2);
+    assert_eq!(
+        base_store.verify_acceptance_backing("mem:routine-raccoon")?,
+        2
+    );
 
     let access = base_access("site:home-north", &anchor);
     let query = MemoryProjectionQuery {
@@ -434,7 +440,10 @@ fn fss_171_prefiltered_noninterference_contradictions_and_source_invalidation() 
     assert!(!baseline.certifies_physical_absence);
     assert!(!baseline.grants_effect_authority);
     assert_eq!(baseline.tie_break_rule, MEMORY_TIE_BREAK_RULE);
-    assert_eq!(baseline.absence_boundary, MemoryAbsenceBoundary::MatchesFound);
+    assert_eq!(
+        baseline.absence_boundary,
+        MemoryAbsenceBoundary::MatchesFound
+    );
     assert_eq!(baseline.entries.len(), 2);
     // Counterexample has higher importance_bps so CGSE surfaces it FIRST and marks cautionary!
     assert_eq!(baseline.entries[0].row.memory_id, "mem:counter-intrusion");
@@ -589,7 +598,12 @@ fn fss_171_prefiltered_noninterference_contradictions_and_source_invalidation() 
 fn fss_171_durable_fss109_codec_crash_restart_and_reordered_replay_equivalence() -> TestResult {
     let t0 = Instant::now();
     let anchor = anchor_at(50, 3, 4);
-    let r1 = MemoryRow::seal(base_row_draft("mem:a", "site:home-north", "zone:front", &anchor))?;
+    let r1 = MemoryRow::seal(base_row_draft(
+        "mem:a",
+        "site:home-north",
+        "zone:front",
+        &anchor,
+    ))?;
     let mut r2_draft = base_row_draft("mem:b", "site:home-north", "zone:back", &anchor);
     r2_draft.level = MemoryLevel::Procedural;
     r2_draft.kind = MemoryKind::Runbook;

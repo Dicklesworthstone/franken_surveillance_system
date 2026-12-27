@@ -46,7 +46,9 @@ use crate::accounting::{
 };
 use crate::canonical::tensor_canonical_digest;
 use crate::dtype::DType;
-use crate::frame_pool::generation_pool::{FrameLease, FrameSlotId, MAX_FRAME_HEIGHT, MAX_FRAME_WIDTH};
+use crate::frame_pool::generation_pool::{
+    FrameLease, FrameSlotId, MAX_FRAME_HEIGHT, MAX_FRAME_WIDTH,
+};
 use crate::lineage::{
     BackprojectedSourceRegion, LineageError, SourcePixelRect, SourceToTensorLineageReceipt,
     SourceToTensorPipeline, TransformOp,

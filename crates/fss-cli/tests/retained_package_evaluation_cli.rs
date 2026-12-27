@@ -12,7 +12,10 @@ use fss_core::ContentDigest;
 use support::{Directory, Fixture, PRINCIPAL, SITE, STREAM, Test};
 
 fn command(root: &Path, report: ContentDigest, labels: &Path) -> Command {
-    let mut command = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-evaluate"));
+    let mut command = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-evaluate",
+    ));
     command
         .arg("retained-package")
         .arg("--root")
@@ -225,9 +228,12 @@ fn missing_roots_are_not_created_and_subcommand_help_does_no_io() -> Test {
     let labels = write_labels(&directory.0, false)?;
     refused(&command(&root, ContentDigest::sha256(b"missing"), &labels).output()?)?;
     assert!(!root.exists());
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-evaluate"))
-        .args(["retained-package", "--help"])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-evaluate",
+    ))
+    .args(["retained-package", "--help"])
+    .output()?;
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
     assert!(std::str::from_utf8(&output.stdout)?.contains("First confirmation"));

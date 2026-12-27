@@ -31,7 +31,9 @@ impl TempDir {
     fn new() -> Result<Self, TestError> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let base = if std::env::temp_dir().as_os_str().len() > 40 && std::path::Path::new("/tmp").is_dir() {
+        let base = if std::env::temp_dir().as_os_str().len() > 40
+            && std::path::Path::new("/tmp").is_dir()
+        {
             PathBuf::from("/tmp")
         } else {
             std::env::temp_dir()
@@ -373,16 +375,25 @@ fn stalled_rtp_clock_with_changing_images_withdraws_coverage_and_keeps_recording
     let before = fixture.supervisor.camera_views()[&fixture.sensor_id].frames_decoded;
     fixture.step([input(7, 21)])?;
     assert_eq!(fixture.coverage()?.status, CoverageStatus::NotObservable);
-    assert_eq!(fixture.supervisor.camera_views()[&fixture.sensor_id].frames_decoded, before);
+    assert_eq!(
+        fixture.supervisor.camera_views()[&fixture.sensor_id].frames_decoded,
+        before
+    );
     fixture.step([input(8, 22)])?;
     let recovered = fixture.coverage()?;
     assert_eq!(recovered.status, CoverageStatus::Covered);
-    assert_eq!(recovered.window, CaptureInterval::point(TimestampNs(fixture.now)));
+    assert_eq!(
+        recovered.window,
+        CaptureInterval::point(TimestampNs(fixture.now))
+    );
     assert_eq!(
         fixture.supervisor.camera_views()[&fixture.sensor_id].frames_decoded,
         before + 1
     );
-    assert_eq!(fixture.supervisor.camera_views()[&fixture.sensor_id].active_sessions, 1);
+    assert_eq!(
+        fixture.supervisor.camera_views()[&fixture.sensor_id].active_sessions,
+        1
+    );
     fixture.assert_all_sources_retained()?;
     fixture.finish()
 }
@@ -635,21 +646,28 @@ fn several_health_transitions_in_one_poll_all_retain_their_witnesses() -> TestRe
     fixture.finish()
 }
 
-
 #[test]
 fn operator_reads_last_completed_visual_assessment_through_live_ipc() -> TestResult {
     let mut fixture = Fixture::new_with_ipc(true, true)?;
     let query = |fixture: &Fixture| -> Result<fss_ipc::CameraHealthSnapshot, TestError> {
         let (_, row) = fss_daemon::query_camera_health(
-            &fixture._dir.0, None, fss_core::PrincipalId::parse("principal:local-operator")?,
+            &fixture._dir.0,
+            None,
+            fss_core::PrincipalId::parse("principal:local-operator")?,
             fixture.sensor_id.as_str(),
         )?;
         assert_eq!(row.assessed_at_ns, fixture.now);
-        assert_eq!(row.stream_generation, fixture.supervisor.camera_views()[&fixture.sensor_id].stream_generation);
+        assert_eq!(
+            row.stream_generation,
+            fixture.supervisor.camera_views()[&fixture.sensor_id].stream_generation
+        );
         Ok(row)
     };
     let first = query(&fixture)?;
-    assert_eq!(first.screen.ok_or("missing startup screen")?.state, "warming");
+    assert_eq!(
+        first.screen.ok_or("missing startup screen")?.state,
+        "warming"
+    );
 
     fixture.acquire()?;
     let clear = query(&fixture)?;
@@ -660,10 +678,23 @@ fn operator_reads_last_completed_visual_assessment_through_live_ipc() -> TestRes
     let screen = held.screen.as_ref().ok_or("missing held screen")?;
     assert_eq!(screen.state, "held");
     assert!(screen.findings.iter().any(|f| f == "persistent_dark_field"));
-    assert_eq!(screen.observation_digest, fixture.health()?.observation_digest);
-    assert_eq!(query(&fixture)?, held, "a repeated read must not advance screening");
+    assert_eq!(
+        screen.observation_digest,
+        fixture.health()?.observation_digest
+    );
+    assert_eq!(
+        query(&fixture)?,
+        held,
+        "a repeated read must not advance screening"
+    );
     fixture.step((0..8).map(|n| textured(n).into()))?;
-    assert_eq!(query(&fixture)?.screen.ok_or("missing recovered screen")?.state, "clear");
+    assert_eq!(
+        query(&fixture)?
+            .screen
+            .ok_or("missing recovered screen")?
+            .state,
+        "clear"
+    );
     fixture.finish()
 }
 

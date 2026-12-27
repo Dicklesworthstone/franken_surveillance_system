@@ -53,17 +53,23 @@ impl Drop for Directory {
 }
 
 fn lab(args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
-        .args(args)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-lab",
+    ))
+    .args(args)
+    .output()?)
 }
 
 fn lab_at(args: &[&str], root: &Path) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
-        .args(args)
-        .arg("--root")
-        .arg(root)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-lab",
+    ))
+    .args(args)
+    .arg("--root")
+    .arg(root)
+    .output()?)
 }
 
 fn parse(argv: &[&str]) -> Result<LabAction, fss_cli::CliError> {
@@ -331,13 +337,16 @@ fn tree_digest(root: &Path) -> TestResult<String> {
 }
 
 fn recover_with(root: &Path, args: &[&str]) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
-        .arg("recover")
-        .arg("--root")
-        .arg(root)
-        .args(args)
-        .arg("--json")
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-lab",
+    ))
+    .arg("recover")
+    .arg("--root")
+    .arg(root)
+    .args(args)
+    .arg("--json")
+    .output()?)
 }
 
 #[test]
@@ -662,10 +671,13 @@ fn the_json_document_has_one_row_per_fault_point_and_the_exit_code_follows_the_v
 }
 
 fn recover_effects(root: &Path) -> TestResult<Output> {
-    Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-lab"))
-        .args(["recover", "--reconcile-effects", "--json", "--root"])
-        .arg(root)
-        .output()?)
+    Ok(Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-lab",
+    ))
+    .args(["recover", "--reconcile-effects", "--json", "--root"])
+    .arg(root)
+    .output()?)
 }
 
 fn copy_tree(from: &Path, to: &Path) -> TestResult {

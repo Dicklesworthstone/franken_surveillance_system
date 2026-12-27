@@ -57,8 +57,8 @@ use crate::notify::encode_base64_std;
 
 use super::dns::{ObserverDnsPolicy, ValidatedObserverEndpoint};
 use super::firewall::{
-    DEFAULT_SINGLE_SHOT_MAX_FRAME_BYTES, EgressCoverageGate, EgressFirewallPolicy,
-    EgressMediaGate, RedactedEgressFrame, assert_no_metadata_markers,
+    DEFAULT_SINGLE_SHOT_MAX_FRAME_BYTES, EgressCoverageGate, EgressFirewallPolicy, EgressMediaGate,
+    RedactedEgressFrame, assert_no_metadata_markers,
 };
 use super::http_pool::{
     ERR_OBSERVER_AUTH_001, ERR_OBSERVER_CAPABILITY_001, ERR_OBSERVER_CREDITS_001,
@@ -501,11 +501,7 @@ impl RespanPrivacyOptOut {
             wrote_field = true;
         }
         out.push('}');
-        if wrote_field {
-            Ok(Some(out))
-        } else {
-            Ok(None)
-        }
+        if wrote_field { Ok(Some(out)) } else { Ok(None) }
     }
 
     /// Encodes the base64 `X-Data-Respan-Params` header value matching
@@ -634,11 +630,17 @@ impl fmt::Debug for SystemOneConfig {
             .field("capabilities", &self.capabilities)
             .field("privacy_opt_out", &self.privacy_opt_out)
             .field("reasoning_mode", &self.reasoning_mode)
-            .field("default_reasoning_budget_ms", &self.default_reasoning_budget_ms)
+            .field(
+                "default_reasoning_budget_ms",
+                &self.default_reasoning_budget_ms,
+            )
             .field("max_inflight_requests", &self.max_inflight_requests)
             .field("cold_start_timeout_ms", &self.cold_start_timeout_ms)
             .field("use_assets_mode", &self.use_assets_mode)
-            .field("supports_number_with_assets", &self.supports_number_with_assets)
+            .field(
+                "supports_number_with_assets",
+                &self.supports_number_with_assets,
+            )
             .field("retention_policy_id", &self.retention_policy_id)
             .field("rate_card", &self.rate_card)
             .field("clock_unix_ns", &self.clock_unix_ns)
@@ -659,8 +661,9 @@ impl SystemOneConfig {
         if self.driver_id != SYSTEMONE_RESPAN_DRIVER_ID && self.driver_id != SYSTEMONE_LAN_DRIVER_ID
         {
             return Err(ObserverTransportError::InvalidInput {
-                detail: "SystemOneConfig driver_id must be 'respan.systemone.v1' or 'lan.systemone.v1'"
-                    .to_owned(),
+                detail:
+                    "SystemOneConfig driver_id must be 'respan.systemone.v1' or 'lan.systemone.v1'"
+                        .to_owned(),
             });
         }
         self.dns_policy.validate_policy()?;
@@ -675,8 +678,9 @@ impl SystemOneConfig {
         {
             return Err(ObserverTransportError::EgressDenied {
                 zone_error_id: None,
-                detail: "SystemOneConfig endpoint, lineage_template, and dns_policy tiers must match"
-                    .to_owned(),
+                detail:
+                    "SystemOneConfig endpoint, lineage_template, and dns_policy tiers must match"
+                        .to_owned(),
             });
         }
         if matches!(self.auth_mode, SystemOneAuthMode::NoneLocalLan)
@@ -684,8 +688,9 @@ impl SystemOneConfig {
         {
             return Err(ObserverTransportError::EgressDenied {
                 zone_error_id: None,
-                detail: "SystemOneAuthMode::NoneLocalLan is forbidden on ExternalCloudApi endpoints"
-                    .to_owned(),
+                detail:
+                    "SystemOneAuthMode::NoneLocalLan is forbidden on ExternalCloudApi endpoints"
+                        .to_owned(),
             });
         }
         if self.driver_id == SYSTEMONE_LAN_DRIVER_ID {
@@ -736,8 +741,10 @@ impl SystemOneConfig {
                     .to_owned(),
             });
         }
-        validate_id(&self.retention_policy_id).map_err(|_| ObserverTransportError::InvalidInput {
-            detail: "SystemOneConfig retention_policy_id is invalid".to_owned(),
+        validate_id(&self.retention_policy_id).map_err(|_| {
+            ObserverTransportError::InvalidInput {
+                detail: "SystemOneConfig retention_policy_id is invalid".to_owned(),
+            }
         })?;
         Ok(())
     }
@@ -906,7 +913,11 @@ fn extract_dual_shape_error_fields(body: &[u8]) -> (Option<String>, Zeroizing<St
         end -= 1;
     }
     let pre_truncated = body.len() > slice.len() || end < trimmed.len();
-    (None, Zeroizing::new(trimmed[..end].to_owned()), pre_truncated)
+    (
+        None,
+        Zeroizing::new(trimmed[..end].to_owned()),
+        pre_truncated,
+    )
 }
 
 /// Classifies a non-`2xx` HTTP response from a System One endpoint across both FastAPI
@@ -1072,13 +1083,15 @@ pub fn estimated_cost_micro_usd(
 ///
 /// # Errors
 /// Returns [`ObserverTransportError`] if encoding or metadata verification fails.
-pub fn build_synthetic_probe_frame_280x280() -> Result<RedactedEgressFrame, ObserverTransportError> {
+pub fn build_synthetic_probe_frame_280x280() -> Result<RedactedEgressFrame, ObserverTransportError>
+{
     let edge = SYNTHETIC_PROBE_FRAME_EDGE_PX;
     let edge_usize = edge as usize;
-    let sensor_id =
-        SensorId::parse(SYNTHETIC_PROBE_SENSOR_ID).map_err(|_| ObserverTransportError::InvalidInput {
+    let sensor_id = SensorId::parse(SYNTHETIC_PROBE_SENSOR_ID).map_err(|_| {
+        ObserverTransportError::InvalidInput {
             detail: "synthetic probe sensor_id invalid".to_owned(),
-        })?;
+        }
+    })?;
 
     let mut rgb = Zeroizing::new(vec![0_u8; edge_usize * edge_usize * 3]);
     for y in 0..edge_usize {
@@ -1276,7 +1289,10 @@ impl SystemOneObserver {
         self.max_reasoning_budget_ms
     }
 
-    fn effective_reasoning_mode_str(&self, req_mode: Option<ObserverReasoningMode>) -> &'static str {
+    fn effective_reasoning_mode_str(
+        &self,
+        req_mode: Option<ObserverReasoningMode>,
+    ) -> &'static str {
         req_mode.map_or(
             self.config.reasoning_mode.as_str(),
             ObserverReasoningMode::as_str,
@@ -1330,7 +1346,8 @@ impl SystemOneObserver {
     /// regressing below the highest observed timestamp.
     #[must_use]
     pub fn current_unix_ns(&self) -> TimestampNs {
-        let elapsed_ns = i128::try_from(self.clock_anchor.elapsed().as_nanos()).unwrap_or(i128::MAX);
+        let elapsed_ns =
+            i128::try_from(self.clock_anchor.elapsed().as_nanos()).unwrap_or(i128::MAX);
         let candidate = self.config.clock_unix_ns.0.saturating_add(elapsed_ns);
         TimestampNs(candidate.max(self.max_observed_unix_ns.0))
     }
@@ -1685,7 +1702,13 @@ impl SystemOneObserver {
         let elapsed_ns = i128::try_from(started.elapsed().as_nanos()).unwrap_or(i128::MAX);
         let answered_monotonic_ns =
             TimestampNs(req.capture_monotonic_ns.0.saturating_add(elapsed_ns));
-        self.parse_success_receipt(req, &resp, effective_budget_ms, log_id, answered_monotonic_ns)
+        self.parse_success_receipt(
+            req,
+            &resp,
+            effective_budget_ms,
+            log_id,
+            answered_monotonic_ns,
+        )
     }
 
     /// Probes backend capabilities offline (`allow_live == false`, zero network I/O) or via tiny
@@ -1730,8 +1753,9 @@ impl SystemOneObserver {
             supports_reasoning_budget_observed: None,
             respan_log_id: None,
             key_quarantined: self.key_quarantined(),
-            diagnostic: "offline capability summary (pass allow_live=true to run synthetic geometric probe)"
-                .to_owned(),
+            diagnostic:
+                "offline capability summary (pass allow_live=true to run synthetic geometric probe)"
+                    .to_owned(),
         };
         if !allow_live {
             return Ok(report);
@@ -2202,17 +2226,21 @@ impl SystemOneObserver {
             None | Some(JsonVal::Null) => None,
             Some(v) => Some(v.as_u64().ok_or_else(|| {
                 ObserverTransportError::ProtocolError {
-                    detail: "SystemOne response usage.reasoning_tokens must be non-negative integer"
-                        .to_owned(),
+                    detail:
+                        "SystemOne response usage.reasoning_tokens must be non-negative integer"
+                            .to_owned(),
                 }
             })?),
         };
         let provider_latency_ms = match usage.get("latency_ms").or_else(|| root.get("latency_ms")) {
             None | Some(JsonVal::Null) => None,
             Some(v) => {
-                let raw_ms = v.as_u64().ok_or_else(|| ObserverTransportError::ProtocolError {
-                    detail: "SystemOne response latency_ms must be non-negative integer".to_owned(),
-                })?;
+                let raw_ms = v
+                    .as_u64()
+                    .ok_or_else(|| ObserverTransportError::ProtocolError {
+                        detail: "SystemOne response latency_ms must be non-negative integer"
+                            .to_owned(),
+                    })?;
                 Some(u32::try_from(raw_ms).unwrap_or(u32::MAX))
             }
         };
@@ -2434,12 +2462,11 @@ fn extract_and_validate_resolved_model(
     root: &JsonVal,
     template: &ObserverLineage,
 ) -> Result<String, ObserverTransportError> {
-    let raw_model = root
-        .get("model")
-        .and_then(JsonVal::as_str)
-        .ok_or_else(|| ObserverTransportError::ProtocolError {
+    let raw_model = root.get("model").and_then(JsonVal::as_str).ok_or_else(|| {
+        ObserverTransportError::ProtocolError {
             detail: "SystemOne response missing concrete 'model' string".to_owned(),
-        })?;
+        }
+    })?;
     if raw_model.is_empty()
         || raw_model.len() > 128
         || raw_model.chars().any(is_forbidden_control_or_format)
@@ -2535,8 +2562,9 @@ fn parse_question_answer(
             Some(JsonVal::Str(s)) => s.clone(),
             Some(_) => {
                 return Err(ObserverTransportError::ProtocolError {
-                    detail: "SystemOne abstained answer 'reason_code' must be a JSON string or null"
-                        .to_owned(),
+                    detail:
+                        "SystemOne abstained answer 'reason_code' must be a JSON string or null"
+                            .to_owned(),
                 });
             }
         };
@@ -2670,18 +2698,21 @@ fn parse_question_answer(
             ..
         } => {
             let confidence_ppm = parse_optional_confidence_ppm(raw)?;
-            let val_field = raw
-                .get("value")
-                .ok_or_else(|| ObserverTransportError::ProtocolError {
-                    detail: "number answer missing 'value' field".to_owned(),
-                })?;
+            let val_field =
+                raw.get("value")
+                    .ok_or_else(|| ObserverTransportError::ProtocolError {
+                        detail: "number answer missing 'value' field".to_owned(),
+                    })?;
             let explicit_raw_text = match raw.get("raw_text") {
                 None | Some(JsonVal::Null) => None,
-                Some(v) => Some(v.as_str().ok_or_else(|| {
-                    ObserverTransportError::ProtocolError {
-                        detail: "number answer 'raw_text' must be a JSON string".to_owned(),
-                    }
-                })?),
+                Some(v) => {
+                    Some(
+                        v.as_str()
+                            .ok_or_else(|| ObserverTransportError::ProtocolError {
+                                detail: "number answer 'raw_text' must be a JSON string".to_owned(),
+                            })?,
+                    )
+                }
             };
             let answer = match val_field {
                 JsonVal::Null => {
@@ -2890,8 +2921,9 @@ pub(crate) fn determine_boxes_use_permille_1000(
     if any_non_plain_int {
         if any_gt_one_int {
             return Err(ObserverTransportError::ProtocolError {
-                detail: "box array mixes fractional/exponent normalized coordinates with values > 1"
-                    .to_owned(),
+                detail:
+                    "box array mixes fractional/exponent normalized coordinates with values > 1"
+                        .to_owned(),
             });
         }
         Ok(false)
@@ -2950,9 +2982,10 @@ fn parse_single_box2d(
         confidence_ppm,
         label,
     };
-    bx.validate().map_err(|err| ObserverTransportError::ProtocolError {
-        detail: format!("invalid box2d geometry or label: {err}"),
-    })?;
+    bx.validate()
+        .map_err(|err| ObserverTransportError::ProtocolError {
+            detail: format!("invalid box2d geometry or label: {err}"),
+        })?;
     Ok(bx)
 }
 
@@ -3022,7 +3055,9 @@ fn compute_request_binding_digests(
     }
 }
 
-fn build_probe_noul_contract(contract_id: &str) -> Result<QuestionContract, ObserverTransportError> {
+fn build_probe_noul_contract(
+    contract_id: &str,
+) -> Result<QuestionContract, ObserverTransportError> {
     let contract = QuestionContract {
         contract_id: contract_id.to_owned(),
         version: 1,
@@ -3106,12 +3141,11 @@ fn build_probe_request(
     reasoning_budget_ms: Option<u32>,
     beat_seq: u64,
 ) -> Result<ObserverBeatRequest, ObserverTransportError> {
-    let capture =
-        CaptureInterval::new(TimestampNs(1_000), TimestampNs(2_000)).map_err(|_| {
-            ObserverTransportError::InvalidInput {
-                detail: "synthetic probe capture interval invalid".to_owned(),
-            }
-        })?;
+    let capture = CaptureInterval::new(TimestampNs(1_000), TimestampNs(2_000)).map_err(|_| {
+        ObserverTransportError::InvalidInput {
+            detail: "synthetic probe capture interval invalid".to_owned(),
+        }
+    })?;
     let req = ObserverBeatRequest {
         sensor_id,
         question_contract,
@@ -3175,7 +3209,10 @@ mod tests {
 
     fn full_five_question_contract() -> Result<QuestionContract, ObserverTransportError> {
         let mut choice_criteria = BTreeMap::new();
-        let _ = choice_criteria.insert("parcel".to_owned(), Some("A box or package on the porch.".to_owned()));
+        let _ = choice_criteria.insert(
+            "parcel".to_owned(),
+            Some("A box or package on the porch.".to_owned()),
+        );
         let _ = choice_criteria.insert("empty".to_owned(), Some("No parcel present.".to_owned()));
         let mut subset = BTreeSet::new();
         let _ = subset.insert("parcel".to_owned());
@@ -3217,7 +3254,11 @@ mod tests {
                     question_id: "q_score".to_owned(),
                     spec: QuestionSpec::Score {
                         instructions: "Rate doorway obstruction severity.".to_owned(),
-                        levels: vec!["none".to_owned(), "partial".to_owned(), "blocked".to_owned()],
+                        levels: vec![
+                            "none".to_owned(),
+                            "partial".to_owned(),
+                            "blocked".to_owned(),
+                        ],
                     },
                     temporal_support: TemporalSupportClass::SingleFrameObservable,
                     target_projection: HypothesisTargetProjection::ScoreTailAtLeast(1),
@@ -3422,8 +3463,14 @@ mod tests {
         let body_rp = req_json
             .get("respan_params")
             .ok_or("missing body respan_params")?;
-        assert_eq!(body_rp.get("disable_log").and_then(JsonVal::as_bool), Some(true));
-        assert_eq!(body_rp.get("cache_enabled").and_then(JsonVal::as_bool), Some(false));
+        assert_eq!(
+            body_rp.get("disable_log").and_then(JsonVal::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            body_rp.get("cache_enabled").and_then(JsonVal::as_bool),
+            Some(false)
+        );
         assert_eq!(
             req_json
                 .get("reasoning")
@@ -3536,10 +3583,8 @@ mod tests {
         let addr = listener.local_addr()?;
 
         let policy = ObserverDnsPolicy::lan_sidecar_default().with_insecure_loopback_sidecar(true);
-        let endpoint = policy.validate_endpoint(&format!(
-            "http://127.0.0.1:{}/v1/systemone",
-            addr.port()
-        ))?;
+        let endpoint =
+            policy.validate_endpoint(&format!("http://127.0.0.1:{}/v1/systemone", addr.port()))?;
 
         let cfg = SystemOneConfig {
             driver_id: SYSTEMONE_LAN_DRIVER_ID.to_owned(),
@@ -3649,7 +3694,10 @@ mod tests {
             None,
             true,
         );
-        assert!(matches!(c400.error, ObserverTransportError::CapabilityUnsupported { .. }));
+        assert!(matches!(
+            c400.error,
+            ObserverTransportError::CapabilityUnsupported { .. }
+        ));
         assert_eq!(c400.error_code, ERR_OBSERVER_CAPABILITY_001);
         assert!(!c400.error.is_retryable());
         assert!(!c400.retryable);
@@ -3662,7 +3710,10 @@ mod tests {
             None,
             true,
         );
-        assert!(matches!(c401_act.error, ObserverTransportError::CreditsExhausted { .. }));
+        assert!(matches!(
+            c401_act.error,
+            ObserverTransportError::CreditsExhausted { .. }
+        ));
         assert_eq!(c401_act.error_code, ERR_OBSERVER_CREDITS_001);
         assert!(!c401_act.quarantine_observer_key);
 
@@ -3673,7 +3724,10 @@ mod tests {
             None,
             true,
         );
-        assert!(matches!(c401_byok.error, ObserverTransportError::UpstreamAuthRejected { .. }));
+        assert!(matches!(
+            c401_byok.error,
+            ObserverTransportError::UpstreamAuthRejected { .. }
+        ));
         assert_eq!(c401_byok.error_code, ERR_OBSERVER_UPSTREAM_AUTH_001);
         assert!(!c401_byok.quarantine_observer_key);
 
@@ -3684,30 +3738,42 @@ mod tests {
             None,
             false,
         );
-        assert!(matches!(c401_direct.error, ObserverTransportError::AuthRejected { .. }));
+        assert!(matches!(
+            c401_direct.error,
+            ObserverTransportError::AuthRejected { .. }
+        ));
         assert_eq!(c401_direct.error_code, ERR_OBSERVER_AUTH_001);
         assert!(c401_direct.quarantine_observer_key);
 
         // 403 OpenAI GatewayError -> AuthRejected, QUARANTINE!
         let c403 = classify_systemone_http_error_with_secret(
             403,
-            format!(
-                r#"{{"error":{{"type":"auth_error","message":"invalid key: {CANARY_KEY}"}}}}"#
-            )
-            .as_bytes(),
+            format!(r#"{{"error":{{"type":"auth_error","message":"invalid key: {CANARY_KEY}"}}}}"#)
+                .as_bytes(),
             None,
             true,
             Some(CANARY_KEY),
         );
-        assert!(matches!(c403.error, ObserverTransportError::AuthRejected { .. }));
+        assert!(matches!(
+            c403.error,
+            ObserverTransportError::AuthRejected { .. }
+        ));
         assert_eq!(c403.error_code, ERR_OBSERVER_AUTH_001);
         assert!(c403.quarantine_observer_key);
         assert!(!c403.error.to_string().contains(CANARY_KEY));
         assert!(!format!("{c403:?}").contains(CANARY_KEY));
 
         // 402 -> CreditsExhausted
-        let c402 = classify_systemone_http_error(402, br#"{"error":{"message":"no balance"}}"#, None, true);
-        assert!(matches!(c402.error, ObserverTransportError::CreditsExhausted { .. }));
+        let c402 = classify_systemone_http_error(
+            402,
+            br#"{"error":{"message":"no balance"}}"#,
+            None,
+            true,
+        );
+        assert!(matches!(
+            c402.error,
+            ObserverTransportError::CreditsExhausted { .. }
+        ));
         assert_eq!(c402.error_code, ERR_OBSERVER_CREDITS_001);
         assert!(!c402.quarantine_observer_key);
 
@@ -3733,7 +3799,10 @@ mod tests {
         // 504 -> Timeout (KnowledgeState::Indeterminate)
         let c504 = classify_systemone_http_error(504, br#"{"detail":"timed out"}"#, None, true);
         assert!(matches!(c504.error, ObserverTransportError::Timeout { .. }));
-        assert_eq!(c504.error.knowledge_state(), Some(KnowledgeState::Indeterminate));
+        assert_eq!(
+            c504.error.knowledge_state(),
+            Some(KnowledgeState::Indeterminate)
+        );
         assert!(!c504.quarantine_observer_key);
         assert!(c504.retryable);
         Ok(())
@@ -3753,7 +3822,10 @@ mod tests {
             dns_policy: policy,
             http_config: HttpPoolConfig::with_tls_trust(fixture.trust_policy.clone()),
             auth_mode: SystemOneAuthMode::NoneLocalLan,
-            lineage_template: sample_lineage(ObserverExecutionTier::ExternalCloudApi, "span-02-2026-12"),
+            lineage_template: sample_lineage(
+                ObserverExecutionTier::ExternalCloudApi,
+                "span-02-2026-12",
+            ),
             capabilities: ProviderCapabilities::respan_span02(),
             privacy_opt_out: RespanPrivacyOptOut::default(),
             reasoning_mode: SystemOneReasoningMode::Auto,
@@ -3812,9 +3884,7 @@ mod tests {
         ));
 
         // Lease > 900s rejected fail-closed with LeaseExpired!
-        let over_ttl = TimestampNs(
-            fixture.now_unix_ns.0 + i128::from(MAX_SECRET_LEASE_TTL_NS) + 1,
-        );
+        let over_ttl = TimestampNs(fixture.now_unix_ns.0 + i128::from(MAX_SECRET_LEASE_TTL_NS) + 1);
         assert!(matches!(
             SystemOneBearerLease::new(
                 Zeroizing::new(CANARY_KEY.to_owned()),
@@ -3982,7 +4052,10 @@ mod tests {
 
             let mut entropy = LabEntropy::from_seed([0x77; 32]);
             let r1 = observer.evaluate_with_entropy(&text_req, &|| false, &mut entropy);
-            assert!(matches!(r1, Err(ObserverTransportError::UpstreamAuthRejected { .. })));
+            assert!(matches!(
+                r1,
+                Err(ObserverTransportError::UpstreamAuthRejected { .. })
+            ));
             assert!(!observer.key_quarantined());
 
             let probe = observer
@@ -3998,11 +4071,17 @@ mod tests {
             assert!(!format!("{probe:?}").contains(CANARY_KEY));
 
             let r_redir = observer.evaluate_with_entropy(&text_req, &|| false, &mut entropy);
-            assert!(matches!(r_redir, Err(ObserverTransportError::EgressDenied { .. })));
+            assert!(matches!(
+                r_redir,
+                Err(ObserverTransportError::EgressDenied { .. })
+            ));
             assert!(!observer.key_quarantined());
 
             let r_403 = observer.evaluate_with_entropy(&text_req, &|| false, &mut entropy);
-            assert!(matches!(r_403, Err(ObserverTransportError::AuthRejected { .. })));
+            assert!(matches!(
+                r_403,
+                Err(ObserverTransportError::AuthRejected { .. })
+            ));
             assert!(observer.key_quarantined());
             if let Err(err) = r_403 {
                 assert!(!err.to_string().contains(CANARY_KEY));
@@ -4010,7 +4089,10 @@ mod tests {
             }
             // Subsequent evaluate refuses locally while quarantined (zero extra socket call).
             let r_blocked = observer.evaluate_with_entropy(&text_req, &|| false, &mut entropy);
-            assert!(matches!(r_blocked, Err(ObserverTransportError::AuthRejected { .. })));
+            assert!(matches!(
+                r_blocked,
+                Err(ObserverTransportError::AuthRejected { .. })
+            ));
 
             let _ = handle
                 .join()
@@ -4039,10 +4121,8 @@ mod tests {
         let addr = listener.local_addr()?;
 
         let policy = ObserverDnsPolicy::lan_sidecar_default().with_insecure_loopback_sidecar(true);
-        let endpoint = policy.validate_endpoint(&format!(
-            "http://127.0.0.1:{}/v1/systemone",
-            addr.port()
-        ))?;
+        let endpoint =
+            policy.validate_endpoint(&format!("http://127.0.0.1:{}/v1/systemone", addr.port()))?;
         let cfg = SystemOneConfig {
             driver_id: SYSTEMONE_LAN_DRIVER_ID.to_owned(),
             is_respan_gateway: false,
@@ -4093,8 +4173,8 @@ mod tests {
             r#"{{"error":{{"code":"invalid_api_key","message":"rejected Bearer {CANARY_KEY}"}}}}"#
         );
 
-        let res: Result<(ObserverBeatReceipt, ObserverBeatReceipt), String> =
-            std::thread::scope(|s| {
+        let res: Result<(ObserverBeatReceipt, ObserverBeatReceipt), String> = std::thread::scope(
+            |s| {
                 let handle = s.spawn(|| {
                     serve_loopback_plain_requests(&listener, 1, 3, |_, idx, _| match idx {
                         0 => (
@@ -4131,7 +4211,10 @@ mod tests {
                     .evaluate(&noul_req, &|| false)
                     .map_err(|e| e.to_string())?;
                 let err_401 = observer.evaluate(&noul_req, &|| false);
-                assert!(matches!(err_401, Err(ObserverTransportError::AuthRejected { .. })));
+                assert!(matches!(
+                    err_401,
+                    Err(ObserverTransportError::AuthRejected { .. })
+                ));
                 assert!(observer.key_quarantined());
                 if let Err(err) = err_401 {
                     assert!(!err.to_string().contains(CANARY_KEY));
@@ -4140,7 +4223,8 @@ mod tests {
                     .join()
                     .map_err(|_| "server thread panicked".to_owned())??;
                 Ok((rec_tainted, rec_abstain))
-            });
+            },
+        );
 
         let (rec_tainted, rec_abstain) = res.map_err(io::Error::other)?;
         assert_eq!(rec_tainted.knowledge_state, KnowledgeState::Indeterminate);
@@ -4174,7 +4258,8 @@ mod tests {
 
         let fixture = LoopbackTlsFixture::for_dns_names(&["gateway.respan.ai"]);
         let cloud_policy = ObserverDnsPolicy::cloud_default();
-        let cloud_ep = cloud_policy.validate_endpoint("https://gateway.respan.ai/api/v1/systemone")?;
+        let cloud_ep =
+            cloud_policy.validate_endpoint("https://gateway.respan.ai/api/v1/systemone")?;
         let lan_policy =
             ObserverDnsPolicy::lan_sidecar_default().with_insecure_loopback_sidecar(true);
         let lan_ep = lan_policy.validate_endpoint("http://127.0.0.1:18080/v1/systemone")?;
@@ -4304,7 +4389,10 @@ mod tests {
             None,
             true,
         );
-        assert!(matches!(top_detail.error, ObserverTransportError::CreditsExhausted { .. }));
+        assert!(matches!(
+            top_detail.error,
+            ObserverTransportError::CreditsExhausted { .. }
+        ));
         let arr_detail = classify_systemone_http_error(
             400,
             br#"{"code":"bad_schema","detail":[{"message":"field missing"}]}"#,
@@ -4318,11 +4406,20 @@ mod tests {
             None,
             true,
         );
-        assert!(matches!(flat_err.error, ObserverTransportError::CreditsExhausted { .. }));
+        assert!(matches!(
+            flat_err.error,
+            ObserverTransportError::CreditsExhausted { .. }
+        ));
         let c503 = classify_systemone_http_error(503, br#"{"detail":"overloaded"}"#, None, true);
-        assert!(matches!(c503.error, ObserverTransportError::ServerError { status: 503, .. }));
+        assert!(matches!(
+            c503.error,
+            ObserverTransportError::ServerError { status: 503, .. }
+        ));
         assert!(c503.error.is_retryable());
-        assert_eq!(c503.error.knowledge_state(), Some(KnowledgeState::Indeterminate));
+        assert_eq!(
+            c503.error.knowledge_state(),
+            Some(KnowledgeState::Indeterminate)
+        );
         assert_eq!(c503.error_code, "observer_server_error");
 
         let padded_body = format!("{}{CANARY_KEY}", " \n\t".repeat(500));
@@ -4549,8 +4646,12 @@ mod tests {
                 })
             });
             let mut entropy = LabEntropy::from_seed([0x55; 32]);
-            let missing_ans = probe_obs.probe_capabilities_with_entropy(true, &|| false, &mut entropy);
-            assert!(matches!(missing_ans, Err(ObserverTransportError::ProtocolError { .. })));
+            let missing_ans =
+                probe_obs.probe_capabilities_with_entropy(true, &|| false, &mut entropy);
+            assert!(matches!(
+                missing_ans,
+                Err(ObserverTransportError::ProtocolError { .. })
+            ));
             let report = probe_obs
                 .probe_capabilities_with_entropy(true, &|| false, &mut entropy)
                 .map_err(|e| e.to_string())?;
@@ -4599,8 +4700,7 @@ mod tests {
         assert!(!arr_trunc);
 
         // Two-step rotation: unquarantined and quarantined recovery plus replay rejection.
-        let policy =
-            ObserverDnsPolicy::lan_sidecar_default().with_insecure_loopback_sidecar(true);
+        let policy = ObserverDnsPolicy::lan_sidecar_default().with_insecure_loopback_sidecar(true);
         let endpoint = policy.validate_endpoint("http://127.0.0.1:18081/v1/systemone")?;
         let t0 = TEST_TLS_NOW_UNIX_NS;
         let exp = TimestampNs(t0.0 + 60_000_000_000);
@@ -4704,7 +4804,8 @@ mod tests {
         ));
         assert_eq!(budget_obs.total_connections_opened(), 0);
 
-        let raised_obs = SystemOneObserver::new(cfg.clone())?.with_max_reasoning_budget_ms(60_000)?;
+        let raised_obs =
+            SystemOneObserver::new(cfg.clone())?.with_max_reasoning_budget_ms(60_000)?;
         assert_eq!(raised_obs.max_reasoning_budget_ms(), 60_000);
         assert_eq!(
             raised_obs.resolve_effective_reasoning_budget(&over_req)?,
@@ -4713,7 +4814,10 @@ mod tests {
 
         // [A-M4] Effective mode "off" clears budget_ms on both resolution and wire JSON.
         over_req.reasoning_mode = Some(ObserverReasoningMode::Off);
-        assert_eq!(budget_obs.resolve_effective_reasoning_budget(&over_req)?, None);
+        assert_eq!(
+            budget_obs.resolve_effective_reasoning_budget(&over_req)?,
+            None
+        );
         let (_, wire_off) = budget_obs.build_request_wire(&over_req, Some(500))?;
         let wire_off_json = parse_json_bounded(&wire_off, 64 * 1024)?;
         assert_eq!(
@@ -4751,10 +4855,9 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let addr = listener.local_addr()?;
         let mut probe_off_cfg = cfg;
-        probe_off_cfg.endpoint = probe_off_cfg.dns_policy.validate_endpoint(&format!(
-            "http://127.0.0.1:{}/v1/systemone",
-            addr.port()
-        ))?;
+        probe_off_cfg.endpoint = probe_off_cfg
+            .dns_policy
+            .validate_endpoint(&format!("http://127.0.0.1:{}/v1/systemone", addr.port()))?;
         probe_off_cfg.reasoning_mode = SystemOneReasoningMode::Off;
         probe_off_cfg.capabilities.supports_images = false;
         let mut probe_off_obs = SystemOneObserver::new(probe_off_cfg)?;

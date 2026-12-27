@@ -206,9 +206,7 @@ impl ExactRational {
     /// Converts to conservative floor micro-alerts per property-day for human display.
     #[must_use]
     pub fn floor_micro_units(self) -> u128 {
-        self.numerator
-            .saturating_mul(MICRO_ALERTS_SCALE)
-            / self.denominator.max(1)
+        self.numerator.saturating_mul(MICRO_ALERTS_SCALE) / self.denominator.max(1)
     }
 }
 
@@ -523,10 +521,9 @@ impl FieldExposureReport {
             .properties
             .iter()
             .fold(0u128, |acc, p| acc.saturating_add(p.eligible_ticks_upper));
-        let sum_f0 = self
-            .properties
-            .iter()
-            .fold(0u64, |acc, p| acc.saturating_add(p.confirmed_false_episodes));
+        let sum_f0 = self.properties.iter().fold(0u64, |acc, p| {
+            acc.saturating_add(p.confirmed_false_episodes)
+        });
         let sum_f1 = self
             .properties
             .iter()
@@ -557,8 +554,10 @@ impl FieldExposureReport {
         } else {
             None
         };
-        let expected_clustered =
-            compute_property_clustered_95_upper_micro(&self.properties, self.ticks_per_property_day);
+        let expected_clustered = compute_property_clustered_95_upper_micro(
+            &self.properties,
+            self.ticks_per_property_day,
+        );
 
         for cell in &self.budget_cells {
             if cell.supporting_properties != expected_supporting_props {
@@ -655,9 +654,7 @@ pub fn evaluate_field_exposure(
         ));
     }
     if basis.candidate_threshold_ppm > 1_000_000
-        || basis
-            .incumbent_threshold_ppm
-            .is_some_and(|v| v > 1_000_000)
+        || basis.incumbent_threshold_ppm.is_some_and(|v| v > 1_000_000)
     {
         return Err(FieldExposureError::InvalidBasis(
             "threshold_ppm must be <= 1_000_000",
@@ -772,8 +769,10 @@ pub fn evaluate_field_exposure(
         // Collapse identical (source_digest, start_tick, end_tick, coverage_state) clip aliases,
         // and explicitly promote contradictory coverage claims on the SAME (source_digest, start, end)
         // to `SpanCoverageState::Conflicting` so conflicts are never silently swept under the rug!
-        let mut seen_source_intervals: BTreeMap<(ContentDigest, i64, i64), (usize, SpanCoverageState)> =
-            BTreeMap::new();
+        let mut seen_source_intervals: BTreeMap<
+            (ContentDigest, i64, i64),
+            (usize, SpanCoverageState),
+        > = BTreeMap::new();
         let mut unique_spans: Vec<PropertyCoverageSpan> = Vec::with_capacity(prop_spans.len());
         let mut collapsed = 0usize;
 
@@ -781,7 +780,8 @@ pub fn evaluate_field_exposure(
             sessions.insert(s.session_id.as_str());
             cameras.insert(s.camera_id.as_str());
             let source_key = (s.source_digest, s.start_tick, s.end_tick);
-            if let Some((existing_idx, existing_state)) = seen_source_intervals.get_mut(&source_key) {
+            if let Some((existing_idx, existing_state)) = seen_source_intervals.get_mut(&source_key)
+            {
                 if *existing_state == s.coverage_state {
                     collapsed += 1;
                 } else {
@@ -915,8 +915,8 @@ pub fn evaluate_field_exposure(
             (Some(lo), Some(hi)) if supporting_properties > 0 => {
                 let lo_ok = lo.le_micro_budget(budget_micro);
                 let hi_ok = hi.le_micro_budget(budget_micro);
-                let cluster_ok = clustered_95_upper_micro
-                    .is_some_and(|u| u <= u128::from(budget_micro));
+                let cluster_ok =
+                    clustered_95_upper_micro.is_some_and(|u| u <= u128::from(budget_micro));
                 if hi_ok && cluster_ok {
                     BudgetCellVerdict::CertifiedWithinBudget
                 } else if !lo_ok {
@@ -1000,53 +1000,61 @@ fn adjust_span_for_uncertainty(
         (UncertaintyMode::Nominal, _) => (s, e),
         // Inner eligible set shrinks Full spans and expands MissingGap/Conflicting spans!
         (UncertaintyMode::ConservativeInner, SpanCoverageState::Full) => (
-            s.checked_add(u).ok_or(FieldExposureError::InvalidClockSpan {
-                clip_id: span.clip_id.clone(),
-                start_tick: span.start_tick,
-                end_tick: span.end_tick,
-            })?,
-            e.checked_sub(u).ok_or(FieldExposureError::InvalidClockSpan {
-                clip_id: span.clip_id.clone(),
-                start_tick: span.start_tick,
-                end_tick: span.end_tick,
-            })?,
+            s.checked_add(u)
+                .ok_or(FieldExposureError::InvalidClockSpan {
+                    clip_id: span.clip_id.clone(),
+                    start_tick: span.start_tick,
+                    end_tick: span.end_tick,
+                })?,
+            e.checked_sub(u)
+                .ok_or(FieldExposureError::InvalidClockSpan {
+                    clip_id: span.clip_id.clone(),
+                    start_tick: span.start_tick,
+                    end_tick: span.end_tick,
+                })?,
         ),
         (UncertaintyMode::ConservativeInner, _) => (
-            s.checked_sub(u).ok_or(FieldExposureError::InvalidClockSpan {
-                clip_id: span.clip_id.clone(),
-                start_tick: span.start_tick,
-                end_tick: span.end_tick,
-            })?,
-            e.checked_add(u).ok_or(FieldExposureError::InvalidClockSpan {
-                clip_id: span.clip_id.clone(),
-                start_tick: span.start_tick,
-                end_tick: span.end_tick,
-            })?,
+            s.checked_sub(u)
+                .ok_or(FieldExposureError::InvalidClockSpan {
+                    clip_id: span.clip_id.clone(),
+                    start_tick: span.start_tick,
+                    end_tick: span.end_tick,
+                })?,
+            e.checked_add(u)
+                .ok_or(FieldExposureError::InvalidClockSpan {
+                    clip_id: span.clip_id.clone(),
+                    start_tick: span.start_tick,
+                    end_tick: span.end_tick,
+                })?,
         ),
         // Outer eligible set expands Full spans and shrinks MissingGap/Conflicting spans!
         (UncertaintyMode::ConservativeOuter, SpanCoverageState::Full) => (
-            s.checked_sub(u).ok_or(FieldExposureError::InvalidClockSpan {
-                clip_id: span.clip_id.clone(),
-                start_tick: span.start_tick,
-                end_tick: span.end_tick,
-            })?,
-            e.checked_add(u).ok_or(FieldExposureError::InvalidClockSpan {
-                clip_id: span.clip_id.clone(),
-                start_tick: span.start_tick,
-                end_tick: span.end_tick,
-            })?,
+            s.checked_sub(u)
+                .ok_or(FieldExposureError::InvalidClockSpan {
+                    clip_id: span.clip_id.clone(),
+                    start_tick: span.start_tick,
+                    end_tick: span.end_tick,
+                })?,
+            e.checked_add(u)
+                .ok_or(FieldExposureError::InvalidClockSpan {
+                    clip_id: span.clip_id.clone(),
+                    start_tick: span.start_tick,
+                    end_tick: span.end_tick,
+                })?,
         ),
         (UncertaintyMode::ConservativeOuter, _) => (
-            s.checked_add(u).ok_or(FieldExposureError::InvalidClockSpan {
-                clip_id: span.clip_id.clone(),
-                start_tick: span.start_tick,
-                end_tick: span.end_tick,
-            })?,
-            e.checked_sub(u).ok_or(FieldExposureError::InvalidClockSpan {
-                clip_id: span.clip_id.clone(),
-                start_tick: span.start_tick,
-                end_tick: span.end_tick,
-            })?,
+            s.checked_add(u)
+                .ok_or(FieldExposureError::InvalidClockSpan {
+                    clip_id: span.clip_id.clone(),
+                    start_tick: span.start_tick,
+                    end_tick: span.end_tick,
+                })?,
+            e.checked_sub(u)
+                .ok_or(FieldExposureError::InvalidClockSpan {
+                    clip_id: span.clip_id.clone(),
+                    start_tick: span.start_tick,
+                    end_tick: span.end_tick,
+                })?,
         ),
     };
     if adj_e <= adj_s {
@@ -1135,10 +1143,8 @@ fn sweep_property_spans(
 
         // Remove any camera that is simultaneously marked MissingGap on this slab (gap wins over stale claim!),
         // and only count zones covered by non-gap `clean_cameras`!
-        let clean_cameras: BTreeSet<&str> = full_cameras
-            .difference(&gap_cameras)
-            .copied()
-            .collect();
+        let clean_cameras: BTreeSet<&str> =
+            full_cameras.difference(&gap_cameras).copied().collect();
         let clean_zones: BTreeSet<&str> = full_cam_zones
             .into_iter()
             .filter(|(cam, _)| clean_cameras.contains(cam))
@@ -1195,9 +1201,9 @@ fn compute_property_clustered_95_upper_micro(
     let total_e0: u128 = active
         .iter()
         .fold(0u128, |acc, p| acc.saturating_add(p.eligible_ticks_lower));
-    let total_f1: u128 = active
-        .iter()
-        .fold(0u128, |acc, p| acc.saturating_add(u128::from(p.upper_false_episodes)));
+    let total_f1: u128 = active.iter().fold(0u128, |acc, p| {
+        acc.saturating_add(u128::from(p.upper_false_episodes))
+    });
 
     // Conservative exact Rule-of-3 Poisson upper bound on zero or sparse counts:
     // (f1 + 3) * D / e0 in micro-alerts/day.
@@ -1303,7 +1309,9 @@ pub fn exhaustive_tick_oracle_eligible_ticks(
             PropertyObservabilityRule::MinimumCameras(m) => clean_cams.len() >= m,
             PropertyObservabilityRule::AllRequiredZonesCovered => {
                 !required_zones.is_empty()
-                    && required_zones.iter().all(|z| clean_zones.contains(z.as_str()))
+                    && required_zones
+                        .iter()
+                        .all(|z| clean_zones.contains(z.as_str()))
                     && !clean_cams.is_empty()
             }
         };

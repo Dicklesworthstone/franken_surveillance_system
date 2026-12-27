@@ -35,8 +35,8 @@ use fss_core::{
 use fss_reference::DurableEffectJournal;
 use fss_reference::ingest::live_corroborate::{LiveDecisionArtifacts, verify_live_explanation};
 use fss_reference::notify::escalation::{
-    DispatchedNotification, NotificationChannelTarget, compute_notification_request_digest, dispatch_prepared_notification,
-    prepare_notification_effect,
+    DispatchedNotification, NotificationChannelTarget, compute_notification_request_digest,
+    dispatch_prepared_notification, prepare_notification_effect,
 };
 use fss_reference::notify::webhook::{
     HttpsWebhookTarget, ValidatedHttpsUrl, WebhookFeedbackAction, WebhookStandingMetadata,
@@ -55,8 +55,8 @@ use fss_vault::{
 use crate::error::DaemonError;
 use crate::manifest::reject_secret_in_endpoint;
 use crate::manifest_parse::{opt_bool, opt_text, opt_u64, reject_forbidden_secret_keys, req_text};
-use crate::telemetry::escape_json;
 use crate::storage::notification_authority::StandingSingleSensorSource;
+use crate::telemetry::escape_json;
 
 /// Canonical digest domain for operator-approved [`StandingAlertRule`] commitments.
 pub const DAEMON_STANDING_ALERT_RULE_DOMAIN: &str = "fss.daemon.standing_alert_rule.v1";
@@ -415,7 +415,10 @@ impl StandingAlertRule {
         reject_secret_in_endpoint(&self.webhook_url, &format!("{location}.webhook_url"))?;
         ValidatedHttpsUrl::parse_production(&self.webhook_url).map_err(|err| {
             DaemonError::InvalidManifest {
-                detail: format!("{location}.webhook_url rejected ({}): {}", err.code, err.detail),
+                detail: format!(
+                    "{location}.webhook_url rejected ({}): {}",
+                    err.code, err.detail
+                ),
             }
         })?;
         if self.zones.len() > MAX_RULE_ZONES {
@@ -1097,7 +1100,12 @@ impl StandingAlertEngine {
     /// dropped or skipped before calling `record_outcome`, preventing permanent circuit lockout.
     pub fn release_half_open_probe(&mut self, rule_id: &str) {
         if let Some(rt) = self.runtime.get_mut(rule_id)
-            && matches!(rt.circuit, CircuitState::HalfOpen { probe_in_flight: true })
+            && matches!(
+                rt.circuit,
+                CircuitState::HalfOpen {
+                    probe_in_flight: true
+                }
+            )
         {
             rt.circuit = CircuitState::HalfOpen {
                 probe_in_flight: false,
@@ -1121,7 +1129,10 @@ impl StandingAlertEngine {
         match rt.circuit {
             CircuitState::Closed { .. } => Some(false),
             CircuitState::Open { reopen_at_ns } if now_ns < reopen_at_ns => None,
-            CircuitState::Open { .. } | CircuitState::HalfOpen { probe_in_flight: false } => {
+            CircuitState::Open { .. }
+            | CircuitState::HalfOpen {
+                probe_in_flight: false,
+            } => {
                 rt.circuit = CircuitState::HalfOpen {
                     probe_in_flight: true,
                 };
@@ -1154,7 +1165,8 @@ impl StandingAlertEngine {
         source: StandingSingleSensorSource,
     ) {
         for intent in &mut self.pending_intents {
-            if &intent.event_id == event_id && intent.event_revision_digest == witness_digest
+            if &intent.event_id == event_id
+                && intent.event_revision_digest == witness_digest
                 && intent.policy_basis == AlertPolicyBasis::OperatorStandingSingleSensorRule
             {
                 intent.single_sensor_source = Some(source.clone());
@@ -1278,16 +1290,28 @@ impl StandingAlertEngine {
     ) -> bool {
         self.rules.iter().any(|rule| {
             rule.policy_basis == AlertPolicyBasis::OperatorStandingSingleSensorRule
-                && self.check_admission(
-                    rule, event_id, 1, EventState::Witnessed, kind, zone_ids, false, now_ns, true,
-                ).is_ok()
+                && self
+                    .check_admission(
+                        rule,
+                        event_id,
+                        1,
+                        EventState::Witnessed,
+                        kind,
+                        zone_ids,
+                        false,
+                        now_ns,
+                        true,
+                    )
+                    .is_ok()
         })
     }
 
     /// Preserves suppression telemetry after the immutable preflight refused every opt-in rule.
     /// This does not reserve any admission state or create an intent from an unverified source.
     pub(crate) fn record_single_sensor_preflight_suppression(&mut self) {
-        let suppressed = self.rules.iter()
+        let suppressed = self
+            .rules
+            .iter()
             .filter(|rule| rule.policy_basis == AlertPolicyBasis::OperatorStandingSingleSensorRule)
             .count() as u64;
         self.total_suppressed = self.total_suppressed.saturating_add(suppressed);
@@ -1402,7 +1426,9 @@ impl StandingAlertEngine {
         check_queue_cap: bool,
     ) -> Result<StandingAdmissionCandidate, SuppressionReason> {
         let commitment = rule.commitment_digest();
-        if self.revocation_overflow || rule.revoked || self.revoked_commitments.contains(&commitment)
+        if self.revocation_overflow
+            || rule.revoked
+            || self.revoked_commitments.contains(&commitment)
         {
             return Err(SuppressionReason::Revoked);
         }
@@ -1483,8 +1509,13 @@ impl StandingAlertEngine {
             CircuitState::Open { reopen_at_ns } if now_ns < reopen_at_ns => {
                 return Err(SuppressionReason::CircuitOpen);
             }
-            CircuitState::Open { .. } | CircuitState::HalfOpen { probe_in_flight: false } => true,
-            CircuitState::HalfOpen { probe_in_flight: true } => {
+            CircuitState::Open { .. }
+            | CircuitState::HalfOpen {
+                probe_in_flight: false,
+            } => true,
+            CircuitState::HalfOpen {
+                probe_in_flight: true,
+            } => {
                 return Err(SuppressionReason::CircuitOpen);
             }
             CircuitState::Closed { .. } => false,
@@ -1701,21 +1732,19 @@ impl StandingAlertEngine {
                     consecutive_failures: 0,
                 };
             }
-            StandingDeliveryOutcome::Indeterminate => {
-                match rt.circuit {
-                    CircuitState::HalfOpen { .. } => {
-                        rt.circuit = CircuitState::Open {
-                            reopen_at_ns: now_ns.saturating_add(i128::from(cooldown_ns)),
-                        };
-                    }
-                    CircuitState::Open { reopen_at_ns } if now_ns >= reopen_at_ns => {
-                        rt.circuit = CircuitState::Open {
-                            reopen_at_ns: now_ns.saturating_add(i128::from(cooldown_ns)),
-                        };
-                    }
-                    CircuitState::Closed { .. } | CircuitState::Open { .. } => {}
+            StandingDeliveryOutcome::Indeterminate => match rt.circuit {
+                CircuitState::HalfOpen { .. } => {
+                    rt.circuit = CircuitState::Open {
+                        reopen_at_ns: now_ns.saturating_add(i128::from(cooldown_ns)),
+                    };
                 }
-            }
+                CircuitState::Open { reopen_at_ns } if now_ns >= reopen_at_ns => {
+                    rt.circuit = CircuitState::Open {
+                        reopen_at_ns: now_ns.saturating_add(i128::from(cooldown_ns)),
+                    };
+                }
+                CircuitState::Closed { .. } | CircuitState::Open { .. } => {}
+            },
             StandingDeliveryOutcome::FailedBeforeSend => match rt.circuit {
                 CircuitState::Closed {
                     consecutive_failures,
@@ -1817,7 +1846,8 @@ pub fn load_standing_rule_trust_policy(
             ));
         }
         let pem = read_ca_pem_checked(ca_path, intent.ca_pem_digest)?;
-        TlsTrustPolicy::from_pem_bundle(&pem).map_err(|err| NotifyError::tls_cert(err.to_string()))?
+        TlsTrustPolicy::from_pem_bundle(&pem)
+            .map_err(|err| NotifyError::tls_cert(err.to_string()))?
     } else if intent.use_system_roots {
         TlsTrustPolicy::from_system_roots().map_err(|err| NotifyError::tls_cert(err.to_string()))?
     } else if let Some(pin) = intent.pin_spki {
@@ -2073,7 +2103,10 @@ pub fn dispatch_standing_alert_webhook_cancellable(
     validate_trust_against_intent(intent, &trust)?;
     let has_visual = visual_attachment.is_some();
     let (disclosure, visual_approval) = if has_visual {
-        (DisclosureProfile::EventMetadataVisualV1, intent.visual_approval)
+        (
+            DisclosureProfile::EventMetadataVisualV1,
+            intent.visual_approval,
+        )
     } else {
         (DisclosureProfile::EventMetadataV1, None)
     };
@@ -2269,7 +2302,8 @@ impl StandingAlertDispatcher {
     /// `<root_dir>/effects/standing_alerts.fssj`.
     pub fn open_journal(root_dir: &Path) -> Result<DurableEffectJournal, DaemonError> {
         let effects_dir = root_dir.join("effects");
-        fs::create_dir_all(&effects_dir).map_err(|err| DaemonError::io("create_effects_dir", err))?;
+        fs::create_dir_all(&effects_dir)
+            .map_err(|err| DaemonError::io("create_effects_dir", err))?;
         DurableEffectJournal::open_exclusive(effects_dir.join("standing_alerts.fssj")).map_err(
             |err| DaemonError::InvalidConfig {
                 detail: format!("failed opening standing alert effect journal: {err}"),
@@ -2296,7 +2330,14 @@ impl StandingAlertDispatcher {
         visual_provider: impl FnMut(&StandingAlertIntent) -> Option<H3VisualAttachment>,
     ) -> StandingAlertDispatchReport {
         self.dispatch_batch_with_authority(
-            engine, journal, vault, dns, entropy, now_ns, is_cancelled, visual_provider,
+            engine,
+            journal,
+            vault,
+            dns,
+            entropy,
+            now_ns,
+            is_cancelled,
+            visual_provider,
             |_, action| Ok(action()),
         )
     }
@@ -2353,7 +2394,8 @@ impl StandingAlertDispatcher {
         while let Some(entry) = self.retry_queue.pop_front() {
             if remaining_budget > 0
                 && entry.next_attempt_ns <= now_ns.0
-                && let Some(owns_probe) = engine.try_claim_slot(&entry.base_intent.rule_id, now_ns.0)
+                && let Some(owns_probe) =
+                    engine.try_claim_slot(&entry.base_intent.rule_id, now_ns.0)
             {
                 if owns_probe {
                     claimed_probes.insert(entry.base_intent.rule_id.clone());
@@ -2574,8 +2616,7 @@ impl StandingAlertDispatcher {
                 report.skipped_trust_error = report.skipped_trust_error.saturating_add(1);
                 continue;
             };
-            let Ok(secret_cx) =
-                build_standing_secret_cx(&self.principal, &dispatch_intent, now_ns)
+            let Ok(secret_cx) = build_standing_secret_cx(&self.principal, &dispatch_intent, now_ns)
             else {
                 engine.record_outcome(
                     &base_intent.rule_id,
@@ -2590,17 +2631,28 @@ impl StandingAlertDispatcher {
 
             let mut trust = Some(trust);
             let mut attempt_once = || {
-                let trust = trust.take().ok_or_else(|| NotifyError::pre_send(
-                    "ERR-NOTIFY-INVALID-001", "standing effect callback invoked more than once",
-                ))?;
+                let trust = trust.take().ok_or_else(|| {
+                    NotifyError::pre_send(
+                        "ERR-NOTIFY-INVALID-001",
+                        "standing effect callback invoked more than once",
+                    )
+                })?;
                 let visual = if dispatch_intent.visual_approval.is_some() {
                     visual_provider(&dispatch_intent)
                 } else {
                     None
                 };
                 dispatch_standing_alert_webhook_cancellable(
-                    journal, &dispatch_intent, trust, visual, secret_store, &secret_cx,
-                    dns, entropy, now_ns, Some(is_cancelled),
+                    journal,
+                    &dispatch_intent,
+                    trust,
+                    visual,
+                    secret_store,
+                    &secret_cx,
+                    dns,
+                    entropy,
+                    now_ns,
+                    Some(is_cancelled),
                 )
             };
             let outcome = match with_authority(&dispatch_intent, &mut attempt_once) {
@@ -2740,8 +2792,12 @@ pub fn build_standing_secret_cx(
 ) -> Result<SecretAccessCx, NotifyError> {
     let url = ValidatedHttpsUrl::parse_production(&intent.webhook_url)?;
     let endpoint_scope = url.canonical_endpoint_scope();
-    let scope = SecretScope::new(AdapterFamily::AlertWebhook, &intent.target_id, &endpoint_scope)
-        .map_err(|_| NotifyError::pre_send("ERR-NOTIFY-VAULT-001", "invalid AlertWebhook scope"))?;
+    let scope = SecretScope::new(
+        AdapterFamily::AlertWebhook,
+        &intent.target_id,
+        &endpoint_scope,
+    )
+    .map_err(|_| NotifyError::pre_send("ERR-NOTIFY-VAULT-001", "invalid AlertWebhook scope"))?;
     let budgets = BudgetVector::builder()
         .bytes(65_536)
         .build()
@@ -2759,7 +2815,9 @@ pub fn build_standing_secret_cx(
         anchor_universe: intent.event_root,
         generation: 1,
     })
-    .map_err(|_| NotifyError::pre_send("ERR-NOTIFY-VAULT-001", "invalid secret ContextAuthority"))?;
+    .map_err(|_| {
+        NotifyError::pre_send("ERR-NOTIFY-VAULT-001", "invalid secret ContextAuthority")
+    })?;
     SecretAccessCx::new(authority, scope, now)
         .map_err(|_| NotifyError::pre_send("ERR-NOTIFY-VAULT-001", "invalid SecretAccessCx"))
 }

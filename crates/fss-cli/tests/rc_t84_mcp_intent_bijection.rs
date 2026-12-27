@@ -180,10 +180,8 @@ fn tiny_jpeg(frame_idx: u8) -> TestResult<Vec<u8>> {
 impl Fixture {
     fn build(tag: &str) -> TestResult<Self> {
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "fss-rc-t84-{tag}-{}-{seq}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("fss-rc-t84-{tag}-{}-{seq}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir)?;
         let root = dir.join("deploy");
@@ -652,7 +650,9 @@ fn rc_t84_cli_and_mcp_lifecycle_cross_intent_and_cap_denial() -> TestResult {
         &cli_pm_approval,
     ])?;
     if commit_code != 0 {
-        return Err(format!("CLI privacy-mask commit failed ({commit_code}): {cli_commit_err}").into());
+        return Err(
+            format!("CLI privacy-mask commit failed ({commit_code}): {cli_commit_err}").into(),
+        );
     }
     let commit_env = parse_mcp_reply(&cli_commit_out)?;
     if field(&commit_env, "outcome").and_then(Value::text) != Some("ok") {
@@ -705,12 +705,14 @@ fn rc_t84_cli_and_mcp_lifecycle_cross_intent_and_cap_denial() -> TestResult {
     let stale_ret_commit = format!(
         r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"commit","arguments":{{"intent":"retention-policy","sensor":"sensor:front-door","enabled":true,"retain_for_ns":86400000000000,"attested_earliest_ns":1700000000000000000,"attested_latest_ns":1700000001000000000,"reason":"30d ring policy","approval_digest":"{stale_ret_approval}"}}}}}}"#
     );
-    let first_commits = run_mcp_session(&fix.root, false, ALL_CAPS, &[hold_commit, stale_ret_commit])?;
+    let first_commits =
+        run_mcp_session(&fix.root, false, ALL_CAPS, &[hold_commit, stale_ret_commit])?;
     let hold_env = parse_tool_envelope(first_commits.get(1).ok_or("missing hold commit reply")?)?;
     if field(&hold_env, "outcome").and_then(Value::text) != Some("ok") {
         return Err(format!("MCP commit failed for evidence-hold: {hold_env:?}").into());
     }
-    let stale_ret_env = parse_tool_envelope(first_commits.get(2).ok_or("missing stale ret reply")?)?;
+    let stale_ret_env =
+        parse_tool_envelope(first_commits.get(2).ok_or("missing stale ret reply")?)?;
     if field(&stale_ret_env, "errorId").and_then(Value::text) != Some(ERR_APPROVAL_MISMATCH) {
         return Err(format!(
             "stale retention-policy approval after anchor advance must fail with {ERR_APPROVAL_MISMATCH}: got {stale_ret_env:?}"
@@ -720,8 +722,11 @@ fn rc_t84_cli_and_mcp_lifecycle_cross_intent_and_cap_denial() -> TestResult {
 
     // Re-preview retention-policy at the fresh anchor and commit it cleanly.
     let fresh_ret_previews = run_mcp_session(&fix.root, false, ALL_CAPS, &[ret_plan])?;
-    let fresh_ret_preview =
-        parse_tool_envelope(fresh_ret_previews.get(1).ok_or("missing fresh ret preview")?)?;
+    let fresh_ret_preview = parse_tool_envelope(
+        fresh_ret_previews
+            .get(1)
+            .ok_or("missing fresh ret preview")?,
+    )?;
     let fresh_ret_approval = field(&fresh_ret_preview, "payload")
         .and_then(|p| field(p, "approvalDigest"))
         .and_then(Value::text)
@@ -780,16 +785,12 @@ fn rc_t84_unknown_properties_unimplemented_slots_and_negative_corpus() -> TestRe
             slot,
         ])?;
         if cli_code == 0 {
-            return Err(format!("CLI plan unexpectedly accepted unimplemented intent `{slot}`").into());
+            return Err(
+                format!("CLI plan unexpectedly accepted unimplemented intent `{slot}`").into(),
+            );
         }
-        let (cli_commit_code, _, cli_commit_err) = run_cli(&[
-            "commit",
-            "--json",
-            "--root",
-            root_str,
-            "--intent",
-            slot,
-        ])?;
+        let (cli_commit_code, _, cli_commit_err) =
+            run_cli(&["commit", "--json", "--root", root_str, "--intent", slot])?;
         if cli_commit_code == 0 || !cli_commit_err.contains("not yet implemented") {
             return Err(format!(
                 "CLI commit did not fail closed with reserved-intent error for `{slot}`: code={cli_commit_code} err={cli_commit_err}"
@@ -976,12 +977,12 @@ fn rc_t84_unknown_properties_unimplemented_slots_and_negative_corpus() -> TestRe
         principal_id,
         r#"{"intent":"export"}"#,
     );
-    let env_bad_out = fss_cli::envelope_dispatch::dispatch_envelope_json(
-        &env_authority,
-        &env_bad_spec.to_json(),
-    );
+    let env_bad_out =
+        fss_cli::envelope_dispatch::dispatch_envelope_json(&env_authority, &env_bad_spec.to_json());
     if env_bad_out.exit_identity == fss_cli::error::ExitIdentity::SUCCESS {
-        return Err("fss/1 envelope_dispatch unexpectedly accepted unimplemented intent `export`".into());
+        return Err(
+            "fss/1 envelope_dispatch unexpectedly accepted unimplemented intent `export`".into(),
+        );
     }
 
     audit.log(

@@ -148,7 +148,9 @@ fn rc_t05_bocpd_detects_blackout_cadence_drop_and_clock_skew_under_5s_and_resets
             prev = Some(ts);
             if let Some(ev) = evs.iter().find(|e| e.kind == SensorRegimeKind::Luminance) {
                 if ev.hypothesis.is_event_evidence {
-                    return Err("luminance BOCPD hypothesis must keep is_event_evidence == false".into());
+                    return Err(
+                        "luminance BOCPD hypothesis must keep is_event_evidence == false".into(),
+                    );
                 }
                 detected_luma = true;
                 break;
@@ -156,7 +158,11 @@ fn rc_t05_bocpd_detects_blackout_cadence_drop_and_clock_skew_under_5s_and_resets
         }
         let dt_ns = ts - fault_start;
         if !detected_luma || dt_ns > 5_000_000_000 {
-            return Err(format!("optical blackout not detected within 5s: detected={detected_luma} dt_ms={}", dt_ns / 1_000_000).into());
+            return Err(format!(
+                "optical blackout not detected within 5s: detected={detected_luma} dt_ms={}",
+                dt_ns / 1_000_000
+            )
+            .into());
         }
     }
 
@@ -183,7 +189,9 @@ fn rc_t05_bocpd_detects_blackout_cadence_drop_and_clock_skew_under_5s_and_resets
             prev = Some(ts);
             if let Some(ev) = evs.iter().find(|e| e.kind == SensorRegimeKind::Cadence) {
                 if ev.hypothesis.is_event_evidence {
-                    return Err("cadence BOCPD hypothesis must keep is_event_evidence == false".into());
+                    return Err(
+                        "cadence BOCPD hypothesis must keep is_event_evidence == false".into(),
+                    );
                 }
                 detected_cad = true;
                 break;
@@ -191,7 +199,11 @@ fn rc_t05_bocpd_detects_blackout_cadence_drop_and_clock_skew_under_5s_and_resets
         }
         let dt_ns = ts - fault_start;
         if !detected_cad || dt_ns > 5_000_000_000 {
-            return Err(format!("10x cadence drop not detected within 5s: detected={detected_cad} dt_ms={}", dt_ns / 1_000_000).into());
+            return Err(format!(
+                "10x cadence drop not detected within 5s: detected={detected_cad} dt_ms={}",
+                dt_ns / 1_000_000
+            )
+            .into());
         }
     }
 
@@ -212,9 +224,13 @@ fn rc_t05_bocpd_detects_blackout_cadence_drop_and_clock_skew_under_5s_and_resets
         }
         // Inject +15s skew then -15s skew (sustained skew burst triggers cadence BOCPD without error).
         let mut skew_detected = false;
-        for (idx, delta_ns) in [15_000_000_000_i128, -15_000_000_000_i128, 15_000_000_000_i128]
-            .iter()
-            .enumerate()
+        for (idx, delta_ns) in [
+            15_000_000_000_i128,
+            -15_000_000_000_i128,
+            15_000_000_000_i128,
+        ]
+        .iter()
+        .enumerate()
         {
             ts += *delta_ns;
             let frame = synthetic_frame(&sid, 20 + idx as u64, ts, 120)?;

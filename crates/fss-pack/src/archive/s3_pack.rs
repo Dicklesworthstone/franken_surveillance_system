@@ -76,8 +76,9 @@ impl ColdObjectLockPolicy {
     pub fn new(mode: ColdObjectLockMode, retain_until_utc: &str) -> Result<Self, PackError> {
         let Some(retain_until_unix_s) = parse_iso8601_utc_second(retain_until_utc) else {
             return Err(PackError::InvalidConfig {
-                detail: "invalid Object Lock retain-until timestamp (expected YYYY-MM-DDTHH:MM:SSZ)"
-                    .to_owned(),
+                detail:
+                    "invalid Object Lock retain-until timestamp (expected YYYY-MM-DDTHH:MM:SSZ)"
+                        .to_owned(),
             });
         };
         Ok(Self {
@@ -464,8 +465,7 @@ impl ColdS3Endpoint {
             });
         };
         if port == 0
-            || pinned_peer
-                .is_some_and(|addr| addr.port() != port || is_forbidden_ip(addr.ip()))
+            || pinned_peer.is_some_and(|addr| addr.port() != port || is_forbidden_ip(addr.ip()))
             || !validate_region(region)
             || !is_valid_bucket_name(bucket)
             || trust_binding.algorithm() != DigestAlgorithm::Sha256
@@ -706,15 +706,17 @@ impl ColdS3Endpoint {
                 };
                 if !bucket_ok {
                     return Err(PackError::InvalidConfig {
-                        detail: "bucket name is incompatible with virtual-hosted S3 DNS/TLS addressing"
-                            .to_owned(),
+                        detail:
+                            "bucket name is incompatible with virtual-hosted S3 DNS/TLS addressing"
+                                .to_owned(),
                     });
                 }
                 let base_lower = self.base_host.to_ascii_lowercase();
                 if !is_valid_dns_hostname(&base_lower) {
                     return Err(PackError::InvalidConfig {
-                        detail: "base host is not a valid DNS name for virtual-hosted S3 addressing"
-                            .to_owned(),
+                        detail:
+                            "base host is not a valid DNS name for virtual-hosted S3 addressing"
+                                .to_owned(),
                     });
                 }
                 let vhost = format!("{}.{base_lower}", self.bucket);
@@ -725,7 +727,8 @@ impl ColdS3Endpoint {
                 }
                 let (new_transport, new_host) = match self.transport {
                     ColdEndpointTransport::PlaintextLocal { peer } => {
-                        let new_host = format!("{}.{}", self.bucket, self.host.to_ascii_lowercase());
+                        let new_host =
+                            format!("{}.{}", self.bucket, self.host.to_ascii_lowercase());
                         if new_host.len() > 253 {
                             return Err(PackError::InvalidConfig {
                                 detail: "virtual-hosted S3 Host header exceeds 253 bytes"
@@ -1703,8 +1706,14 @@ mod tests {
             )
             .is_err()
         );
-        for bad_host in ["[s3.example.com]", "[127.0.0.1]", "0.0.0.0", "::", "224.0.0.1", "ff02::1"]
-        {
+        for bad_host in [
+            "[s3.example.com]",
+            "[127.0.0.1]",
+            "0.0.0.0",
+            "::",
+            "224.0.0.1",
+            "ff02::1",
+        ] {
             assert!(
                 ColdS3Endpoint::new_https_approved(
                     ColdProviderKind::AwsS3,
@@ -1756,8 +1765,12 @@ mod tests {
         );
 
         // Past retention date refused.
-        let past = ColdObjectLockPolicy::new(ColdObjectLockMode::Compliance, "2020-01-01T00:00:00Z")?;
-        assert!(past.ensure_in_future(TimestampNs(1_760_000_000_000_000_000)).is_err());
+        let past =
+            ColdObjectLockPolicy::new(ColdObjectLockMode::Compliance, "2020-01-01T00:00:00Z")?;
+        assert!(
+            past.ensure_in_future(TimestampNs(1_760_000_000_000_000_000))
+                .is_err()
+        );
         let future =
             ColdObjectLockPolicy::new(ColdObjectLockMode::Compliance, "2030-01-01T00:00:00Z")?;
         future.ensure_in_future(TimestampNs(1_760_000_000_000_000_000))?;
@@ -1902,7 +1915,8 @@ mod tests {
         let secret = SecretBytes::from_slice(b"secret-key-material-0123456789")?;
         let creds = ColdS3Credentials::new("AKIAEXAMPLE123", secret, None, scope)?;
         let transport = S3CompatiblePackTransport::new(r2_ep, creds, ColdS3Limits::default())?;
-        let lock = ColdObjectLockPolicy::new(ColdObjectLockMode::Compliance, "2030-01-01T00:00:00Z")?;
+        let lock =
+            ColdObjectLockPolicy::new(ColdObjectLockMode::Compliance, "2030-01-01T00:00:00Z")?;
         assert!(transport.with_object_lock(lock).is_err());
         Ok(())
     }

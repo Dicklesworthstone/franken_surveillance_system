@@ -43,10 +43,8 @@ struct TempDir {
 impl TempDir {
     fn new(tag: &str) -> TestResult<Self> {
         let seq = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "fss-rc-t20-{tag}-{}-{seq}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("fss-rc-t20-{tag}-{}-{seq}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path)?;
         Ok(Self { path })
@@ -183,7 +181,10 @@ fn assert_snapshot_matches_clean_rebuild(
     assert_eq!(inc.redundant_zones, oracle.redundant_zones);
     assert_eq!(inc.single_point_sensors, oracle.single_point_sensors);
     assert_eq!(inc.bridge_uplink_sensors, oracle.bridge_uplink_sensors);
-    assert_eq!(inc.zone_immediate_dominators, oracle.zone_immediate_dominators);
+    assert_eq!(
+        inc.zone_immediate_dominators,
+        oracle.zone_immediate_dominators
+    );
     assert_eq!(inc.zone_min_cuts, oracle.zone_min_cuts);
     Ok(())
 }
@@ -342,7 +343,9 @@ fn test_01_fault_matrix_atomicity_invalidation_and_never_licenses_negative_read(
             observed_disposition: "stale_old_inputs_preserved",
             wall_time_ms: t0.elapsed().as_millis() as u64,
             peak_bytes: snap1.peak_working_bytes,
-            work_operations: snap1.bridge_operations + snap1.dominators_operations + snap1.min_cut_operations,
+            work_operations: snap1.bridge_operations
+                + snap1.dominators_operations
+                + snap1.min_cut_operations,
             leaked_obligations: 0,
             exit_identity: "EXIT-OK-000",
         })?;
@@ -429,7 +432,9 @@ fn test_01_fault_matrix_atomicity_invalidation_and_never_licenses_negative_read(
             observed_disposition: "stale_then_converged",
             wall_time_ms: t0.elapsed().as_millis() as u64,
             peak_bytes: snap.peak_working_bytes,
-            work_operations: snap.bridge_operations + snap.dominators_operations + snap.min_cut_operations,
+            work_operations: snap.bridge_operations
+                + snap.dominators_operations
+                + snap.min_cut_operations,
             leaked_obligations: 0,
             exit_identity: "EXIT-OK-000",
         })?;
@@ -621,7 +626,9 @@ fn test_01_fault_matrix_atomicity_invalidation_and_never_licenses_negative_read(
             observed_disposition: "stale_then_rebuilt",
             wall_time_ms: t0.elapsed().as_millis() as u64,
             peak_bytes: snap.peak_working_bytes,
-            work_operations: snap.bridge_operations + snap.dominators_operations + snap.min_cut_operations,
+            work_operations: snap.bridge_operations
+                + snap.dominators_operations
+                + snap.min_cut_operations,
             leaked_obligations: 0,
             exit_identity: "EXIT-OK-000",
         })?;
@@ -781,8 +788,7 @@ fn test_02_seeded_supervisor_add_retract_schedule_witness_parity_and_empty_delta
             }
             // Tick 9: declare a valid privacy mask on cam-a & restore cam-a and cam-b!
             9 => {
-                let mask_a =
-                    PrivacyMaskPolicy::new(sensors[0].clone(), [32, 32], &[[0, 0, 8, 8]])?;
+                let mask_a = PrivacyMaskPolicy::new(sensors[0].clone(), [32, 32], &[[0, 0, 8, 8]])?;
                 let _ = supervisor.declare_privacy_mask(&mask_a, now_ns)?;
                 ctrls[0].restore_camera();
                 ctrls[1].restore_camera();
@@ -824,20 +830,20 @@ fn test_02_seeded_supervisor_add_retract_schedule_witness_parity_and_empty_delta
                     .iter()
                     .find(|c| c.sensor_id == view.sensor_id)
                     .map_or_else(|| "entry".to_owned(), |c| c.primary_zone.clone());
-                let witness_ok = projection
-                    .get_coverage(&view.sensor_id, &zone)
-                    .is_some_and(|cov| {
-                        cov.status == fss_projection_store::CoverageStatus::Covered
-                            && cov.active_gaps == 0
-                            && cov.health_conflicts == 0
-                    });
+                let witness_ok =
+                    projection
+                        .get_coverage(&view.sensor_id, &zone)
+                        .is_some_and(|cov| {
+                            cov.status == fss_projection_store::CoverageStatus::Covered
+                                && cov.active_gaps == 0
+                                && cov.health_conflicts == 0
+                        });
                 let health_held = view
                     .sensor_health
                     .as_ref()
                     .is_some_and(|h| h.state == fss_daemon::SensorHealthState::Held);
-                let active = view.state == fss_daemon::SensorState::Streaming
-                    && !health_held
-                    && witness_ok;
+                let active =
+                    view.state == fss_daemon::SensorState::Streaming && !health_held && witness_ok;
                 (sid, zone, active)
             })
             .collect();
@@ -892,17 +898,21 @@ fn test_02_seeded_supervisor_add_retract_schedule_witness_parity_and_empty_delta
                 verified_successes += 1;
                 last_output_digest = snap.output_digest;
                 max_peak_bytes = max_peak_bytes.max(snap.peak_working_bytes);
-                total_ops += snap.bridge_operations
-                    + snap.dominators_operations
-                    + snap.min_cut_operations;
+                total_ops +=
+                    snap.bridge_operations + snap.dominators_operations + snap.min_cut_operations;
             }
             CoverageTopologyReadState::Unknown => {
-                return Err(format!("step {step}: unexpected Unknown with 3 declared cameras").into());
+                return Err(
+                    format!("step {step}: unexpected Unknown with 3 declared cameras").into(),
+                );
             }
         }
     }
 
-    assert!(saw_stale_after_fault, "must have observed Stale after tick 5 injected fault");
+    assert!(
+        saw_stale_after_fault,
+        "must have observed Stale after tick 5 injected fault"
+    );
     assert!(
         saw_empty_delta_recovery,
         "must have recovered bit-for-bit on tick 6 identical-input retry"

@@ -85,10 +85,18 @@ impl ScrubObservationVerdict {
     /// Stable external label.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
-        match self { Self::Clean => "clean", Self::Degraded => "degraded", Self::Failed => "failed" }
+        match self {
+            Self::Clean => "clean",
+            Self::Degraded => "degraded",
+            Self::Failed => "failed",
+        }
     }
     const fn tag(self) -> u8 {
-        match self { Self::Clean => 1, Self::Degraded => 2, Self::Failed => 3 }
+        match self {
+            Self::Clean => 1,
+            Self::Degraded => 2,
+            Self::Failed => 3,
+        }
     }
 }
 
@@ -279,7 +287,8 @@ impl ControlPostcondition {
             cycle_completed: true,
             verified_fraction_ppm: 1_000_000,
             ..
-        } = self {
+        } = self
+        {
             return true;
         }
         matches!(
@@ -352,18 +361,29 @@ impl ControlPostcondition {
                 check_digest(*liveness_digest)?;
             }
             Self::ProbeUnavailable { .. } => {}
-            Self::ProbeEvaluated { batch_digest, frames, inferred_frames, .. } => {
+            Self::ProbeEvaluated {
+                batch_digest,
+                frames,
+                inferred_frames,
+                ..
+            } => {
                 check_digest(*batch_digest)?;
                 if *frames == 0 || *frames > 4_096 || *inferred_frames > *frames {
                     return Err(ContractError::InvalidIdentifier);
                 }
             }
             Self::ScrubPassObserved {
-                report_digest, cycle_number, cycle_completed,
-                verified_fraction_ppm, verdict, findings, ..
+                report_digest,
+                cycle_number,
+                cycle_completed,
+                verified_fraction_ppm,
+                verdict,
+                findings,
+                ..
             } => {
                 check_digest(*report_digest)?;
-                if *cycle_number == 0 || *verified_fraction_ppm > 1_000_000
+                if *cycle_number == 0
+                    || *verified_fraction_ppm > 1_000_000
                     || (*verdict == ScrubObservationVerdict::Clean
                         && (!*cycle_completed || *verified_fraction_ppm != 1_000_000))
                     || (*verdict == ScrubObservationVerdict::Failed && *findings == 0)
@@ -428,9 +448,14 @@ impl ControlOutcomeReceipt {
         {
             return Err(ContractError::InvalidIdentifier);
         }
-        if let ControlPostcondition::CameraStopped { liveness_commit_sequence, .. }
-            | ControlPostcondition::CameraStartConnected { liveness_commit_sequence, .. } =
-                &self.postcondition
+        if let ControlPostcondition::CameraStopped {
+            liveness_commit_sequence,
+            ..
+        }
+        | ControlPostcondition::CameraStartConnected {
+            liveness_commit_sequence,
+            ..
+        } = &self.postcondition
             && *liveness_commit_sequence > self.observed_commit_sequence
         {
             return Err(ContractError::InvalidIdentifier);
@@ -452,7 +477,8 @@ impl ControlOutcomeReceipt {
             return Err(ContractError::InvalidIdentifier);
         }
         if (self.postcondition.operation() != BoundedControlOp::ProbeDetect
-            && self.postcondition.operation().requires_camera_id() != self.target_camera_id.is_some())
+            && self.postcondition.operation().requires_camera_id()
+                != self.target_camera_id.is_some())
             || self.target_camera_id.as_deref().is_some_and(|target| {
                 target.is_empty()
                     || target.len() > MAX_CAMERA_ID_BYTES
@@ -532,20 +558,33 @@ impl ControlOutcomeReceipt {
                 format!("\"reason\":\"{}\"", reason.as_str())
             }
             ControlPostcondition::ProbeEvaluated {
-                batch_digest, frames, inferred_frames, detections, decisions,
+                batch_digest,
+                frames,
+                inferred_frames,
+                detections,
+                decisions,
             } => format!(
                 "\"batch_digest\":\"{}\",\"frames\":{frames},\"inferred_frames\":{inferred_frames},\"detections\":{detections},\"decisions\":{decisions},\"physical_event_verified\":false",
                 batch_digest.to_text()
             ),
             ControlPostcondition::ScrubPassObserved {
-                report_digest, cycle_number, cycle_completed, verified_fraction_ppm,
-                verdict, verified_objects, findings,
+                report_digest,
+                cycle_number,
+                cycle_completed,
+                verified_fraction_ppm,
+                verdict,
+                verified_objects,
+                findings,
             } => format!(
                 "\"report_digest\":\"{}\",\"cycle_number\":{cycle_number},\"cycle_completed\":{cycle_completed},\"verified_fraction_ppm\":{verified_fraction_ppm},\"verdict\":\"{}\",\"verified_objects\":{verified_objects},\"findings\":{findings}",
-                report_digest.to_text(), verdict.as_str()
+                report_digest.to_text(),
+                verdict.as_str()
             ),
             ControlPostcondition::CameraStartConnected {
-                stream_generation, already_active, liveness_digest, liveness_commit_sequence,
+                stream_generation,
+                already_active,
+                liveness_digest,
+                liveness_commit_sequence,
             } => format!(
                 "\"stream_generation\":{stream_generation},\"already_active\":{already_active},\"liveness_digest\":\"{}\",\"liveness_commit_sequence\":{liveness_commit_sequence},\"continuity_verified\":false",
                 liveness_digest.to_text()
@@ -640,7 +679,10 @@ impl CanonicalEncode for ControlOutcomeReceipt {
             }
             ControlPostcondition::CameraStopUnavailable => encoder.tag(7),
             ControlPostcondition::CameraStartConnected {
-                stream_generation, already_active, liveness_digest, liveness_commit_sequence,
+                stream_generation,
+                already_active,
+                liveness_digest,
+                liveness_commit_sequence,
             } => {
                 encoder.tag(8);
                 encoder.u64(*stream_generation);
@@ -651,7 +693,11 @@ impl CanonicalEncode for ControlOutcomeReceipt {
             ControlPostcondition::CameraStartUnavailable => encoder.tag(9),
             ControlPostcondition::CameraStartPending => encoder.tag(10),
             ControlPostcondition::ProbeEvaluated {
-                batch_digest, frames, inferred_frames, detections, decisions,
+                batch_digest,
+                frames,
+                inferred_frames,
+                detections,
+                decisions,
             } => {
                 encoder.tag(12);
                 encoder.digest(*batch_digest);
@@ -665,8 +711,13 @@ impl CanonicalEncode for ControlOutcomeReceipt {
                 encoder.tag(reason.tag());
             }
             ControlPostcondition::ScrubPassObserved {
-                report_digest, cycle_number, cycle_completed, verified_fraction_ppm,
-                verdict, verified_objects, findings,
+                report_digest,
+                cycle_number,
+                cycle_completed,
+                verified_fraction_ppm,
+                verdict,
+                verified_objects,
+                findings,
             } => {
                 encoder.tag(11);
                 encoder.digest(*report_digest);
@@ -790,12 +841,15 @@ impl CanonicalDecode for ControlOutcomeReceipt {
                     _ => return Err(ContractError::InvalidIdentifier),
                 };
                 ControlPostcondition::ScrubPassObserved {
-                    report_digest, cycle_number, cycle_completed,
-                    verified_fraction_ppm, verdict,
+                    report_digest,
+                    cycle_number,
+                    cycle_completed,
+                    verified_fraction_ppm,
+                    verdict,
                     verified_objects: decoder.u64()?,
                     findings: decoder.u64()?,
                 }
-            },
+            }
             _ => return Err(ContractError::InvalidIdentifier),
         };
         let result = Self {

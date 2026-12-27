@@ -108,7 +108,11 @@ impl PackStore {
         check()?;
         let budget = read_budget(max_objects, max_read_bytes)?;
         let (source, record) = Offline::open(
-            source_root, root_id, Some(expected_record), &budget, &mut check,
+            source_root,
+            root_id,
+            Some(expected_record),
+            &budget,
+            &mut check,
         )?;
         self.copy_verified_replica(&source, record, max_objects, &budget, &mut check)
     }

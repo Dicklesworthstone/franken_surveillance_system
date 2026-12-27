@@ -104,8 +104,9 @@ fn make_procedural_row(id: &str, anchor: &LedgerAnchor) -> TestResult<MemoryRow>
         level: MemoryLevel::Procedural,
         kind: MemoryKind::Runbook,
         state: MemoryLifecycleState::Accepted,
-        statement: "Restart adapter immediately upon packet drop without sealing staged media root."
-            .to_owned(),
+        statement:
+            "Restart adapter immediately upon packet drop without sealing staged media root."
+                .to_owned(),
         provenance: ProvenanceClass::Remembered,
         knowledge_state: KnowledgeState::Estimated,
         scope: ApplicabilityScope {
@@ -213,7 +214,8 @@ fn fss_172_integer_decay_oracle_parity_monotonicity_ttl_and_asymmetry_property()
         })?);
     }
     let refs: Vec<&MemoryOutcomeFeedback> = many_helpful.iter().collect();
-    let rep_capped = evaluate_decayed_confidence(&row, &refs, TimestampNs(10 * NS_PER_DAY), &policy)?;
+    let rep_capped =
+        evaluate_decayed_confidence(&row, &refs, TimestampNs(10 * NS_PER_DAY), &policy)?;
     assert_eq!(rep_capped.helpful_boost_bps, policy.max_helpful_boost_bps);
     assert_eq!(rep_capped.effective_confidence_bps, 9_500); // 8_000 + 1_500 cap (not 10_000!)
 
@@ -232,7 +234,8 @@ fn fss_172_integer_decay_oracle_parity_monotonicity_ttl_and_asymmetry_property()
     })?;
     let mut mixed = refs;
     mixed.push(&one_harm);
-    let rep_harm = evaluate_decayed_confidence(&row, &mixed, TimestampNs(10 * NS_PER_DAY), &policy)?;
+    let rep_harm =
+        evaluate_decayed_confidence(&row, &mixed, TimestampNs(10 * NS_PER_DAY), &policy)?;
     assert_eq!(rep_harm.helpful_boost_bps, 0);
     assert_eq!(rep_harm.harmful_penalty_bps, 3_000); // 1_500 * Moderate(2)
     assert_eq!(rep_harm.effective_confidence_bps, 5_000); // 8_000 - 3_000!
@@ -361,7 +364,10 @@ fn fss_172_trauma_guard_escalation_immutable_antipattern_inversion_and_fssinv01_
     assert!(!receipt.mutates_policy_or_truth);
     assert_eq!(receipt.antipattern_row.kind, MemoryKind::AntiPattern);
     assert!(receipt.antipattern_row.freshness.trauma_inverted);
-    assert_eq!(receipt.antipattern_row.provenance, ProvenanceClass::Remembered);
+    assert_eq!(
+        receipt.antipattern_row.provenance,
+        ProvenanceClass::Remembered
+    );
     assert_eq!(
         receipt.antipattern_row.supersedes.as_deref(),
         Some("mem:restart-unsealed-rule")
@@ -411,7 +417,10 @@ fn fss_172_trauma_guard_escalation_immutable_antipattern_inversion_and_fssinv01_
     // Durable FSS-109 FSSINV01 v1 wire roundtrip + 4 tamper/fault refusals!
     let wire = receipt.to_wire_bytes()?;
     assert_eq!(&wire[..8], &ANTIPATTERN_INVERSION_MAGIC);
-    assert_eq!(AntiPatternInversionReceipt::from_wire_bytes(&wire)?, receipt);
+    assert_eq!(
+        AntiPatternInversionReceipt::from_wire_bytes(&wire)?,
+        receipt
+    );
 
     let mut bad_magic = wire.clone();
     bad_magic[0] = b'!';

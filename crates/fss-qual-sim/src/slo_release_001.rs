@@ -275,7 +275,9 @@ pub struct ReleasePublicationAuthority {
 
 impl ReleasePublicationAuthority {
     /// Validates authority for disposable local matrix publication (never public network egress).
-    pub fn validate_for_disposable_publication(&self) -> Result<ContentDigest, ReleaseQualificationError> {
+    pub fn validate_for_disposable_publication(
+        &self,
+    ) -> Result<ContentDigest, ReleaseQualificationError> {
         if self.rehearsal_only {
             return Err(ReleaseQualificationError::AuthorityRefused(
                 "local rehearsal can prove refusal only and cannot authorize publication"
@@ -590,7 +592,10 @@ impl ReleaseMatrixReceiptRecord {
             ("version", self.version.as_str()),
             ("source_commit", self.source_commit.as_str()),
             ("source_tree", self.source_tree.as_str()),
-            ("sibling_closure_digest", self.sibling_closure_digest.as_str()),
+            (
+                "sibling_closure_digest",
+                self.sibling_closure_digest.as_str(),
+            ),
             ("toolchain", self.toolchain.as_str()),
         ] {
             if val.trim().is_empty() || val.chars().any(char::is_control) {
@@ -1091,8 +1096,9 @@ pub fn run_reference_slo_release_001_campaign(
         ));
     }
     let _ = fs::remove_dir_all(disposable_root);
-    fs::create_dir_all(disposable_root)
-        .map_err(|e| ReleaseQualificationError::Publication(format!("create disposable_root: {e}")))?;
+    fs::create_dir_all(disposable_root).map_err(|e| {
+        ReleaseQualificationError::Publication(format!("create disposable_root: {e}"))
+    })?;
 
     let commit_hex = deterministic_hex_40(seed, 1);
     let tree_hex = deterministic_hex_40(seed, 2);
@@ -1104,9 +1110,8 @@ pub fn run_reference_slo_release_001_campaign(
     let cargo_lock_bytes = format!("# deterministic-cargo-lock-seed-{seed}\n").into_bytes();
     let cargo_lock_hex = raw_sha256_hex(&cargo_lock_bytes);
     let cargo_lock_digest = format!("sha256:{cargo_lock_hex}");
-    let signing_key_commitment = ContentDigest::sha256(
-        format!("release-signing-key-commitment-seed-{seed}").as_bytes(),
-    );
+    let signing_key_commitment =
+        ContentDigest::sha256(format!("release-signing-key-commitment-seed-{seed}").as_bytes());
 
     let auth = ReleasePublicationAuthority {
         release_authority_digest: Some(ContentDigest::sha256(
@@ -1130,11 +1135,7 @@ pub fn run_reference_slo_release_001_campaign(
         now,
     )?;
     let (native_builds, native_stages, native_payloads, build_ms, smoke_ms) =
-        build_native_target_artifacts(
-            &commit_hex,
-            &cargo_lock_hex,
-            seed,
-        )?;
+        build_native_target_artifacts(&commit_hex, &cargo_lock_hex, seed)?;
     let stage_digests: Vec<ContentDigest> = native_stages
         .values()
         .map(|s| {
@@ -1166,7 +1167,9 @@ pub fn run_reference_slo_release_001_campaign(
             regime_id: "rehearsal_cannot_authorize_publication".to_owned(),
             expected_disposition: "refused".to_owned(),
             observed_disposition: if refused { "refused" } else { "admitted" }.to_owned(),
-            outcome_class: ReleaseOutcomeClass::OfflineRehearsalOnly.as_str().to_owned(),
+            outcome_class: ReleaseOutcomeClass::OfflineRehearsalOnly
+                .as_str()
+                .to_owned(),
             zero_public_side_effects: true,
             published_root_visible: false,
             exit_identity: res.err().map_or("UNEXPECTED_OK", |e| e.code()).to_owned(),
@@ -1191,7 +1194,12 @@ pub fn run_reference_slo_release_001_campaign(
         regimes.push(ReleaseRegimeRecord {
             regime_id: "no_controlled_hosts_leaves_unqualified".to_owned(),
             expected_disposition: "unqualified".to_owned(),
-            observed_disposition: if unqualified { "unqualified" } else { "admitted" }.to_owned(),
+            observed_disposition: if unqualified {
+                "unqualified"
+            } else {
+                "admitted"
+            }
+            .to_owned(),
             outcome_class: outcome.as_str().to_owned(),
             zero_public_side_effects: true,
             published_root_visible: false,
@@ -1513,7 +1521,8 @@ pub fn run_reference_slo_release_001_campaign(
             .cloned()
             .ok_or_else(|| ReleaseQualificationError::Refused("missing mac build".to_owned()))?;
         swapped_builds.insert("x86_64-unknown-linux-gnu".to_owned(), mac_build);
-        let swap_res = verify_native_target_bindings(&complete_agg, &swapped_builds, &native_stages);
+        let swap_res =
+            verify_native_target_bindings(&complete_agg, &swapped_builds, &native_stages);
         let refused = swap_res.is_err();
         regimes.push(ReleaseRegimeRecord {
             regime_id: "complete_but_cross_platform_swapped_refused".to_owned(),
@@ -1546,14 +1555,12 @@ pub fn run_reference_slo_release_001_campaign(
             && complete_receipts
                 .iter()
                 .all(|r| !r.grants_effect_authority())
-            && native_builds
-                .values()
-                .all(|b| !b.grants_effect_authority())
-            && native_stages
-                .values()
-                .all(|s| !s.grants_effect_authority());
-        let refused = matches!(auth_res, Err(ReleaseQualificationError::AuthorityRefused(_)))
-            && receipts_grant_none;
+            && native_builds.values().all(|b| !b.grants_effect_authority())
+            && native_stages.values().all(|s| !s.grants_effect_authority());
+        let refused = matches!(
+            auth_res,
+            Err(ReleaseQualificationError::AuthorityRefused(_))
+        ) && receipts_grant_none;
         regimes.push(ReleaseRegimeRecord {
             regime_id: "missing_release_authority_refused".to_owned(),
             expected_disposition: "refused".to_owned(),
@@ -1644,9 +1651,8 @@ pub fn run_reference_slo_release_001_campaign(
             .filter(|(d, _)| *d != meta_digest)
             .map(|(d, _)| *d)
             .collect();
-        let manifest =
-            ObjectManifest::new("release_aggregate", child_digests, Some(meta_digest))
-                .map_err(|e| ReleaseQualificationError::Publication(e.to_string()))?;
+        let manifest = ObjectManifest::new("release_aggregate", child_digests, Some(meta_digest))
+            .map_err(|e| ReleaseQualificationError::Publication(e.to_string()))?;
         let slot = SlotName::parse("release-matrix-v0-1-0")
             .map_err(|e| ReleaseQualificationError::Publication(e.to_string()))?;
         let receipt = publisher
@@ -1773,7 +1779,9 @@ pub fn run_reference_slo_release_001_campaign(
         expires_at: TimestampNs(now.0.saturating_add(DEFAULT_RELEASE_VALIDITY_WINDOW_NS)),
         claimed_global_achieved: false,
         bounds: bounds.clone(),
-        offline_outcome: ReleaseOutcomeClass::OfflineRehearsalOnly.as_str().to_owned(),
+        offline_outcome: ReleaseOutcomeClass::OfflineRehearsalOnly
+            .as_str()
+            .to_owned(),
         controlled_native_outcome: ReleaseOutcomeClass::ControlledNativeVerified
             .as_str()
             .to_owned(),
@@ -1843,7 +1851,8 @@ pub fn verify_slo_release_001_goal_017(
     if manifest.offline_outcome != ReleaseOutcomeClass::OfflineRehearsalOnly.as_str() {
         reasons.push("offline_outcome must stay separated as offline_rehearsal_only".to_owned());
     }
-    if manifest.controlled_native_outcome != ReleaseOutcomeClass::ControlledNativeVerified.as_str() {
+    if manifest.controlled_native_outcome != ReleaseOutcomeClass::ControlledNativeVerified.as_str()
+    {
         reasons.push("controlled_native_outcome must be separated".to_owned());
     }
     if manifest.distribution_outcome
@@ -1852,7 +1861,8 @@ pub fn verify_slo_release_001_goal_017(
         reasons.push("distribution_outcome must record disposable cold distribution".to_owned());
     }
     if manifest.unavailable_hosts_observed.is_empty() {
-        reasons.push("unavailable_hosts_observed must record host-absence honesty check".to_owned());
+        reasons
+            .push("unavailable_hosts_observed must record host-absence honesty check".to_owned());
     }
     if manifest.authority_generation != expected_authority_generation {
         reasons.push(format!(
@@ -1890,7 +1900,11 @@ pub fn verify_slo_release_001_goal_017(
             reasons.push(format!("missing lane decision for '{req}'"));
         }
     }
-    if manifest.lane_decisions.iter().any(|l| l.decision != "passed") {
+    if manifest
+        .lane_decisions
+        .iter()
+        .any(|l| l.decision != "passed")
+    {
         reasons.push("non-passing lane decision present in complete matrix".to_owned());
     }
 
@@ -2122,7 +2136,10 @@ fn build_complete_16_lane_receipts(
                 "x86_64-pc-windows-msvc",
                 "host:controlled-native-windows-01",
             ),
-            _ => ("x86_64-unknown-linux-gnu", "host:controlled-native-linux-01"),
+            _ => (
+                "x86_64-unknown-linux-gnu",
+                "host:controlled-native-linux-01",
+            ),
         };
         let cmd_out = format_digest_hex(ContentDigest::sha256(
             format!("lane-output:{lane_id}:{target}:{source_commit}").as_bytes(),
@@ -2408,7 +2425,10 @@ cost_vector = { latency_ms = 60000.0, cpu_millis = 45000.0, bytes = 268435456, s
         assert_eq!(bounds.max_artifact_bytes, 268_435_456);
 
         assert!(matches!(
-            ReleaseProfileBounds::from_registries("[[operation]]\nid = \"COST-OTHER-001\"\n", &json),
+            ReleaseProfileBounds::from_registries(
+                "[[operation]]\nid = \"COST-OTHER-001\"\n",
+                &json
+            ),
             Err(ReleaseQualificationError::MissingProfileBounds(_))
         ));
         let partial_json = "{\"lanes\": [{\"id\": \"QL-POLICY-001\"}]}";
@@ -2498,12 +2518,11 @@ cost_vector = { latency_ms = 60000.0, cpu_millis = 45000.0, bytes = 268435456, s
 
     #[test]
     fn reference_release_campaign_passes_goal_017_verifier_and_rejects_overclaim() {
-        let bounds = ReleaseProfileBounds::from_registries(SAMPLE_COST_TOML, &sample_release_json())
-            .expect("bounds");
-        let dir = std::env::temp_dir().join(format!(
-            "fss-slo-release-001-unit-{}",
-            std::process::id()
-        ));
+        let bounds =
+            ReleaseProfileBounds::from_registries(SAMPLE_COST_TOML, &sample_release_json())
+                .expect("bounds");
+        let dir =
+            std::env::temp_dir().join(format!("fss-slo-release-001-unit-{}", std::process::id()));
         let now = TimestampNs(1_765_600_000_000_000_000);
         let manifest = run_reference_slo_release_001_campaign(
             &bounds,

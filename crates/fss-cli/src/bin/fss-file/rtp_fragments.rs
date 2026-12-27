@@ -16,12 +16,20 @@ pub(super) fn write_report(
     let mut bytes = 0_u64;
     let end = offset.map(|first| first.saturating_add(PAGE_SIZE));
     for receipt in report.retired_fragments() {
-        if offset.zip(end).is_some_and(|(first, end)| (first..end).contains(&count)) {
+        if offset
+            .zip(end)
+            .is_some_and(|(first, end)| (first..end).contains(&count))
+        {
             writeln!(
                 out,
                 "retired_chain={count} generation={} ssrc={} reason={:?} first_sequence={} last_sequence={} packets={} nal_bytes={}",
-                receipt.key.generation, receipt.key.ssrc, receipt.reason,
-                receipt.first_sequence, receipt.last_sequence, receipt.fragments, receipt.byte_len,
+                receipt.key.generation,
+                receipt.key.ssrc,
+                receipt.reason,
+                receipt.first_sequence,
+                receipt.last_sequence,
+                receipt.fragments,
+                receipt.byte_len,
             )?;
         }
         count += 1;

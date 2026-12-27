@@ -263,7 +263,11 @@ impl MultiCameraJoinView {
                     let start_b = Self::quantize_time_bucket(state.window.earliest.0, bucket_ns);
                     let end_b = Self::quantize_time_bucket(state.window.latest.0, bucket_ns);
                     let reason = if state.active_gaps > 0 {
-                        format!("{}:active_gaps={}", state.status.as_str(), state.active_gaps)
+                        format!(
+                            "{}:active_gaps={}",
+                            state.status.as_str(),
+                            state.active_gaps
+                        )
                     } else if state.health_conflicts > 0 {
                         format!(
                             "{}:health_conflicts={}",
@@ -497,10 +501,10 @@ impl MultiCameraJoinView {
             .coverage_gaps
             .iter()
             .filter(|gap| {
-                let sensor_ok = sensor_filter
-                    .is_none_or(|allowed| allowed.contains(&gap.sensor_id.as_str()));
-                let zone_ok = zone_filter
-                    .is_none_or(|allowed| allowed.contains(&gap.zone_id.as_str()));
+                let sensor_ok =
+                    sensor_filter.is_none_or(|allowed| allowed.contains(&gap.sensor_id.as_str()));
+                let zone_ok =
+                    zone_filter.is_none_or(|allowed| allowed.contains(&gap.zone_id.as_str()));
                 let time_ok = time_bucket_range.is_none_or(|(start_b, end_b)| {
                     gap.time_bucket_end >= start_b && gap.time_bucket_start <= end_b
                 });

@@ -28,9 +28,7 @@ use fss_core::json_input::{self, Value};
 use fss_core::{
     CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder, ContentDigest,
 };
-use fss_pack::{
-    DEFAULT_TARGET_PACK_BYTES, DEFAULT_WATERMARK_HARD_PCT, DEFAULT_WATERMARK_SOFT_PCT,
-};
+use fss_pack::{DEFAULT_TARGET_PACK_BYTES, DEFAULT_WATERMARK_HARD_PCT, DEFAULT_WATERMARK_SOFT_PCT};
 
 use crate::manifest::{
     DEFAULT_RETAIN_HOT_NS, DEFAULT_SCRUB_BUDGET_BYTES_PER_TICK, DEFAULT_SITE_RING_CAP_BYTES,
@@ -619,7 +617,8 @@ pub fn resolve_effective_site_config(
         }
     };
 
-    let manifest_text = read_bounded_regular_utf8(&manifest_path, MAX_SITE_MANIFEST_BYTES, "deployment_config")?;
+    let manifest_text =
+        read_bounded_regular_utf8(&manifest_path, MAX_SITE_MANIFEST_BYTES, "deployment_config")?;
     let (deployment_candidates, base_manifest) =
         parse_and_validate_deployment_manifest(&manifest_text)?;
     let base_manifest_digest = base_manifest.digest();
@@ -629,8 +628,7 @@ pub fn resolve_effective_site_config(
     // 6. Optional bounded regular user config file (strict allowlist; zero unknown security keys!).
     let user_candidates = if let Some(user_path) = &req.user_config_path {
         inspected_sources.push(redact_path_fingerprint("user_config", user_path));
-        let user_text =
-            read_bounded_regular_utf8(user_path, MAX_USER_CONFIG_BYTES, "user_config")?;
+        let user_text = read_bounded_regular_utf8(user_path, MAX_USER_CONFIG_BYTES, "user_config")?;
         parse_user_config(&user_text)?
     } else {
         BTreeMap::new()
@@ -651,7 +649,8 @@ pub fn resolve_effective_site_config(
     let rejected_overrides: Vec<RejectedOverrideRecord> = Vec::new();
 
     for key in CanonicalConfigKey::ALL {
-        let mut ordered_candidates: Vec<(ConfigSourceClass, TypedSettingValue, String)> = Vec::new();
+        let mut ordered_candidates: Vec<(ConfigSourceClass, TypedSettingValue, String)> =
+            Vec::new();
 
         if let Some(val) = cli_candidates.get(&key) {
             ordered_candidates.push((
@@ -668,20 +667,20 @@ pub fn resolve_effective_site_config(
             ));
         }
         if let Some(val) = user_candidates.get(&key) {
-            let origin = req
-                .user_config_path
-                .as_deref()
-                .map_or_else(
-                    || "user_config:inline".to_owned(),
-                    |p| redact_path_fingerprint("user_config", p),
-                );
+            let origin = req.user_config_path.as_deref().map_or_else(
+                || "user_config:inline".to_owned(),
+                |p| redact_path_fingerprint("user_config", p),
+            );
             ordered_candidates.push((ConfigSourceClass::UserConfig, val.clone(), origin));
         }
         if let Some(val) = env_candidates.get(&key) {
             ordered_candidates.push((
                 ConfigSourceClass::EnvOverride,
                 val.clone(),
-                format!("env_override:{}", env_name_for_key(key).unwrap_or("FSS_ENV")),
+                format!(
+                    "env_override:{}",
+                    env_name_for_key(key).unwrap_or("FSS_ENV")
+                ),
             ));
         }
 
@@ -952,10 +951,7 @@ pub fn redact_secret_handle_fingerprint(handle: &str) -> String {
 pub fn is_authorized_config_principal(principal: &str) -> bool {
     matches!(
         principal,
-        "principal:owner"
-            | "principal:operator"
-            | "principal:admin"
-            | "principal:local-operator"
+        "principal:owner" | "principal:operator" | "principal:admin" | "principal:local-operator"
     ) || principal.starts_with("principal:owner:")
         || principal.starts_with("principal:operator:")
         || principal.starts_with("principal:admin:")
@@ -1007,7 +1003,9 @@ fn looks_like_plaintext_secret_key(key: &str) -> bool {
         "bearer",
         "credential",
     ];
-    SECRET_KEYS.iter().any(|p| lower.contains(p)) && !lower.ends_with("_handle") && lower != "secret_id"
+    SECRET_KEYS.iter().any(|p| lower.contains(p))
+        && !lower.ends_with("_handle")
+        && lower != "secret_id"
 }
 
 fn read_bounded_regular_utf8(
@@ -1098,7 +1096,13 @@ const ADMITTED_MANIFEST_TOP_KEYS: &[&str] = &[
 
 fn parse_and_validate_deployment_manifest(
     text: &str,
-) -> Result<(BTreeMap<CanonicalConfigKey, TypedSettingValue>, SiteManifest), ConfigExplainError> {
+) -> Result<
+    (
+        BTreeMap<CanonicalConfigKey, TypedSettingValue>,
+        SiteManifest,
+    ),
+    ConfigExplainError,
+> {
     let val = json_input::parse(text).map_err(|_| {
         ConfigExplainError::new(
             ERR_CONFIG_VALIDATION,
@@ -1322,35 +1326,47 @@ fn parse_json_typed_value(
         | CanonicalConfigKey::PackTargetBytes
         | CanonicalConfigKey::ScrubBudgetBytesPerTick
         | CanonicalConfigKey::RetainHotNs => {
-            let n = val.integer().and_then(|v| u64::try_from(v).ok()).ok_or_else(|| {
-                ConfigExplainError::new(
-                    ERR_CONFIG_VALIDATION,
-                    format!("invalid unsigned integer value for `{}`", key.canonical_path()),
-                    "supply a non-negative integer within the setting's valid range",
-                )
-            })?;
+            let n = val
+                .integer()
+                .and_then(|v| u64::try_from(v).ok())
+                .ok_or_else(|| {
+                    ConfigExplainError::new(
+                        ERR_CONFIG_VALIDATION,
+                        format!(
+                            "invalid unsigned integer value for `{}`",
+                            key.canonical_path()
+                        ),
+                        "supply a non-negative integer within the setting's valid range",
+                    )
+                })?;
             Ok(TypedSettingValue::U64(n))
         }
         CanonicalConfigKey::SoftWatermarkPct | CanonicalConfigKey::HardWatermarkPct => {
-            let n = val.integer().and_then(|v| u8::try_from(v).ok()).ok_or_else(|| {
-                ConfigExplainError::new(
-                    ERR_CONFIG_VALIDATION,
-                    format!("invalid percentage value for `{}`", key.canonical_path()),
-                    "supply an integer between 1 and 100",
-                )
-            })?;
+            let n = val
+                .integer()
+                .and_then(|v| u8::try_from(v).ok())
+                .ok_or_else(|| {
+                    ConfigExplainError::new(
+                        ERR_CONFIG_VALIDATION,
+                        format!("invalid percentage value for `{}`", key.canonical_path()),
+                        "supply an integer between 1 and 100",
+                    )
+                })?;
             Ok(TypedSettingValue::U8(n))
         }
         CanonicalConfigKey::DetectorMinScorePpm => match val {
             Value::Null => Ok(TypedSettingValue::U32Opt(None)),
             _ => {
-                let n = val.integer().and_then(|v| u32::try_from(v).ok()).ok_or_else(|| {
-                    ConfigExplainError::new(
-                        ERR_CONFIG_VALIDATION,
-                        "invalid integer value for `site.detector_min_score_ppm`",
-                        "supply an integer in 1..=1_000_000 or null",
-                    )
-                })?;
+                let n = val
+                    .integer()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| {
+                        ConfigExplainError::new(
+                            ERR_CONFIG_VALIDATION,
+                            "invalid integer value for `site.detector_min_score_ppm`",
+                            "supply an integer in 1..=1_000_000 or null",
+                        )
+                    })?;
                 Ok(TypedSettingValue::U32Opt(Some(n)))
             }
         },
@@ -1624,7 +1640,10 @@ fn parse_str_u64(raw: &str, key: CanonicalConfigKey) -> Result<u64, ConfigExplai
     raw.parse::<u64>().map_err(|_| {
         ConfigExplainError::new(
             ERR_CONFIG_VALIDATION,
-            format!("invalid unsigned integer value for `{}`", key.canonical_path()),
+            format!(
+                "invalid unsigned integer value for `{}`",
+                key.canonical_path()
+            ),
             "supply a non-negative integer",
         )
     })
@@ -1816,10 +1835,9 @@ pub fn decode_fscf_receipt(bytes: &[u8]) -> Result<DecodedFscfReceipt, ConfigExp
                 .text()
                 .map_err(|_| wire_err("FSCF v2 principal"))?
                 .to_owned();
-            let rejected_overrides_count = u32::try_from(
-                dec.u64().map_err(|_| wire_err("FSCF v2 rejected count"))?,
-            )
-            .map_err(|_| wire_err("FSCF v2 rejected overflow"))?;
+            let rejected_overrides_count =
+                u32::try_from(dec.u64().map_err(|_| wire_err("FSCF v2 rejected count"))?)
+                    .map_err(|_| wire_err("FSCF v2 rejected overflow"))?;
             let aliases_resolved_count =
                 u32::try_from(dec.u64().map_err(|_| wire_err("FSCF v2 alias count"))?)
                     .map_err(|_| wire_err("FSCF v2 alias overflow"))?;
@@ -1887,10 +1905,8 @@ mod tests {
     impl TempDir {
         fn new(label: &str) -> Self {
             let n = SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!(
-                "fss-rc28-{label}-{}-{n}",
-                std::process::id()
-            ));
+            let dir =
+                std::env::temp_dir().join(format!("fss-rc28-{label}-{}-{n}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).expect("create temp dir");
             Self(dir)
@@ -1910,7 +1926,7 @@ mod tests {
 
     #[test]
     fn refuses_unauthorized_malformed_missing_unknown_security_conflict_and_stale_generation_with_zero_canary_leak()
-    {
+     {
         let tmp = TempDir::new(&format!("dir-{CANARY}"));
         let site_path = tmp.0.join("site.json");
         std::fs::write(&site_path, minimal_site_json("")).expect("write site.json");
@@ -2006,7 +2022,10 @@ mod tests {
         let mut req = ConfigExplainRequest::new("site", "principal:owner");
         req.manifest_path = Some(site_path.clone());
         req.user_config_path = Some(user_path.clone());
-        req.cli_overrides = vec![("retention.retain_hot_ns".to_owned(), "1000000000000".to_owned())];
+        req.cli_overrides = vec![(
+            "retention.retain_hot_ns".to_owned(),
+            "1000000000000".to_owned(),
+        )];
         req.env_vars
             .insert("FSS_RETAIN_HOT_NS".to_owned(), "4000000000000".to_owned());
         req.env_vars
@@ -2040,10 +2059,7 @@ mod tests {
             by_path["site.retain_hot_ns"].winning_source,
             ConfigSourceClass::CliOverride
         );
-        assert_eq!(
-            by_path["site.retain_hot_ns"].overridden_candidates.len(),
-            4
-        );
+        assert_eq!(by_path["site.retain_hot_ns"].overridden_candidates.len(), 4);
         assert_eq!(
             by_path["site.ring_cap_bytes"].winning_source,
             ConfigSourceClass::DeploymentConfig
@@ -2066,7 +2082,11 @@ mod tests {
                 .effective_value
                 .starts_with("<redacted-secret-handle sha256:")
         );
-        assert!(!by_path["site.vault_secret_handle"].effective_value.contains("vault-main"));
+        assert!(
+            !by_path["site.vault_secret_handle"]
+                .effective_value
+                .contains("vault-main")
+        );
         for origin in &report.inspected_sources {
             assert!(!origin.contains(CANARY));
         }

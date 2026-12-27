@@ -28,7 +28,8 @@ use crate::json_output::{array, object, string, strings};
 pub const FUSION_PAYLOAD_SCHEMA: &str = "fss.agent_ops_fusion.v1";
 
 /// Operational metadata domains disclosed by this target.
-pub(crate) const FUSION_DISCLOSED_DOMAINS: &[&str] = &["derived-fusion-milliban-llr", "counterfactual-ablation"];
+pub(crate) const FUSION_DISCLOSED_DOMAINS: &[&str] =
+    &["derived-fusion-milliban-llr", "counterfactual-ablation"];
 /// Canonical digest domain for `query --target fusion`.
 pub const FUSION_DIGEST_DOMAIN: &str = "fss.ops_targets.fusion.v1";
 
