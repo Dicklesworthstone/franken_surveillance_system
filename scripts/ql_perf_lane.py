@@ -498,14 +498,7 @@ def _run_same_binary_aab(
     return manifest, aab_result
 
 
-def _execute_perf_cargo_check(repo_root: Path) -> dict[str, Any]:
-    """Run real compiled Rust check on performance-critical fss-tensor crate via cargo --locked --offline."""
-    cmd = ["cargo", "check", "--locked", "--offline", "-p", "fss-tensor"]
-    rec = rust_qual_exec.run_cargo_verification(repo_root, cmd[1:])
-    if rec["status"] == "unavailable":
-        proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, check=False)
-        return {"ok": proc.returncode == 0, "status": "passed" if proc.returncode == 0 else "failed", "command": cmd, "exitCode": proc.returncode}
-    return {"ok": rec["status"] == "passed", **rec}
+CARGO_ARGS = ["check", "--locked", "--offline", "-p", "fss-tensor"]
 
 
 def run_perf_lane(
@@ -657,6 +650,10 @@ def run_perf_lane(
         elif findings:
             lane_state = "failed"
 
+    lane_state, cargo = rust_qual_exec.run_lane_cargo(
+        repo_root, CARGO_ARGS, bundle_dir, identity, contract_basis_digest,
+        execute_cargo, lane_state, findings, _emit_event,
+    )
     jsonl_bytes = "".join(json.dumps(ev, sort_keys=True, separators=(",", ":")) + "\n" for ev in events).encode("utf-8")
     qualification_receipt.atomic_write_bytes(events_path, jsonl_bytes)
     events_sha = sha256_bytes(jsonl_bytes)
@@ -664,6 +661,7 @@ def run_perf_lane(
     finished_ns = time.time_ns()
     ok = (not findings) and lane_state == "passed"
     receipt: dict[str, Any] = {
+        **cargo,
         "schema": RECEIPT_SCHEMA,
         "laneId": LANE_ID,
         "laneTitle": "performance/energy",
@@ -706,21 +704,6 @@ def run_perf_lane(
             else f"QL-PERF-001 non-pass ({lane_state}): check perf_lane_events.jsonl and same_binary_aab.json, isolate host load/thermals, and re-run"
         ),
     }
-
-    run_cargo = (
-        execute_cargo
-        if execute_cargo is not None
-        else os.environ.get("FSS_LANE_EXECUTE_CARGO", "").lower() in ("1", "true", "yes")
-    )
-    if run_cargo and lane_state == "passed":
-        cargo_res = _execute_perf_cargo_check(repo_root)
-        if not cargo_res["ok"]:
-            lane_state = "failed_cargo_verification"
-            findings.append(f"compiled Rust perf check failed (exit={cargo_res.get('exitCode')})")
-            receipt["ok"] = False
-            receipt["verdict"] = "failed"
-            receipt["state"] = lane_state
-        receipt["cargoVerification"] = cargo_res
 
     secret_leaks = secret_leak_scan.scan_for_secret_leaks(receipt)
     if secret_leaks:
@@ -771,6 +754,7 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
     except ValueError as exc:
         findings.append(f"invalid expiresAtUtc timestamp: {exc}")
 
+    rust_qual_exec.verify_lane_cargo(bundle_dir, receipt, CARGO_ARGS, findings)
     if receipt.get("ok") is not True or receipt.get("state") != "passed" or receipt.get("verdict") != "passed":
         findings.append(f"receipt is non-pass (state={receipt.get('state')!r}, verdict={receipt.get('verdict')!r})")
 

@@ -40,7 +40,6 @@ import argparse
 import datetime as dt
 import hashlib
 import json
-import os
 import platform
 import subprocess
 import sys
@@ -330,14 +329,7 @@ def _run_event_and_golden_trace_oracle(
     }
 
 
-def _execute_reference_cargo_suite(repo_root: Path) -> dict[str, Any]:
-    """Run real compiled Rust reference-semantics tests via cargo --locked --offline."""
-    cmd = ["cargo", "test", "--locked", "--offline", "-p", "fss-core", "--lib", "--", "belief"]
-    rec = rust_qual_exec.run_cargo_verification(repo_root, cmd[1:])
-    if rec["status"] == "unavailable":
-        proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, check=False)
-        return {"ok": proc.returncode == 0, "status": "passed" if proc.returncode == 0 else "failed", "command": cmd, "exitCode": proc.returncode}
-    return {"ok": rec["status"] == "passed", **rec}
+CARGO_ARGS = ["test", "--locked", "--offline", "-p", "fss-core", "--lib", "--", "belief"]
 
 
 def run_reference_lane(
@@ -479,6 +471,10 @@ def run_reference_lane(
         elif findings:
             lane_state = "failed"
 
+    lane_state, cargo = rust_qual_exec.run_lane_cargo(
+        repo_root, CARGO_ARGS, bundle_dir, identity, contract_basis_digest,
+        execute_cargo, lane_state, findings, _emit_event,
+    )
     jsonl_bytes = "".join(json.dumps(ev, sort_keys=True, separators=(",", ":")) + "\n" for ev in events).encode("utf-8")
     qualification_receipt.atomic_write_bytes(events_path, jsonl_bytes)
     events_sha = sha256_bytes(jsonl_bytes)
@@ -486,6 +482,7 @@ def run_reference_lane(
     finished_ns = time.time_ns()
     ok = (not findings) and lane_state == "passed"
     receipt: dict[str, Any] = {
+        **cargo,
         "schema": RECEIPT_SCHEMA,
         "laneId": LANE_ID,
         "laneTitle": "reference semantics",
@@ -526,21 +523,6 @@ def run_reference_lane(
             else f"QL-REFERENCE-001 non-pass ({lane_state}): inspect reference_lane_events.jsonl and child oracle proofs, fix drift, and re-run"
         ),
     }
-
-    run_cargo = (
-        execute_cargo
-        if execute_cargo is not None
-        else os.environ.get("FSS_LANE_EXECUTE_CARGO", "").lower() in ("1", "true", "yes")
-    )
-    if run_cargo and lane_state == "passed":
-        cargo_res = _execute_reference_cargo_suite(repo_root)
-        if not cargo_res["ok"]:
-            lane_state = "failed_cargo_verification"
-            findings.append(f"compiled Rust reference suite failed (exit={cargo_res.get('exitCode')})")
-            receipt["ok"] = False
-            receipt["verdict"] = "failed"
-            receipt["state"] = lane_state
-        receipt["cargoVerification"] = cargo_res
 
     secret_leaks = secret_leak_scan.scan_for_secret_leaks(receipt)
     if secret_leaks:
@@ -591,6 +573,7 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
     except ValueError as exc:
         findings.append(f"invalid expiresAtUtc timestamp: {exc}")
 
+    rust_qual_exec.verify_lane_cargo(bundle_dir, receipt, CARGO_ARGS, findings)
     if receipt.get("ok") is not True or receipt.get("state") != "passed" or receipt.get("verdict") != "passed":
         findings.append(f"receipt is non-pass (state={receipt.get('state')!r}, verdict={receipt.get('verdict')!r})")
 

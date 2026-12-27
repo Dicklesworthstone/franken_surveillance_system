@@ -26,7 +26,6 @@ import argparse
 import datetime as dt
 import hashlib
 import json
-import os
 import platform
 import subprocess
 import sys
@@ -127,14 +126,7 @@ def _collect_identity(repo_root: Path, host_id: str, target: str) -> dict[str, A
     }
 
 
-def _execute_custody_cargo_check(repo_root: Path) -> dict[str, Any]:
-    """Run real compiled Rust check on publication/custody crate via cargo --locked --offline."""
-    cmd = ["cargo", "check", "--locked", "--offline", "-p", "fss-publication"]
-    rec = rust_qual_exec.run_cargo_verification(repo_root, cmd[1:])
-    if rec["status"] == "unavailable":
-        proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, check=False)
-        return {"ok": proc.returncode == 0, "status": "passed" if proc.returncode == 0 else "failed", "command": cmd, "exitCode": proc.returncode}
-    return {"ok": rec["status"] == "passed", **rec}
+CARGO_ARGS = ["check", "--locked", "--offline", "-p", "fss-publication"]
 
 
 def _check_custody_sibling_and_sbom(repo_root: Path, out_dir: Path, seed: int) -> dict[str, Any]:
@@ -287,6 +279,10 @@ def run_custody_lane(
         elif findings:
             lane_state = "failed"
 
+    lane_state, cargo = rust_qual_exec.run_lane_cargo(
+        repo_root, CARGO_ARGS, bundle_dir, identity, contract_basis_digest,
+        execute_cargo, lane_state, findings, _emit_event,
+    )
     # Persist JSONL event log atomically BEFORE receipt.
     jsonl_bytes = "".join(json.dumps(ev, sort_keys=True, separators=(",", ":")) + "\n" for ev in events).encode("utf-8")
     qualification_receipt.atomic_write_bytes(events_path, jsonl_bytes)
@@ -295,6 +291,7 @@ def run_custody_lane(
     finished_ns = time.time_ns()
     ok = (not findings) and lane_state == "passed"
     receipt: dict[str, Any] = {
+        **cargo,
         "schema": RECEIPT_SCHEMA,
         "laneId": LANE_ID,
         "laneTitle": "release custody",
@@ -332,21 +329,6 @@ def run_custody_lane(
             else f"QL-CUSTODY-001 non-pass ({lane_state}): retain staged diagnostics, resolve findings, and re-run from clean snapshot"
         ),
     }
-
-    run_cargo = (
-        execute_cargo
-        if execute_cargo is not None
-        else os.environ.get("FSS_LANE_EXECUTE_CARGO", "").lower() in ("1", "true", "yes")
-    )
-    if run_cargo and lane_state == "passed":
-        cargo_res = _execute_custody_cargo_check(repo_root)
-        if not cargo_res["ok"]:
-            lane_state = "failed_cargo_verification"
-            findings.append(f"compiled Rust custody check failed (exit={cargo_res.get('exitCode')})")
-            receipt["ok"] = False
-            receipt["verdict"] = "failed"
-            receipt["state"] = lane_state
-        receipt["cargoVerification"] = cargo_res
 
     secret_leaks = secret_leak_scan.scan_for_secret_leaks(receipt)
     if secret_leaks:
@@ -412,6 +394,7 @@ def verify_bundle(
         findings.append(f"invalid expiresAtUtc timestamp: {exc}")
 
     # Verify non-pass / cancelled / unavailable states are NEVER promoted to pass.
+    rust_qual_exec.verify_lane_cargo(bundle_dir, receipt, CARGO_ARGS, findings)
     if receipt.get("ok") is not True or receipt.get("state") != "passed" or receipt.get("verdict") != "passed":
         findings.append(f"receipt is non-pass (state={receipt.get('state')!r}, verdict={receipt.get('verdict')!r})")
 

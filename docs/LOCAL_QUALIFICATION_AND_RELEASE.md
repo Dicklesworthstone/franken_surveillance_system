@@ -183,6 +183,32 @@ that disarms the harness EXIT trap and exits 0 is therefore a FAIL. The policy l
 runner's planted negatives (`tests/test_e2e_lib_fail_closed.py`, including the cap-script trap
 lint) and the harness self-test through the runner.
 
+### Evidence for the optional compiled check
+
+The agent, custody, lab, performance, reference, security and threat producers
+record `cargoRequested`. To exercise a producer with its Rust check, run it
+with `--execute-cargo` or set `FSS_LANE_EXECUTE_CARGO=1`. Supply the same
+environment flag to a standalone verifier when the check is required. A
+diagnostic run with the check disabled supplies no compiled evidence.
+Regenerate older bundles without a request field in a fresh directory.
+
+Each request uses the lane's fixed offline, locked command. The helper owns a
+private process group in the caller's session, forwards cancellation and
+checks that the group has drained. The default deadline is 300 seconds.
+The wiring test still has a 90-second outer deadline. A child returning 124
+and a supervisor timeout have different recorded reasons. Python 3.11 or
+newer on a POSIX main thread is required for this runner. Missing machinery
+produces a non-pass without launching an alternate command.
+
+Keep `cargo_verification.json`, the lane event log and the root receipt
+together. The log includes the command, executable digest, input identities,
+build directories, cost, child exit and group observations. The reader checks
+the same log digest in the event and receipt. Each stream has a 16 MiB limit.
+Only digests, byte counts and verified test counts are retained from child
+output. Truncation, empty test selections, cancellation, surviving processes
+and failed evidence writes prevent success. These local observations alone
+cannot qualify a release host.
+
 ## 3. Source snapshot and sibling closure
 
 ### 3.1 Preflight

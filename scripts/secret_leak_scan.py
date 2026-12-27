@@ -18,14 +18,17 @@ import stat
 import sys
 from typing import Any
 
-FORBIDDEN_SECRET_TOKENS: tuple[str, ...] = (
-    "ghp_",
-    "github_pat_",
-    "BEGIN OPENSSH PRIVATE KEY",
-    "BEGIN PRIVATE KEY",
-    "untrusted comment: minisign secret key",
-    "RWQ",
+# Declare the scanner and its safe diagnostic vocabulary together. Only
+# symbolic class names belong in failure events and qualification receipts.
+TOKEN_CLASSES = (
+    ("ghp_", "gh_token_classic"),
+    ("github_pat_", "gh_token_fine_grained"),
+    ("BEGIN OPENSSH PRIVATE KEY", "openssh_key_header"),
+    ("BEGIN PRIVATE KEY", "pkcs8_key_header"),
+    ("untrusted comment: minisign secret key", "minisign_key_header"),
+    ("RWQ", "minisign_key_prefix"),
 )
+FORBIDDEN_SECRET_TOKENS = tuple(marker for marker, _ in TOKEN_CLASSES)
 
 
 def scan_for_secret_leaks(payload: Any) -> list[str]:

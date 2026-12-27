@@ -17,6 +17,19 @@ import no_zero_cargo_theater_checker as checker  # noqa: E402
 
 
 class TestNoZeroCargoTheater(unittest.TestCase):
+    def test_shared_cargo_lane_requires_locked_execution_and_retained_reader(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            for lane in ("agent", "custody", "lab", "perf", "reference", "security", "threat"):
+                src = SCRIPTS / f"ql_{lane}_lane.py"
+                self.assertEqual(checker.audit_script(src), [])
+                text = src.read_text(encoding="utf-8")
+                target = Path(td) / src.name
+                for removed in ("import rust_qual_exec", "run_lane_cargo", "verify_lane_cargo",
+                                "--offline", "--locked"):
+                    with self.subTest(lane=lane, removed=removed):
+                        target.write_text(text.replace(removed, "" if removed.startswith("import") else "missing"), encoding="utf-8")
+                        self.assertTrue(checker.audit_script(target))
+
     def test_malformed_and_dynamic_invocations_keep_their_previous_disposition(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             script = Path(td) / "other.py"

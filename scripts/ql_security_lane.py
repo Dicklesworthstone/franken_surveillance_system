@@ -34,7 +34,6 @@ import argparse
 import datetime as dt
 import hashlib
 import json
-import os
 import platform
 import re
 import subprocess
@@ -119,14 +118,7 @@ def redact_sensitive_text(text: str) -> str:
     return out
 
 
-TOKEN_CLASS_LABELS: dict[str, str] = {
-    "ghp_": "gh_token_classic",
-    "github_pat_": "gh_token_fine_grained",
-    "BEGIN OPENSSH PRIVATE KEY": "openssh_key_header",
-    "BEGIN PRIVATE KEY": "pkcs8_key_header",
-    "untrusted comment: minisign secret key": "minisign_key_header",
-    "RWQ": "minisign_key_prefix",
-}
+TOKEN_CLASS_LABELS = dict(secret_leak_scan.TOKEN_CLASSES)
 
 
 def scan_text_for_secrets(text: str) -> list[str]:
@@ -622,14 +614,7 @@ def _check_retention_and_deletion(repo_root: Path, *, inject_violation: bool = F
     }
 
 
-def _execute_security_cargo_suite(repo_root: Path) -> dict[str, Any]:
-    """Run real compiled Rust secret-vault tests via cargo --locked --offline."""
-    cmd = ["cargo", "test", "--locked", "--offline", "-p", "fss-vault", "--lib"]
-    rec = rust_qual_exec.run_cargo_verification(repo_root, cmd[1:])
-    if rec["status"] == "unavailable":
-        proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, check=False)
-        return {"ok": proc.returncode == 0, "status": "passed" if proc.returncode == 0 else "failed", "command": cmd, "exitCode": proc.returncode}
-    return {"ok": rec["status"] == "passed", **rec}
+CARGO_ARGS = ["test", "--locked", "--offline", "-p", "fss-vault", "--lib"]
 
 
 def run_security_lane(
@@ -778,6 +763,10 @@ def run_security_lane(
             lane_state = "failed"
 
     # Persist JSONL event log atomically BEFORE receipt.
+    lane_state, cargo = rust_qual_exec.run_lane_cargo(
+        repo_root, CARGO_ARGS, bundle_dir, identity, contract_basis_digest,
+        execute_cargo, lane_state, findings, _emit_event,
+    )
     jsonl_bytes = "".join(json.dumps(ev, sort_keys=True, separators=(",", ":")) + "\n" for ev in events).encode("utf-8")
     qualification_receipt.atomic_write_bytes(events_path, jsonl_bytes)
     events_sha = sha256_bytes(jsonl_bytes)
@@ -792,6 +781,7 @@ def run_security_lane(
         excluded.append("full_workspace_unsafe_prohibition_and_semantic_plane_tree_audits")
 
     receipt: dict[str, Any] = {
+        **cargo,
         "schema": RECEIPT_SCHEMA,
         "laneId": LANE_ID,
         "laneTitle": "security/privacy",
@@ -829,21 +819,6 @@ def run_security_lane(
             else f"QL-SECURITY-001 non-pass ({lane_state}): inspect sanitized security_lane_events.jsonl, fix findings, and re-run from clean snapshot"
         ),
     }
-
-    run_cargo = (
-        execute_cargo
-        if execute_cargo is not None
-        else os.environ.get("FSS_LANE_EXECUTE_CARGO", "").lower() in ("1", "true", "yes")
-    )
-    if run_cargo and lane_state == "passed":
-        cargo_res = _execute_security_cargo_suite(repo_root)
-        if not cargo_res["ok"]:
-            lane_state = "failed_cargo_verification"
-            findings.append(f"compiled Rust security suite failed (exit={cargo_res.get('exitCode')})")
-            receipt["ok"] = False
-            receipt["verdict"] = "failed"
-            receipt["state"] = lane_state
-        receipt["cargoVerification"] = cargo_res
 
     # Final leak barrier across receipt + event log + every child artifact before signing bundleDigest.
     leaks = scan_text_for_secrets(json.dumps(receipt, sort_keys=True))
@@ -903,6 +878,7 @@ def verify_bundle(
         findings.append(f"invalid expiresAtUtc timestamp: {exc}")
 
     # Never promote non-pass / cancelled / unavailable / unsupported states to pass.
+    rust_qual_exec.verify_lane_cargo(bundle_dir, receipt, CARGO_ARGS, findings)
     if receipt.get("ok") is not True or receipt.get("state") != "passed" or receipt.get("verdict") != "passed":
         findings.append(f"receipt is non-pass (state={receipt.get('state')!r}, verdict={receipt.get('verdict')!r})")
 

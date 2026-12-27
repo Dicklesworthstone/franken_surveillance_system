@@ -19,6 +19,18 @@ import secret_leak_scan as scanner  # noqa: E402
 
 
 class LeakScanTests(unittest.TestCase):
+    def test_each_marker_has_a_distinct_safe_lane_label(self):
+        import ql_security_lane
+        expected = ("gh_token_classic", "gh_token_fine_grained", "openssh_key_header",
+                    "pkcs8_key_header", "minisign_key_header", "minisign_key_prefix")
+        labels = ql_security_lane.TOKEN_CLASS_LABELS
+        self.assertEqual(tuple(labels.values()), expected)
+        self.assertEqual(tuple(labels), scanner.FORBIDDEN_SECRET_TOKENS)
+        for marker, label in scanner.TOKEN_CLASSES:
+            observed = ql_security_lane.scan_text_for_secrets(marker)
+            self.assertIn(label, observed)
+            self.assertEqual(scanner.scan_for_secret_leaks(observed), [])
+
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)

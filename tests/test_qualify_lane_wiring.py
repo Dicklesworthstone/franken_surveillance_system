@@ -350,7 +350,47 @@ run probe "$@"
                     receipts = list(Path(td).glob("ql_*_receipt.json"))
                     self.assertEqual(len(receipts), 1, f"expected retained receipt in {td}, got {list(Path(td).iterdir())}")
                     seed = int(env.get(f"FSS_{lane.upper()}_SEED") or "20260831")
-                    self.check_retained_receipt(read_bundle_object(receipts[0]), lane, seed)
+                    receipt = read_bundle_object(receipts[0])
+                    self.check_retained_receipt(receipt, lane, seed)
+                    self.check_cargo_witness(receipt, lane, Path(td))
+
+    def check_cargo_witness(self, receipt: dict, lane: str, directory: Path) -> None:
+        import importlib
+        original = sys.path.copy()
+        try:
+            sys.path.insert(0, str(REPO_ROOT / "scripts"))
+            module = importlib.import_module(f"ql_{lane}_lane")
+            from rust_qual_exec import LOG_NAME, verify_lane_cargo
+        finally:
+            sys.path[:] = original
+        verified = module.verify_bundle(directory)
+        self.assertTrue(verified["ok"], verified)
+        log = directory / LOG_NAME
+        if not receipt["cargoRequested"]:
+            self.assertFalse(log.exists())
+            self.assertNotIn("cargoVerification", receipt)
+            return
+        observed = read_bundle_object(log)
+        self.assertEqual(receipt["cargoVerification"], observed)
+        self.assertEqual(receipt["cargoLogDigest"], "sha256:" + hashlib.sha256(log.read_bytes()).hexdigest())
+        self.assertIs(observed["groupEmpty"], True)
+        self.assertNotEqual(observed["groupId"], observed["callerGroup"])
+        self.assertEqual(observed["signals"], [])
+        self.assertEqual(observed["budgetMs"], 300000)
+        if lane == "reference":
+            self.assertGreater(observed["testsPassed"], 0)
+        # Recompute both log references. The standalone reader must still
+        # reject an internally consistent account of a surviving worker.
+        changed = dict(observed, groupEmpty=False)
+        line = (json.dumps(changed, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        digest = "sha256:" + hashlib.sha256(line).hexdigest()
+        events = directory / receipt["eventsLog"]["relativePath"]
+        log.write_bytes(line)
+        events.write_bytes(events.read_bytes().replace(receipt["cargoLogDigest"].encode(), digest.encode()))
+        updated = dict(receipt, cargoVerification=changed, cargoLogDigest=digest)
+        findings = []
+        verify_lane_cargo(directory, updated, module.CARGO_ARGS, findings)
+        self.assertTrue(findings)
 
     def test_safe_bundle_path_and_ql_lane_traversal_refusal(self) -> None:
         import json

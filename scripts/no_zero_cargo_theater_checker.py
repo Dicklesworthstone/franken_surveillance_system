@@ -115,8 +115,42 @@ def _script_emits_pass_receipt(tree: ast.AST, source_text: str) -> bool:
     return False
 
 
+def _uses_lane_runner(tree: ast.AST) -> bool:
+    """The shared runner needs a real import, locked argv and both ends of the receipt."""
+    imported = any(isinstance(node, ast.Import) and any(
+        part.name == "rust_qual_exec" and part.asname is None for part in node.names
+    ) for node in ast.iter_child_nodes(tree))
+    if not imported:
+        return False
+    commands = [node.value for node in ast.iter_child_nodes(tree) if isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "CARGO_ARGS" for t in node.targets)]
+    if len(commands) != 1 or not isinstance(commands[0], ast.List):
+        return False
+    items = commands[0].elts
+    if not all(isinstance(x, ast.Constant) and isinstance(x.value, str) for x in items):
+        return False
+    args = [x.value for x in items]
+    if (len(args) < 5 or args[0] not in ("test", "check")
+            or args[1:4] != ["--locked", "--offline", "-p"] or not args[4].startswith("fss-")
+            or args[0] == "test" and "--lib" not in args):
+        return False
+    calls = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "rust_qual_exec"):
+            continue
+        slot = {"run_lane_cargo": 1, "verify_lane_cargo": 2}.get(node.func.attr)
+        if (slot is not None and len(node.args) > slot and isinstance(node.args[slot], ast.Name)
+                and node.args[slot].id == "CARGO_ARGS"):
+            calls.add(node.func.attr)
+    return calls == {"run_lane_cargo", "verify_lane_cargo"}
+
+
 def _script_invokes_compiled_verifier(tree: ast.AST) -> bool:
     """Returns True iff the script actually spawns a compiled Rust/formal/lab-binary verifier subprocess."""
+    # A Git or fixture subprocess elsewhere cannot cover a disconnected lane.
+    if any(isinstance(n, ast.Name) and n.id in {"CARGO_ARGS", "rust_qual_exec"} for n in ast.walk(tree)):
+        return _uses_lane_runner(tree)
     # Collect string constants bound to variables or returned by helper functions (e.g. find_fss_binary).
     assigned_cmds: set[str] = set()
     compiled_helper_fns: set[str] = set()
