@@ -162,6 +162,30 @@ class HistoricalMigration(unittest.TestCase):
             self.site.session(v2)
             self.assertEqual(self.plan(v2)["profile"], "reference-native-with-agent-v2")
 
+    def test_pin_survives_relative_paths_and_refuses_an_unavailable_original(self):
+        with tempfile.TemporaryDirectory(prefix="rc-t166-") as d:
+            source, dest = Path(d) / "site", Path(d) / "out"
+            self.site.commission(source, "v1")
+            self.site.session(source)
+            pin = self.plan(source)["manifest_digest"]
+            before = controls.fingerprint(source)
+            args = [self.site.fss, "migrate", "--from", "./site", "--to", "out",
+                    "--allow-originals", "--agent-history", pin, "--json"]
+            parked = source.rename(Path(d) / "parked")
+            missing = subprocess.run(args, cwd=d, capture_output=True, check=False, timeout=30)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertFalse(source.exists())
+            self.assertFalse(dest.exists())
+            self.assertFalse(json.loads(missing.stdout)["effect_started"])
+            parked.rename(source)
+            result = subprocess.run(args, cwd=d, capture_output=True, check=False, timeout=30)
+            self.assertEqual(result.returncode, 0)
+            self.assertFalse(result.stderr)
+            self.assertGreater(json.loads(result.stdout)["agent_files_verified"], 0)
+            self.assertEqual(controls.fingerprint(source), before)
+            self.assertEqual(self.plan(source)["manifest_digest"], pin)
+            self.assertEqual(self.inspect(source)["sessions"], self.inspect(dest)["sessions"])
+
     def test_live_writers_stale_preview_missing_owner_and_torn_pin(self):
         with tempfile.TemporaryDirectory(prefix="rc-t166-") as d:
             source, dest = Path(d) / "v1", Path(d) / "v2"

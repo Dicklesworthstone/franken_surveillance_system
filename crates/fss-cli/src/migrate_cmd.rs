@@ -309,7 +309,7 @@ pub(crate) fn execute_migrate_with_control(
     args: &MigrateArgs,
     control: &crate::RequestControl<'_>,
 ) -> (String, ExitIdentity) {
-    let request = MigrationRequest::new(&args.from, &args.to);
+    let mut request = MigrationRequest::new(&args.from, &args.to);
     let mut progress_sink = |event: fss_reference::migration::MigrationProgressEvent| {
         if args.progress_jsonl {
             let mut stderr = io::stderr().lock();
@@ -319,18 +319,23 @@ pub(crate) fn execute_migrate_with_control(
 
     let cancelled = || control.is_cancelled();
     let result = match args.agent_history {
-        Some(pin) => historical_context(&args.from, pin).and_then(|cx| {
+        Some(pin) => (|| {
+            // The replay context requires an absolute root. Bind the same
+            // spelling to the request and grant without following a leaf link.
+            request.source_v1_root = std::path::absolute(&args.from)
+                .map_err(|_| MigrationError::AgentHistory("original path unavailable"))?;
+            let cx = historical_context(&request.source_v1_root, pin)?;
             let result = migrate_v1_to_v2_with_agent_history(
                 &request,
                 pin,
-                &ReadOriginals(&args.from),
+                &ReadOriginals(&request.source_v1_root),
                 &cx,
                 &cancelled,
                 &mut progress_sink,
             );
             cx.drain_and_finalize();
             result
-        }),
+        })(),
         None => migrate_v1_to_v2_with_progress(&request, &cancelled, &mut progress_sink),
     };
     match result {
