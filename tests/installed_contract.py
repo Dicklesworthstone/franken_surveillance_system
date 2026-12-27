@@ -2,6 +2,7 @@
 import hashlib
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -37,12 +38,24 @@ class InstalledContract:
             if fingerprint(self.bins / name) != pin:
                 raise ValueError("installed program changed during test")
 
-    def run(self, name, *args, cwd, timeout):
+    def run(self, name, *args, cwd, timeout, file_limit=None):
         if name not in self.pins:
             raise ValueError("unknown program")
+        command = [self.bins / name, *args]
+        if file_limit is not None:
+            # Limit this child alone. Writes to regular files can fail while
+            # both pipes remain usable for an exact refusal receipt.
+            child = (
+                "import os, resource, signal, sys\n"
+                "limit = int(sys.argv[1])\n"
+                "resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))\n"
+                "signal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
+                "os.execv(sys.argv[2], sys.argv[2:])"
+            )
+            command = [sys.executable, "-I", "-B", "-c", child, str(file_limit), *command]
         self.check()
         result = subprocess.run(
-            [self.bins / name, *args], cwd=cwd, capture_output=True, timeout=timeout,
+            command, cwd=cwd, capture_output=True, timeout=timeout,
             env=dict(PATH="", HOME=str(cwd), LC_ALL="C"), stdin=subprocess.DEVNULL,
         )
         self.check()

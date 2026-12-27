@@ -134,6 +134,10 @@ impl EventExportRecord {
     pub const fn event_revision(&self) -> u64 {
         self.event_revision
     }
+    /// Reported event interval at this revision. It does not certify continuous coverage.
+    pub const fn event_interval(&self) -> CaptureInterval {
+        self.event_interval
+    }
     /// Lifecycle state of that exact event generation; review is not sensor recomputation.
     pub const fn event_state(&self) -> EventState {
         self.event_state

@@ -352,32 +352,63 @@ def emit(step_id, plane, lat_ms, in_bytes, out_bytes):
         fh.write(json.dumps(rec) + "\n")
 
 # 1. Offline evidence export + < 5 s verify + 1-byte tamper refusal!
+from pathlib import Path
+from tests.test_rc_t189_evidence_reports import prepare_disclosure
+
+def run(name, *args):
+    # Use the one pinned multicall binary for every legacy tool name.
+    result = subprocess.run([name, *args], executable=fss_bin, stdin=subprocess.DEVNULL,
+                            capture_output=True, check=True, timeout=240)
+    assert not result.stderr
+    return json.loads(result.stdout)
+
 t0 = time.time()
-exp = subprocess.run(
+base = Path(bundle_dir)
+bundle_dir = base / "report"
+legacy = subprocess.run(
     [fss_bin, "export-evidence", "--root", site_root, "--out", bundle_dir, "--json"],
-    capture_output=True, text=True, check=True,
+    capture_output=True, timeout=30,
 )
-t_ver = time.time()
+assert legacy.returncode == 1 and not bundle_dir.exists()
+assert json.loads(legacy.stdout)["effect_started"] is False
+portable, scope, event, revision = prepare_disclosure(run, base)
+(base / "recorded").rename(base / "site-offline")
+create = ["export-evidence", "--input", portable, "--out", bundle_dir,
+          "--event-id", event, "--json", *scope]
+preview = run("fss", *create)
+assert not bundle_dir.exists() and preview["action"] == "preview"
+exp = subprocess.run(
+    [fss_bin, *create, "--approve", preview["approvalDigest"]],
+    capture_output=True, text=True, check=True, timeout=30,
+)
+assert json.loads(exp.stdout)["eventRevisionDigest"] == revision
+assert (bundle_dir / "event.fssp").read_bytes() == portable.read_bytes()
+portable.rename(base / "package-offline")
+t_ver = time.monotonic()
 ver = subprocess.run(
-    [fss_bin, "export-evidence", "--verify", bundle_dir, "--json"],
-    capture_output=True, text=True, check=True,
+    [fss_bin, "export-evidence", "--verify", bundle_dir, "--json", *scope],
+    capture_output=True, text=True, check=True, timeout=5,
 )
-ver_ms = int((time.time() - t_ver) * 1000)
+ver_ms = int((time.monotonic() - t_ver) * 1000)
 assert ver_ms < 5_000, f"offline evidence verify exceeded 5s: {ver_ms}ms"
 assert json.loads(ver.stdout).get("verified") is True
+assert json.loads(ver.stdout)["manifestDigest"] == preview["manifestDigest"]
+assert json.loads(ver.stdout)["rawMediaIncluded"] is False
+assert json.loads(ver.stdout)["signerAuthenticated"] is False
 
 # Copy and flip 1 byte in manifest.json -> MUST fail closed!
-shutil.rmtree(tamper_dir)
+tamper_dir = Path(tamper_dir) / "report"
 shutil.copytree(bundle_dir, tamper_dir)
 mpath = os.path.join(tamper_dir, "manifest.json")
 mbytes = bytearray(open(mpath, "rb").read())
 mbytes[len(mbytes) // 2] ^= 0x01
 open(mpath, "wb").write(mbytes)
 tamper_ver = subprocess.run(
-    [fss_bin, "export-evidence", "--verify", tamper_dir, "--json"],
-    capture_output=True, text=True, check=False,
+    [fss_bin, "export-evidence", "--verify", tamper_dir, "--json", *scope],
+    capture_output=True, text=True, check=False, timeout=5,
 )
-assert tamper_ver.returncode != 0, "1-byte tampered evidence bundle was not refused!"
+assert tamper_ver.returncode == 5, "1-byte tampered evidence bundle was not refused!"
+assert json.loads(tamper_ver.stdout)["failingPath"] == "manifest.json"
 emit("offline_export_verify_and_tamper_refusal", "authority", int((time.time() - t0) * 1000), exp.stdout.encode(), ver.stdout.encode())
 
 # 2. Honest capabilities check + <= 3 workspace binaries check!

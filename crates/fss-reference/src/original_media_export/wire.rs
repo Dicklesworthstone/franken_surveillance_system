@@ -12,6 +12,14 @@ impl OriginalMediaExportRecord {
     pub fn request(&self) -> &OriginalMediaExportRequest {
         &self.request
     }
+    /// The exact event disclosure contained in the verified custody record.
+    pub fn event_summary(&self) -> &EventExportRecord {
+        &self.event_summary
+    }
+    /// Declared recording extent, which may extend beyond the event.
+    pub const fn source_interval(&self) -> CaptureInterval {
+        self.source_interval
+    }
     /// Explicit portable disclosure profile. Original revision-one records remain byte-identical.
     pub fn profile(&self) -> &'static str {
         if self.event_profile == "package_track" && self.review_lineage.is_some() {

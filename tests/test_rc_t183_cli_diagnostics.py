@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
@@ -57,25 +56,7 @@ class Diagnostics(unittest.TestCase):
     def invoke(self, *args, code=0, name="fss", writes=False, full=False, file_limit=None):
         before = state(self.base)
         start = time.monotonic_ns()
-        if file_limit is not None:
-            # Limit this child alone. A regular file can fill during marker
-            # creation, while both pipes remain usable for diagnostics.
-            child = (
-                "import os, resource, signal, sys\n"
-                "limit = int(sys.argv[1])\n"
-                "resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))\n"
-                "signal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
-                "os.execv(sys.argv[2], sys.argv[2:])"
-            )
-            self.package.check()
-            result = subprocess.run(
-                [sys.executable, "-I", "-B", "-c", child, str(file_limit),
-                 self.package.bins / name, *args],
-                cwd=self.work, timeout=30, env=dict(PATH="", HOME=str(self.work), LC_ALL="C"),
-                stdin=subprocess.DEVNULL, capture_output=True,
-            )
-            self.package.check()
-        elif full:
+        if full:
             self.package.check()
             with open("/dev/full", "wb") as sink:
                 result = subprocess.run(
@@ -85,7 +66,7 @@ class Diagnostics(unittest.TestCase):
                 )
             self.package.check()
         else:
-            result = self.package.run(name, *args, cwd=self.work, timeout=30)
+            result = self.package.run(name, *args, cwd=self.work, timeout=30, file_limit=file_limit)
         elapsed = time.monotonic_ns() - start
         after = state(self.base)
         stdout, stderr = result.stdout or b"", result.stderr
@@ -146,7 +127,8 @@ class Diagnostics(unittest.TestCase):
         )
         for command, args, identity in cases:
             with self.subTest(command=command):
-                doc = self.refused(command, "--root", self.site, *args, error=identity)
+                doc = self.refused(command, "--root", self.site, *args, error=identity,
+                                   recovery=NEVER if command == "export-evidence" else OPERATOR)
                 self.assertTrue(doc["recovery_hint"])
         doc = self.refused("migrate", "--from", self.site, "--to", self.out,
                            error="ERR-MIGRATION-NOT-A-DEPLOYMENT-001", code=4, exit_id=INVALID)
@@ -182,20 +164,21 @@ class Diagnostics(unittest.TestCase):
                            error="ERR-MIGRATION-DESTINATION-EXISTS-001")
         self.assertIn("destination", doc["recovery_hint"])
         doc = self.refused("export-evidence", "--root", self.site, "--out", self.out,
-                           error="ERR-EVIDENCE-EXPORT-001", effect=True, recovery=RECONCILE)
-        self.assertIn("destination", doc["recovery_hint"])
+                           error="ERR-EVIDENCE-EXPORT-001", recovery=NEVER)
+        self.assertIn("fss-export", doc["recovery_hint"])
         interrupted = self.base / "private-partial"
         (interrupted / "merkle_tree.json").mkdir(parents=True)
         source = state(self.site)
         doc = self.refused("export-evidence", "--root", self.site, "--out", interrupted,
-                           error="ERR-EVIDENCE-EXPORT-001", effect=True, recovery=RECONCILE,
-                           writes=True)
-        self.assertIn("partial", doc["recovery_hint"])
-        self.assertTrue(any(p.is_file() for p in interrupted.rglob("*")))
+                           error="ERR-EVIDENCE-EXPORT-001", recovery=NEVER)
+        self.assertIn("private", doc["recovery_hint"])
+        self.assertFalse(any(p.is_file() for p in interrupted.rglob("*")))
         self.assertEqual(state(self.site), source)
         self.invoke("search", "--root", self.site, "--query", "birds", "--json")
-        self.invoke("export-evidence", "--root", self.site, "--out", self.base / "fresh",
-                    "--json", writes=True)
+        # The approved write, post-mkdir failure and exact recovery check live in RC-T189.
+        self.refused("export-evidence", "--root", self.site, "--out", self.base / "fresh",
+                     error="ERR-EVIDENCE-EXPORT-001", recovery=NEVER)
+        self.assertFalse((self.base / "fresh").exists())
         self.invoke("migrate", "--from", self.site, "--to", self.base / "native",
                     "--json", writes=True)
 

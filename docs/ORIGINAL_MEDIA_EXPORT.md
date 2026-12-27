@@ -181,11 +181,18 @@ request. Hash verification is not a signature, recipient authentication, scene-t
 current-privacy check or delivery proof. Copies are plaintext; later expiry, masking or source
 deletion cannot erase copies that have already been exported.
 
+For a separate human-readable copy, see [offline reports](EVIDENCE_EXPORT.md#offline-reports).
+The report requires the original root, a separate destination approval and explicit
+`--whole-source yes`. It includes the entire unmasked file again.
+
 ## Focused regression targets
 
 ```sh
 cargo test --locked --offline -p fss-reference --test original_media_export_contract
-cargo test --locked --offline -p fss-cli --bin fss-export --bin fss-review --test rtsp_event_media_export_cli
+cargo test --locked --offline -p fss-cli --lib export_evidence_cmd::media
+cargo test --locked --offline -p fss-cli --bin fss legacy_bins::fss_export
+cargo test --locked --offline -p fss-cli --bin fss legacy_bins::fss_review
+cargo test --locked --offline -p fss-cli --test rtsp_event_media_export_cli
 ```
 
 These exercise native retained event/source custody, exact approvals, scope/clock/byte boundaries,

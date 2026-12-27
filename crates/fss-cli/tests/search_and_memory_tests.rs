@@ -22,9 +22,13 @@ use fss_codec_jpeg_encode::{EncodeBudget, EncodeConfig, EncodeLimits, PixelForma
 use fss_codec_mjpeg::ComponentInterpretation;
 use fss_core::json_input::{Value, parse_mcp_reply};
 use fss_core::{
-    BudgetVector, ContentDigest, ContextAuthority, OperationId, ProvenanceClass, RootAuthoritySpec,
-    SensorId, StreamId, TimestampNs,
+    BudgetVector, CaptureInterval, ContentDigest, ContextAuthority, OperationId, ProvenanceClass,
+    RootAuthoritySpec, SensorId, StreamId, TimestampNs,
 };
+use fss_reference::evidence_export::{
+    CAP_EXPORT_COMMIT, CAP_EXPORT_PREPARE, EventExportRequest, commit_export, preview_export,
+};
+use fss_reference::export_package::{PackageScope, prepare_package};
 use fss_reference::ingest::file_adapter::{FileIngestAdapter, FileIngestLimits, FileIngestRequest};
 use fss_reference::ingest::privacy_mask::{PrivacyMaskPolicy, declare_mask, preview_mask};
 use fss_reference::ingest::recorded_watch::{
@@ -144,13 +148,18 @@ fn encode_watch_frame(frame_idx: u32) -> TestResult<Vec<u8>> {
     .into_bytes())
 }
 
-fn build_real_deployment(dir: &Path) -> TestResult<PathBuf> {
+const REPORT_RECIPIENT: &str = "recipient:rc-t13";
+fn build_real_deployment(dir: &Path) -> TestResult<(PathBuf, ContentDigest)> {
     let root = dir.join("deployment");
     let authority = ContextAuthority::new_root(RootAuthoritySpec {
         trace_id: "trace:rc-t13".into(),
         operation_id: OperationId::parse("operation:rc-t13")?,
         principal: "principal:rc-t13-owner".into(),
-        capabilities: vec![ADP_REPLAY_ROW_ID.into()],
+        capabilities: vec![
+            ADP_REPLAY_ROW_ID.into(),
+            CAP_EXPORT_PREPARE.into(),
+            CAP_EXPORT_COMMIT.into(),
+        ],
         deadline: None,
         priority: 10,
         budgets: BudgetVector::builder()
@@ -159,7 +168,7 @@ fn build_real_deployment(dir: &Path) -> TestResult<PathBuf> {
             .build()?,
         privacy_scope: "private:property".into(),
         retention_scope: "retention:current-deletion-restrictions".into(),
-        anchor_universe: ContentDigest::sha256(b"rc-t13"),
+        anchor_universe: ContentDigest::sha256(b"site:rc-t13-home"),
         generation: 1,
     })?;
     let cx = ReplayCx::new(ReplayIoAuthority::from_context_authority(
@@ -215,8 +224,47 @@ fn build_real_deployment(dir: &Path) -> TestResult<PathBuf> {
         .collect();
     let published = report.publish(&mut deployment, &approvals, &cx)?;
     assert!(published >= 1);
+    let event = report.candidates().first().ok_or("no candidate")?.event();
+    let request = EventExportRequest {
+        event_id: event.event_id.clone(),
+        expected_revision: event.revision_digest(),
+        recipient: REPORT_RECIPIENT.into(),
+        purpose: "Owner review of one masked event".into(),
+        expires_at: TimestampNs(1_800_000_000_000_000_000),
+    };
+    let preview = preview_export(&deployment, &request, &authority, &cx)?;
+    commit_export(
+        &mut deployment,
+        &request,
+        preview.approval(),
+        &authority,
+        &cx,
+    )?;
+    let now = TimestampNs(1_700_000_001_000_000_000);
+    let scope = PackageScope {
+        recipient: REPORT_RECIPIENT.into(),
+        attested_now: CaptureInterval::new(now, now)?,
+    };
+    let package = prepare_package(&deployment, preview.root(), &scope, &authority, &cx)?;
+    fs::write(dir.join("event.fssp"), package.bytes())?;
+    // A separate, newer recording exists in this deployment. No part of it
+    // belongs to the approved event, even though the storage owner is shared.
+    let other_path = dir.join("other.mjpeg");
+    fs::write(&other_path, encode_watch_frame(17)?)?;
+    let other = FileIngestAdapter::ingest(
+        FileIngestRequest::new(
+            &other_path,
+            SensorId::parse("sensor:unrelated")?,
+            StreamId::parse("stream:other")?,
+        )
+        .with_receive_time(TimestampNs(1_700_000_000_500_000_000)),
+        &cx,
+        &mut deployment,
+    )?;
+    assert_ne!(ingest.import_identity, other.import_identity);
     drop(deployment);
-    Ok(root)
+    cx.drain_and_finalize();
+    Ok((root, preview.root()))
 }
 
 #[test]
@@ -545,32 +593,112 @@ fn rc_t13_operational_memory_remembered_never_overrides_observed_and_decays() ->
     Ok(())
 }
 
+fn interrupt_report(command: &Command, input: &Path, out: &Path, cancel: bool) -> TestResult {
+    use fss_cli::export_evidence_cmd::{
+        execute_export_evidence_with_control, parse_export_evidence_args,
+    };
+    let tokens = fss_cli::token::tokenize_os_args(command.get_args().map(ToOwned::to_owned))
+        .map_err(|e| format!("{e:?}"))?;
+    let request = parse_export_evidence_args(&tokens).map_err(|e| format!("{e:?}"))?;
+    let parked = input.with_extension("unavailable");
+    let probe = || {
+        if out.join("COMPLETE.json.pending").exists() {
+            if cancel {
+                return true;
+            }
+            if input.exists() {
+                assert!(fs::rename(input, &parked).is_ok());
+            }
+        }
+        false
+    };
+    let (doc, status) =
+        execute_export_evidence_with_control(&request, &fss_cli::RequestControl::new(&probe));
+    assert_eq!(status, fss_cli::ExitIdentity::RUNTIME_FAILURE);
+    let failed = parse_mcp_reply(&doc)?;
+    assert_eq!(
+        failed
+            .object()
+            .and_then(|o| o.get("effect_started")?.boolean()),
+        Some(true)
+    );
+    assert_eq!(
+        failed
+            .object()
+            .and_then(|o| o.get("recovery_class")?.text()),
+        Some("reconciliation_required")
+    );
+    assert!(out.join("COMPLETE.json.pending").is_file());
+    assert!(!out.join("COMPLETE.json").exists());
+    assert_eq!(parked.exists(), !cancel);
+    if !cancel {
+        fs::rename(parked, input)?;
+    }
+    fs::rename(
+        out,
+        out.with_extension(if cancel { "cancelled" } else { "stale" }),
+    )?;
+    Ok(())
+}
+
 #[test]
 fn rc_t13_export_evidence_offline_verify_under_5s_and_tamper_matrix() -> TestResult {
     let t0 = Instant::now();
     let tmp = OwnedTempDir::new("evidence-bundle")?;
-    let deploy_root = build_real_deployment(&tmp.0)?;
+    let (deploy_root, export_root) = build_real_deployment(&tmp.0)?;
     let bundle_dir = tmp.0.join("court_bundle");
     let fss = env!("CARGO_BIN_EXE_fss");
 
-    // 1. Export complete court/insurance evidence bundle via `fss export-evidence`.
-    let exp = Command::new(fss)
-        .args([
-            "export-evidence",
-            "--json",
-            "--root",
-            deploy_root.to_str().ok_or("utf8 deploy")?,
-            "--out",
-            bundle_dir.to_str().ok_or("utf8 bundle")?,
-        ])
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o700))?;
+    }
+    let unscoped = Command::new(fss)
+        .args(["export-evidence", "--json", "--root"])
+        .arg(&deploy_root)
+        .arg("--out")
+        .arg(&bundle_dir)
         .output()?;
-    assert_eq!(
-        exp.status.code(),
-        Some(0),
-        "export-evidence failed: {}{}",
-        String::from_utf8_lossy(&exp.stdout),
-        String::from_utf8_lossy(&exp.stderr)
-    );
+    assert!(!unscoped.status.success());
+    assert!(!bundle_dir.exists());
+    let pin = export_root.to_text();
+    let scope = [
+        "--export-root",
+        &pin,
+        "--recipient",
+        REPORT_RECIPIENT,
+        "--attested-now-ns",
+        "1700000001000000000:1700000001000000000",
+        "--json",
+    ];
+    let prepare = || {
+        let mut cmd = Command::new(fss);
+        cmd.args(["export-evidence", "--input"])
+            .arg(tmp.0.join("event.fssp"))
+            .arg("--out")
+            .arg(&bundle_dir)
+            .args(scope);
+        cmd
+    };
+    let proposal = prepare().output()?;
+    assert!(proposal.status.success(), "{proposal:?}");
+    assert!(!bundle_dir.exists());
+    let preview = parse_mcp_reply(&String::from_utf8(proposal.stdout)?)?;
+    let approval = preview
+        .object()
+        .and_then(|o| o.get("approvalDigest")?.text())
+        .ok_or("approval")?;
+    for cancel in [true, false] {
+        interrupt_report(
+            prepare().args(["--approve", approval]),
+            &tmp.0.join("event.fssp"),
+            &bundle_dir,
+            cancel,
+        )?;
+    }
+    let exp = prepare().args(["--approve", approval]).output()?;
+    assert!(exp.status.success(), "{exp:?}");
     let exp_str = String::from_utf8(exp.stdout)?;
     let exp_json = parse_mcp_reply(&exp_str)?;
     assert_eq!(
@@ -580,7 +708,30 @@ fn rc_t13_export_evidence_offline_verify_under_5s_and_tamper_matrix() -> TestRes
     assert!(bundle_dir.join("report.html").is_file());
     assert!(bundle_dir.join("report.pdf").is_file());
     assert!(bundle_dir.join("signature.ed25519").is_file());
-    assert!(bundle_dir.join("gop/chunk_0000.bin").is_file());
+    assert_eq!(
+        fs::read(bundle_dir.join("event.fssp"))?,
+        fs::read(tmp.0.join("event.fssp"))?
+    );
+    assert!(!bundle_dir.join("gop").exists());
+    let frames = (0..8)
+        .chain([17])
+        .map(encode_watch_frame)
+        .collect::<TestResult<Vec<_>>>()?;
+    for entry in fs::read_dir(&bundle_dir)? {
+        let bytes = fs::read(entry?.path())?;
+        for needle in [
+            b"sensor:front-porch".as_slice(),
+            b"sensor:unrelated",
+            b"stream:other",
+            b"entry_zone",
+            b"stream:main",
+        ]
+        .into_iter()
+        .chain(frames.iter().map(Vec::as_slice))
+        {
+            assert!(!bytes.windows(needle.len()).any(|w| w == needle));
+        }
+    }
 
     // 2. Verify complete bundle offline in < 5,000 ms!
     let v_start = Instant::now();
@@ -589,8 +740,8 @@ fn rc_t13_export_evidence_offline_verify_under_5s_and_tamper_matrix() -> TestRes
             "export-evidence",
             "--verify",
             bundle_dir.to_str().ok_or("utf8 bundle")?,
-            "--json",
         ])
+        .args(scope)
         .output()?;
     let verify_ms = u64::try_from(v_start.elapsed().as_millis()).unwrap_or(0);
     assert_eq!(
@@ -616,11 +767,21 @@ fn rc_t13_export_evidence_offline_verify_under_5s_and_tamper_matrix() -> TestRes
         Some(true)
     );
 
-    // 3. Adversarial 1-byte tamper matrix: GOP bitstream, outage timeline, privacy mask proof!
+    // 3. Check every file in the approved metadata report. The whole-source
+    // test in rtsp_event_media_export_cli also flips an actual media byte.
     for tamper_rel in [
-        "gop/chunk_0000.bin",
+        "event.fssp",
+        "record.json",
         "coverage_timeline.json",
         "privacy_mask_proof.json",
+        "manifest.json",
+        "report.md",
+        "report.pdf",
+        "report.html",
+        "signature.ed25519",
+        "verifying_key.hex",
+        "merkle_tree.json",
+        "COMPLETE.json",
     ] {
         let target = bundle_dir.join(tamper_rel);
         let original = fs::read(&target)?;
@@ -633,8 +794,8 @@ fn rc_t13_export_evidence_offline_verify_under_5s_and_tamper_matrix() -> TestRes
                 "export-evidence",
                 "--verify",
                 bundle_dir.to_str().ok_or("utf8 bundle")?,
-                "--json",
             ])
+            .args(scope)
             .output()?;
         // Restore immediately before asserting so subsequent loop iterations test cleanly.
         fs::write(&target, &original)?;
@@ -672,7 +833,7 @@ fn rc_t13_export_evidence_offline_verify_under_5s_and_tamper_matrix() -> TestRes
 
     emit_jsonl(&JsonlRecord {
         test_name: "rc_t13_export_evidence_offline_verify_under_5s_and_tamper_matrix",
-        step_id: "export_verify_and_3_tamper_checks",
+        step_id: "export_verify_and_12_tamper_checks",
         plane: "authority",
         latency_ms: u64::try_from(t0.elapsed().as_millis()).unwrap_or(0),
         input_digest: &ContentDigest::sha256(exp_str.as_bytes()).to_text(),
@@ -680,7 +841,7 @@ fn rc_t13_export_evidence_offline_verify_under_5s_and_tamper_matrix() -> TestRes
         outcome: "pass",
         error_code: "",
         detail: &format!(
-            "verified offline evidence bundle (HTML5+PDF+Merkle+Ed25519) in {verify_ms}ms (<5000ms) and caught 1-byte tamper in gop/chunk_0000.bin, coverage_timeline.json, and privacy_mask_proof.json"
+            "verified approved redacted event (HTML5+PDF+Merkle+Ed25519) in {verify_ms}ms (<5000ms) and detected edits to all 12 required files"
         ),
     })?;
     Ok(())

@@ -27,6 +27,12 @@
 > list also includes library code and laboratory fixtures. Check the
 > [installed paths and limitations](#current-status) before planning a deployment.
 
+> [!WARNING]
+> **Keep older `fss export-evidence --root` bundles private.** They can include original
+> recordings even when the report claims redaction. A successful old verification cannot
+> establish the event or privacy scope. [Rebuild from an approved disclosure](docs/EVIDENCE_EXPORT.md#offline-reports)
+> and check the export root independently. The replacement requires explicit approval.
+
 The [native local S3 archive path](docs/NATIVE_S3_OBJECT_UPLOADS.md) supports
 journaled multipart upload, uncertain-completion observation, and independent
 verification of completed object bytes with `fss-archive upload-s3-verify`.

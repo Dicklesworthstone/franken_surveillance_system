@@ -1407,14 +1407,29 @@
       "id": "ERR-EVIDENCE-DELETED-001"
     },
     {
-      "description": "evidence export could not assemble or publish the bundle",
-      "guidance": "check the indicated stage. Once writes have begun, preserve and reconcile partial output before using a fresh destination",
+      "description": "report rejected an unapproved source, retired deployment command, changed approval or failed local publication",
+      "guidance": "check the declared effect state. Preserve and verify partial output before retry. Use an approved disclosure and a fresh private destination",
       "id": "ERR-EVIDENCE-EXPORT-001"
+    },
+    {
+      "description": "report block inventory disagrees with the verified payloads",
+      "guidance": "check the exact original export and regenerate the complete report under a new approval",
+      "id": "ERR-EVIDENCE-MERKLE-MISMATCH-001"
     },
     {
       "description": "canonical root references unavailable required evidence",
       "guidance": "repair; no adjudication requiring it",
       "id": "ERR-EVIDENCE-MISSING-001"
+    },
+    {
+      "description": "offline verification could not reproduce the disclosure at the supplied root, scope or inventory",
+      "guidance": "preserve the files privately and obtain independent approval pins. Rebuild retired bundles from approved inputs",
+      "id": "ERR-EVIDENCE-REPORT-INVALID-001"
+    },
+    {
+      "description": "reproducible report signature or verification material disagrees with the approved disclosure",
+      "guidance": "withhold the report and compare with an independently verified original. The key alone never authenticates a signer",
+      "id": "ERR-EVIDENCE-SIGNATURE-INVALID-001"
     },
     {
       "description": "an input tensor's generation differs from the graph generation; tensors of different generations are never mixed, outcome `error`",

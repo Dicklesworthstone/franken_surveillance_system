@@ -601,7 +601,10 @@ operation states rather than generic errors.
 | `ERR-DOCTOR-ATTENTION-REQUIRED-001` | doctor inspection detected deployment conditions requiring attention | inspect doctor report and follow next affordance |
 | `ERR-DOCTOR-NOT-A-DEPLOYMENT-001` | target directory is not a recognized reference deployment root | provide a valid reference deployment root |
 | `ERR-SEARCH-UNREADABLE-001` | search could not read the deployment snapshot | verify the source deployment and read access |
-| `ERR-EVIDENCE-EXPORT-001` | evidence export could not assemble or publish the bundle | check the indicated stage. Once writes have begun, preserve and reconcile partial output before using a fresh destination |
+| `ERR-EVIDENCE-EXPORT-001` | report rejected an unapproved source, retired deployment command, changed approval or failed local publication | check the declared effect state. Preserve and verify partial output before retry. Use an approved disclosure and a fresh private destination |
+| `ERR-EVIDENCE-REPORT-INVALID-001` | offline verification could not reproduce the disclosure at the supplied root, scope or inventory | preserve the files privately and obtain independent approval pins. Rebuild retired bundles from approved inputs |
+| `ERR-EVIDENCE-SIGNATURE-INVALID-001` | reproducible report signature or verification material disagrees with the approved disclosure | withhold the report and compare with an independently verified original. The key alone never authenticates a signer |
+| `ERR-EVIDENCE-MERKLE-MISMATCH-001` | report block inventory disagrees with the verified payloads | check the exact original export and regenerate the complete report under a new approval |
 | `ERR-MEMORY-READ-001` | operational memory journal read or decoding failed | check read access and journal integrity. Preserve the original |
 | `ERR-MEMORY-APPEND-001` | the requested memory append could not be confirmed | reconcile the journal and requested memory ID before any retry |
 | `ERR-STATUS-UNREADABLE-001` | `fss status --root`: a required status input (`LAYOUT`, a journal, a capsule metadata object, or the agent handoff publication directory) cannot be read; no inventory is printed | restore read access to the deployment root, then rerun the read-only status |

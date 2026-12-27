@@ -9,6 +9,86 @@ live archive namespace and performs no network delivery.
 For playable footage, use the separately approved [`fss-export media` whole-source profile](ORIGINAL_MEDIA_EXPORT.md).
 The redacted event profile and its existing wire format remain unchanged.
 
+## Offline reports
+
+**Keep old `fss-court-evidence-bundle/v1` directories private.** A successful
+`fss export-evidence --root` or an old `--verify` result could refer to a nonexistent
+event and a directory containing unmasked recordings. Restrict access to the whole
+directory, including copies. Preserve it under the applicable retention policy.
+Review any prior distribution with the deployment owner. Treat the old mask, coverage
+and event claims as unverified. There is no safe conversion of that directory.
+If the original evidence is unavailable, report that limitation.
+
+To rebuild, select the exact event revision and recipient on the deployment. Confirm
+current permissions, privacy, expiry and purpose. Use the preview and commit steps
+below, then [pack the approved metadata](portable_export_packages.md). Use the root
+from the approved export over an independent trusted channel. A root copied out of
+a received report cannot establish its own provenance.
+
+On the authorized owner's Linux x86-64 or aarch64 host with `/proc`, choose a
+new output name in an existing private directory outside the deployment. The
+report command only sees its input and destination. It cannot check the location
+of a deployment that was never supplied.
+
+```sh
+# Set INPUT to the approved .fssp, REPORT to a fresh name and NOW to EARLIEST:LATEST in ns.
+fss export-evidence --input "$INPUT" --out "$REPORT" \
+  --export-root "$EXPORT_ROOT" --recipient "$RECIPIENT" --attested-now-ns "$NOW" \
+  --event-id "$EVENT" --json
+```
+
+Confirm the profile, event revision, raw-media flag, byte count and destination.
+A preview has `verified:false` and writes nothing. Repeat the exact command with
+`--approve "$APPROVAL"` using the returned `approvalDigest`. This approves only
+the new local copy. Optional `--principal` is an audit label. Changing the destination,
+parent identity, principal, scope, clock bounds, explicit event selection or report
+bytes invalidates that approval. No transport or delivery receipt is created.
+
+An offline recipient with an independent root can move the directory and check it.
+
+```sh
+fss export-evidence --verify "$REPORT" --export-root "$EXPORT_ROOT" \
+  --recipient "$RECIPIENT" --attested-now-ns "$RECIPIENT_NOW" --event-id "$EVENT" --json
+```
+
+The latest attested time must precede exclusive expiry. The caller supplies the
+clock bounds. The event ID is an optional equality check against the one record.
+This verifies a historical disclosure. It cannot establish current policy, absence of
+later revisions, deletion, authority revocation, recipient identity or delivery.
+If current authorization matters, check the deployment again before making a copy.
+
+**Whole recording.** Use a separately approved [original media export](ORIGINAL_MEDIA_EXPORT.md)
+as the input directory and its own export root. Include `--whole-source yes` on preview,
+write and verify. This copies the **entire original** including possible material outside
+the event, without a new mask or trim. The original export owner refuses masked sources.
+There is no switch that adds footage to the metadata profile.
+
+**What is checked.** `fss-evidence-report/v2` preserves the original approved bytes
+and includes Markdown, HTML, PDF, the display record, block tree, scope and timeline.
+The metadata profile retains approved free text. Review it before sharing.
+`privacy_mask_proof.json` explicitly declares whether raw bytes are present and that
+no mask application was verified. Gaps remain unknown. A recording interval cannot
+certify absence. The verifier reconstructs all expected files from fixed names,
+checks canonical custody, renders again and compares every byte. Unexpected files,
+ambiguous media, changed or truncated payloads, wrong scope and missing completion
+are refused. The Ed25519 consistency signature over the manifest uses the public
+export root as a reproducible seed. **Anyone can reproduce it.** It establishes no
+signer identity. Trust rests on the independently supplied root and exact comparison.
+Keep the matching renderer version for verification.
+
+**Cost and recovery.** One metadata package is at most 65,616 bytes. One original
+recording is at most 64 MiB. The renderer uses 256 KiB Merkle blocks, up to 14
+payload files and a 512 KiB per-document limit. The publisher rereads input at the
+final checkpoint, holds up to two source copies and verifies staged files in
+64 KiB chunks. Report sizes count the required files once. Completion is a create-only
+hard link to `COMPLETE.json.pending`. A transferred directory may omit that staging
+name. If present its bytes must match. New directories use mode 0700 and files 0600.
+An exact retry rechecks existing files. Exit 1 with `effect_started:true` requires
+reconciliation. Preserve the private files, verify with trusted pins and choose a
+fresh name and approval for any incomplete result. Exit 5 on verification with
+`verified:false` means withhold the report. Neither failed nor successful verification
+deletes files. Retired unpinned commands refuse without opening the old bundle.
+
 ## Preview and commit
 
 First read the event's current revision digest with the existing event/review tooling. Preview:
@@ -103,7 +183,9 @@ transport is performed.
 ```sh
 cargo test -p fss-reference --lib evidence_export
 cargo test -p fss-reference --test evidence_export_contract
-cargo test -p fss-cli --bin fss-export
+cargo test -p fss-cli --bin fss legacy_bins::fss_export
+cargo test -p fss-cli --lib export_evidence_cmd
+cargo test -p fss-cli --test search_and_memory_tests --test rtsp_event_media_export_cli
 cargo test -p fss-cli --test export_package_cli show::
 ```
 

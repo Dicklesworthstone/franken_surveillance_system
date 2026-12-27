@@ -461,7 +461,7 @@ impl Fixture {
 
     fn review_show(&self) -> Test<Value> {
         let report = success(&execute_binary(
-            fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-review"),
+            Program::Review,
             &[
                 "show".into(),
                 "--root".into(),
@@ -493,16 +493,13 @@ impl Fixture {
             reason.into(),
         ];
         let before = self.journals()?;
-        let preview = success(&execute_binary(
-            fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-review"),
-            &args,
-        )?)?;
+        let preview = success(&execute_binary(Program::Review, &args)?)?;
         let proposed = field(&preview, "result")?;
         assert_eq!(text(proposed, "status")?, "proposed");
         assert_eq!(field(proposed, "published")?.boolean(), Some(false));
         assert_eq!(self.journals()?, before, "review preview must not publish");
         let committed = success(&execute_binary(
-            fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-review"),
+            Program::Review,
             &approved(args, text(proposed, "approval_digest")?),
         )?)?;
         let result = field(&committed, "result")?;
@@ -557,18 +554,38 @@ impl Drop for OwnedChild {
     }
 }
 fn execute(args: &[OsString]) -> Test<Output> {
-    execute_binary(
-        fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-export"),
-        args,
-    )
+    execute_binary(Program::Export, args)
 }
 
-fn execute_binary(binary: impl AsRef<std::ffi::OsStr>, args: &[OsString]) -> Test<Output> {
+#[derive(Clone, Copy)]
+enum Program {
+    Export,
+    Review,
+    Event,
+    Report,
+}
+
+fn execute_binary(binary: Program, args: &[OsString]) -> Test<Output> {
     let capture = Directory::new("process")?;
     let stdout = capture.0.join("stdout");
     let stderr = capture.0.join("stderr");
+    let mut command = match binary {
+        Program::Report => Command::new(env!("CARGO_BIN_EXE_fss")),
+        Program::Export => Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-export",
+        )),
+        Program::Event => Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        )),
+        Program::Review => Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-review",
+        )),
+    };
     let mut child = OwnedChild(
-        Command::new(binary)
+        command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::from(fs::File::create(&stdout)?))
@@ -731,6 +748,83 @@ fn assert_reviewed_record(
     Ok(())
 }
 
+fn check_offline_report(fixture: &Fixture, root: &str) -> Test {
+    let fss = Program::Report;
+    let report = fixture.directory.0.join("disclosure");
+    let mut args = fixture.verify_args(root);
+    args[0] = "export-evidence".into();
+    args.extend([
+        "--json".into(),
+        "--out".into(),
+        report.as_os_str().to_owned(),
+    ]);
+    // A previously approved original still requires an explicit whole-source
+    // selection and a distinct approval for this destination.
+    assert!(!execute_binary(fss, &args)?.status.success());
+    args.extend(["--whole-source".into(), "yes".into()]);
+    let preview = success(&execute_binary(fss, &args)?)?;
+    assert_eq!(field(&preview, "verified")?.boolean(), Some(false));
+    assert_eq!(field(&preview, "rawMediaIncluded")?.boolean(), Some(true));
+    assert_eq!(
+        field(&preview, "contextOutsideEventMayBeIncluded")?.boolean(),
+        Some(true)
+    );
+    assert!(!report.exists());
+    let command = approved(args.clone(), text(&preview, "approvalDigest")?);
+    let made = success(&execute_binary(fss, &command)?)?;
+    assert_eq!(text(&made, "exportRoot")?, root);
+    assert_eq!(field(&made, "verified")?.boolean(), Some(true));
+    let source = report.join("source.mjpeg");
+    let mut bytes = fs::read(&source)?;
+    assert_eq!(bytes, fixture.source);
+    let privacy = parse(&fs::read_to_string(report.join("privacy_mask_proof.json"))?)?;
+    assert_eq!(text(&privacy, "appliedRedactionTransform")?, "none");
+    assert_eq!(text(&privacy, "unmaskedAccess")?, "approved_whole_source");
+    assert_eq!(
+        field(&privacy, "maskApplicationVerified")?.boolean(),
+        Some(false)
+    );
+    let offline = fixture.directory.0.join("source-offline");
+    fs::rename(&fixture.output, &offline)?;
+    args[1] = "--verify".into();
+    args[2] = report.as_os_str().to_owned();
+    args.drain(10..12);
+    let started = Instant::now();
+    let valid = success(&execute_binary(fss, &args)?)?;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "verification took {elapsed:?}"
+    );
+    assert_eq!(field(&valid, "signatureValid")?.boolean(), Some(true));
+    assert_eq!(field(&valid, "signerAuthenticated")?.boolean(), Some(false));
+    assert_eq!(
+        text(&valid, "manifestDigest")?,
+        text(&made, "manifestDigest")?
+    );
+    let index = bytes.len() / 2;
+    bytes[index] ^= 1;
+    fs::write(&source, &bytes)?;
+    let changed = execute_binary(fss, &args)?;
+    assert_eq!(changed.status.code(), Some(5));
+    let rejected = parse(std::str::from_utf8(&changed.stdout)?)?;
+    assert_eq!(field(&rejected, "verified")?.boolean(), Some(false));
+    assert_eq!(text(&rejected, "failingPath")?, "source.mjpeg");
+    fs::rename(&offline, &fixture.output)?;
+    assert!(!execute_binary(fss, &command)?.status.success());
+    assert_eq!(fs::read(&source)?, bytes);
+    fs::write(&source, &fixture.source)?;
+    assert_eq!(
+        field(&success(&execute_binary(fss, &command)?)?, "alreadyPresent")?.boolean(),
+        Some(true)
+    );
+    eprintln!(
+        "RC-T189 whole-source report verified {} bytes in {elapsed:?}, changed source refused",
+        bytes.len()
+    );
+    Ok(())
+}
+
 #[test]
 fn whole_source_export_is_explicit_private_exact_and_independently_verifiable() -> Test {
     let _guard = SERIAL.lock().map_err(|_| "test lock poisoned")?;
@@ -846,6 +940,7 @@ fn whole_source_export_is_explicit_private_exact_and_independently_verifiable() 
     )?;
     let report = success(&execute(&fixture.verify_args(&root.to_text()))?)?;
     assert_eq!(text(&report, "status")?, "verified_original_media");
+    check_offline_report(&fixture, &root.to_text())?;
     assert_eq!(
         field(&report, "current_deployment_state_checked")?.boolean(),
         Some(false)
@@ -993,7 +1088,7 @@ fn reviewed_native_avc_and_hevc_exports_keep_original_video_and_operator_asserti
         // Source export may follow verified review lineage. Native replay must still refuse
         // to present the operator's successor as the original sensor computation.
         let native_read = execute_binary(
-            fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"),
+            Program::Event,
             &[
                 "read".into(),
                 "--root".into(),

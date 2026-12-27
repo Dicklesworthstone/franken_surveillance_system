@@ -53,6 +53,7 @@ cargo test --locked --offline -j 8 -p fss-cli --test frankentui_dashboard_tests 
 
 echo "[rc-t13] Stage 2/6: Capability-pre-filtered hybrid search, Remembered vs Observed memory, offline <5s export-evidence --verify & tamper matrix"
 cargo test --locked --offline -j 8 -p fss-cli --test search_and_memory_tests -- --nocapture
+cargo test --locked --offline -j 8 -p fss-cli --test rtsp_event_media_export_cli whole_source_export_is_explicit_private_exact_and_independently_verifiable -- --exact --nocapture
 
 echo "[rc-t13] Stage 3/6: BTI-001..009 full twin chain & GOAL-004 SE(3)/adversarial contract"
 cargo test --locked --offline -j 8 -p fss-twin --test bti_chain_qualification_contract -- --nocapture

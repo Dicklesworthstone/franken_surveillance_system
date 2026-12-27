@@ -12,11 +12,10 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use fss_cli::agent_json::{evidence_anchor, object, string};
+use fss_cli::export_evidence_cmd::{digest, media, text};
 use fss_cli::{ERR_CLI_MALFORMED_VALUE, ERR_CLI_RUNTIME_FAILURE, ExitIdentity};
 use fss_core::region::{ContextAuthority, RootAuthoritySpec};
-use fss_core::{
-    BudgetVector, ContentDigest, DigestAlgorithm, EventId, OperationId, PrincipalId, TimestampNs,
-};
+use fss_core::{BudgetVector, ContentDigest, EventId, OperationId, PrincipalId, TimestampNs};
 use fss_reference::agent_orient::OrientLimits;
 use fss_reference::evidence_export::{
     CAP_EXPORT_COMMIT, CAP_EXPORT_PREPARE, EventExportPreview, EventExportRequest, ExportError,
@@ -28,8 +27,6 @@ use fss_reference::{ReferenceDeployment, ReplayCx};
 #[cfg(test)]
 #[path = "fss-export/immutable_tests.rs"]
 mod immutable_tests;
-#[path = "fss-export/media.rs"]
-mod media;
 #[path = "fss-export/review.rs"]
 mod review;
 
@@ -84,20 +81,6 @@ struct ShowOptions {
     timeout: Duration,
 }
 
-fn text<'a>(values: &'a BTreeMap<String, OsString>, key: &str) -> Result<&'a str, String> {
-    values
-        .get(key)
-        .ok_or_else(|| format!("required option {key}"))?
-        .to_str()
-        .ok_or_else(|| format!("{key} requires UTF-8"))
-}
-fn digest(value: &str) -> Result<ContentDigest, String> {
-    let digest = ContentDigest::parse(value).map_err(|_| "expected sha256:HEX".to_owned())?;
-    if digest.algorithm() != DigestAlgorithm::Sha256 || digest.bytes() == [0; 32] {
-        return Err("nonzero SHA-256 required".into());
-    }
-    Ok(digest)
-}
 fn parse(args: &[OsString]) -> Result<Options, String> {
     if args.len() > 25 || args.first().and_then(|v| v.to_str()) != Some("event") {
         return Err("expected bounded 'event' export command".into());

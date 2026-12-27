@@ -10,6 +10,10 @@ source, device, zone, track, model, or archive references. Approved free-text fi
 purpose and uncertainty are preserved verbatim; this is not a general free-text secret scrubber.
 Review the original export before approval.
 
+For an HTML and PDF presentation of this same disclosure, use the
+[offline report workflow](EVIDENCE_EXPORT.md#offline-reports). It requires a distinct local
+destination approval. It leaves the package and its authority record unchanged.
+
 ## Owner workflow
 
 First preview and approve the existing `fss-export event` request. That command binds the

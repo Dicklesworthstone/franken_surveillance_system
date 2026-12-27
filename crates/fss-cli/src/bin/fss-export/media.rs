@@ -18,8 +18,9 @@ use fss_reference::agent_orient::OrientLimits;
 use fss_reference::evidence_export::{CAP_EXPORT_COMMIT, CAP_EXPORT_PREPARE, EventExportRequest};
 use fss_reference::original_media_export::{
     CAP_EXPORT_ORIGINAL_MEDIA, MAX_ORIGINAL_MEDIA_BYTES, OriginalMediaExportError,
-    OriginalMediaExportPreview, OriginalMediaExportRequest, approve_original_media_export,
-    preview_original_media_export, revalidate_original_media_export, verify_original_media_export,
+    OriginalMediaExportPreview, OriginalMediaExportRecord, OriginalMediaExportRequest,
+    approve_original_media_export, preview_original_media_export, revalidate_original_media_export,
+    verify_original_media_export,
 };
 use fss_reference::retained_source::ImmutableRetainedReadLimits;
 use fss_reference::{DeploymentLayout, ReferenceDeployment, ReplayCx};
@@ -27,11 +28,12 @@ use fss_reference::{DeploymentLayout, ReferenceDeployment, ReplayCx};
 use super::{RunResult, digest, text};
 
 #[path = "media/file.rs"]
-mod file;
+pub(super) mod file;
 #[path = "media/immutable.rs"]
 mod immutable;
 
-pub(super) const HELP: &str = "fss-export media --root DIR --site SITE --event-id ID\n\
+/// Operator help for the original media command.
+pub const HELP: &str = "fss-export media --root DIR --site SITE --event-id ID\n\
   --expected-revision sha256:HEX --import-identity sha256:HEX\n\
   --expected-import-root sha256:HEX --recipient ID --purpose TEXT --expires-at-ns I128\n\
   --attested-now-ns EARLIEST:LATEST --whole-source yes --max-source-bytes U64 --out DIR\n\
@@ -125,7 +127,7 @@ fn path(values: &BTreeMap<String, OsString>, key: &str) -> Result<PathBuf, Strin
         .ok_or_else(|| format!("required option {key}"))
 }
 
-fn interval(value: &str) -> Result<CaptureInterval, String> {
+pub(super) fn interval(value: &str) -> Result<CaptureInterval, String> {
     if value.len() > 81 {
         return Err("current-time interval exceeds bound".into());
     }
@@ -454,43 +456,136 @@ fn run(mut options: Options) -> RunResult<String> {
     result
 }
 
+pub(super) struct VerifiedCopy {
+    pub record: OriginalMediaExportRecord,
+    pub source: Vec<u8>,
+    pub manifest: Vec<u8>,
+    pub complete: Vec<u8>,
+}
+
+pub(super) struct Refusal {
+    pub failure: super::Failure,
+    cause: Box<dyn std::error::Error>,
+}
+
+impl Refusal {
+    fn at(name: &'static str, error: impl std::error::Error + 'static) -> Self {
+        Self {
+            failure: super::Failure::Input(name),
+            cause: Box::new(error),
+        }
+    }
+}
+
+/// Use the same authoritative decoder, scope, completion and display checks
+/// for the original delivery and a new presentation of its exact contents.
+pub(super) fn verified_copy(
+    input: &file::Input,
+    root: ContentDigest,
+    recipient: &str,
+    now: CaptureInterval,
+    marker: &'static str,
+    control: &crate::RequestControl<'_>,
+) -> Result<VerifiedCopy, Refusal> {
+    let check = || {
+        super::input::control_point(control).map_err(|failure| Refusal {
+            failure,
+            cause: Box::new(failure),
+        })
+    };
+    let read = |name| {
+        input
+            .read(name, MAX_REPORT_BYTES)
+            .map_err(|e| Refusal::at(name, e))
+    };
+    check()?;
+    let manifest = read("manifest.canonical")?;
+    let record_bytes = read("record.canonical")?;
+    let complete = read(marker)?;
+    let display = read("record.json")?;
+    // Reject a wrong pin or scope before reading a potentially large source.
+    if ContentDigest::sha256(&manifest) != root {
+        return Err(Refusal::at(
+            "manifest.canonical",
+            OriginalMediaExportError::CustodyMismatch,
+        ));
+    }
+    let candidate = OriginalMediaExportRecord::from_bytes(&record_bytes)
+        .map_err(|e| Refusal::at("record.canonical", e))?;
+    if recipient != candidate.request().event.recipient
+        || now.latest >= candidate.request().event.expires_at
+    {
+        return Err(Refusal::at(
+            "scope",
+            io::Error::other("recipient or exclusive expiry mismatch"),
+        ));
+    }
+    if display != candidate.to_json().as_bytes() {
+        return Err(Refusal::at(
+            "record.json",
+            io::Error::other("display record mismatch"),
+        ));
+    }
+    check()?;
+    let expected_name = candidate.media_filename();
+    let (name, source) = input
+        .media(MAX_ORIGINAL_MEDIA_BYTES as usize)
+        .map_err(|e| Refusal::at(expected_name, e))?;
+    check()?;
+    let record =
+        verify_original_media_export(&manifest, &record_bytes, &source, root).map_err(|error| {
+            let failed = if candidate.media_digest() != ContentDigest::sha256(&source) {
+                expected_name
+            } else {
+                "record.canonical"
+            };
+            Refusal::at(failed, error)
+        })?;
+    if name != record.media_filename() {
+        return Err(Refusal::at(
+            expected_name,
+            io::Error::other("source profile mismatch"),
+        ));
+    }
+    if complete != completion(root, record.media_digest(), &name, source.len()).as_bytes() {
+        return Err(Refusal::at(
+            marker,
+            io::Error::other("export completion mismatch"),
+        ));
+    }
+    input.check_current().map_err(|e| Refusal::at("media", e))?;
+    check()?;
+    Ok(VerifiedCopy {
+        record,
+        source,
+        manifest,
+        complete,
+    })
+}
+
 fn run_verify(options: &VerifyOptions) -> RunResult<String> {
     let input = file::Input::open(&options.input)?;
-    let manifest = input.read("manifest.canonical", MAX_REPORT_BYTES)?;
-    let record_bytes = input.read("record.canonical", MAX_REPORT_BYTES)?;
-    let complete = input.read("COMPLETE.json", MAX_REPORT_BYTES)?;
-    let (name, media) = input.media(MAX_ORIGINAL_MEDIA_BYTES as usize)?;
-    let record = verify_original_media_export(&manifest, &record_bytes, &media, options.root)?;
-    if name != record.media_filename()
-        || options.recipient != record.request().event.recipient
-        || options.now.latest >= record.request().event.expires_at
-    {
-        return Err(
-            io::Error::other("recipient, source profile or exclusive expiry mismatch").into(),
-        );
-    }
-    let expected = completion(
+    let VerifiedCopy {
+        record,
+        source: media,
+        ..
+    } = verified_copy(
+        &input,
         options.root,
-        ContentDigest::sha256(&media),
-        &name,
-        media.len(),
-    );
-    if complete != expected.as_bytes()
-        || input.read("record.json", MAX_REPORT_BYTES)? != record.to_json().as_bytes()
-    {
-        return Err(io::Error::other("export completion or display record mismatch").into());
-    }
-    input.check_current()?;
+        &options.recipient,
+        options.now,
+        "COMPLETE.json",
+        &crate::RequestControl::uncancelled(),
+    )
+    .map_err(|error| error.cause)?;
+    let name = record.media_filename();
     bounded_report(object(&[
         ("format", string("fss.original_media_verification_cli.v1")),
         ("status", string("verified_original_media")),
         ("profile", string(record.profile())),
         ("export_root", string(&options.root.to_text())),
-        (
-            "media_digest",
-            string(&ContentDigest::sha256(&media).to_text()),
-        ),
-        ("media_filename", string(&name)),
+        ("media_digest", string(&record.media_digest().to_text())),
+        ("media_filename", string(name)),
         ("media_bytes", media.len().to_string()),
         ("record", record.to_json()),
         ("root_trust", string("independently_supplied_by_caller")),
@@ -501,7 +596,8 @@ fn run_verify(options: &VerifyOptions) -> RunResult<String> {
     ]))
 }
 
-pub(super) fn main(args: &[OsString]) -> ExitCode {
+/// Run the standalone original media command.
+pub fn main(args: &[OsString]) -> ExitCode {
     let result = if args.first().and_then(|v| v.to_str()) == Some("media-verify") {
         match parse_verify(args) {
             Ok(options) => run_verify(&options),

@@ -65,7 +65,7 @@ pub mod event_counterfactual;
 pub mod event_fusion;
 /// Session-owned H0/H1 event evidence hydration through canonical AOP-005.
 pub mod event_hydration_query_cmd;
-/// One-command offline self-verifying court/insurance evidence bundles (`fss export-evidence`, `RC-11`).
+/// Offline reports bound to a separately approved event disclosure (`fss export-evidence`, `RC-194`).
 pub mod export_evidence_cmd;
 /// `fss feedback` (AOP-013): advisory, evidence-linked proposals; never a policy mutation.
 pub mod feedback_cmd;

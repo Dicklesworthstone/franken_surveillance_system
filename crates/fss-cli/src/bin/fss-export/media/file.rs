@@ -18,7 +18,7 @@ const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
 const MAX_METADATA_BYTES: usize = 512 * 1024;
 
 #[derive(Debug)]
-pub(super) enum FileError {
+pub(crate) enum FileError {
     Unsupported,
     InvalidOutput,
     Conflict,
@@ -148,7 +148,7 @@ fn held_path(file: &File, expected: (u64, u64), name: &OsStr) -> Result<PathBuf,
 }
 
 /// Read one opened regular file, with a strict allocation bound and stable named identity.
-pub(super) fn read_bounded(path: &Path, maximum: usize) -> Result<Vec<u8>, FileError> {
+pub(crate) fn read_bounded(path: &Path, maximum: usize) -> Result<Vec<u8>, FileError> {
     if !fs::symlink_metadata(path)?.file_type().is_file() {
         return Err(FileError::Conflict);
     }
@@ -173,7 +173,7 @@ pub(super) fn read_bounded(path: &Path, maximum: usize) -> Result<Vec<u8>, FileE
     Ok(bytes)
 }
 
-pub(super) struct Target {
+pub(crate) struct Target {
     path: PathBuf,
     name: OsString,
     parent: File,
@@ -181,7 +181,7 @@ pub(super) struct Target {
 }
 
 impl Target {
-    pub(super) fn new(path: &Path, deployment: &Path) -> Result<Self, FileError> {
+    pub(crate) fn new(path: &Path, deployment: &Path) -> Result<Self, FileError> {
         if !supported() {
             return Err(FileError::Unsupported);
         }
@@ -225,9 +225,17 @@ impl Target {
     }
 
     pub(super) fn binding(&self) -> Result<ContentDigest, FileError> {
+        self.binding_with_domain("fss.original_media_export_destination.v1")
+    }
+
+    pub(crate) fn report_binding(&self) -> Result<ContentDigest, FileError> {
+        self.binding_with_domain("fss.evidence_report_destination.v1")
+    }
+
+    fn binding_with_domain(&self, domain: &str) -> Result<ContentDigest, FileError> {
         self.check_current()?;
         let mut encoder = CanonicalEncoder::new();
-        encoder.text("fss.original_media_export_destination.v1");
+        encoder.text(domain);
         encoder.text(std::env::consts::OS);
         encoder.bytes(self.path.as_os_str().as_encoded_bytes());
         encoder.u64(self.parent_identity.0);
@@ -256,7 +264,7 @@ impl Target {
 }
 
 /// A directory descriptor pins all package reads and writes to the same directory inode.
-pub(super) struct Input {
+pub(crate) struct Input {
     path: PathBuf,
     directory: File,
     identity: (u64, u64),
@@ -287,7 +295,7 @@ impl Input {
         Ok(input)
     }
 
-    pub(super) fn open(path: &Path) -> Result<Self, FileError> {
+    pub(crate) fn open(path: &Path) -> Result<Self, FileError> {
         if !supported() {
             return Err(FileError::Unsupported);
         }
@@ -317,7 +325,7 @@ impl Input {
         held_path(&self.directory, self.identity, OsStr::new(name))
     }
 
-    pub(super) fn read(&self, name: &str, maximum: usize) -> Result<Vec<u8>, FileError> {
+    pub(crate) fn read(&self, name: &str, maximum: usize) -> Result<Vec<u8>, FileError> {
         self.check_current()?;
         read_bounded(&self.path(name)?, maximum)
     }
@@ -347,6 +355,61 @@ impl Input {
         Ok(())
     }
 
+    pub(crate) fn matches(
+        &self,
+        name: &str,
+        expected: &[u8],
+        control: &crate::RequestControl<'_>,
+    ) -> RunResult<()> {
+        self.check_current()?;
+        let path = self.path(name)?;
+        let mut file = open_read(&path, false)?;
+        verify_file(&mut file, expected, &mut |_| {
+            super::super::input::control_point(control)?;
+            Ok(())
+        })?;
+        let named = fs::symlink_metadata(&path)?;
+        if !named.file_type().is_file() || identity(&named)? != identity(&file.metadata()?)? {
+            return Err(FileError::Conflict.into());
+        }
+        self.check_current()?;
+        Ok(())
+    }
+
+    /// Optional staging links must be byte-identical. Only a completed directory
+    /// with the exact closed set of payloads can be copied into another report.
+    pub(crate) fn exact_entries(&self, names: &[&str], complete: &[u8]) -> Result<(), FileError> {
+        if self.inventory(names)? && self.read("COMPLETE.json.pending", complete.len())? != complete
+        {
+            return Err(FileError::Conflict);
+        }
+        self.check_current()
+    }
+
+    fn inventory(&self, names: &[&str]) -> Result<bool, FileError> {
+        self.check_current()?;
+        let entries = fs::read_dir(held_path(&self.directory, self.identity, OsStr::new(""))?)?;
+        let mut count = 0;
+        let mut pending = false;
+        for entry in entries.take(names.len() + 3) {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                return Err(FileError::Conflict);
+            }
+            match entry.file_name().to_str() {
+                Some("COMPLETE.json.pending") => pending = true,
+                Some("COMPLETE.json") => (),
+                Some(name) if names.contains(&name) => (),
+                _ => return Err(FileError::Conflict),
+            }
+            count += 1;
+        }
+        if count != names.len() + 1 + usize::from(pending) {
+            return Err(FileError::Conflict);
+        }
+        Ok(pending)
+    }
+
     fn private(&self) -> Result<(), FileError> {
         if !protected_directory(&self.directory.metadata()?, true) {
             return Err(FileError::Conflict);
@@ -355,8 +418,8 @@ impl Input {
     }
 }
 
-pub(super) struct Receipt {
-    pub(super) already_present: bool,
+pub(crate) struct Receipt {
+    pub(crate) already_present: bool,
 }
 
 fn write_file(
@@ -453,28 +516,8 @@ fn verify_existing(
 ) -> RunResult<Receipt> {
     let input = Input::from_target(target)?;
     input.private()?;
-    let mut allowed = files.iter().map(|(name, _)| *name).collect::<Vec<_>>();
-    allowed.extend(["COMPLETE.json.pending", "COMPLETE.json"]);
-    // An existing unrelated directory, partial export, extra object or symlink is never adopted.
-    let entries = fs::read_dir(held_path(&input.directory, input.identity, OsStr::new(""))?)?;
-    let mut count = 0;
-    let mut pending_present = false;
-    for entry in entries.take(allowed.len() + 1) {
-        count += 1;
-        let entry = entry?;
-        pending_present |= entry.file_name() == "COMPLETE.json.pending";
-        if !entry.file_type()?.is_file()
-            || !entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| allowed.contains(&name))
-        {
-            return Err(FileError::Conflict.into());
-        }
-    }
-    if count != allowed.len() - usize::from(!pending_present) {
-        return Err(FileError::Conflict.into());
-    }
+    let names = files.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+    let pending_present = input.inventory(&names)?;
     for (name, bytes) in files
         .iter()
         .copied()
@@ -507,7 +550,7 @@ pub(super) fn publish(
     target: &Target,
     files: &[(&str, &[u8])],
     complete: &[u8],
-    mut checkpoint: impl FnMut(&'static str) -> RunResult<()>,
+    checkpoint: impl FnMut(&'static str) -> RunResult<()>,
 ) -> RunResult<Receipt> {
     if files.len() != 4
         || complete.is_empty()
@@ -524,6 +567,24 @@ pub(super) fn publish(
     {
         return Err(FileError::InvalidOutput.into());
     }
+    publish_checked(target, files, complete, checkpoint)
+}
+
+pub(in crate::export_evidence_cmd) fn publish_report(
+    target: &Target,
+    report: &super::super::report::Report,
+    checkpoint: impl FnMut(&'static str) -> RunResult<()>,
+) -> RunResult<Receipt> {
+    let (files, complete) = report.payloads();
+    publish_checked(target, &files, complete, checkpoint)
+}
+
+fn publish_checked(
+    target: &Target,
+    files: &[(&str, &[u8])],
+    complete: &[u8],
+    mut checkpoint: impl FnMut(&'static str) -> RunResult<()>,
+) -> RunResult<Receipt> {
     target.check_current()?;
     checkpoint("original_media:file_begin")?;
     match fs::symlink_metadata(target.held_path()?) {

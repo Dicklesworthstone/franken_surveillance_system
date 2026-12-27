@@ -7,7 +7,8 @@ use crate::lab_cmd::VALID_SCENARIOS;
 const DEFAULT_BOUND_LEN: usize = 64;
 
 /// Known prefixes that contain sensitive values and must have their values redacted.
-const SENSITIVE_PREFIXES_BYTES: [&[u8]; 18] = [
+const SENSITIVE_PREFIXES_BYTES: [&[u8]; 19] = [
+    b"--signing-seed-hex=",
     b"--password=",
     b"--passphrase=",
     b"--pass=",
@@ -61,7 +62,8 @@ const SENSITIVE_BARE_KEYS_BYTES: [&[u8]; 27] = [
 ];
 
 /// Known standalone sensitive flags whose following argument token carries a sensitive value.
-pub const SENSITIVE_STANDALONE_FLAGS: [&str; 16] = [
+pub const SENSITIVE_STANDALONE_FLAGS: [&str; 17] = [
+    "--signing-seed-hex",
     "--password",
     "--passphrase",
     "--pass",
@@ -575,6 +577,11 @@ mod tests {
     #[test]
     fn sensitive_prefixes_are_redacted() {
         assert_eq!(
+            redact_argument("--signing-seed-hex=discard"),
+            "--signing-seed-hex=[REDACTED]"
+        );
+        assert!(is_sensitive_standalone_flag("--signing-seed-hex"));
+        assert_eq!(
             redact_argument("--password=supersecret"),
             "--password=[REDACTED]"
         );
@@ -715,17 +722,18 @@ mod tests {
         assert!(!pw_repr.contains("TopSecretValue"));
         assert_eq!(pw_repr, "--password=[REDACTED]");
 
-        let mut unknown_secret_wide: Vec<u16> = "--custom-secret=HiddenValue9999999999"
-            .encode_utf16()
-            .collect();
+        let malformed = |option: &str| {
+            format!("{option}=HiddenValue9999999999")
+                .encode_utf16()
+                .collect::<Vec<_>>()
+        };
+        let mut unknown_secret_wide = malformed("--custom-secret");
         unknown_secret_wide.push(0xD801);
         let secret_flag_repr = safe_utf16_repr(&unknown_secret_wide, 32);
         assert!(!secret_flag_repr.contains("HiddenValue"));
         assert_eq!(secret_flag_repr, "--custom-secret=[REDACTED]");
 
-        let mut unknown_flag_wide: Vec<u16> = "--custom-flag=HiddenValue9999999999"
-            .encode_utf16()
-            .collect();
+        let mut unknown_flag_wide = malformed("--custom-flag");
         unknown_flag_wide.push(0xD802);
         let flag_repr = safe_utf16_repr(&unknown_flag_wide, 32);
         assert!(!flag_repr.contains("HiddenValue"));
