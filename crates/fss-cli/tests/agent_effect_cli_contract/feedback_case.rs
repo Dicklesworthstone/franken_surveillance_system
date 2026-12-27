@@ -558,7 +558,10 @@ fn feedback_case_scope_refusal_preserves_the_original_proposal_in_cli_and_mcp() 
     let (code, refused) = other.answer(code, &refused_stdout)?;
     assert_eq!(code, Some(5), "{refused_stdout}");
     assert_eq!(text(&refused, &["outcome"])?, "partial");
-    assert_eq!(text(&refused, &["errorId"])?, "ERR-PRECONDITION-STALE-001");
+    // The target belongs to another session. A fresh anchor cannot make
+    // this submission eligible for the requested case transition.
+    assert_eq!(text(&refused, &["errorId"])?, "ERR-OP-REQUEST-REFUSED-001");
+    assert_eq!(text(&refused, &["safeRetry"])?, "no");
     assert_eq!(
         text(&refused, &["payloadSchema"])?,
         "fss.agent_feedback_proposal.v1"
@@ -591,6 +594,8 @@ fn feedback_case_scope_refusal_preserves_the_original_proposal_in_cli_and_mcp() 
     let publications = learning_tree(&owner.root, &["agent/publications"])?;
     let mcp_stdout = learning_mcp(&other, principal, &arguments, true)?;
     let mcp = parse(&mcp_stdout)?;
+    assert_eq!(text(&mcp, &["errorId"])?, text(&refused, &["errorId"])?);
+    assert_eq!(text(&mcp, &["safeRetry"])?, "no");
     assert_eq!(field(&mcp, &["payload"])?, field(&refused, &["payload"])?);
     assert_eq!(texts(&mcp, &["proofPointers"])?, pointers);
     assert_eq!(

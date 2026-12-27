@@ -10,8 +10,6 @@
 pub mod abstraction;
 pub mod acquisition;
 pub mod adapter_compatibility_certificate;
-/// Audio opt-in and hard-off governance contract (DOC-010, §12.8, §22.3, PRIV-009, RISK-028).
-pub mod audio_governance;
 mod agent;
 pub mod agent_cognitive;
 pub mod agent_cognitive_context;
@@ -24,6 +22,8 @@ pub mod agent_request;
 pub mod agent_response;
 pub mod agent_view;
 pub mod agent_workspace;
+/// Audio opt-in and hard-off governance contract (DOC-010, §12.8, §22.3, PRIV-009, RISK-028).
+pub mod audio_governance;
 pub mod belief;
 pub mod belief_verification;
 pub mod budget_ledger;
@@ -58,10 +58,10 @@ pub mod identity;
 mod ids;
 /// Shared bounded pure JSON parsing for control, integration, and report input.
 pub mod json_input;
-/// Cross-kernel media contracts and limits (FSS-052).
-pub mod media_kernel;
 /// Canonical MediaDerivativeReceipt lineage, DAG composition, and root-last store (DOC-041).
 pub mod media_derivative;
+/// Cross-kernel media contracts and limits (FSS-052).
+pub mod media_kernel;
 /// Registered media pressure degradation ladder (FSS-121 / INV-040).
 pub mod media_pressure;
 pub mod model_execution_receipt;
@@ -348,9 +348,10 @@ pub use outcome::{
     ERR_AUTH_DENIED_001, ERR_COVERAGE_UNKNOWN_001, ERR_EFFECT_INDETERMINATE_001,
     ERR_OP_EXECUTION_FAILED_001, ERR_OP_ID_MALFORMED_001, ERR_OP_INDETERMINATE_001,
     ERR_OP_INVALID_OUTCOME_001, ERR_OP_NOT_OBSERVABLE_001, ERR_OP_PRECONDITION_FAILED_001,
-    ERR_OP_RECONCILIATION_REQUIRED_001, ERR_OP_TIMEOUT_001, ERR_OP_UNAUTHORIZED_001,
-    ERR_PRECONDITION_STALE_001, ErrorId, IndeterminateDetail, OperationError, OperationOutcome,
-    RefusalDetail, RefusalReason, validate_error_id,
+    ERR_OP_RECEIPT_UNAVAILABLE_001, ERR_OP_RECONCILIATION_REQUIRED_001, ERR_OP_REQUEST_REFUSED_001,
+    ERR_OP_TIMEOUT_001, ERR_OP_UNAUTHORIZED_001, ERR_PRECONDITION_STALE_001, ErrorId,
+    IndeterminateDetail, OperationError, OperationOutcome, RefusalDetail, RefusalReason,
+    validate_error_id,
 };
 
 pub use adapter_compatibility_certificate::{
@@ -390,12 +391,6 @@ pub use release_stage_verification::{
     ReleaseStageFileV1, ReleaseStageVerificationError, ReleaseStageVerificationV1,
     is_atomic_temp_name,
 };
-pub use source_manifest::{
-    EMPTY_FILE_SHA256_HEX, MAX_SOURCE_MANIFEST_FILES, MAX_SOURCE_MANIFEST_PATH_BYTES,
-    MAX_SOURCE_MANIFEST_VERSION_BYTES, MAX_SOURCE_MANIFEST_WIRE_BYTES,
-    SOURCE_MANIFEST_FORMAT_VERSION, SOURCE_MANIFEST_WIRE_MAGIC, SourceManifestError,
-    SourceManifestFileV1, SourceManifestV1,
-};
 pub use semantic_observer::{
     BoundAnswer, BoundQuestion, BoundingBox2dPpm, CALIBRATION_KEY_LEN, CALIBRATION_KEY_PREFIX,
     ERR_NET_STALE_GENERATION_001, ERR_OBSERVER_LEASE_EXPIRED_001, HeightProjectionModel,
@@ -410,6 +405,12 @@ pub use semantic_observer::{
     QuestionContract, QuestionSpec, RateCard, SpatialClampAudit, TemporalSupportClass,
     VerifierIndependenceClass, cell_u16_to_ppm, compute_observation_lag_ns, float_prob_to_ppm,
     is_unpinned_model_alias, is_valid_calibration_key,
+};
+pub use source_manifest::{
+    EMPTY_FILE_SHA256_HEX, MAX_SOURCE_MANIFEST_FILES, MAX_SOURCE_MANIFEST_PATH_BYTES,
+    MAX_SOURCE_MANIFEST_VERSION_BYTES, MAX_SOURCE_MANIFEST_WIRE_BYTES,
+    SOURCE_MANIFEST_FORMAT_VERSION, SOURCE_MANIFEST_WIRE_MAGIC, SourceManifestError,
+    SourceManifestFileV1, SourceManifestV1,
 };
 pub use text_sanitize::{
     ERR_OBSERVER_BIOMETRIC_001, ERR_OBSERVER_INJECTION_001, EndpointSecretReason,

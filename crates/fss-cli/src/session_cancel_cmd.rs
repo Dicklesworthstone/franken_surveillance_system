@@ -251,7 +251,13 @@ fn response(answer: &SessionCancellation) -> Result<String, Box<dyn std::error::
         } else {
             "never_unchanged"
         },
-        safe_retry: ResponseSafeRetry::YesSameRequest,
+        // A preview is awaiting the owner's approval. Only a supplied approval
+        // can be replayed to observe its original durable cancellation.
+        safe_retry: if proposed {
+            ResponseSafeRetry::No
+        } else {
+            ResponseSafeRetry::YesSameRequest
+        },
         boundary: boundary(completed, proposed),
         created_at_ns: plan.observed_at.0,
         workspace_revision: Some(answer.workspace.capsule().revision),

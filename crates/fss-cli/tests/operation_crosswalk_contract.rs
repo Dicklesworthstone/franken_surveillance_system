@@ -12,6 +12,7 @@
 use std::collections::HashSet;
 use std::error::Error;
 
+use fss_cli::crosswalk::response::{DISPATCH_ERRORS, DISPATCH_RETRY, OPERATIONAL_PAYLOADS};
 use fss_cli::crosswalk::{
     CrosswalkValidationError, REGISTERED_OPERATION_CROSSWALK, REGISTERED_RESOURCE_CROSSWALK,
     lookup_by_cli_command, lookup_by_library_entry_point, lookup_by_mcp_tool_name,
@@ -172,9 +173,52 @@ fn test_live_crosswalk_passes_validation() -> TestResult {
         "ERR-CLOCK-UNCERTAIN-001",
         "ERR-DOCTOR-ATTENTION-REQUIRED-001",
         "ERR-DOCTOR-NOT-A-DEPLOYMENT-001",
+        "ERR-AGENT-EVENT-NOT-FOUND-001",
+        "ERR-AGENT-FOLLOW-ANCHOR-AHEAD-001",
+        "ERR-AGENT-FOLLOW-ANCHOR-FOREIGN-001",
+        "ERR-AGENT-FOLLOW-ANCHOR-UNKNOWN-001",
+        "ERR-AGENT-FOLLOW-CONTINUATION-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-AGENT-WORK-CLAIM-CONFLICT-001",
+        "ERR-ALERT-APPROVAL-STALE-001",
+        "ERR-ALERT-AUTHORITY-001",
+        "ERR-ALERT-CLOCK-001",
+        "ERR-ALERT-DISPATCH-001",
+        "ERR-ALERT-NOT-ELIGIBLE-001",
+        "ERR-ALERT-ROUTE-INVALID-001",
+        "ERR-APPROVAL-MISMATCH-001",
+        "ERR-APPROVAL-REQUIRED-001",
+        "ERR-CAPABILITY-DENIED-001",
+        "ERR-CLI-MALFORMED-VALUE-001",
+        "ERR-DAEMON-OFFLINE-001",
+        "ERR-DECODE-001",
+        "ERR-EVIDENCE-DELETED-001",
+        "ERR-HYDRATION-BOUNDS-001",
+        "ERR-OP-RECEIPT-UNAVAILABLE-001",
+        "ERR-OP-RECONCILIATION-REQUIRED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
+        "ERR-OPS-BOUNDS-001",
+        "ERR-PRIVACY-MASK-001",
+        "ERR-PRIVACY-MASK-POLICY-001",
+        "ERR-PRIVACY-MASK-RESOLUTION-001",
+        "ERR-PRIVACY-UNMASKED-ACCESS-REFUSED-001",
+        "ERR-RESTORE-EFFECT-FENCED-001",
+        "ERR-SCHEMA-UNSUPPORTED-001",
+        "ERR-SUPERVISOR-RETAINED-CANCELLED-001",
     ];
 
     validate_crosswalk_entries(REGISTERED_OPERATION_CROSSWALK, &allowed_errors)?;
+    let emitted: HashSet<_> = REGISTERED_OPERATION_CROSSWALK
+        .iter()
+        .flat_map(|entry| entry.error_identities.iter().copied())
+        .collect();
+    assert_eq!(emitted, HashSet::from(allowed_errors));
+    assert_eq!(emitted.len(), allowed_errors.len());
+    let registry = include_str!("../../../registries/ERRORS.md");
+    for id in emitted {
+        assert!(registry.contains(&format!("| `{id}` |")), "{id} registered");
+    }
     Ok(())
 }
 
@@ -412,6 +456,75 @@ fn test_parity_against_json_crosswalk() -> TestResult {
                 .collect::<Result<Vec<_>, _>>()?;
             assert_eq!(actual, expected, "{} {key}", entry.operation_id);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn response_extensions_match_the_machine_registry() -> TestResult {
+    let crosswalk = parse_json(include_str!(
+        "../../../architecture/operation_crosswalk.json"
+    ))?;
+    let object = crosswalk.as_obj()?;
+    let shared = object
+        .get("dispatch_refusal")
+        .ok_or("missing dispatch refusal")?
+        .as_obj()?;
+    let strings = |value: &JsonVal| -> Result<Vec<String>, String> {
+        value
+            .as_arr()?
+            .iter()
+            .map(|v| v.as_str().map(str::to_owned))
+            .collect()
+    };
+    assert_eq!(
+        strings(shared.get("error_identities").ok_or("missing errors")?)?,
+        DISPATCH_ERRORS
+    );
+    assert_eq!(
+        shared
+            .get("exit_identity")
+            .ok_or("missing exit")?
+            .as_str()?,
+        ExitIdentity::AGENT_REFUSED.identifier
+    );
+    let retry = shared.get("retry").ok_or("missing retry")?.as_obj()?;
+    assert_eq!(retry.len(), DISPATCH_RETRY.len());
+    for &(class, guidance) in DISPATCH_RETRY {
+        assert_eq!(retry.get(class).ok_or(class)?.as_str()?, guidance);
+    }
+    let subtargets = object
+        .get("reference_operational_payloads")
+        .ok_or("missing subtargets")?
+        .as_obj()?;
+    assert_eq!(subtargets.len(), OPERATIONAL_PAYLOADS.len());
+    for &(op, schemas) in OPERATIONAL_PAYLOADS {
+        assert_eq!(strings(subtargets.get(op.id()).ok_or(op.id())?)?, schemas);
+    }
+    let basis = fss_core::contract_basis::reference_contract_basis();
+    let registry = parse_json(include_str!("../../../architecture/agent_operations.json"))?;
+    let operations = registry
+        .as_obj()?
+        .get("operations")
+        .ok_or("missing operations")?
+        .as_arr()?;
+    assert_eq!(operations.len(), REGISTERED_OPERATION_CROSSWALK.len());
+    for row in operations {
+        let row = row.as_obj()?;
+        let id = row.get("id").ok_or("missing id")?.as_str()?;
+        let entry = lookup_by_operation_id(id).ok_or("unknown operation")?;
+        let op = fss_core::contract_basis::registered_operation(&basis, entry.operation_name)?;
+        let recovery: Vec<_> = op
+            .response_recovery_classes_for_basis(&basis)
+            .ok_or("no recovery vocabulary")?
+            .map(|class| class.as_str())
+            .collect();
+        assert_eq!(
+            strings(row.get("retryClasses").ok_or("missing labels")?)?,
+            recovery,
+            "{id}"
+        );
+        assert!(entry.exit_identities.contains(&ExitIdentity::AGENT_REFUSED));
     }
     Ok(())
 }

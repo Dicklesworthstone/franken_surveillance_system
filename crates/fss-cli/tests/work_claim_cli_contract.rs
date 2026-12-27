@@ -362,17 +362,19 @@ fn two_sessions_coordinate_one_case_through_exclusive_claims() -> TestResult {
     second.refused(
         "claim",
         &["--case", CASE, "--work", "probe:probe:roof"],
-        "ERR-OP-PRECONDITION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
     )?;
 
     // The second session takes the discriminator, which depends on the probe's result.
     let (discriminator, waiting) =
         second.claim("discriminator:d:hallway", &["--depends", &probe])?;
-    second.refused(
+    let blocked = second.refused(
         "claim-activate",
         &["--claim", &discriminator, "--expected", &waiting],
-        "ERR-OP-PRECONDITION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
     )?;
+    assert_eq!(text(&blocked, &["recoveryClass"])?, "backoff");
+    assert_eq!(text(&blocked, &["safeRetry"])?, "yes_after_refresh");
     // Only the holder changes a claim.
     second.refused(
         "claim-activate",
@@ -523,7 +525,7 @@ fn malformed_claim_transitions_are_argument_errors() -> TestResult {
     agent.refused(
         "claim",
         &["--case", CASE, "--work", "case"],
-        "ERR-OP-PRECONDITION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
     )?;
     Ok(())
 }

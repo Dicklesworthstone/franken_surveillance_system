@@ -142,8 +142,13 @@ fn check_index(text: &str) -> TestResult {
             return Err(format!("missing domain {}", domain.name).into());
         }
         if domain.name == "migrate" {
-            if words.next() != Some("--from") {
-                return Err("migration takes flags directly".into());
+            let [migration] = domain.verbs else {
+                return Err("expected one flag-only migration".into());
+            };
+            if words.next() != Some("--from")
+                || row.trim() != migration.usage.trim_end_matches(" [--help]")
+            {
+                return Err("migration flags disagree with parser usage".into());
             }
             continue;
         }
@@ -166,8 +171,10 @@ fn root_index_and_flag_only_migration_follow_the_parser() -> TestResult {
     for edited in [
         root.replace("|copy-root", ""),
         root.replace("key|probe", "key|key|probe"),
+        root.replace("agent-inspect|", ""),
         root.replace("|audit-egress", "|unexpected"),
         root.replace("fss migrate --from", "fss migrate v1-to-v2 --from"),
+        root.replace(" [--allow-originals --agent-history <sha256>]", ""),
     ] {
         assert!(check_index(&edited).is_err());
     }
@@ -176,6 +183,7 @@ fn root_index_and_flag_only_migration_follow_the_parser() -> TestResult {
     assert!(!migration.contains("VERBS:"));
     assert!(!migration.contains("--approve"));
     assert!(migration.contains("--progress-jsonl"));
+    assert!(migration.contains("--allow-originals --agent-history <sha256>"));
     let refused = Command::new(fss_bin())
         .args(["migrate", "v1-to-v2", "--json"])
         .output()?;

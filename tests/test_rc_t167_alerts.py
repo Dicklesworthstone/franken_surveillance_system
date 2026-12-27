@@ -125,7 +125,7 @@ class AlertAdmission(unittest.TestCase):
             for verb, arguments in tests:
                 with self.subTest(case=case, mount=mount, verb=verb,
                                   intent=arguments.get("intent"), approved="approve" in arguments):
-                    want = controls.PRECONDITION if verb == "wait" else expected
+                    want = "ERR-OP-RECEIPT-UNAVAILABLE-001" if verb == "wait" else expected
                     cli, mcp = [self.call(root, case, mount, via, verb, arguments, want)
                                 for via in ("cli", "mcp")]
                     for key in ("contractBasis", "degradation", "proofPointers", "inputAnchor",

@@ -356,6 +356,16 @@ pub(crate) fn execute_orient_with_time(
     execute_orient_with_control(args, clock, &crate::RequestControl::uncancelled())
 }
 
+fn site_refusal(reason: String) -> crate::session_cmd::Refusal {
+    crate::session_cmd::Refusal {
+        error_id: crate::session_cmd::ERR_OP_REQUEST_REFUSED,
+        reason,
+        guidance: "Pass the deployment's exact --site lineage identifier or omit --site.",
+        recovery_class: "never_unchanged",
+        safe_retry: ResponseSafeRetry::No,
+    }
+}
+
 /// Keep unsessioned reads under their request owner's cooperative cancellation.
 /// Bound-session writes retain their existing clock, durable owner and outcome semantics.
 pub(crate) fn execute_orient_with_control(
@@ -396,13 +406,7 @@ pub(crate) fn execute_orient_with_control(
                 &operation,
                 &snapshot.anchor,
                 snapshot.latest_evidence_time.0,
-                crate::session_cmd::Refusal {
-                    error_id: crate::session_cmd::ERR_OP_PRECONDITION_FAILED,
-                    reason,
-                    guidance: "Pass the deployment's exact --site lineage identifier or omit --site.",
-                    recovery_class: "never_unchanged",
-                    safe_retry: ResponseSafeRetry::No,
-                },
+                site_refusal(reason),
                 None,
             ),
             ExitIdentity::AGENT_REFUSED,
@@ -714,17 +718,21 @@ fn execute_session_orient(
                 args.site.as_deref(),
                 &read.orientation.capsule().anchor.site_lineage,
             ) {
-                return crate::session_cmd::refuse_typed_with_boundary(
+                // Report clock admission separately from the deployment position
+                // already observed under the session lock.
+                let Some(position) = observed else {
+                    return internal_failure_with_detail(
+                        "orient",
+                        &args.root,
+                        "missing admitted deployment position",
+                    );
+                };
+                return crate::session_cmd::refuse_observed_view(
                     &operation,
-                    crate::session_cmd::Refusal {
-                        error_id: crate::session_cmd::ERR_OP_PRECONDITION_FAILED,
-                        reason,
-                        guidance: "Pass the deployment's exact --site lineage identifier or omit --site.",
-                        recovery_class: "never_unchanged",
-                        safe_retry: ResponseSafeRetry::No,
-                    },
-                    ExitIdentity::AGENT_REFUSED,
-                    None,
+                    &position,
+                    args.budget_tokens,
+                    site_refusal(reason),
+                    read.runtime_time,
                 );
             }
             orient_response(&read.orientation, Some(&read), args).unwrap_or_else(|error| {

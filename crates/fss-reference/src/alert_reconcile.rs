@@ -102,7 +102,9 @@ impl AlertReconcileError {
             Self::Unauthorized => "ERR-AUTH-DENIED-001",
             Self::ApprovalMismatch => "ERR-ALERT-APPROVAL-STALE-001",
             Self::NotAlert | Self::Inconsistent | Self::Deployment(_) => "ERR-ALERT-AUTHORITY-001",
-            Self::NotReconcilable(_) | Self::InvalidAttestation => "ERR-OP-PRECONDITION-FAILED-001",
+            Self::NotReconcilable(_) | Self::InvalidAttestation => {
+                fss_core::ERR_OP_REQUEST_REFUSED_001
+            }
             Self::Cancelled | Self::Contract(_) | Self::Journal(_) => "ERR-ALERT-DISPATCH-001",
         }
     }

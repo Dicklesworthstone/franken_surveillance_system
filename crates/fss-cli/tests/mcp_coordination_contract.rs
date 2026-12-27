@@ -45,7 +45,7 @@ const CASE: &str = "case:east-door";
 const MISSION: &str = "Keep the east door under watch.";
 const OBJECTIVE: &str = "Preserve competing explanations and coordinate the needed observations.";
 const STALE: &str = "ERR-PRECONDITION-STALE-001";
-const PRECONDITION: &str = "ERR-OP-PRECONDITION-FAILED-001";
+const REQUEST_REFUSED: &str = "ERR-OP-REQUEST-REFUSED-001";
 const CONFLICT: &str = "ERR-AGENT-WORK-CLAIM-CONFLICT-001";
 const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mcp-coordination-contract","version":"1"}}}"#;
 const READY: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
@@ -566,7 +566,7 @@ fn mcp_claims_enforce_conflict_dependencies_lost_ack_and_transfer_fences() -> Te
         &second,
         "claim",
         &format!(r#""case":"{CASE}","work":"probe:probe:missing""#),
-        Some(PRECONDITION),
+        Some(REQUEST_REFUSED),
     )?;
     let waiting = fixture.investigate(
         &second,
@@ -578,7 +578,17 @@ fn mcp_claims_enforce_conflict_dependencies_lost_ack_and_transfer_fences() -> Te
         None,
     )?;
     let dependent = waiting.id()?;
-    fixture.change(&second, "claim-activate", &waiting, "", Some(PRECONDITION))?;
+    let reserved = fixture.claim(&dependent)?;
+    let blocked = fixture.change(
+        &second,
+        "claim-activate",
+        &waiting,
+        "",
+        Some(REQUEST_REFUSED),
+    )?;
+    assert_eq!(text(&blocked.value, &["recoveryClass"])?, "backoff");
+    assert_eq!(text(&blocked.value, &["safeRetry"])?, "yes_after_refresh");
+    assert_eq!(fixture.claim(&dependent)?, reserved);
     fixture.change(&second, "claim-activate", &claimed, "", Some(STALE))?;
     let mut leases = vec![probe.clone(), dependent.clone()];
     leases.sort();
@@ -723,7 +733,7 @@ fn mcp_claim_expiry_is_explicit_and_reclaim_preserves_work_under_a_fresh_fence()
     )?;
     let id = claimed.id()?;
     let original = fixture.claim(&id)?;
-    fixture.seed_claim_at(
+    let premature = fixture.seed_claim_at(
         &clock,
         &second,
         ClaimAction::Recover {
@@ -731,8 +741,14 @@ fn mcp_claim_expiry_is_explicit_and_reclaim_preserves_work_under_a_fresh_fence()
             expected: original.digest(),
             recovery: ClaimRecovery::Expire,
         },
-        Some(PRECONDITION),
+        Some(REQUEST_REFUSED),
     )?;
+    assert_eq!(
+        text(&premature.value, &["recoveryClass"])?,
+        "never_unchanged"
+    );
+    assert_eq!(text(&premature.value, &["safeRetry"])?, "no");
+    assert_eq!(fixture.claim(&id)?, original);
     assert_eq!(original.claim().expires_at_ns, clock.now.0 + 1_000_000);
     assert!(!original.lease_covers(TimestampNs(current)));
     let authority = fixture.authority()?;
@@ -749,7 +765,16 @@ fn mcp_claim_expiry_is_explicit_and_reclaim_preserves_work_under_a_fresh_fence()
         "reading a lapsed lease never expires or renews it"
     );
     assert!(!fixture.claim(&id)?.lease_covers(TimestampNs(current)));
-    fixture.change(&first, "claim-activate", &claimed, "", Some(PRECONDITION))?;
+    let lapsed = fixture.change(
+        &first,
+        "claim-activate",
+        &claimed,
+        "",
+        Some(REQUEST_REFUSED),
+    )?;
+    assert_eq!(text(&lapsed.value, &["recoveryClass"])?, "never_unchanged");
+    assert_eq!(text(&lapsed.value, &["safeRetry"])?, "no");
+    assert_eq!(fixture.claim(&id)?, original);
     let expired = fixture.change(&second, "claim-expire", &claimed, "", None)?;
     assert_eq!(fixture.claim(&id)?.claim().state, WorkClaimState::Expired);
     let reclaimed = fixture.change(
@@ -850,6 +875,7 @@ fn mcp_findings_preserve_disagreement_and_immutable_supersession_and_withdrawal(
         fixture.finding_record(&entry)?,
         (entry_record.clone(), entry_rendering.clone())
     );
+    let before_refusal = tree(&fixture.root, &["agent/publications"])?;
     fixture.investigate(
         &second,
         "finding",
@@ -857,8 +883,12 @@ fn mcp_findings_preserve_disagreement_and_immutable_supersession_and_withdrawal(
             r#""case":"{CASE}","claim":"Unrelated disagreement.","state":"unknown","supporting":[{}],"disagrees_with":["finding:missing"]"#,
             quote(&street)
         ),
-        Some(PRECONDITION),
+        Some(REQUEST_REFUSED),
     )?;
+    assert_eq!(
+        tree(&fixture.root, &["agent/publications"])?,
+        before_refusal
+    );
 
     let correction_fields = format!(
         r#""case":"{CASE}","hypothesis":"h:passerby","claim":"Street evidence supports passing the door.","state":"estimated","supporting":[{}],"supersedes":{}"#,

@@ -198,9 +198,7 @@ fn undispatched_and_unknown_operations_cannot_be_reconciled() -> TestResult {
         let refused = invoke(&dir.0, "reconcile", &request)?;
         assert!(!refused.status.success());
         assert!(refused.stdout.is_empty());
-        assert!(
-            String::from_utf8_lossy(&refused.stderr).contains("ERR-OP-PRECONDITION-FAILED-001")
-        );
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("ERR-OP-REQUEST-REFUSED-001"));
         assert_eq!(before, files(&dir.0)?);
     }
     let mut request = args("delivered", &evidence, "Unknown operation");

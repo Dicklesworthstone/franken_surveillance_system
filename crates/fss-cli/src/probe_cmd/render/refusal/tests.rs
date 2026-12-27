@@ -12,10 +12,11 @@ use fss_core::{
 };
 use fss_reference::agent_orient::OrientLimits;
 use fss_reference::agent_session::checkpoint::journal::coordination::investigations::{
-    InvestigationChange, ProbeCitationTarget,
+    InvestigationChange, InvestigationError, ProbeCitationTarget,
 };
 use fss_reference::agent_session::checkpoint::journal::supervision::{
-    PendingSupervisionDelivery, SupervisionRegistration, SupervisionSourcePin,
+    DurableSupervisionError, PendingSupervisionDelivery, SupervisionRegistration,
+    SupervisionSourcePin,
 };
 use fss_reference::agent_session::checkpoint::journal::{
     DurableSessionLimits, SessionRecoveryState, inspect_session_bytes,
@@ -31,10 +32,12 @@ use fss_reference::deployment_session::probe::{ProbeRequest, admit_probe};
 use fss_reference::deployment_session::supervision::{
     SupervisionAction, SupervisionAdapterError, SupervisionEvaluation, SupervisionEvaluator,
     SupervisionSessionBinding, SupervisionSessionBoundary, SupervisionSessionControl,
-    SupervisionSessionRequest, SupervisionValidation, supervise_existing_session_at,
-    supervise_session,
+    SupervisionSessionError, SupervisionSessionRequest, SupervisionValidation,
+    supervise_existing_session_at, supervise_session,
 };
-use fss_reference::deployment_session::{OpenSessionRequest, open_session};
+use fss_reference::deployment_session::{
+    DeploymentSessionError, OpenSessionRequest, SessionTimeError, open_session,
+};
 use fss_reference::{ADP_REPLAY_ROW_ID, ReferenceDeployment, ReplayCx, ReplayIoAuthority};
 
 use crate::error::ExitIdentity;
@@ -172,6 +175,68 @@ fn field<'a>(value: &'a Value, key: &str) -> TestResult<&'a Value> {
         .object()
         .and_then(|fields| fields.get(key))
         .ok_or_else(|| format!("missing response field {key}").into())
+}
+
+#[test]
+fn probe_refusals_preserve_the_owning_diagnostic() {
+    for (error, expected) in [
+        (
+            SupervisionSessionError::InvalidRequest,
+            "ERR-OP-REQUEST-REFUSED-001",
+        ),
+        (
+            SupervisionSessionError::Store(DurableSupervisionError::Conflict),
+            "ERR-OP-REQUEST-REFUSED-001",
+        ),
+        (
+            SupervisionSessionError::Store(DurableSupervisionError::StaleScope),
+            "ERR-AGENT-SESSION-STALE-001",
+        ),
+        (
+            SupervisionSessionError::Store(DurableSupervisionError::CapacityExceeded),
+            "ERR-BUDGET-EXHAUSTED-001",
+        ),
+        (
+            SupervisionSessionError::Session(DeploymentSessionError::StoreLocked),
+            "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        ),
+        (
+            SupervisionSessionError::Session(DeploymentSessionError::Time(
+                SessionTimeError::Cancelled,
+            )),
+            "ERR-SUPERVISOR-RETAINED-CANCELLED-001",
+        ),
+    ] {
+        let reason = error.to_string();
+        let failure = ProbeFailure::native_error(error);
+        assert_eq!(failure.identity, expected);
+        assert_eq!(failure.reason, reason);
+    }
+    for (case, expected) in [
+        (
+            InvestigationError::InvalidTransition,
+            "ERR-OP-REQUEST-REFUSED-001",
+        ),
+        (InvestigationError::Denied, "ERR-AUTH-DENIED-001"),
+        (
+            InvestigationError::StaleRevision,
+            "ERR-PRECONDITION-STALE-001",
+        ),
+        (
+            InvestigationError::StaleBasis,
+            "ERR-AGENT-SESSION-STALE-001",
+        ),
+        (
+            InvestigationError::CapacityExceeded,
+            "ERR-BUDGET-EXHAUSTED-001",
+        ),
+    ] {
+        let error = DeploymentSessionError::CaseRefused(case);
+        let reason = error.to_string();
+        let failure = ProbeFailure::session(error, std::convert::identity);
+        assert_eq!(failure.identity, expected);
+        assert_eq!(failure.reason, reason);
+    }
 }
 
 #[test]
@@ -345,7 +410,7 @@ fn packaging_refusal_preserves_real_case_pending_and_committed_charge() -> TestR
     // Each repeated diagnostic is below the individual context-item limit, but protected
     // inclusion as both warning and proposition alone exceeds Case's complete pack ceiling.
     let failure = ProbeFailure::stage(
-        "ERR-OP-PRECONDITION-FAILED-001",
+        crate::session_cmd::ERR_OP_REQUEST_REFUSED,
         "late refusal detail ".repeat(650),
         true,
     );
@@ -381,6 +446,19 @@ fn packaging_refusal_preserves_real_case_pending_and_committed_charge() -> TestR
     assert_eq!(field(&answer, "payload")?, &Value::Null);
     assert_eq!(field(&answer, "compressionReceiptId")?, &Value::Null);
     assert_eq!(field(&answer, "outcome")?.text(), Some("partial"));
+    assert_eq!(
+        field(&answer, "errorId")?.text(),
+        Some("ERR-AGENT-CONTEXT-INCOMPLETE-001")
+    );
+    assert!(
+        field(&answer, "warnings")?
+            .array()
+            .ok_or("response warnings")?
+            .iter()
+            .filter_map(Value::text)
+            .any(|warning| warning
+                .contains("Original boundary diagnostic: ERR-OP-REQUEST-REFUSED-001."))
+    );
     assert_eq!(
         field(&answer, "effectiveViewId")?.text(),
         Some(AgentView::Case.id())

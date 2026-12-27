@@ -107,11 +107,21 @@ def parse_error_registry(file_path: Path) -> tuple[set[str], set[str]]:
     tombstones: set[str] = set()
 
     for row in rows:
-        eid = row.get("id", "").strip()
+        # Each registry section names its identity column. A mapping from
+        # internal enum names to stable identities is not a declaration.
+        eid = next(
+            (row[key].strip() for key in ("id", "error", "stable_error", "error_code") if key in row),
+            "",
+        )
         meaning = row.get("meaning", "").lower()
-        if eid:
+        if re.fullmatch(r"ERR-[A-Z0-9-]+-[0-9]{3}", eid):
             all_errors.add(eid)
-            if "tombstone" in meaning or "superseded" in meaning:
+            # Lifecycle annotations introduce the meaning. Active errors can
+            # describe a superseded policy or an invalid tombstone record.
+            if re.match(
+                r"^(?:tombstone(?:d)?(?:\s*[:(,]|$)|superseded\b|no longer emitted\b)",
+                meaning,
+            ):
                 tombstones.add(eid)
 
     return all_errors, tombstones
@@ -225,6 +235,52 @@ def validate_crosswalk(repo_root: Path = ROOT) -> ValidationResult:
 
     all_errors, tombstoned_errors = parse_error_registry(errors_md_path)
     registered_exit_ids = parse_exit_registry(errors_md_path)
+
+    def check_errors(owner: str, pointer: str, identities: object) -> None:
+        path = "architecture/operation_crosswalk.json"
+        if not isinstance(identities, list) or not identities:
+            result.add_error(
+                ERR_CROSSWALK_CORRUPT_FILE, path, pointer,
+                f"{owner} error_identities must be a nonempty list",
+            )
+            return
+        seen: set[str] = set()
+        for identity in identities:
+            if not isinstance(identity, str):
+                result.add_error(
+                    ERR_CROSSWALK_CORRUPT_FILE, path, pointer,
+                    f"{owner} error identity must be a string",
+                )
+                continue
+            if identity not in all_errors:
+                result.add_error(
+                    ERR_CROSSWALK_UNREGISTERED_ERROR, path, pointer,
+                    f"{owner} references unregistered error ID: {identity}",
+                )
+            elif identity in tombstoned_errors:
+                result.add_error(
+                    ERR_CROSSWALK_STALE_ENTRY, path, pointer,
+                    f"{owner} references tombstoned error ID: {identity}",
+                )
+            elif identity in seen:
+                result.add_error(
+                    ERR_CROSSWALK_CORRUPT_FILE, path, pointer,
+                    f"{owner} repeats error ID: {identity}",
+                )
+            seen.add(identity)
+
+    dispatch = crosswalk_data.get("dispatch_refusal")
+    refusal_exit = "EXIT-AGENT-REFUSED-005"
+    if not isinstance(dispatch, dict) or dispatch.get("exit_identity") != refusal_exit:
+        result.add_error(
+            ERR_CROSSWALK_SURFACE_MISSING,
+            "architecture/operation_crosswalk.json",
+            "#/dispatch_refusal",
+            f"Shared dispatcher requires {refusal_exit}",
+        )
+    else:
+        check_errors("Dispatcher", "#/dispatch_refusal/error_identities", dispatch.get("error_identities"))
+
     md_rows = parse_markdown_table(crosswalk_md_path)
     md_map: dict[str, dict[str, str]] = {}
     for r in md_rows:
@@ -401,38 +457,7 @@ def validate_crosswalk(repo_root: Path = ROOT) -> ValidationResult:
                 f"Operation '{op_id}' references tombstoned error ID: {primary_err}",
             )
 
-        if not isinstance(error_ids, list):
-            result.add_error(
-                ERR_CROSSWALK_CORRUPT_FILE,
-                "architecture/operation_crosswalk.json",
-                f"#/crosswalk/{op_id}/error_identities",
-                f"Operation '{op_id}' error_identities must be a list",
-            )
-        else:
-            for err_id in error_ids:
-                if not isinstance(err_id, str):
-                    result.add_error(
-                        ERR_CROSSWALK_CORRUPT_FILE,
-                        "architecture/operation_crosswalk.json",
-                        f"#/crosswalk/{op_id}/error_identities",
-                        f"Operation '{op_id}' error identity must be a string",
-                    )
-                    continue
-                err_id_str = err_id.strip()
-                if err_id_str not in all_errors:
-                    result.add_error(
-                        ERR_CROSSWALK_UNREGISTERED_ERROR,
-                        "architecture/operation_crosswalk.json",
-                        f"#/crosswalk/{op_id}/error_identities",
-                        f"Operation '{op_id}' references unregistered error ID: {err_id_str}",
-                    )
-                elif err_id_str in tombstoned_errors:
-                    result.add_error(
-                        ERR_CROSSWALK_STALE_ENTRY,
-                        "architecture/operation_crosswalk.json",
-                        f"#/crosswalk/{op_id}/error_identities",
-                        f"Operation '{op_id}' references tombstoned error ID: {err_id_str}",
-                    )
+        check_errors(f"Operation '{op_id}'", f"#/crosswalk/{op_id}/error_identities", error_ids)
 
         # Check exit identities
         if not isinstance(exit_ids, list) or len(exit_ids) == 0:
@@ -443,6 +468,13 @@ def validate_crosswalk(repo_root: Path = ROOT) -> ValidationResult:
                 f"Operation '{op_id}' missing exit identities",
             )
         else:
+            if refusal_exit not in exit_ids:
+                result.add_error(
+                    ERR_CROSSWALK_SURFACE_MISSING,
+                    "architecture/operation_crosswalk.json",
+                    f"#/crosswalk/{op_id}/exit_identities",
+                    f"Operation '{op_id}' missing refusal exit {refusal_exit}",
+                )
             for exit_id in exit_ids:
                 if not isinstance(exit_id, str):
                     result.add_error(

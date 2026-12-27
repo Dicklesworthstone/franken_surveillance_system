@@ -218,6 +218,55 @@ class TestOperationCrosswalkChecker(unittest.TestCase):
                 f"Expected unregistered error code error, got {result.errors}",
             )
 
+    def test_wait_exit_and_shared_refusal_identities_are_mandatory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo = create_mock_repo(Path(tmp_dir))
+            path = repo / "architecture" / "operation_crosswalk.json"
+            original = path.read_text(encoding="utf-8")
+            path.unlink()
+            data = json.loads(original)
+            wait = next(row for row in data["crosswalk"] if row["operation_id"] == "AOP-009")
+            wait["exit_identities"].remove("EXIT-AGENT-REFUSED-005")
+            path.write_text(json.dumps(data), encoding="utf-8")
+            result = validate_crosswalk(repo)
+            self.assertTrue(any("AOP-009" in e.message and "EXIT-AGENT-REFUSED-005" in e.message for e in result.errors))
+            for code, expected in (
+                ("ERR-OP-UNAUTHORIZED-001", ERR_CROSSWALK_STALE_ENTRY),
+                ("ERR-NOT-REGISTERED-999", ERR_CROSSWALK_UNREGISTERED_ERROR),
+            ):
+                data = json.loads(original)
+                data["dispatch_refusal"]["error_identities"].append(code)
+                path.write_text(json.dumps(data), encoding="utf-8")
+                result = validate_crosswalk(repo)
+                self.assertTrue(any(e.code == expected and code in e.message for e in result.errors))
+
+    def test_error_lifecycle_is_distinct_from_the_subject_of_the_error(self) -> None:
+        known, retired = operation_crosswalk_checker.parse_error_registry(
+            ROOT / "registries" / "ERRORS.md"
+        )
+        for code in (
+            "ERR-OP-PRECONDITION-FAILED-001",
+            "ERR-OP-INDETERMINATE-001",
+            "ERR-OP-UNAUTHORIZED-001",
+            "ERR-OP-NOT-OBSERVABLE-001",
+            "ERR-SOURCE-EVIDENCE-STORAGE-HANDLE-MALFORMED-001",
+            "ERR-LAB-RECOVER-ACTION-UNSUPPORTED-001",
+        ):
+            self.assertIn(code, retired)
+        for code in (
+            "ERR-CLI-READ-CANCELLED-001",
+            "ERR-ONVIF-METADATA-ARGUMENT-001",
+            "ERR-ONVIF-PULLPOINT-CONFIG-001",
+            "ERR-SITE-RIGHTS-LIMIT-001",
+            "ERR-PRIVACY-UNMASKED-ACCESS-REFUSED-001",
+            "ERR-PUBLICATION-LOCAL-TOMBSTONE-VISIBILITY-INDETERMINATE-001",
+            "ERR-FROZEN-TOMBSTONE-RESURRECTED-001",
+        ):
+            self.assertIn(code, known)
+            self.assertNotIn(code, retired)
+        self.assertNotIn("object_plane_conflict", known)
+        self.assertNotIn("EXIT-AGENT-REFUSED-005", known)
+
     def test_tombstoned_error_in_active_mapping_fails_closed(self) -> None:
         """Referencing a tombstoned error in an active mapping fails closed."""
         with tempfile.TemporaryDirectory() as tmp_dir:

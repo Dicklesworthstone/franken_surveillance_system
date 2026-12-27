@@ -75,7 +75,7 @@ pub(super) fn run(
                         None,
                         None,
                         None,
-                        &ProbeFailure::stage(native_identity(&error), error, true),
+                        &ProbeFailure::native_error(error),
                     );
                 }
             };
@@ -89,7 +89,7 @@ pub(super) fn run(
                     None,
                     None,
                     &ProbeFailure::stage(
-                        "ERR-OP-PRECONDITION-FAILED-001",
+                        ERR_OP_REQUEST_REFUSED,
                         "stored native probe belongs to another site",
                         true,
                     ),
@@ -102,7 +102,7 @@ pub(super) fn run(
                     None,
                     None,
                     None,
-                    &ProbeFailure::stage("ERR-OP-PRECONDITION-FAILED-001", error, true),
+                    &ProbeFailure::cancelled(error, true),
                 );
             }
             let admission = match preflight_probe_case(
@@ -121,13 +121,11 @@ pub(super) fn run(
                         None,
                         None,
                         None,
-                        &ProbeFailure::stage(
-                            "ERR-OP-PRECONDITION-FAILED-001",
+                        &ProbeFailure::session(error, |error| {
                             format!(
                                 "Case probe preflight refused: {error}. Recover any committed link with probe-citation; inspect native progress before explicitly selecting a new subscription-state."
-                            ),
-                            true,
-                        ),
+                            )
+                        }),
                     );
                 }
             };
@@ -152,7 +150,7 @@ pub(super) fn run(
                         None,
                         None,
                         None,
-                        &ProbeFailure::native(&error),
+                        &ProbeFailure::native(*error),
                     );
                 }
             };
@@ -163,8 +161,7 @@ pub(super) fn run(
                     Some(guarded.delivery()),
                     None,
                     None,
-                    &ProbeFailure::stage(
-                        "ERR-OP-PRECONDITION-FAILED-001",
+                    &ProbeFailure::cancelled(
                         format!(
                             "Native result is retained but case linkage did not start: {error}. Original subscription-state cannot authorize a fresh retry."
                         ),
@@ -185,14 +182,11 @@ pub(super) fn run(
                         Some(guarded.delivery()),
                         failure.committed.as_ref().map(CaseProjection::Linked),
                         None,
-                        &ProbeFailure::stage(
-                            "ERR-OP-PRECONDITION-FAILED-001",
+                        &ProbeFailure::session(failure.error, |error| {
                             format!(
-                                "Case linkage boundary refused: {}. The native result remains pending; inspect probe-citation before any new work.",
-                                failure.error
-                            ),
-                            true,
-                        ),
+                                "Case linkage boundary refused: {error}. The native result remains pending; inspect probe-citation before any new work."
+                            )
+                        }),
                     );
                 }
             };
@@ -206,7 +200,7 @@ pub(super) fn run(
                     None,
                     None,
                     None,
-                    &ProbeFailure::stage("ERR-OP-PRECONDITION-FAILED-001", error, false),
+                    &ProbeFailure::cancelled(error, false),
                 );
             }
             let inspected = match inspect_probe_case(
@@ -222,7 +216,7 @@ pub(super) fn run(
                         None,
                         failure.inspected.as_ref().map(CaseProjection::Inspected),
                         None,
-                        &ProbeFailure::stage("ERR-OP-PRECONDITION-FAILED-001", failure.error, true),
+                        &ProbeFailure::session(failure.error, std::convert::identity),
                     );
                 }
             };
@@ -319,7 +313,7 @@ fn deliver_link(
             Some(delivery),
             Some(projected),
             None,
-            &ProbeFailure::stage("ERR-OP-PRECONDITION-FAILED-001", error, true),
+            &ProbeFailure::cancelled(error, true),
         );
     }
     let charge = match charge_linked_probe_delivery(
@@ -338,14 +332,11 @@ fn deliver_link(
                 Some(delivery),
                 Some(projected),
                 failure.committed.as_ref(),
-                &ProbeFailure::stage(
-                    "ERR-OP-PRECONDITION-FAILED-001",
+                &ProbeFailure::session(failure.error, |error| {
                     format!(
-                        "Linked probe output charge refused: {}. The case link and any committed charge remain durable.",
-                        failure.error
-                    ),
-                    true,
-                ),
+                        "Linked probe output charge refused: {error}. The case link and any committed charge remain durable."
+                    )
+                }),
             );
         }
     };
@@ -356,7 +347,7 @@ fn deliver_link(
             Some(delivery),
             Some(projected),
             Some(&charge),
-            &ProbeFailure::stage("ERR-OP-PRECONDITION-FAILED-001", error, true),
+            &ProbeFailure::cancelled(error, true),
         );
     }
     match render::response_with_case(
@@ -441,7 +432,7 @@ fn deliver_inspection(
             None,
             Some(projected),
             None,
-            &ProbeFailure::stage("ERR-OP-PRECONDITION-FAILED-001", error, true),
+            &ProbeFailure::cancelled(error, true),
         );
     }
     let charge = match charge_probe_case_inspection(
@@ -459,7 +450,7 @@ fn deliver_inspection(
                 None,
                 Some(projected),
                 failure.committed.as_ref(),
-                &ProbeFailure::stage("ERR-OP-PRECONDITION-FAILED-001", failure.error, true),
+                &ProbeFailure::session(failure.error, std::convert::identity),
             );
         }
     };
@@ -470,7 +461,7 @@ fn deliver_inspection(
             None,
             Some(projected),
             Some(&charge),
-            &ProbeFailure::stage("ERR-OP-PRECONDITION-FAILED-001", error, true),
+            &ProbeFailure::cancelled(error, true),
         );
     }
     match render::response_with_case(

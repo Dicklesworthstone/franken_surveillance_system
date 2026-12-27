@@ -448,7 +448,8 @@ fn findings_disagree_visibly_and_are_superseded_or_withdrawn_never_edited() -> T
     );
 
     // Disagreement is per case and only with visible findings.
-    second.refused(
+    let published = publication_snapshot(&root)?;
+    let refused = second.refused(
         "finding",
         &[
             "--case",
@@ -462,8 +463,10 @@ fn findings_disagree_visibly_and_are_superseded_or_withdrawn_never_edited() -> T
             "--disagrees-with",
             "finding:nonexistent",
         ],
-        "ERR-OP-PRECONDITION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
     )?;
+    assert_eq!(text(&refused, &["safeRetry"])?, "no");
+    assert_eq!(publication_snapshot(&root)?, published);
 
     // The first session supersedes its finding: the conflict ends; the old record stays stale.
     let corrected = first.finding(

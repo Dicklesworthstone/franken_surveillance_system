@@ -86,15 +86,19 @@ use crate::fss_cmd::{FssCommand, execute_live_fss_with_control, parse_fss_args};
 use crate::investigate_cmd::{InvestigateArgs, decode_case_draft, decode_expansion};
 use crate::query_cmd::QueryArgs;
 use crate::query_cmd::ops_targets::OpsDispatch;
-use crate::query_cmd::ops_targets::cameras::{CAMERAS_DISCLOSED_DOMAINS, CAMERAS_PAYLOAD_SCHEMA, CamerasQueryRequest};
+use crate::query_cmd::ops_targets::cameras::{
+    CAMERAS_DISCLOSED_DOMAINS, CAMERAS_PAYLOAD_SCHEMA, CamerasQueryRequest,
+};
 use crate::query_cmd::ops_targets::fusion::{
     FUSION_DISCLOSED_DOMAINS, FUSION_PAYLOAD_SCHEMA, FusionEvidenceInput, FusionQueryRequest,
 };
 use crate::query_cmd::ops_targets::graph::{
-    GRAPH_DISCLOSED_DOMAINS, GRAPH_PAYLOAD_SCHEMA, GraphAlgorithmKind, GraphProjectionKind, GraphQueryRequest,
+    GRAPH_DISCLOSED_DOMAINS, GRAPH_PAYLOAD_SCHEMA, GraphAlgorithmKind, GraphProjectionKind,
+    GraphQueryRequest,
 };
 use crate::query_cmd::ops_targets::holds_masks::{
-    HOLDS_DISCLOSED_DOMAINS, HOLDS_PAYLOAD_SCHEMA, HoldsQueryRequest, PRIVACY_MASKS_DISCLOSED_DOMAINS, PRIVACY_MASKS_PAYLOAD_SCHEMA, PrivacyMasksQueryRequest,
+    HOLDS_DISCLOSED_DOMAINS, HOLDS_PAYLOAD_SCHEMA, HoldsQueryRequest,
+    PRIVACY_MASKS_DISCLOSED_DOMAINS, PRIVACY_MASKS_PAYLOAD_SCHEMA, PrivacyMasksQueryRequest,
 };
 use crate::query_cmd::ops_targets::intents::{
     CommitIntentId, OPS_COMMIT_PAYLOAD_SCHEMA, OPS_INTENT_DISCLOSED_DOMAINS,
@@ -1103,14 +1107,16 @@ pub fn dispatch_envelope_json_with_control(
 
     // Validate the emitted response envelope against the operation registry's response contract
     // (or the exact operational sub-target payload schema when explicitly selected under AOP-005).
-    let expected_ops_schema = operational_query_contract(validated.operation, &validated.payload_obj)
-        .map(|contract| contract.payload_schema);
+    let expected_ops_schema =
+        operational_query_contract(validated.operation, &validated.payload_obj)
+            .map(|contract| contract.payload_schema);
     match validate_response_envelope_for_target(
         &raw_response,
         validated.operation,
         &validated.effective_basis,
         &authority.principal,
         expected_ops_schema,
+        Some(exit_identity),
     ) {
         Ok(meta) => {
             // For read-only operations carrying expectedDecisionFingerprint, fail closed with
@@ -1352,12 +1358,21 @@ impl OperationalQueryContract {
     fn permitted_by(&self, privacy: &PrivacyProjection) -> bool {
         // All five fixed-shape responses contain metadata. An explicit redaction takes
         // precedence even when the request also permits the broader metadata domain.
-        let allows_metadata = privacy.allowed_domains.iter().any(|domain| domain == "metadata");
-        !privacy.redacted_domains.iter().any(|domain| {
-            domain == "metadata" || self.disclosed_domains.contains(&domain.as_str())
-        }) && self.disclosed_domains.iter().all(|domain| {
-            allows_metadata || privacy.allowed_domains.iter().any(|allowed| allowed.as_str() == *domain)
-        })
+        let allows_metadata = privacy
+            .allowed_domains
+            .iter()
+            .any(|domain| domain == "metadata");
+        !privacy
+            .redacted_domains
+            .iter()
+            .any(|domain| domain == "metadata" || self.disclosed_domains.contains(&domain.as_str()))
+            && self.disclosed_domains.iter().all(|domain| {
+                allows_metadata
+                    || privacy
+                        .allowed_domains
+                        .iter()
+                        .any(|allowed| allowed.as_str() == *domain)
+            })
     }
 }
 
@@ -1373,7 +1388,10 @@ fn operational_query_contract(
                     "graph" => (GRAPH_PAYLOAD_SCHEMA, GRAPH_DISCLOSED_DOMAINS),
                     "fusion" => (FUSION_PAYLOAD_SCHEMA, FUSION_DISCLOSED_DOMAINS),
                     "holds" => (HOLDS_PAYLOAD_SCHEMA, HOLDS_DISCLOSED_DOMAINS),
-                    "privacy-masks" => (PRIVACY_MASKS_PAYLOAD_SCHEMA, PRIVACY_MASKS_DISCLOSED_DOMAINS),
+                    "privacy-masks" => (
+                        PRIVACY_MASKS_PAYLOAD_SCHEMA,
+                        PRIVACY_MASKS_DISCLOSED_DOMAINS,
+                    ),
                     _ => return None,
                 };
             Some(OperationalQueryContract {
@@ -1427,6 +1445,7 @@ pub fn validate_response_envelope_against_registry(
         basis,
         expected_principal,
         None,
+        None,
     )
 }
 
@@ -1436,6 +1455,7 @@ fn validate_response_envelope_for_target(
     basis: &ContractBasis,
     expected_principal: &PrincipalId,
     expected_ops_subtarget_schema: Option<&'static str>,
+    observed_exit: Option<ExitIdentity>,
 ) -> Result<ValidatedResponseMeta, String> {
     let parsed = parse_mcp_reply(raw_response_json.trim())
         .map_err(|err| format!("response JSON is malformed: {err}"))?;
@@ -1473,8 +1493,12 @@ fn validate_response_envelope_for_target(
         return Err("response principalId differs from the authenticated principal".to_owned());
     }
 
-    if root.get("contractBasis").and_then(Value::object).is_none() {
-        return Err("response envelope missing `contractBasis` object".to_owned());
+    let selected = crate::crosswalk::response::validate_live_response(
+        root,
+        observed_exit.map(crate::crosswalk::response::ResponseStatus::Identity),
+    )?;
+    if &selected != basis {
+        return Err("response contractBasis differs from the negotiated basis".to_owned());
     }
 
     let effective_view = root
@@ -1634,12 +1658,6 @@ fn validate_response_envelope_for_target(
         }
         Some(_) => return Err("response envelope `errorId` must be string or null".to_owned()),
     };
-    if matches!(outcome, "refused" | "error" | "cancelled" | "panicked") && error_id.is_none() {
-        return Err(format!(
-            "response envelope outcome `{outcome}` requires a registered non-null `errorId`"
-        ));
-    }
-
     Ok(ValidatedResponseMeta {
         schema: schema.to_owned(),
         payload_schema: Some(payload_schema.to_owned()),
@@ -2444,8 +2462,11 @@ fn parse_and_validate_request(
             recovery_class: "operator_action_required",
             safe_retry: ResponseSafeRetry::No,
             resnapshot_required: false,
-            detail: "The requested privacy projection excludes metadata disclosed by this query target.".to_owned(),
-            remediation: "Choose a query target covered by the requested privacy projection.".to_owned(),
+            detail:
+                "The requested privacy projection excludes metadata disclosed by this query target."
+                    .to_owned(),
+            remediation: "Choose a query target covered by the requested privacy projection."
+                .to_owned(),
             request_payload_schema: payload_schema,
             request_digest: raw_digest,
             tainted: taint.contains_untrusted_control_text,
@@ -4433,13 +4454,15 @@ fn build_refusal_outcome(authority: &DispatchAuthority, spec: RefusalSpec) -> Di
     };
 
     let response_digest = ContentDigest::sha256(response_json.as_bytes());
-    let receipt_request_schema =
-        if crate::protocol_taint::verify_protocol_egress_clean(&spec.request_payload_schema).is_ok()
-        {
-            spec.request_payload_schema.as_str()
-        } else {
-            "schema:redacted"
-        };
+    let receipt_request_schema = if crate::protocol_taint::verify_protocol_egress_clean(
+        &spec.request_payload_schema,
+    )
+    .is_ok()
+    {
+        spec.request_payload_schema.as_str()
+    } else {
+        "schema:redacted"
+    };
     let receipt = build_dispatch_receipt(
         spec.operation.id(),
         spec.operation.name(),
@@ -5113,7 +5136,6 @@ fn parse_id_array(val: Option<&Value>, max_items: usize) -> Result<Vec<String>, 
     Ok(out)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5284,7 +5306,9 @@ mod tests {
             ("privacy-masks", PRIVACY_MASKS_DISCLOSED_DOMAINS),
         ] {
             let mut spec = RequestEnvelopeSpec::for_operation(
-                AgentOperation::Query, "req:private-query", auth.principal.clone(),
+                AgentOperation::Query,
+                "req:private-query",
+                auth.principal.clone(),
                 format!(r#"{{"target":"{target}"}}"#),
             );
             // Deployment freshness cannot be established at test_authority's nonexistent
@@ -5293,15 +5317,27 @@ mod tests {
             for blocked in domains.iter().copied().chain(["metadata"]) {
                 spec.requested_privacy_projection.redacted_domains = vec![blocked.to_owned()];
                 let denied = dispatch_envelope_json(&auth, &spec.to_json());
-                assert_eq!(denied.receipt.error_id.as_deref(), Some(ERR_AUTH_DENIED), "{target}");
+                assert_eq!(
+                    denied.receipt.error_id.as_deref(),
+                    Some(ERR_AUTH_DENIED),
+                    "{target}"
+                );
                 assert!(denied.response_json.contains(r#""payload":null"#));
-                assert!(denied.response_json.contains(r#""completeness":"unauthorized""#));
+                assert!(
+                    denied
+                        .response_json
+                        .contains(r#""completeness":"unauthorized""#)
+                );
                 assert!(!denied.receipt.grants_effect_authority);
             }
             spec.requested_privacy_projection.redacted_domains = vec!["media-payloads".to_owned()];
             spec.requested_privacy_projection.allowed_domains.clear();
             let denied = dispatch_envelope_json(&auth, &spec.to_json());
-            assert_eq!(denied.receipt.error_id.as_deref(), Some(ERR_AUTH_DENIED), "{target}");
+            assert_eq!(
+                denied.receipt.error_id.as_deref(),
+                Some(ERR_AUTH_DENIED),
+                "{target}"
+            );
             spec.requested_privacy_projection.allowed_domains =
                 domains.iter().map(|domain| (*domain).to_owned()).collect();
             let request = spec.to_json();
@@ -5473,9 +5509,10 @@ mod tests {
         let d = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
         let boundary = r#"{"completed":[],"notStarted":[],"possiblyOccurred":[],"preservedTruth":[],"invalidated":[]}"#;
 
-        // Valid AOP-003 response passes
+        // Keep basis drift separate from payload drift.
+        let reference_json = agent_json::contract_basis(&basis);
         let valid = format!(
-            r#"{{"schema":"fss.agent_response_envelope.v1","contractBasis":{{}},"operationId":"AOP-003","principalId":"principal:fss242-unit","effectiveViewId":"AVIEW-002","epistemicState":"known","completeness":"complete","recoveryClass":"safe_read_retry","safeRetry":"yes_same_request","resnapshotRequired":false,"executionBoundary":{boundary},"outcome":"ok","errorId":null,"payloadSchema":"fss.situation_capsule.v1","payloadDigest":"{d}","decisionFingerprint":"{d}"}}"#
+            r#"{{"schema":"fss.agent_response_envelope.v1","contractBasis":{reference_json},"operationId":"AOP-003","principalId":"principal:fss242-unit","effectiveViewId":"AVIEW-002","epistemicState":"known","completeness":"complete","recoveryClass":"safe_read_retry","safeRetry":"yes_same_request","resnapshotRequired":false,"executionBoundary":{boundary},"outcome":"ok","errorId":null,"payloadSchema":"fss.situation_capsule.v1","payloadDigest":"{d}","decisionFingerprint":"{d}"}}"#
         );
         let meta = validate_response_envelope_against_registry(
             &valid,
@@ -5537,9 +5574,13 @@ mod tests {
         );
 
         // Planted V2 cognitive payload under reference V1 basis MUST be refused
-        let drifted_v2 = format!(
-            r#"{{"schema":"fss.agent_response_envelope.v1","contractBasis":{{}},"operationId":"AOP-006","principalId":"principal:fss242-unit","effectiveViewId":"AVIEW-004","epistemicState":"known","completeness":"complete","recoveryClass":"safe_read_retry","safeRetry":"yes_same_request","resnapshotRequired":false,"executionBoundary":{boundary},"outcome":"ok","errorId":null,"payloadSchema":"fss.agent_cognitive_envelope.v2","payloadDigest":"{d}","decisionFingerprint":"{d}"}}"#
-        );
+        let drifted_v2 = valid
+            .replace("AOP-003", "AOP-006")
+            .replace("AVIEW-002", "AVIEW-004")
+            .replace(
+                "fss.situation_capsule.v1",
+                "fss.agent_cognitive_envelope.v2",
+            );
         assert!(
             validate_response_envelope_against_registry(
                 &drifted_v2,
@@ -5549,16 +5590,24 @@ mod tests {
             )
             .is_err()
         );
-        // Same V2 payload IS allowed under explicit probe_contract_basis()!
+        // Selecting another valid basis out of band cannot repair the wire value.
+        let probe = fss_core::contract_basis::probe_contract_basis();
         assert!(
             validate_response_envelope_against_registry(
                 &drifted_v2,
                 AgentOperation::Investigate,
-                &fss_core::contract_basis::probe_contract_basis(),
+                &probe,
                 &principal,
             )
-            .is_ok()
+            .is_err()
         );
+        let probe_v2 = drifted_v2.replace(&reference_json, &agent_json::contract_basis(&probe));
+        validate_response_envelope_against_registry(
+            &probe_v2,
+            AgentOperation::Investigate,
+            &probe,
+            &principal,
+        )?;
 
         // Planted fss.doctor.v1 on non-doctor operation MUST be refused
         let fake_doc = r#"{"schema":"fss.doctor.v1","verdict":"ok"}"#;

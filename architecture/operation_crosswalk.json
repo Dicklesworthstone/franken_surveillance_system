@@ -1,7 +1,41 @@
 {
   "schema": "fss.operation_crosswalk.v1",
-  "asOf": "2026-12-18",
+  "asOf": "2026-12-27",
   "description": "Machine-checked crosswalk mapping every registered fss/1 operation to its CLI command, library entry point, and MCP tool name with stable error and exit identities.",
+  "dispatch_refusal": {
+    "scope": "payload-free universal envelope refusal with a dispatch refusal trace and the requested operation in executionBoundary.notStarted",
+    "error_identities": [
+      "ERR-AGENT-PROTOCOL-001",
+      "ERR-AGENT-TRANSPORT-DIVERGED-001",
+      "ERR-AGENT-SESSION-STALE-001",
+      "ERR-AUTH-DENIED-001",
+      "ERR-BUDGET-EXHAUSTED-001",
+      "ERR-IDEMPOTENCY-CONFLICT-001",
+      "ERR-CLI-READ-CANCELLED-001"
+    ],
+    "retry": {
+      "never_unchanged": "no",
+      "operator_action_required": "no",
+      "refresh_and_retry": "yes_after_refresh",
+      "rebase_required": "yes_after_refresh"
+    },
+    "exit_identity": "EXIT-AGENT-REFUSED-005"
+  },
+  "reference_operational_payloads": {
+    "AOP-005": [
+      "fss.agent_ops_cameras.v1",
+      "fss.agent_ops_graph.v1",
+      "fss.agent_ops_fusion.v1",
+      "fss.agent_ops_holds.v1",
+      "fss.agent_ops_privacy_masks.v1",
+      "fss.agent_hydration_h2.v1",
+      "fss.agent_hydration_h2.v2",
+      "fss.agent_hydration_h3.v1"
+    ],
+    "AOP-006": ["fss.agent_ops_probe_detect.v1", "fss.agent_ops_probe_corroborate.v1"],
+    "AOP-007": ["fss.agent_ops_intent_plan.v1"],
+    "AOP-008": ["fss.agent_ops_intent_commit.v1"]
+  },
   "crosswalk": [
     {
       "operation_id": "AOP-001",
@@ -16,7 +50,11 @@
         "ERR-AGENT-SESSION-STALE-001",
         "ERR-BUDGET-EXHAUSTED-001",
         "ERR-AGENT-CONTEXT-INCOMPLETE-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-CLOCK-UNCERTAIN-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
@@ -41,7 +79,11 @@
         "ERR-BUDGET-EXHAUSTED-001",
         "ERR-AGENT-CONTEXT-INCOMPLETE-001",
         "ERR-AGENT-HANDOFF-NOT-FOUND-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-CLOCK-UNCERTAIN-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
@@ -64,7 +106,11 @@
         "ERR-AUTH-DENIED-001",
         "ERR-BUDGET-EXHAUSTED-001",
         "ERR-AGENT-SESSION-NOT-FOUND-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-CLOCK-UNCERTAIN-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
@@ -86,11 +132,22 @@
         "ERR-AGENT-SESSION-STALE-001",
         "ERR-AUTH-DENIED-001",
         "ERR-STREAM-CONTINUITY-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-AGENT-FOLLOW-ANCHOR-FOREIGN-001",
+        "ERR-AGENT-FOLLOW-ANCHOR-AHEAD-001",
+        "ERR-AGENT-FOLLOW-ANCHOR-UNKNOWN-001",
+        "ERR-AGENT-FOLLOW-CONTINUATION-001",
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-CLOCK-UNCERTAIN-001",
+        "ERR-BUDGET-EXHAUSTED-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005"
       ],
       "status": "specified"
     },
@@ -107,11 +164,31 @@
         "ERR-AGENT-CONTEXT-INCOMPLETE-001",
         "ERR-AUTH-DENIED-001",
         "ERR-BUDGET-EXHAUSTED-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-AGENT-EVENT-NOT-FOUND-001",
+        "ERR-AGENT-RESNAPSHOT-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
+        "ERR-AGENT-SESSION-STALE-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-CLOCK-UNCERTAIN-001",
+        "ERR-CAPABILITY-DENIED-001",
+        "ERR-DAEMON-OFFLINE-001",
+        "ERR-OPS-BOUNDS-001",
+        "ERR-CLI-MALFORMED-VALUE-001",
+        "ERR-HYDRATION-BOUNDS-001",
+        "ERR-EVIDENCE-DELETED-001",
+        "ERR-DECODE-001",
+        "ERR-PRIVACY-MASK-001",
+        "ERR-PRIVACY-MASK-POLICY-001",
+        "ERR-PRIVACY-MASK-RESOLUTION-001",
+        "ERR-PRIVACY-UNMASKED-ACCESS-REFUSED-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005",
+        "EXIT-CLI-MALFORMED-VALUE-002"
       ],
       "status": "specified"
     },
@@ -128,11 +205,29 @@
         "ERR-AGENT-AMBIGUOUS-001",
         "ERR-AUTH-DENIED-001",
         "ERR-BUDGET-EXHAUSTED-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+        "ERR-AGENT-WORK-CLAIM-CONFLICT-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
+        "ERR-AGENT-SESSION-STALE-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-CLOCK-UNCERTAIN-001",
+        "ERR-PRECONDITION-STALE-001",
+        "ERR-IDEMPOTENCY-CONFLICT-001",
+        "ERR-OP-TIMEOUT-001",
+        "ERR-EVIDENCE-MISSING-001",
+        "ERR-SUPERVISOR-RETAINED-CANCELLED-001",
+        "ERR-CAPABILITY-DENIED-001",
+        "ERR-OPS-BOUNDS-001",
+        "ERR-CLI-MALFORMED-VALUE-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005",
+        "EXIT-CLI-MALFORMED-VALUE-002"
       ],
       "status": "specified"
     },
@@ -149,11 +244,34 @@
         "ERR-AGENT-NO-AFFORDANCE-001",
         "ERR-AGENT-AFFORDANCE-INVALIDATED-001",
         "ERR-AUTH-DENIED-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
+        "ERR-OP-RECONCILIATION-REQUIRED-001",
+        "ERR-EVIDENCE-MISSING-001",
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
+        "ERR-AGENT-SESSION-STALE-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-BUDGET-EXHAUSTED-001",
+        "ERR-CLOCK-UNCERTAIN-001",
+        "ERR-RESTORE-EFFECT-FENCED-001",
+        "ERR-SCHEMA-UNSUPPORTED-001",
+        "ERR-ALERT-ROUTE-INVALID-001",
+        "ERR-ALERT-AUTHORITY-001",
+        "ERR-ALERT-NOT-ELIGIBLE-001",
+        "ERR-ALERT-APPROVAL-STALE-001",
+        "ERR-ALERT-CLOCK-001",
+        "ERR-CAPABILITY-DENIED-001",
+        "ERR-DAEMON-OFFLINE-001",
+        "ERR-OPS-BOUNDS-001",
+        "ERR-CLI-MALFORMED-VALUE-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005",
+        "EXIT-CLI-MALFORMED-VALUE-002"
       ],
       "status": "specified"
     },
@@ -170,12 +288,38 @@
         "ERR-IDEMPOTENCY-CONFLICT-001",
         "ERR-LEASE-STALE-001",
         "ERR-PRECONDITION-STALE-001",
+        "ERR-AGENT-AFFORDANCE-INVALIDATED-001",
         "ERR-AUTH-DENIED-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
+        "ERR-OP-RECEIPT-UNAVAILABLE-001",
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
+        "ERR-AGENT-SESSION-STALE-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-BUDGET-EXHAUSTED-001",
+        "ERR-CLOCK-UNCERTAIN-001",
+        "ERR-RESTORE-EFFECT-FENCED-001",
+        "ERR-SCHEMA-UNSUPPORTED-001",
+        "ERR-ALERT-ROUTE-INVALID-001",
+        "ERR-ALERT-AUTHORITY-001",
+        "ERR-ALERT-NOT-ELIGIBLE-001",
+        "ERR-ALERT-APPROVAL-STALE-001",
+        "ERR-ALERT-CLOCK-001",
+        "ERR-ALERT-DISPATCH-001",
+        "ERR-CAPABILITY-DENIED-001",
+        "ERR-DAEMON-OFFLINE-001",
+        "ERR-APPROVAL-REQUIRED-001",
+        "ERR-APPROVAL-MISMATCH-001",
+        "ERR-OPS-BOUNDS-001",
+        "ERR-CLI-MALFORMED-VALUE-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005",
+        "EXIT-CLI-MALFORMED-VALUE-002"
       ],
       "status": "specified"
     },
@@ -191,11 +335,14 @@
         "ERR-OP-TIMEOUT-001",
         "ERR-LEASE-STALE-001",
         "ERR-AUTH-DENIED-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-OP-RECEIPT-UNAVAILABLE-001",
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005"
       ],
       "status": "specified"
     },
@@ -212,11 +359,23 @@
         "ERR-LEASE-STALE-001",
         "ERR-EFFECT-INDETERMINATE-001",
         "ERR-AUTH-DENIED-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
+        "ERR-AGENT-SESSION-STALE-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-CLOCK-UNCERTAIN-001",
+        "ERR-RESTORE-EFFECT-FENCED-001",
+        "ERR-SCHEMA-UNSUPPORTED-001",
+        "ERR-ALERT-AUTHORITY-001",
+        "ERR-ALERT-APPROVAL-STALE-001",
+        "ERR-ALERT-DISPATCH-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005"
       ],
       "status": "specified"
     },
@@ -237,7 +396,11 @@
         "ERR-AGENT-CONTEXT-INCOMPLETE-001",
         "ERR-AGENT-SESSION-NOT-FOUND-001",
         "ERR-AGENT-LEARNING-UNSUPPORTED-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-AGENT-EVENT-NOT-FOUND-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-CLOCK-UNCERTAIN-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
@@ -261,7 +424,10 @@
         "ERR-BUDGET-EXHAUSTED-001",
         "ERR-AGENT-CONTEXT-INCOMPLETE-001",
         "ERR-AGENT-SESSION-NOT-FOUND-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-CLOCK-UNCERTAIN-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
@@ -281,11 +447,22 @@
       "error_identities": [
         "ERR-AGENT-LEARNING-UNSUPPORTED-001",
         "ERR-AUTH-DENIED-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+        "ERR-AGENT-SESSION-NOT-FOUND-001",
+        "ERR-AGENT-SESSION-STALE-001",
+        "ERR-AGENT-SESSION-STORE-INVALID-001",
+        "ERR-AGENT-SESSION-STORE-LOCKED-001",
+        "ERR-PRECONDITION-STALE-001",
+        "ERR-BUDGET-EXHAUSTED-001",
+        "ERR-CLOCK-UNCERTAIN-001",
+        "ERR-CLI-RUNTIME-FAILURE-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
-        "EXIT-CLI-RUNTIME-FAILURE-001"
+        "EXIT-CLI-RUNTIME-FAILURE-001",
+        "EXIT-AGENT-REFUSED-005"
       ],
       "status": "specified"
     },
@@ -304,13 +481,15 @@
         "ERR-CLOCK-UNCERTAIN-001",
         "ERR-STREAM-CONTINUITY-001",
         "ERR-AUTH-DENIED-001",
-        "ERR-OP-EXECUTION-FAILED-001"
+        "ERR-OP-EXECUTION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001"
       ],
       "exit_identities": [
         "EXIT-OK-000",
         "EXIT-CLI-RUNTIME-FAILURE-001",
         "EXIT-DOCTOR-ATTENTION-REQUIRED-003",
-        "EXIT-DOCTOR-NOT-A-DEPLOYMENT-004"
+        "EXIT-DOCTOR-NOT-A-DEPLOYMENT-004",
+        "EXIT-AGENT-REFUSED-005"
       ],
       "status": "specified"
     }

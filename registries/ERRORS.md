@@ -335,6 +335,14 @@ operation states rather than generic errors.
 | `ERR-CLI-TRAILING-ARGUMENT-001` | extra argument provided after command grammar is satisfied | remove trailing argument before retry |
 | `ERR-CLI-RUNTIME-FAILURE-001` | runtime error occurred during validated command execution | inspect diagnostic and address failure cause |
 | `ERR-OP-EXECUTION-FAILED-001` | operation execution failed with expected domain error | inspect error details and apply recovery guidance |
+| `ERR-OP-REQUEST-REFUSED-001` | the requested input, visible subject or lifecycle transition does not meet the operation's domain rules | correct the stated condition or wait for the named dependency according to the response. This gives no evidence that a plan changed |
+| `ERR-OP-RECEIPT-UNAVAILABLE-001` | no matching operation receipt is visible in the selected committed journal. The effect outcome is unknown | check the deployment, operation and original preparation. Reconcile uncertain delivery with the owner. Never infer permission to send again |
+| `ERR-CAPABILITY-DENIED-001` | the selected operational target or evidence view requires a capability outside the effective grant | obtain explicit authority for that target or narrow the request |
+| `ERR-APPROVAL-REQUIRED-001` | the requested operational intent requires an explicit approval digest | review the exact preview and obtain operator approval before committing |
+| `ERR-APPROVAL-MISMATCH-001` | the supplied approval does not match this operational intent at its current basis | refresh the preview and obtain approval for that exact request |
+| `ERR-DAEMON-OFFLINE-001` | the requested live daemon service is unavailable | check the service and follow the response backoff guidance. Preserve any uncertain submission for reconciliation |
+| `ERR-OPS-BOUNDS-001` | a bounded operational query, probe or intent exceeds its admitted limits | narrow the target or reduce the requested work |
+| `ERR-HYDRATION-BOUNDS-001` | an evidence expansion exceeds its admitted count, range, size or work allowance | narrow the expansion and check remaining disclosure charges before retrying |
 | `ERR-OP-PRECONDITION-FAILED-001` | tombstone: superseded by `ERR-PRECONDITION-STALE-001` | historical duplicate preserved for audit; canonical target is `ERR-PRECONDITION-STALE-001` |
 | `ERR-OP-INDETERMINATE-001` | tombstone: superseded by `ERR-EFFECT-INDETERMINATE-001` | historical duplicate preserved for audit; indeterminate outcomes must use Indeterminate variant |
 | `ERR-OP-UNAUTHORIZED-001` | tombstone: superseded by `ERR-AUTH-DENIED-001` | historical duplicate preserved for audit; canonical target is `ERR-AUTH-DENIED-001` |
@@ -907,7 +915,11 @@ Source refusals retain their existing `onvif.query`, `onvif.tracks`,
 cooperative refusal can retain their underlying deployment or budget classification;
 none permits partial result delivery.
 ## Cooperative metadata-read cancellation
+| ID | Meaning | Retry policy |
+|---|---|---|
 | `ERR-CLI-READ-CANCELLED-001` | A started doctor, event query or unsessioned orientation observed its request owner's cancellation before it could deliver a complete read; no fresh verified response anchor is available | Start a new explicitly owned request if desired. Do not interpret this refusal as a missing/corrupt deployment, healthy doctor verdict, empty query or physical absence. No automatic retry, store initialization, journal repair or effect rollback occurs. |
+The universal dispatcher can also return this error before entering the operation.
+That response names the unstarted operation and carries no payload.
 This diagnostic uses `fss.cli_diagnostic.v1` and `EXIT-AGENT-REFUSED-005`.
 A query or unsessioned orientation that already has a complete verified snapshot
 uses the existing agent response envelope with `outcome: cancelled`, null payload

@@ -10,6 +10,24 @@ use fss_reference::ingest::privacy_mask::{binding_digest, current_mask, supersed
 use fss_reference::migration::{MigrationRequest, migrate_v1_to_v2};
 use fss_reference::retained_source::{ImmutableRetainedReadLimits, ImmutableRetainedSource};
 
+fn inventory_bytes(root: &Path) -> Test<std::collections::BTreeMap<PathBuf, ContentDigest>> {
+    let mut inventory = std::collections::BTreeMap::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for child in fs::read_dir(dir)? {
+            let child = child?;
+            if child.file_type()?.is_dir() {
+                dirs.push(child.path());
+            } else {
+                assert!(child.file_type()?.is_file());
+                let bytes = fs::read(child.path())?;
+                inventory.insert(child.path(), ContentDigest::sha256(&bytes));
+            }
+        }
+    }
+    Ok(inventory)
+}
+
 fn publish(root: &Path, policy: &PrivacyMaskPolicy) -> Test<u64> {
     let manifest = SiteManifest::parse_json(&format!(
         r#"{{"schema":"fss.site_manifest.v1","site_id":"{SITE}",
@@ -45,6 +63,7 @@ fn assert_inventory(
     mut prior: Vec<ContentDigest>,
 ) -> Test {
     let sensor = policy.sensor_id();
+    let before = inventory_bytes(&fixture.root)?;
     let (_, cx) = write_authority(&fixture.root)?;
     let limits = ImmutableRetainedReadLimits {
         snapshot: OrientLimits::default(),
@@ -58,7 +77,12 @@ fn assert_inventory(
     prior.sort_unstable();
     assert_eq!(superseded_bindings(&owner, sensor)?, prior);
     owner.revalidate()?;
-    eprintln!("RC-T169 generation={generation} reads={:?}", owner.usage());
+    eprintln!(
+        "RC-T169 generation={generation} policy={} files={} reads={:?}",
+        policy.digest(),
+        before.len(),
+        owner.usage()
+    );
     drop(owner);
     cx.drain_and_finalize();
 
@@ -98,9 +122,10 @@ fn assert_inventory(
             .arg(&fixture.root)
             .output()?;
         assert!(result.status.success(), "{result:?}");
-        let cli = parse_mcp_reply(std::str::from_utf8(&result.stdout)?.trim())?;
+        let cli = checked_cli(&result)?;
         assert_eq!(field(&cli, "payload")?, payload);
     }
+    assert_eq!(inventory_bytes(&fixture.root)?, before);
     Ok(())
 }
 
@@ -119,7 +144,9 @@ fn mixed_mask_inventory_keeps_the_historical_analysis_and_updates_current_privac
     let sensor = SensorId::parse("sensor:driveway-cam")?;
     let initial = PrivacyMaskPolicy::new(sensor.clone(), [96, 64], &[[0, 0, 8, 8]])?;
     let mut fixture = OpsFixture::build_with_policy("mixed-mask", Some(&initial))?;
-    let historical = read_deployment(&fixture.root, &OrientLimits::default())?.coverage;
+    let before = inventory_bytes(&fixture.root)?;
+    let original = read_deployment(&fixture.root, &OrientLimits::default())?;
+    let historical = original.coverage;
     assert!(!historical.is_empty());
     assert!(historical.iter().any(|row| row.supports_coverage_decisions()
         && row.record.witnesses().next().is_some()));
@@ -128,9 +155,23 @@ fn mixed_mask_inventory_keeps_the_historical_analysis_and_updates_current_privac
         assert_eq!(row.privacy_generation, Some(1));
     }
     let destination = fixture.dir.join("v2");
-    migrate_v1_to_v2(&MigrationRequest::new(&fixture.root, &destination), &|| {
+    let receipt = migrate_v1_to_v2(&MigrationRequest::new(&fixture.root, &destination), &|| {
         false
     })?;
+    assert_eq!(original.anchor, receipt.source_v1_anchor);
+    assert_eq!(inventory_bytes(&fixture.root)?, before);
+    let migrated = read_deployment(&destination, &OrientLimits::default())?;
+    assert_eq!(migrated.anchor, receipt.dest_v2_anchor);
+    assert_eq!(migrated.coverage, historical);
+    eprintln!(
+        "RC-T170 batches={} objects={} coverage={} original={} migrated={} receipt={}",
+        receipt.batches_migrated,
+        receipt.objects_migrated,
+        historical.len(),
+        receipt.source_v1_ledger_root,
+        receipt.dest_v2_merkle_root,
+        receipt.receipt_digest
+    );
     fixture.root = destination;
     assert_eq!(
         read_deployment(&fixture.root, &OrientLimits::default())?.coverage,
@@ -245,6 +286,7 @@ fn mask_inventory_never_extends_migration_admission_to_a_native_republication() 
         false
     })?;
     let count = probes.get();
+    eprintln!("RC-T170 replay_checks={count} cancellations=3");
     assert!(count > 2);
     for stop in [1, count / 2, count] {
         probes.set(0);

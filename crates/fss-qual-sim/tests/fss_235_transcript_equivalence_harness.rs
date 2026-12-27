@@ -510,12 +510,11 @@ fn execute_cli_argv(
         .args(argv)
         .output()?;
     let elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-    let is_error = !out.status.success();
     let stdout = String::from_utf8(out.stdout)?;
     let env = parse_mcp_reply(stdout.trim())?;
-    let proj = project_surface_response(
+    let proj = fss_qual_sim::transcript_equivalence::project_observed_response(
         SurfaceKind::Cli,
-        is_error,
+        fss_cli::crosswalk::response::ResponseStatus::Process(out.status.code()),
         &stdout,
         elapsed_us,
         policy,
@@ -2223,14 +2222,29 @@ fn fss_235_refusals_faults_canary_isolation_and_planted_divergence() -> TestResu
     )?;
 
     // Planted bug A: flip MCP `is_error` flag without changing JSON body
-    let bad_is_err = project_surface_response(
+    let wrong_status = project_surface_response(
         SurfaceKind::Mcp,
         true,
         &live_orient_mcp,
         1,
         &policy,
         &tokens,
+    );
+    assert!(matches!(
+        wrong_status,
+        Err(fss_qual_sim::transcript_equivalence::EquivalenceError::InvalidSurfaceJson { .. })
+    ));
+    // Keep the independent comparator negative even if a caller changes an
+    // already validated projection.
+    let mut bad_is_err = project_surface_response(
+        SurfaceKind::Mcp,
+        false,
+        &live_orient_mcp,
+        1,
+        &policy,
+        &tokens,
     )?;
+    bad_is_err.is_error = true;
     let row_err = compare_step(
         0,
         "planted is_error flip",

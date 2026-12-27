@@ -16,10 +16,7 @@ use fss_reference::deployment_session::feedback::{CAPABILITY_FEEDBACK, Published
 use crate::agent_json;
 use crate::error::ERR_CLI_RUNTIME_FAILURE;
 use crate::orient_cmd::{RenderError, ResponseParts, build_response, contexts};
-use crate::session_cmd::{
-    ERR_OP_PRECONDITION_FAILED, ERR_PRECONDITION_STALE, Refusal, agent_plane_boundary, classify,
-    idempotency_key,
-};
+use crate::session_cmd::{Refusal, agent_plane_boundary, classify, idempotency_key};
 
 /// Stable review meaning includes the original submission and current case revision. A no-op
 /// Open retry can append a new native command receipt without changing this decision identity.
@@ -257,7 +254,7 @@ pub(super) fn capture_refusal(
             | DeploymentSessionError::SessionUnknown
             | DeploymentSessionError::SessionStale(_)
     );
-    let mut refusal = classify(error).unwrap_or_else(|_| Refusal {
+    let refusal = classify(error).unwrap_or_else(|_| Refusal {
         error_id: ERR_CLI_RUNTIME_FAILURE,
         reason: "The native feedback-case request did not completely return; retained feedback and any known case revision are preserved."
             .to_owned(),
@@ -265,11 +262,6 @@ pub(super) fn capture_refusal(
         recovery_class: "operator_action_required",
         safe_retry: ResponseSafeRetry::No,
     });
-    // The legacy classifier retains this historical constant, but the new surface must emit
-    // the live registry identity rather than resurrecting its tombstone.
-    if refusal.error_id == ERR_OP_PRECONDITION_FAILED {
-        refusal.error_id = ERR_PRECONDITION_STALE;
-    }
     partial(published, refusal, append_uncertain)
 }
 

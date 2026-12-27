@@ -143,29 +143,35 @@ fn publish_event(directory: &OwnedDirectory) -> TestResult<String> {
     let root = directory.root();
     let input = directory.0.join("east.mjpeg");
     fs::write(&input, scene()?)?;
-    let output = Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-file"))
-        .arg("import")
-        .arg("--root")
-        .arg(&root)
-        .args(["--site", SITE, "--input"])
-        .arg(&input)
-        .args(["--sensor", "sensor:east", "--stream", "stream:sensor:east"])
-        .args(["--media-format", "mjpeg", "--receive-time-ns", "1000000000"])
-        .output()?;
+    let output = Command::new(fss_cli::multicall::test_shim_path(
+        env!("CARGO_BIN_EXE_fss"),
+        "fss-file",
+    ))
+    .arg("import")
+    .arg("--root")
+    .arg(&root)
+    .args(["--site", SITE, "--input"])
+    .arg(&input)
+    .args(["--sensor", "sensor:east", "--stream", "stream:sensor:east"])
+    .args(["--media-format", "mjpeg", "--receive-time-ns", "1000000000"])
+    .output()?;
     success(&output);
     let import_id = String::from_utf8(output.stdout)?
         .lines()
         .find_map(|line| line.strip_prefix("import_identity=").map(str::to_owned))
         .ok_or("import identity missing")?;
     let watch = |extra: &[&str]| -> TestResult<Output> {
-        Ok(Command::new(fss_cli::multicall::test_shim_path(env!("CARGO_BIN_EXE_fss"), "fss-event"))
-            .arg("watch")
-            .arg("--root")
-            .arg(&root)
-            .args(["--site", SITE, "--import-id", &import_id])
-            .args(["--interpretation", "gray", "--zone", "door:64,0,32,32"])
-            .args(extra)
-            .output()?)
+        Ok(Command::new(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            "fss-event",
+        ))
+        .arg("watch")
+        .arg("--root")
+        .arg(&root)
+        .args(["--site", SITE, "--import-id", &import_id])
+        .args(["--interpretation", "gray", "--zone", "door:64,0,32,32"])
+        .args(extra)
+        .output()?)
     };
     let prepared = watch(&[])?;
     success(&prepared);
@@ -606,7 +612,7 @@ fn a_case_lives_through_its_lifecycle_durably_typed_and_agent_plane_only() -> Te
             "--residual-unknowns",
             "none",
         ],
-        "ERR-OP-PRECONDITION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
     )?;
     agent.refused(
         "conclude",
@@ -624,7 +630,7 @@ fn a_case_lives_through_its_lifecycle_durably_typed_and_agent_plane_only() -> Te
             "--residual-unknowns",
             "u:indoor",
         ],
-        "ERR-OP-PRECONDITION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
     )?;
     let (_, refuted) = agent.ok(
         "assess",
@@ -680,11 +686,12 @@ fn refusals_are_typed_and_parse_errors_never_reach_the_store() -> TestResult {
     let root = empty_deployment(&directory)?;
     let agent = Agent::open(&directory, &root)?;
     // No case was ever opened: an inspect or change is indistinguishable from an unknown case.
-    agent.refused(
-        "inspect",
-        &["--case", CASE],
-        "ERR-OP-PRECONDITION-FAILED-001",
-    )?;
+    let unavailable = agent.refused("inspect", &["--case", CASE], "ERR-OP-REQUEST-REFUSED-001")?;
+    assert_eq!(
+        text(&unavailable, &["recoveryClass"])?,
+        "operator_action_required"
+    );
+    assert_eq!(text(&unavailable, &["safeRetry"])?, "no");
     // A single hypothesis is not an investigation.
     let lonely = format!(
         r#"{{"caseId":"{CASE}","question":"q","decisionInformed":"d",
@@ -692,11 +699,13 @@ fn refusals_are_typed_and_parse_errors_never_reach_the_store() -> TestResult {
 "stopRules":["{STOP_RULE}"],"decisionWindowNs":"1000"}}"#
     );
     let file = agent.case_file("lonely.json", &lonely)?;
-    agent.refused(
+    let malformed = agent.refused(
         "open",
         &["--case-file", &file],
-        "ERR-OP-PRECONDITION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
     )?;
+    assert_eq!(text(&malformed, &["recoveryClass"])?, "never_unchanged");
+    assert_eq!(text(&malformed, &["safeRetry"])?, "no");
     // An unknown session.
     let stranger = Agent {
         root: root.clone(),
@@ -938,7 +947,7 @@ fn feedback_is_grounded_evidence_linked_advisory_and_exactly_retried() -> TestRe
     assert_eq!(code, Some(5), "{stdout}");
     assert_eq!(
         text(&parse(stdout.trim_end())?, &["errorId"])?,
-        "ERR-OP-PRECONDITION-FAILED-001"
+        "ERR-OP-REQUEST-REFUSED-001"
     );
     let (code, stdout) = feedback(
         &agent,
@@ -952,6 +961,10 @@ fn feedback_is_grounded_evidence_linked_advisory_and_exactly_retried() -> TestRe
         ],
     )?;
     assert_eq!(code, Some(5), "{stdout}");
+    assert_eq!(
+        text(&parse(stdout.trim_end())?, &["errorId"])?,
+        "ERR-OP-REQUEST-REFUSED-001"
+    );
     // A malformed kind is an argument error.
     let (code, _) = feedback(
         &agent,

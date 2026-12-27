@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use fss_cli::crosswalk::response::{ResponseStatus, validate_live_response};
 use fss_cli::json_input::{Value, parse};
 use fss_core::{
     BudgetVector, ContentDigest, ContextAuthority, EffectIntent, IdempotencyKey, ObligationId,
@@ -190,7 +191,19 @@ impl Fixture {
         if let Some(approval) = approval {
             options.extend(["--approve", approval]);
         }
-        self.ok(&["cancel"], &options)
+        let answer = self.ok(&["cancel"], &options)?;
+        validate_live_response(
+            answer.object().ok_or("expected cancellation response")?,
+            Some(ResponseStatus::Process(Some(0))),
+        )?;
+        if approval.is_none() {
+            assert_eq!(text(&answer, &["safeRetry"])?, "no");
+            assert_eq!(
+                text(&answer, &["recoveryClass"])?,
+                "operator_action_required"
+            );
+        }
+        Ok(answer)
     }
     fn journal(&self) -> TestResult<Vec<u8>> {
         Ok(fs::read(self.root.join("agent/sessions/journal.fssj"))?)

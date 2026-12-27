@@ -21,8 +21,11 @@ have independent immutable pins checked by the registry validators.
 
 The `retryClasses` in `architecture/agent_operations.json` describe the recovery
 labels a response can carry. Use `response_recovery_classes_for_basis` to read
-that list. AOP-001, AOP-002, AOP-003, AOP-011 and AOP-012 include additional
-labels beyond those in the original persisted rows. The checker verifies both
+that list. AOP-001 through AOP-013 include additional labels beyond the
+original persisted rows. The paid hydration profile keeps its own exact list.
+An unavailable operation receipt requires operator action. A plan with
+uncertain delivery needs reconciliation before another close attempt.
+The checker verifies both
 the frozen retry bytes and the complete ordered response list. A label alone
 never permits replay. Consult the actual safe-retry guidance, execution
 boundary, idempotency identity and outstanding obligations.

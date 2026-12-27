@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
+use fss_cli::crosswalk::response::{ResponseStatus, validate_live_response};
 use fss_cli::query_cmd::MAX_QUERY_OUTPUT_BYTES;
 use fss_cli::{ExitIdentity, escape_json_str, execute_live_fss_with_exit, parse_fss_args};
 use fss_core::json_input::{Value, parse};
@@ -475,10 +476,10 @@ impl Fixture {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        Ok((
-            String::from_utf8(output.stdout)?.trim_end().to_owned(),
-            output.status.code().ok_or("exit signal")?,
-        ))
+        let body = String::from_utf8(output.stdout)?.trim_end().to_owned();
+        let code = output.status.code().ok_or("exit signal")?;
+        verify_reply(&body, ResponseStatus::Process(Some(code)))?;
+        Ok((body, code))
     }
 
     fn mcp(
@@ -563,6 +564,24 @@ impl Drop for Fixture {
     }
 }
 
+fn verify_reply(body: &str, status: ResponseStatus) -> Test {
+    let reply = parse(body)?;
+    if text(&reply, "schema")? == "fss.cli_diagnostic.v1" {
+        // Corrupt and busy journal controls have no verified response anchor.
+        assert!(status.is_error());
+        assert!(matches!(
+            text(&reply, "error_id")?,
+            "ERR-AGENT-SESSION-STORE-INVALID-001" | "ERR-AGENT-SESSION-STORE-LOCKED-001"
+        ));
+    } else {
+        validate_live_response(
+            reply.object().ok_or("missing agent response")?,
+            Some(status),
+        )?;
+    }
+    Ok(())
+}
+
 fn mcp_body(wire: &Value, failed: bool) -> Test<String> {
     let result = field(wire, "result")
         .map_err(|_| format!("expected an MCP tool result, received {}", json(wire)))?;
@@ -572,6 +591,7 @@ fn mcp_body(wire: &Value, failed: bool) -> Test<String> {
     assert_eq!(text(&content[0], "type")?, "text");
     let body = text(&content[0], "text")?;
     assert!(body.len() <= MAX_QUERY_OUTPUT_BYTES);
+    verify_reply(body, ResponseStatus::ErrorFlag(failed))?;
     Ok(body.to_owned())
 }
 
@@ -728,6 +748,10 @@ fn accepted(
 ) -> Test<Value> {
     let envelope = parse(body)?;
     assert_eq!(text(&envelope, "schema")?, "fss.agent_response_envelope.v1");
+    validate_live_response(
+        envelope.object().ok_or("missing accepted envelope")?,
+        Some(ResponseStatus::Identity(ExitIdentity::SUCCESS)),
+    )?;
     let outer_basis = parse(&fss_cli::agent_json::contract_basis(
         &fss_core::hydration_contract_basis(),
     ))?;
@@ -949,6 +973,10 @@ fn next(reply: &Value) -> Test<(String, String)> {
 
 fn refused(fixture: &Fixture, body: &str) -> Test {
     let reply = parse(body)?;
+    validate_live_response(
+        reply.object().ok_or("missing refusal")?,
+        Some(ResponseStatus::Identity(ExitIdentity::AGENT_REFUSED)),
+    )?;
     assert_eq!(text(&reply, "outcome")?, "refused");
     assert_eq!(
         field(&reply, "contractBasis")?,

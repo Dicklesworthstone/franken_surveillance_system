@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use fss_cli::crosswalk::response::{ResponseStatus, validate_live_response};
 use fss_cli::escape_json_str;
 use fss_cli::query_cmd::hydration::{
     CAP_AGENT_HYDRATE_H2, CAP_AGENT_HYDRATE_H3, ERR_CAPABILITY_DENIED, ERR_HYDRATION_BOUNDS,
@@ -24,12 +25,10 @@ use fss_core::{
 };
 use fss_reference::agent_follow::{AnchorToken, snapshot_anchor_token};
 use fss_reference::agent_orient::{OrientLimits, read_deployment};
-use fss_reference::deployment_session::{
-    OpenSessionRequest, SESSION_LEASE_NS, open_session,
-};
 use fss_reference::deployment_session::evidence_hydration::{
     EvidenceHydrationRequest, hydrate_event_evidence,
 };
+use fss_reference::deployment_session::{OpenSessionRequest, SESSION_LEASE_NS, open_session};
 use fss_reference::ingest::file_adapter::{FileIngestAdapter, FileIngestLimits, FileIngestRequest};
 use fss_reference::ingest::privacy_mask::{
     MASK_FILL_LUMA, PrivacyMaskPolicy, declare_mask, preview_mask,
@@ -194,7 +193,10 @@ impl E2eFixture {
         let stream = StreamId::parse("stream:main")?;
         let ingest_req = FileIngestRequest::new(&mjpeg_path, sensor.clone(), stream)
             .with_receive_time(TimestampNs(1_700_000_000_000_000_000))
-            .with_limits(FileIngestLimits { max_batch_deltas: 2, ..FileIngestLimits::default() });
+            .with_limits(FileIngestLimits {
+                max_batch_deltas: 2,
+                ..FileIngestLimits::default()
+            });
         let receipt = FileIngestAdapter::ingest(ingest_req, &cx, &mut deployment)?;
 
         // 2. Declare active PrivacyMaskPolicy on (0, 0, 64, 48).
@@ -315,6 +317,10 @@ impl E2eFixture {
                     String::from_utf8_lossy(&output.stdout)
                 );
                 let opened = parse_mcp_reply(&String::from_utf8(output.stdout)?)?;
+                validate_live_response(
+                    opened.object().ok_or("session response")?,
+                    Some(ResponseStatus::Process(output.status.code())),
+                )?;
                 (text(&opened, "sessionId")?.to_owned(), None)
             }
         };
@@ -394,7 +400,12 @@ impl E2eFixture {
                     .args(&argv)
                     .output()?;
                 assert!(cli.status.success());
-                parse_mcp_reply(std::str::from_utf8(&cli.stdout)?)?
+                let body = parse_mcp_reply(std::str::from_utf8(&cli.stdout)?)?;
+                validate_live_response(
+                    body.object().ok_or("CLI H3 response")?,
+                    Some(ResponseStatus::Process(cli.status.code())),
+                )?;
+                body
             }
             _ => return Err("unexpected hydration level".into()),
         };
@@ -403,6 +414,10 @@ impl E2eFixture {
             execute_event_hydration_query(&parse_event_hydration_query_args(&tokens)?);
         assert_eq!(exit, fss_cli::error::ExitIdentity::SUCCESS);
         let library = parse_mcp_reply(&body)?;
+        validate_live_response(
+            library.object().ok_or("hydration response")?,
+            Some(ResponseStatus::Identity(exit)),
+        )?;
         // Full envelope equality includes the dependency receipts, redactions and
         // consumed/remaining budgets. Never print the image payload on a mismatch.
         assert!(expected == &library, "{level} library mismatch");
@@ -442,7 +457,20 @@ impl E2eFixture {
         );
         let stdout = String::from_utf8(output.stdout)?;
         let last_line = stdout.lines().last().ok_or("missing mcp reply line")?;
-        Ok(parse_mcp_reply(last_line)?)
+        let reply = parse_mcp_reply(last_line)?;
+        // JSON-RPC argument errors have no agent envelope. Every tool result,
+        // including a refusal, must bind to the query row before comparison.
+        if let Some(result) = reply.object().and_then(|fields| fields.get("result")) {
+            let failed = field(result, "isError")?.boolean().ok_or("tool status")?;
+            let first = array(result, "content")?.first().ok_or("tool body")?;
+            let envelope = parse_mcp_reply(text(first, "text")?)?;
+            assert_eq!(text(&envelope, "operationId")?, "AOP-005");
+            validate_live_response(
+                envelope.object().ok_or("hydration tool response")?,
+                Some(ResponseStatus::ErrorFlag(failed)),
+            )?;
+        }
+        Ok(reply)
     }
 }
 
@@ -519,6 +547,10 @@ fn h2_and_h3_end_to_end_cli_mcp_and_adversarial_privacy_audit() -> Test {
         String::from_utf8_lossy(&h2_cli.stdout)
     );
     let h2_env = parse_mcp_reply(&String::from_utf8(h2_cli.stdout)?)?;
+    validate_live_response(
+        h2_env.object().ok_or("CLI H2 response")?,
+        Some(ResponseStatus::Process(h2_cli.status.code())),
+    )?;
     f.compare_event_transports("H2", &h2_env)?;
     assert_eq!(text(&h2_env, "outcome")?, "ok");
     assert_eq!(text(&h2_env, "payloadSchema")?, H2_PAYLOAD_SCHEMA);
@@ -604,9 +636,16 @@ fn h2_and_h3_end_to_end_cli_mcp_and_adversarial_privacy_audit() -> Test {
 
     // The watch starts after the background frames. Frame zero is available on the
     // exact import (below), but an event-scoped request cannot widen to this frame.
-    let unrelated = h3_args.replace("\"max_h3_frames\":2", "\"segment_indices\":[0],\"max_h3_frames\":1");
+    let unrelated = h3_args.replace(
+        "\"max_h3_frames\":2",
+        "\"segment_indices\":[0],\"max_h3_frames\":1",
+    );
     let refused = f.call_mcp(
-        &["--allow-visual-hydration", "--grant-capability", CAP_AGENT_HYDRATE_H3],
+        &[
+            "--allow-visual-hydration",
+            "--grant-capability",
+            CAP_AGENT_HYDRATE_H3,
+        ],
         &unrelated,
     )?;
     let result = field(&refused, "result")?;
@@ -699,24 +738,43 @@ fn h2_and_h3_end_to_end_cli_mcp_and_adversarial_privacy_audit() -> Test {
 #[test]
 fn runtime_cli_session_refuses_readonly_h2_h3_without_media_or_writes() -> Test {
     let f = E2eFixture::build("runtime-refusal", SessionClock::Runtime)?;
-    assert!(f.descriptor_digest.is_none(), "no H0 descriptor is fabricated");
+    assert!(
+        f.descriptor_digest.is_none(),
+        "no H0 descriptor is fabricated"
+    );
     let before = authority_snapshot(&f.root)?;
 
     // The explicit capability cannot bypass admission of a supplied runtime session.
     let h2 = Command::new(env!("CARGO_BIN_EXE_fss"))
         .args([
-            "query", "--json", "--target", "evidence-hydration",
-            "--root", f.root.to_str().ok_or("utf8 root")?,
-            "--principal", PRINCIPAL,
-            "--session", &f.session_id,
-            "--import-id", &f.import_id.to_text(),
-            "--level", "H2",
-            "--capability", CAP_AGENT_HYDRATE_H2,
+            "query",
+            "--json",
+            "--target",
+            "evidence-hydration",
+            "--root",
+            f.root.to_str().ok_or("utf8 root")?,
+            "--principal",
+            PRINCIPAL,
+            "--session",
+            &f.session_id,
+            "--import-id",
+            &f.import_id.to_text(),
+            "--level",
+            "H2",
+            "--capability",
+            CAP_AGENT_HYDRATE_H2,
         ])
         .output()?;
-    assert!(!h2.status.success(), "runtime-only session must not be admitted by the read-only path");
+    assert!(
+        !h2.status.success(),
+        "runtime-only session must not be admitted by the read-only path"
+    );
     let h2_text = String::from_utf8(h2.stdout)?;
     let h2_envelope = parse_mcp_reply(&h2_text)?;
+    validate_live_response(
+        h2_envelope.object().ok_or("CLI H2 refusal")?,
+        Some(ResponseStatus::Process(h2.status.code())),
+    )?;
     assert_eq!(text(&h2_envelope, "outcome")?, "refused");
     assert!(matches!(field(&h2_envelope, "payload")?, Value::Null));
     assert!(h2_text.contains("runtime-only sessions"));
@@ -728,16 +786,28 @@ fn runtime_cli_session_refuses_readonly_h2_h3_without_media_or_writes() -> Test 
         quote(&f.import_id.to_text()),
     );
     let reply = f.call_mcp(
-        &["--allow-visual-hydration", "--grant-capability", CAP_AGENT_HYDRATE_H3],
+        &[
+            "--allow-visual-hydration",
+            "--grant-capability",
+            CAP_AGENT_HYDRATE_H3,
+        ],
         &h3_args,
     )?;
     let result = field(&reply, "result")?;
     assert_eq!(field(result, "isError")?.boolean(), Some(true));
-    assert!(result.object().is_some_and(|fields| !fields.contains_key("structuredContent")));
+    assert!(
+        result
+            .object()
+            .is_some_and(|fields| !fields.contains_key("structuredContent"))
+    );
     let content = array(result, "content")?;
     assert!(!content.is_empty());
     for block in content {
-        assert_eq!(text(block, "type")?, "text", "refusal must contain no image block");
+        assert_eq!(
+            text(block, "type")?,
+            "text",
+            "refusal must contain no image block"
+        );
     }
     assert!(text(&content[0], "text")?.contains("runtime-only sessions"));
     assert_eq!(authority_snapshot(&f.root)?, before);

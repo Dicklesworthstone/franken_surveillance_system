@@ -46,6 +46,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use fss_cli::crosswalk::response::{ResponseStatus, validate_live_response};
 use fss_cli::json_input::{Value, parse};
 use fss_core::ContentDigest;
 use fss_reference::media_fixture::jpeg::{JpegConfig, Subsampling, encode_jpeg};
@@ -486,6 +487,16 @@ impl Agent {
             &self.scratch,
         )?;
         let envelope = parse(stdout.trim_end())?;
+        validate_live_response(
+            envelope.object().ok_or("agent response object")?,
+            code.map(|code| ResponseStatus::Process(Some(code))),
+        )
+        .map_err(|reason| {
+            format!(
+                "{} response: {reason}",
+                text(&envelope, &["operationId"]).unwrap_or("unidentified")
+            )
+        })?;
         let payload = raw_payload(stdout)?;
         if payload != "null" {
             let schema = text(&envelope, &["payloadSchema"])?;
@@ -606,6 +617,94 @@ fn operation_of(plan: &Value) -> TestResult<String> {
         .find(|step| text(step, &["stepId"]).is_ok_and(|id| id == "step:prepare"))
         .ok_or("prepare step")?;
     Ok(texts(prepare, &["writeWitnesses"])?[0].clone())
+}
+
+/// A held writer and a deadline cannot license a second effect. Compare
+/// original bodies and statuses before checking cancellation of the reader.
+fn wait_across_readers(agent: &Agent, operation: &str, state: Option<&str>) -> TestResult {
+    use fss_cli::error::ExitIdentity;
+    use fss_cli::fss_cmd::{
+        execute_live_fss_with_control, execute_live_fss_with_exit, parse_fss_args,
+    };
+
+    let journal = agent.root.join("effects/journal.fssj");
+    let before = fs::read(&journal)?;
+    let owner = fs::File::open(&journal)?;
+    owner.try_lock()?;
+    let principal = "principal:receipt-observer";
+    let args = agent.args(
+        "wait",
+        &[
+            &format!("--operation={operation}"),
+            "--deadline-ms=50",
+            "--principal",
+            principal,
+        ],
+    );
+    let (code, stdout) = run_fss(&args)?;
+    let (_, cli) = agent.answer(code, &stdout)?;
+    let command = || parse_fss_args(args.iter().cloned());
+    let (direct, exit) = execute_live_fss_with_exit(command()?);
+    let api = parse(direct.trim())?;
+    validate_live_response(
+        api.object().ok_or("wait response")?,
+        Some(ResponseStatus::Identity(exit)),
+    )?;
+    assert_eq!(code, Some(i32::from(exit.code)));
+    assert_eq!(cli, api);
+    let reply = learning_mcp_tool_wire(
+        agent,
+        principal,
+        "wait",
+        &format!(
+            r#"{{"operation_id":{},"deadline_ms":50}}"#,
+            learning_quote(operation)
+        ),
+    )?;
+    let error = field(&reply, &["result", "isError"])?
+        .boolean()
+        .ok_or("wait isError")?;
+    let content = field(&reply, &["result", "content"])?
+        .array()
+        .ok_or("wait content")?;
+    let [item] = content else {
+        return Err("expected a single wait response".into());
+    };
+    let mcp = parse(text(item, &["text"])?.trim())?;
+    validate_live_response(
+        mcp.object().ok_or("wait tool body")?,
+        Some(ResponseStatus::ErrorFlag(error)),
+    )?;
+    assert_eq!(error, state.is_none());
+    assert_eq!(mcp, cli);
+    assert_eq!(text(&cli, &["operationId"])?, "AOP-009");
+    if let Some(expected) = state {
+        assert_eq!(code, Some(0));
+        assert_eq!(text(&cli, &["outcome"])?, "partial");
+        assert_eq!(text(&cli, &["errorId"])?, "ERR-OP-TIMEOUT-001");
+        assert_eq!(text(&cli, &["payload", "state"])?, expected);
+        assert_eq!(text(&cli, &["payload", "operationId"])?, operation);
+
+        // Let the initial dispatch and wait admission proceed. Cancel after
+        // the committed receipt is visible at the first bounded poll.
+        let polls = AtomicUsize::new(0);
+        let stop = || polls.fetch_add(1, Ordering::SeqCst) >= 2;
+        let (raw, interrupted) =
+            execute_live_fss_with_control(command()?, &fss_cli::RequestControl::new(&stop))
+                .ok_or("observation never started")?;
+        assert_eq!(interrupted, ExitIdentity::AGENT_REFUSED);
+        let (_, cancelled) = agent.answer(Some(i32::from(interrupted.code)), &raw)?;
+        assert_eq!(text(&cancelled, &["outcome"])?, "cancelled");
+        assert_eq!(field(&cancelled, &["errorId"])?, &Value::Null);
+        assert_eq!(field(&cancelled, &["payload"])?, field(&cli, &["payload"])?);
+    } else {
+        assert_eq!(code, Some(5));
+        assert_eq!(text(&cli, &["errorId"])?, "ERR-OP-RECEIPT-UNAVAILABLE-001");
+        assert_eq!(text(&cli, &["safeRetry"])?, "no");
+        assert_eq!(field(&cli, &["payload"])?, &Value::Null);
+    }
+    assert_eq!(fs::read(&journal)?, before);
+    Ok(())
 }
 
 type CapturedPipe = JoinHandle<std::io::Result<Vec<u8>>>;
@@ -855,7 +954,7 @@ fn preview_recomputes_obligation_graph_without_preparing_an_effect() -> TestResu
     assert_eq!(code, Some(5));
     assert_eq!(
         text(&rejected, &["errorId"])?,
-        "ERR-OP-PRECONDITION-FAILED-001"
+        "ERR-OP-RECEIPT-UNAVAILABLE-001"
     );
     let after = read_deployment(&agent.root, &OrientLimits::default())?;
     assert_eq!(after.open_obligations(), original.open_obligations());
@@ -902,7 +1001,7 @@ fn plan_prepare_commit_sends_exactly_once_and_shares_the_alert_identity() -> Tes
     assert_eq!(code, Some(5));
     assert_eq!(
         text(&refused, &["errorId"])?,
-        "ERR-OP-PRECONDITION-FAILED-001"
+        "ERR-OP-RECEIPT-UNAVAILABLE-001"
     );
 
     let (code, prepared) = agent.plan(&event_id, relay.address, &["--approve", &plan_approval])?;
@@ -911,6 +1010,8 @@ fn plan_prepare_commit_sends_exactly_once_and_shares_the_alert_identity() -> Tes
     assert_eq!(same_plan, plan_id);
     assert_ne!(dispatch, plan_approval);
     assert_ne!(fs::read(&effects)?, before);
+    wait_across_readers(&agent, "operation:nonexistent:9999", None)?;
+    wait_across_readers(&agent, &operation, Some("prepared"))?;
     assert_eq!(relay.connections(), 0);
     // The prepared plan is mission state, not conversation: the session's situation and its
     // handoff both carry it.
@@ -989,6 +1090,8 @@ fn plan_prepare_commit_sends_exactly_once_and_shares_the_alert_identity() -> Tes
     assert_eq!(code, Some(0));
     assert_eq!(text(&waited, &["outcome"])?, "partial");
     assert_eq!(text(&waited, &["errorId"])?, "ERR-OP-TIMEOUT-001");
+    wait_across_readers(&agent, &operation, Some("adapter_accepted"))?;
+    assert_eq!(relay.connections(), 1);
     assert_eq!(fs::read(&effects)?, journal);
     Ok(())
 }
@@ -1024,6 +1127,7 @@ fn a_lost_acknowledgement_is_indeterminate_and_never_resent() -> TestResult {
     let (code, again) = agent.run("commit", &["--plan", &plan_id, "--approve", &dispatch])?;
     assert_eq!(code, Some(1));
     assert_eq!(text(&again, &["payload", "state"])?, "indeterminate");
+    wait_across_readers(&agent, &operation_of(&prepared)?, Some("indeterminate"))?;
     assert_eq!(relay.connections(), 1);
     Ok(())
 }
@@ -1251,8 +1355,12 @@ fn an_indeterminate_alert_is_reconciled_only_by_an_approved_owner_attestation() 
     // An indeterminate plan has no outcome to record: closing it needs reconciliation first.
     let (code, open, _) = agent.close(&plan_id)?;
     assert_eq!(code, Some(5), "{open:?}");
-    assert_eq!(text(&open, &["errorId"])?, "ERR-OP-PRECONDITION-FAILED-001");
+    assert_eq!(
+        text(&open, &["errorId"])?,
+        "ERR-OP-RECONCILIATION-REQUIRED-001"
+    );
     assert_eq!(text(&open, &["recoveryClass"])?, "reconciliation_required");
+    assert_eq!(text(&open, &["safeRetry"])?, "yes_after_reconcile");
 
     // A concurrent bounded wait wakes on the reconciliation.
     let root = agent.root.clone();
@@ -1293,10 +1401,7 @@ fn an_indeterminate_alert_is_reconciled_only_by_an_approved_owner_attestation() 
     assert_eq!(text(&again, &["payload", "state"])?, "verified");
     let (code, contrary) = reconcile(&agent, &operation, "not_delivered", &evidence, None)?;
     assert_eq!(code, Some(5));
-    assert_eq!(
-        text(&contrary, &["errorId"])?,
-        "ERR-OP-PRECONDITION-FAILED-001"
-    );
+    assert_eq!(text(&contrary, &["errorId"])?, "ERR-OP-REQUEST-REFUSED-001");
 
     let waited = waiter.join().map_err(|_| "waiter panicked")??;
     let waited = parse(String::from_utf8(waited.stdout)?.trim_end())?;
@@ -1455,10 +1560,7 @@ fn a_plan_withdrawn_before_preparation_closes_and_can_never_be_prepared() -> Tes
     // The withdrawn plan is final: its exact approval never prepares it.
     let (code, refused) = agent.plan(&event_id, relay.address, &["--approve", &plan_approval])?;
     assert_eq!(code, Some(5), "{refused:?}");
-    assert_eq!(
-        text(&refused, &["errorId"])?,
-        "ERR-OP-PRECONDITION-FAILED-001"
-    );
+    assert_eq!(text(&refused, &["errorId"])?, "ERR-OP-REQUEST-REFUSED-001");
     assert_eq!(relay.connections(), 0);
     Ok(())
 }
@@ -1502,10 +1604,7 @@ fn a_changed_case_revision_refuses_exact_preview_approval_before_preparation() -
         &["--case", CASE, "--approve", &approval],
     )?;
     assert_eq!(code, Some(5), "{refused:?}");
-    assert_eq!(
-        text(&refused, &["errorId"])?,
-        "ERR-OP-PRECONDITION-FAILED-001"
-    );
+    assert_eq!(text(&refused, &["errorId"])?, "ERR-OP-REQUEST-REFUSED-001");
     assert_eq!(fs::read(&effects)?, journal);
     assert_eq!(relay.connections(), 0);
     assert_eq!(relay.requests()?, 0);
@@ -1514,8 +1613,10 @@ fn a_changed_case_revision_refuses_exact_preview_approval_before_preparation() -
     assert_eq!(code, Some(5), "{absent:?}");
     assert_eq!(
         text(&absent, &["errorId"])?,
-        "ERR-OP-PRECONDITION-FAILED-001"
+        "ERR-OP-RECEIPT-UNAVAILABLE-001"
     );
+    assert_eq!(text(&absent, &["safeRetry"])?, "no");
+    assert_eq!(text(&absent, &["epistemicState"])?, "unknown");
     assert_eq!(field(&absent, &["payload"])?, &Value::Null);
     assert_eq!(fs::read(&effects)?, journal);
     Ok(())
@@ -2920,6 +3021,20 @@ fn closed_episode_feedback_publishes_captured_learning_with_cold_cli_mcp_recover
     assert_eq!(code, Some(5), "{premature_stdout}");
     assert_eq!(text(&premature, &["outcome"])?, "partial");
     assert_eq!(text(&premature, &["operationId"])?, "AOP-013");
+    for wrong_status in [
+        ResponseStatus::ErrorFlag(false),
+        ResponseStatus::Process(Some(0)),
+        ResponseStatus::Process(Some(1)),
+        ResponseStatus::Process(None),
+    ] {
+        assert!(
+            validate_live_response(
+                premature.object().ok_or("feedback response")?,
+                Some(wrong_status),
+            )
+            .is_err()
+        );
+    }
     assert_eq!(
         text(&premature, &["payloadSchema"])?,
         "fss.agent_feedback_proposal.v1"

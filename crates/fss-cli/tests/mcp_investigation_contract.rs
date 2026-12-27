@@ -804,18 +804,22 @@ fn mcp_case_lifecycle_survives_restarts_and_preserves_native_revisions() -> Test
             ("residual_unknowns", residuals.to_owned()),
         ]
     };
-    agent.refused(
+    let missing_residual = agent.refused(
         "conclude",
         &assessed.fingerprint()?,
         &conclusion("[]"),
-        "ERR-OP-PRECONDITION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
     )?;
-    agent.refused(
+    let unresolved = agent.refused(
         "conclude",
         &assessed.fingerprint()?,
         &conclusion(r#"["u:indoor"]"#),
-        "ERR-OP-PRECONDITION-FAILED-001",
+        "ERR-OP-REQUEST-REFUSED-001",
     )?;
+    for refusal in [&missing_residual, &unresolved] {
+        assert_eq!(refusal.text(&["recoveryClass"])?, "never_unchanged");
+        assert_eq!(refusal.text(&["safeRetry"])?, "no");
+    }
     let refuted = agent.change(
         "assess",
         &assessed.fingerprint()?,

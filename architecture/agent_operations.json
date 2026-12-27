@@ -1,6 +1,6 @@
 {
   "schema": "fss.agent_operations.v1",
-  "asOf": "2026-12-18",
+  "asOf": "2026-12-27",
   "semanticProtocol": "fss/1",
   "operations": [
     {
@@ -109,7 +109,9 @@
         "refresh_and_retry",
         "rebase_required",
         "backoff",
-        "resume_from_continuation"
+        "resume_from_continuation",
+        "operator_action_required",
+        "never_unchanged"
       ],
       "gate": "QL-AGENT-001",
       "status": "specified",
@@ -138,7 +140,9 @@
         "refresh_and_retry",
         "rebase_required",
         "backoff",
-        "resume_from_continuation"
+        "resume_from_continuation",
+        "operator_action_required",
+        "never_unchanged"
       ],
       "gate": "QL-AGENT-001",
       "status": "specified",
@@ -167,7 +171,9 @@
         "backoff",
         "reconciliation_required",
         "operator_action_required",
-        "resume_from_continuation"
+        "resume_from_continuation",
+        "safe_read_retry",
+        "never_unchanged"
       ],
       "gate": "QL-AGENT-001",
       "status": "specified",
@@ -197,7 +203,9 @@
         "rebase_required",
         "backoff",
         "operator_action_required",
-        "resume_from_continuation"
+        "resume_from_continuation",
+        "reconciliation_required",
+        "never_unchanged"
       ],
       "gate": "QL-AGENT-001",
       "status": "specified",
@@ -225,7 +233,9 @@
         "backoff",
         "reconciliation_required",
         "operator_action_required",
-        "resume_from_continuation"
+        "resume_from_continuation",
+        "refresh_and_retry",
+        "rebase_required"
       ],
       "gate": "QL-AGENT-001",
       "status": "specified",
@@ -254,7 +264,8 @@
         "refresh_and_retry",
         "backoff",
         "reconciliation_required",
-        "resume_from_continuation"
+        "resume_from_continuation",
+        "operator_action_required"
       ],
       "gate": "QL-AGENT-001",
       "status": "specified",
@@ -283,7 +294,8 @@
         "backoff",
         "reconciliation_required",
         "operator_action_required",
-        "resume_from_continuation"
+        "resume_from_continuation",
+        "rebase_required"
       ],
       "gate": "QL-AGENT-001",
       "status": "specified",
@@ -372,7 +384,8 @@
         "rebase_required",
         "backoff",
         "reconciliation_required",
-        "operator_action_required"
+        "operator_action_required",
+        "never_unchanged"
       ],
       "gate": "QL-AGENT-001",
       "status": "specified",

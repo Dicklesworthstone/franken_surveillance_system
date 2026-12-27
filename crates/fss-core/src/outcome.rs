@@ -54,6 +54,12 @@ pub const ERR_COVERAGE_UNKNOWN_001: &str = "ERR-COVERAGE-UNKNOWN-001";
 /// Operation execution failed with expected domain error.
 pub const ERR_OP_EXECUTION_FAILED_001: &str = "ERR-OP-EXECUTION-FAILED-001";
 
+/// A request, visible subject or proposed transition fails its operation's domain rules.
+pub const ERR_OP_REQUEST_REFUSED_001: &str = "ERR-OP-REQUEST-REFUSED-001";
+
+/// No operation receipt was visible at the selected journal position. Dispatch is unknown.
+pub const ERR_OP_RECEIPT_UNAVAILABLE_001: &str = "ERR-OP-RECEIPT-UNAVAILABLE-001";
+
 /// Operation budget or deadline expired before completion.
 pub const ERR_OP_TIMEOUT_001: &str = "ERR-OP-TIMEOUT-001";
 

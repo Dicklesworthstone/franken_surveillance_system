@@ -274,8 +274,8 @@ UNIFIED OPERATIONAL DOMAINS (`fss <domain> <verb> [--help]`):
   fss graph   <coverage|claims|failures|obligations|atlas>
   fss hold    <list|place|release|policy>
   fss privacy <list|set-mask|review>
-  fss backup  <plan|create|inspect|restore>
-  fss migrate --from <v1-root> --to <new-v2-root> [--json] [--progress-jsonl]
+  fss backup  <agent-inspect|plan|create|inspect|restore>
+  fss migrate --from <v1-root> --to <new-v2-root> [--allow-originals --agent-history <sha256>] [--json] [--progress-jsonl]
   fss vault   <init|set|list|revoke|doctor>
   fss notify  <preview|dispatch>
   fss archive <pin-root|copy-root|verify-replica|seal|verify|upload|audit|restore|crypto-erase>
@@ -1125,6 +1125,7 @@ fn execute_fss_with_clock_and_control(
                     crate::compact_envelope::verify_site_filter(Some(expected_site), actual_site)
             {
                 let exit = ExitIdentity::AGENT_REFUSED;
+                let error_id = crate::session_cmd::ERR_OP_REQUEST_REFUSED;
                 let input = crate::redact::redact_value_or_digest(expected_site);
                 let err_json = crate::json_output::object(&[
                     (
@@ -1136,10 +1137,7 @@ fn execute_fss_with_clock_and_control(
                     ("command", crate::json_output::string("doctor")),
                     ("argument_index", "null".to_owned()),
                     ("redacted_input", crate::json_output::string(&input)),
-                    (
-                        "error_id",
-                        crate::json_output::string(crate::session_cmd::ERR_OP_PRECONDITION_FAILED),
-                    ),
+                    ("error_id", crate::json_output::string(error_id)),
                     ("exit_id", crate::json_output::string(exit.identifier)),
                     ("exit_code", exit.code.to_string()),
                     ("reason", crate::json_output::string(&reason)),
@@ -1152,10 +1150,7 @@ fn execute_fss_with_clock_and_control(
                     ),
                     (
                         "correlation_id",
-                        crate::json_output::string(&format!(
-                            "corr-fss-{}",
-                            crate::session_cmd::ERR_OP_PRECONDITION_FAILED
-                        )),
+                        crate::json_output::string(&format!("corr-fss-{error_id}")),
                     ),
                     (
                         "proof_handle",

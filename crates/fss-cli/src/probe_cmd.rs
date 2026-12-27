@@ -11,8 +11,10 @@ use fss_core::{
     RootAuthoritySpec, SessionId,
 };
 use fss_reference::ReplayCx;
+use fss_reference::agent_session::ReferenceSessionError;
+use fss_reference::agent_session::checkpoint::journal::DurableSessionError;
 use fss_reference::agent_session::checkpoint::journal::coordination::investigations::ProbeCitationTarget;
-use fss_reference::deployment_session::DeploymentSessionError;
+use fss_reference::agent_session::checkpoint::journal::supervision::DurableSupervisionError;
 use fss_reference::deployment_session::probe::case::CaseProbeAction;
 use fss_reference::deployment_session::probe::{
     ProbeCharge, ProbeContext, ProbeRequest, admit_probe, admit_probe_continuation,
@@ -22,10 +24,15 @@ use fss_reference::deployment_session::supervision::{
     SupervisionAction, SupervisionRecoveryRequest, SupervisionSessionDelivery,
     SupervisionSessionError, SupervisionSessionFailure, SupervisionSessionRequest,
 };
+use fss_reference::deployment_session::{DeploymentSessionError, SessionTimeError};
 
 use crate::error::{CliError, ExitIdentity};
 use crate::orient_cmd::{collect_options, principal, rendered, required_root, take};
-use crate::session_cmd::{Operation, refuse};
+use crate::session_cmd::{
+    ERR_AGENT_SESSION_NOT_FOUND, ERR_AGENT_SESSION_STALE, ERR_AUTH_DENIED, ERR_BUDGET_EXHAUSTED,
+    ERR_CLOCK_UNCERTAIN, ERR_EVIDENCE_MISSING, ERR_OP_REQUEST_REFUSED, Operation, classify, refuse,
+};
+use crate::supervisor::retained::RetainedSupervisorError;
 use crate::supervisor::retained::session::{
     execute_native_supervision, recover_native_supervision,
 };
@@ -340,36 +347,86 @@ impl ProbeFailure {
         }
     }
 
-    fn native(failure: &SupervisionSessionFailure) -> Self {
+    fn cancelled(reason: impl ToString, changed: bool) -> Self {
+        Self::stage(
+            RetainedSupervisorError::Cancelled.stable_id(),
+            reason,
+            changed,
+        )
+    }
+
+    // Reuse the owning session's diagnostic without reopening the deployment or
+    // dropping the probe's more conservative reconciliation and custody boundary.
+    fn session(error: DeploymentSessionError, describe: impl FnOnce(String) -> String) -> Self {
+        match classify(error) {
+            Ok(refusal) => Self::stage(refusal.error_id, describe(refusal.reason), true),
+            Err(error @ DeploymentSessionError::Time(SessionTimeError::Cancelled)) => {
+                Self::cancelled(describe(error.to_string()), true)
+            }
+            Err(error) => Self::stage(
+                fss_core::ERR_OP_EXECUTION_FAILED_001,
+                describe(error.to_string()),
+                true,
+            ),
+        }
+    }
+
+    fn native_error(error: SupervisionSessionError) -> Self {
+        let identity = match error {
+            SupervisionSessionError::Session(session) => {
+                return Self::session(session, std::convert::identity);
+            }
+            SupervisionSessionError::ChangedAuthority
+            | SupervisionSessionError::StaleAuthority
+            | SupervisionSessionError::Store(DurableSupervisionError::StaleScope) => {
+                ERR_AGENT_SESSION_STALE
+            }
+            SupervisionSessionError::Store(DurableSupervisionError::CapacityExceeded) => {
+                ERR_BUDGET_EXHAUSTED
+            }
+            SupervisionSessionError::Denied(_) => ERR_AUTH_DENIED,
+            SupervisionSessionError::Evaluation(_) => ERR_EVIDENCE_MISSING,
+            SupervisionSessionError::Store(
+                DurableSupervisionError::InvalidRequest | DurableSupervisionError::Conflict,
+            )
+            | SupervisionSessionError::InvalidRequest => ERR_OP_REQUEST_REFUSED,
+            SupervisionSessionError::Store(DurableSupervisionError::Session(ref session)) => {
+                match session.as_ref() {
+                    DurableSessionError::Session(ReferenceSessionError::Unavailable) => {
+                        ERR_AGENT_SESSION_NOT_FOUND
+                    }
+                    DurableSessionError::Session(ReferenceSessionError::ClockRegression) => {
+                        ERR_CLOCK_UNCERTAIN
+                    }
+                    DurableSessionError::Session(ReferenceSessionError::GrantEscalation) => {
+                        ERR_AUTH_DENIED
+                    }
+                    DurableSessionError::Session(
+                        ReferenceSessionError::StaleBasis
+                        | ReferenceSessionError::StaleGeneration
+                        | ReferenceSessionError::StaleAlias,
+                    ) => ERR_AGENT_SESSION_STALE,
+                    DurableSessionError::CapacityExceeded
+                    | DurableSessionError::Session(
+                        ReferenceSessionError::CapacityExceeded
+                        | ReferenceSessionError::BudgetExceeded,
+                    ) => ERR_BUDGET_EXHAUSTED,
+                    _ => fss_core::ERR_OP_EXECUTION_FAILED_001,
+                }
+            }
+        };
+        Self::stage(identity, error, true)
+    }
+
+    fn native(failure: SupervisionSessionFailure) -> Self {
         Self {
-            identity: native_identity(&failure.error),
-            reason: failure.error.to_string(),
             journal_may_have_changed: failure.journal_may_have_changed,
             attempts_reserved: Some(failure.attempts_reserved),
             acknowledged: failure.acknowledged,
             discarded: failure.discarded,
             advanced: failure.advanced,
+            ..Self::native_error(failure.error)
         }
-    }
-}
-
-fn native_identity(error: &SupervisionSessionError) -> &'static str {
-    match error {
-        SupervisionSessionError::ChangedAuthority | SupervisionSessionError::StaleAuthority => {
-            "ERR-AGENT-SESSION-STALE-001"
-        }
-        SupervisionSessionError::Session(DeploymentSessionError::SessionUnknown) => {
-            "ERR-AGENT-SESSION-NOT-FOUND-001"
-        }
-        SupervisionSessionError::Session(DeploymentSessionError::StoreLocked) => {
-            "ERR-AGENT-SESSION-STORE-LOCKED-001"
-        }
-        SupervisionSessionError::Denied(_) => "ERR-AUTH-DENIED-001",
-        SupervisionSessionError::Evaluation(_) => "ERR-EVIDENCE-MISSING-001",
-        SupervisionSessionError::Store(_) | SupervisionSessionError::InvalidRequest => {
-            "ERR-OP-PRECONDITION-FAILED-001"
-        }
-        SupervisionSessionError::Session(_) => "ERR-AGENT-SESSION-STORE-INVALID-001",
     }
 }
 
@@ -440,12 +497,7 @@ fn run(
         match recover_native_supervision(session_root, &args.request.principal, &recovery, cx) {
             Ok(result) => result,
             Err(error) => {
-                return fail(
-                    args,
-                    &before,
-                    None,
-                    &ProbeFailure::stage(native_identity(&error), error, true),
-                );
+                return fail(args, &before, None, &ProbeFailure::native_error(error));
             }
         };
     if native.template().spec().site_lineage
@@ -456,7 +508,7 @@ fn run(
             &before,
             None,
             &ProbeFailure::stage(
-                "ERR-OP-PRECONDITION-FAILED-001",
+                ERR_OP_REQUEST_REFUSED,
                 "stored native probe belongs to another site",
                 true,
             ),
@@ -476,7 +528,7 @@ fn run(
         cx,
     ) {
         Ok(delivery) => delivery,
-        Err(error) => return fail(args, &before, None, &ProbeFailure::native(&error)),
+        Err(error) => return fail(args, &before, None, &ProbeFailure::native(*error)),
     };
     let mut context = match cx
         .checkpoint("investigate_probe:current_context")
@@ -545,7 +597,7 @@ fn run(
             args,
             &context,
             Some(&delivery),
-            &ProbeFailure::stage("ERR-OP-PRECONDITION-FAILED-001", error, true),
+            &ProbeFailure::cancelled(error, true),
         );
     }
     let charge = match charge_probe_delivery(
@@ -562,13 +614,11 @@ fn run(
                 &context,
                 Some(&delivery),
                 failure.committed.as_ref(),
-                &ProbeFailure::stage(
-                    "ERR-OP-PRECONDITION-FAILED-001",
+                &ProbeFailure::session(failure.error, |failure| {
                     format!(
                         "Probe delivery charge or final boundary refused: {failure}; inspect the session balance before retry. Any committed charge is retained."
-                    ),
-                    true,
-                ),
+                    )
+                }),
             );
         }
     };
@@ -578,7 +628,7 @@ fn run(
             &context,
             Some(&delivery),
             Some(&charge),
-            &ProbeFailure::stage("ERR-OP-PRECONDITION-FAILED-001", error, true),
+            &ProbeFailure::cancelled(error, true),
         );
     }
     match render::response(

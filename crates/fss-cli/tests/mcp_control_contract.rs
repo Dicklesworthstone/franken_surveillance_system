@@ -758,7 +758,7 @@ fn native_plan_approvals_and_receipts_are_preserved_through_mcp_and_cli() -> Tes
     assert!(never_prepared.failed);
     assert_eq!(
         text(&never_prepared.value, &["errorId"])?,
-        "ERR-OP-PRECONDITION-FAILED-001"
+        "ERR-OP-RECEIPT-UNAVAILABLE-001"
     );
     let prepared = agent.plan(&event, relay.address, Some(&approval))?;
     assert!(!prepared.failed, "{}", prepared.body);

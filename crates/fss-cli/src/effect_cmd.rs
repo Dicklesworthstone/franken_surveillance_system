@@ -69,7 +69,7 @@ use crate::orient_cmd::{
     required_root, take,
 };
 use crate::session_cmd::{
-    ERR_OP_PRECONDITION_FAILED, ERR_OP_TIMEOUT, Operation, Refusal, refuse, refuse_typed,
+    ERR_AUTH_DENIED, ERR_OP_TIMEOUT, Operation, Refusal, refuse, refuse_typed,
 };
 use crate::token::ArgToken;
 
@@ -681,10 +681,10 @@ fn control_refusal(error: &AlertControlError) -> Failure {
     )
 }
 
-fn precondition(reason: String, guidance: &'static str) -> Failure {
+fn operator_refusal(error_id: &'static str, reason: String, guidance: &'static str) -> Failure {
     Failure::Typed(
         Refusal {
-            error_id: ERR_OP_PRECONDITION_FAILED,
+            error_id,
             reason,
             guidance,
             recovery_class: "operator_action_required",
@@ -1733,7 +1733,8 @@ fn commit_answer(
     let writer = alert_root(&args.root)?;
     let (record, plan_root) = read_plan(&args.root, &args.plan)?;
     if record.principal != args.principal {
-        return Err(precondition(
+        return Err(operator_refusal(
+            ERR_AUTH_DENIED,
             "the committing principal is not the plan's principal".to_owned(),
             "Commit only plans compiled in your own session.",
         ));
@@ -1790,9 +1791,10 @@ fn commit_answer(
             .operation(&ids.operation)
             .cloned()
             .ok_or_else(|| {
-                precondition(
-                    format!("{} was never prepared", ids.operation),
-                    "Prepare first: `fss plan ... --approve <plan approval>`.",
+                operator_refusal(
+                    fss_core::ERR_OP_RECEIPT_UNAVAILABLE_001,
+                    format!("No preparation receipt for {} is visible here.", ids.operation),
+                    "Check the selected deployment, plan and operation. Verify the original preparation before acting. Do not resend an uncertain effect.",
                 )
             })?;
         let request_digest = crate::orient_cmd::request_identity("fss.cli_agent_commit.v1", |e| {
@@ -2289,9 +2291,10 @@ fn wait_answer(args: &WaitArgs, control: &crate::RequestControl<'_>) -> Result<A
         .find(|operation| operation.intent.operation_id == args.operation)
         .cloned()
         .ok_or_else(|| {
-            precondition(
-                format!("{} is not in the committed effect journal", args.operation),
-                "Wait only on an operation that `fss plan --approve` prepared.",
+            operator_refusal(
+                fss_core::ERR_OP_RECEIPT_UNAVAILABLE_001,
+                format!("No committed receipt for {} is visible at this journal position. The effect outcome is unknown.", args.operation),
+                "Verify the deployment and operation against the preparation receipt. Reconcile any uncertain delivery with the owner. Do not resend the effect.",
             )
         })?;
     let started = Instant::now();

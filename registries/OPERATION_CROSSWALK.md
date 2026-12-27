@@ -22,6 +22,33 @@ repeated here.
 
 ## Registered operations
 
+The table names the primary error and the success exit for each operation.
+For a live reply use the full `error_identities` and `exit_identities` in
+`architecture/operation_crosswalk.json` and the recovery vocabulary of
+`architecture/agent_operations.json` for the selected basis. The shared
+`dispatch_refusal` row applies only before execution starts, with the dispatch
+refusal trace and a null payload. Paid hydration retains its separate recovery
+rules. A recovery label alone grants no permission to replay an effect.
+
+For `wait`, an unavailable receipt gives `ERR-OP-RECEIPT-UNAVAILABLE-001`,
+`operator_action_required` and `safeRetry=no`. A timeout gives
+`ERR-OP-TIMEOUT-001` with a partial observation and permits another read.
+That bounded wait exits successfully. A stopped follow, a partially recorded
+probe or a saved feedback proposal whose requested follow-up failed can
+return evidence with a refusal exit. Preserve the evidence and address the
+reported error before taking the next action. A changed supporting case can
+invalidate an affordance at preparation or commit. Obtain a new plan in
+either case.
+Neither result authorizes resending the original effect. Validate each raw
+response, its selected operation, basis and exit before comparing surfaces.
+Matching retired errors fail the live check even when all transports agree.
+
+Historical receipts retain their stored `ContractBasis`, including the
+original error registry digest and operation encoding. The live registry
+and recovery additions are checked against their own source revisions.
+They do not change the encoding of a persisted request or reinterpret a
+retired identity as an active one.
+
 | Operation ID | Operation Name | Owner | CLI Command | Library Entry Point | MCP Tool Name | Primary Error Code | Exit Identity | Status |
 |---|---|---|---|---|---|---|---|---|
 | `AOP-001` | `session.open` | `fss-agent-session` | `fss session open` | `fss_agent_session::session_open` | `session_open` | `ERR-AUTH-DENIED-001` | `EXIT-OK-000` | `specified` |

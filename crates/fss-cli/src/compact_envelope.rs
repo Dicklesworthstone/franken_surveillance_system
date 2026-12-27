@@ -1008,9 +1008,10 @@ pub fn verify_site_filter(expected_site: Option<&str>, actual_site: &str) -> Res
     if let Some(expected) = expected_site
         && expected != actual_site
     {
-        return Err(format!(
-            "site filter mismatch: expected `{expected}`, but deployment root belongs to `{actual_site}`"
-        ));
+        return Err(
+            "The --site filter does not match this deployment. Check the root and site selection."
+                .to_owned(),
+        );
     }
     Ok(())
 }

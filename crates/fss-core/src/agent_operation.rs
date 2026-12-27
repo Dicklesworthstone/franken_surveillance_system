@@ -359,10 +359,23 @@ const RESPONSE_RECOVERY_ADDITIONS: &[(&str, OperationRetryClass)] = &[
     ("AOP-002", OperationRetryClass::NeverUnchanged),
     ("AOP-003", OperationRetryClass::NeverUnchanged),
     ("AOP-003", OperationRetryClass::OperatorActionRequired),
+    ("AOP-004", OperationRetryClass::OperatorActionRequired),
+    ("AOP-004", OperationRetryClass::NeverUnchanged),
+    ("AOP-005", OperationRetryClass::OperatorActionRequired),
+    ("AOP-005", OperationRetryClass::NeverUnchanged),
+    ("AOP-006", OperationRetryClass::SafeReadRetry),
+    ("AOP-006", OperationRetryClass::NeverUnchanged),
+    ("AOP-007", OperationRetryClass::ReconciliationRequired),
+    ("AOP-007", OperationRetryClass::NeverUnchanged),
+    ("AOP-008", OperationRetryClass::RefreshAndRetry),
+    ("AOP-008", OperationRetryClass::RebaseRequired),
+    ("AOP-009", OperationRetryClass::OperatorActionRequired),
+    ("AOP-010", OperationRetryClass::RebaseRequired),
     ("AOP-011", OperationRetryClass::NeverUnchanged),
     ("AOP-011", OperationRetryClass::OperatorActionRequired),
     ("AOP-012", OperationRetryClass::SafeReadRetry),
     ("AOP-012", OperationRetryClass::NeverUnchanged),
+    ("AOP-013", OperationRetryClass::NeverUnchanged),
 ];
 
 impl AgentOperation {
@@ -851,9 +864,13 @@ impl AgentOperation {
         basis: &ContractBasis,
     ) -> Option<impl Iterator<Item = OperationRetryClass> + use<>> {
         let frozen = self.retry_classes_for_basis(basis)?;
+        // The paid hydration profile has an independent recovery vocabulary.
+        // Do not inherit free read retries or duplicate its explicit classes.
+        let hydration =
+            self == Self::Query && crate::contract_basis::is_hydration_contract_basis(basis);
         let additions = RESPONSE_RECOVERY_ADDITIONS
             .iter()
-            .filter_map(move |&(id, class)| (id == self.id()).then_some(class));
+            .filter_map(move |&(id, class)| (!hydration && id == self.id()).then_some(class));
         Some(frozen.iter().copied().chain(additions))
     }
 

@@ -183,7 +183,7 @@ impl MissionError {
         match self {
             Self::Denied => "ERR-AUTH-DENIED-001",
             Self::StaleAuthority => "ERR-AGENT-SESSION-STALE-001",
-            Self::Contract(_) | Self::InvalidProof => "ERR-OP-PRECONDITION-FAILED-001",
+            Self::Contract(_) | Self::InvalidProof => fss_core::ERR_OP_REQUEST_REFUSED_001,
             Self::Session(DeploymentSessionError::SessionUnknown) => {
                 "ERR-AGENT-SESSION-NOT-FOUND-001"
             }
@@ -217,7 +217,7 @@ impl MissionError {
                 OwnerMissionError::Conflict => "ERR-PRECONDITION-STALE-001",
                 OwnerMissionError::CapacityExceeded => "ERR-BUDGET-EXHAUSTED-001",
                 OwnerMissionError::InvalidRequest | OwnerMissionError::Terminal => {
-                    "ERR-OP-PRECONDITION-FAILED-001"
+                    fss_core::ERR_OP_REQUEST_REFUSED_001
                 }
             },
             Self::Store(DurableMissionError::Durability(DurableSessionError::CapacityExceeded)) => {

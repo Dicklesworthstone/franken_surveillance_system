@@ -330,7 +330,8 @@ pub struct OpsIntentRequest {
 }
 
 /// Canonical domain label disclosed by operational `plan`/`commit` intent envelopes.
-pub const OPS_INTENT_DISCLOSED_DOMAINS: &[&str] = &["operational-intent-preview-and-commit-receipts"];
+pub const OPS_INTENT_DISCLOSED_DOMAINS: &[&str] =
+    &["operational-intent-preview-and-commit-receipts"];
 
 /// Strictly decodes an operational `plan` or `commit` intent payload from a parsed JSON object
 /// (`fss_core::json_input::Value`). Shared by `envelope_dispatch.rs` so universal `fss/1`
@@ -517,10 +518,7 @@ pub fn parse_ops_intent_json(
                 .get("max_retained_source_bytes")
                 .map(|v| parse_u64(v, 1, u64::MAX))
                 .transpose()?;
-            let expected_policy = args
-                .get("expected_policy")
-                .map(parse_sha256)
-                .transpose()?;
+            let expected_policy = args.get("expected_policy").map(parse_sha256).transpose()?;
             let earliest = parse_i128(
                 args.get("attested_earliest_ns")
                     .ok_or("retention-policy requires attested_earliest_ns")?,
@@ -565,10 +563,7 @@ pub fn parse_ops_intent_json(
                 op,
                 camera_id: clean_text("camera_id", 128)?,
                 site_id: clean_text("site_id", 128)?,
-                idempotency_key: args
-                    .get("idempotency_key")
-                    .map(parse_sha256)
-                    .transpose()?,
+                idempotency_key: args.get("idempotency_key").map(parse_sha256).transpose()?,
             }
         }
         _ => return Err("unsupported operational intent"),
@@ -758,7 +753,11 @@ fn run_intent<'a>(
         proof_pointers: outcome.proof_pointers,
         decision_fingerprint: outcome.fingerprint,
         idempotency_key: Some(outcome.idempotency_key),
-        safe_retry: ResponseSafeRetry::YesSameRequest,
+        safe_retry: if is_commit {
+            ResponseSafeRetry::YesSameRequest
+        } else {
+            ResponseSafeRetry::No
+        },
         recovery_class: if is_commit {
             "reconciliation_required"
         } else {
@@ -803,9 +802,15 @@ impl OpsIntentKind {
 
 fn required_caps_for(intent: &OpsIntentKind, is_commit: bool) -> Vec<&'static str> {
     if is_commit {
-        intent.commit_intent_id().required_commit_capabilities().to_vec()
+        intent
+            .commit_intent_id()
+            .required_commit_capabilities()
+            .to_vec()
     } else {
-        intent.plan_intent_id().required_prepare_capabilities().to_vec()
+        intent
+            .plan_intent_id()
+            .required_prepare_capabilities()
+            .to_vec()
     }
 }
 

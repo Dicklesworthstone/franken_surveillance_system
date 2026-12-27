@@ -536,12 +536,11 @@ fn execute_cli_argv(
         .args(argv)
         .output()?;
     let elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-    let is_error = !out.status.success();
     let stdout = String::from_utf8(out.stdout)?;
     let env = parse_mcp_reply(stdout.trim())?;
-    let proj = project_surface_response(
+    let proj = fss_qual_sim::transcript_equivalence::project_observed_response(
         SurfaceKind::Cli,
-        is_error,
+        fss_cli::crosswalk::response::ResponseStatus::Process(out.status.code()),
         &stdout,
         elapsed_us,
         policy,
@@ -580,11 +579,10 @@ fn execute_envelope_step(
         "dispatch receipt must never grant effect authority"
     );
     assert_eq!(outcome.receipt.operation_id, op.id());
-    let is_error = outcome.exit_identity != ExitIdentity::SUCCESS;
     let env = parse_mcp_reply(outcome.response_json.trim())?;
-    let proj = project_surface_response(
+    let proj = fss_qual_sim::transcript_equivalence::project_observed_response(
         SurfaceKind::EnvelopeDispatch,
-        is_error,
+        fss_cli::crosswalk::response::ResponseStatus::Identity(outcome.exit_identity),
         &outcome.response_json,
         elapsed_us,
         policy,
@@ -2414,8 +2412,9 @@ fn fss_242_planted_response_drift_and_four_surface_divergence_detected() -> Test
 
     // Planted V2 payload schema under reference V1 basis fails closed; allowed under probe_contract_basis.
     let boundary = r#"{"completed":[],"notStarted":[],"possiblyOccurred":[],"preservedTruth":[],"invalidated":[]}"#;
+    let reference_json = fss_cli::agent_json::contract_basis(&basis);
     let v2_resp = format!(
-        r#"{{"schema":"fss.agent_response_envelope.v1","contractBasis":{{}},"operationId":"AOP-006","principalId":"{PRINCIPAL}","effectiveViewId":"AVIEW-004","epistemicState":"known","completeness":"complete","recoveryClass":"safe_read_retry","safeRetry":"yes_same_request","resnapshotRequired":false,"executionBoundary":{boundary},"outcome":"ok","errorId":null,"payloadSchema":"fss.agent_cognitive_envelope.v2","payloadDigest":"{d}","decisionFingerprint":"{d}"}}"#
+        r#"{{"schema":"fss.agent_response_envelope.v1","contractBasis":{reference_json},"operationId":"AOP-006","principalId":"{PRINCIPAL}","effectiveViewId":"AVIEW-004","epistemicState":"known","completeness":"complete","recoveryClass":"safe_read_retry","safeRetry":"yes_same_request","resnapshotRequired":false,"executionBoundary":{boundary},"outcome":"ok","errorId":null,"payloadSchema":"fss.agent_cognitive_envelope.v2","payloadDigest":"{d}","decisionFingerprint":"{d}"}}"#
     );
     assert!(
         validate_response_envelope_against_registry(
@@ -2428,7 +2427,10 @@ fn fss_242_planted_response_drift_and_four_surface_divergence_detected() -> Test
     );
     assert!(
         validate_response_envelope_against_registry(
-            &v2_resp,
+            &v2_resp.replace(
+                &reference_json,
+                &fss_cli::agent_json::contract_basis(&probe_basis)
+            ),
             AgentOperation::Investigate,
             &probe_basis,
             &principal,
@@ -2438,7 +2440,7 @@ fn fss_242_planted_response_drift_and_four_surface_divergence_detected() -> Test
 
     // Planted EnvelopeDispatch single-field drift against RustApi/Mcp fails closed cleanly.
     let good = format!(
-        r#"{{"schema":"fss.agent_response_envelope.v1","contractBasis":{{"semanticProtocol":"fss/1"}},"operationId":"AOP-003","principalId":"{PRINCIPAL}","effectiveViewId":"AVIEW-002","effectiveCapabilities":["CAP-AGENT-SITUATION-READ-001"],
+        r#"{{"schema":"fss.agent_response_envelope.v1","contractBasis":{reference_json},"operationId":"AOP-003","principalId":"{PRINCIPAL}","effectiveViewId":"AVIEW-002","effectiveCapabilities":["CAP-AGENT-SITUATION-READ-001"],
         "effectivePrivacyProjection":{{"purpose":"review","policyGenerationId":"privacy-epoch:0","allowedDomains":[],"redactedDomains":["media"]}},
         "outcome":"ok","errorId":null,"payloadSchema":"fss.situation_capsule.v1","payload":{{"note":"same"}},"payloadDigest":"{d}","epistemicState":"known","completeness":"complete","warnings":[],"contradictions":[],"degradation":[],"affordances":[],"decisionFingerprint":"{d}","recoveryClass":"safe_read_retry","safeRetry":"yes_same_request","resnapshotRequired":false}}"#
     );

@@ -179,6 +179,7 @@ pub fn execute_status_with(
                 &status.snapshot.anchor.site_lineage,
             ) {
                 let exit = ExitIdentity::AGENT_REFUSED;
+                let error_id = crate::session_cmd::ERR_OP_REQUEST_REFUSED;
                 let input = redact_value_or_digest(args.site.as_deref().unwrap_or(""));
                 let err_json = object(&[
                     ("schema", string("fss.cli_diagnostic.v1")),
@@ -187,10 +188,7 @@ pub fn execute_status_with(
                     ("command", string("status")),
                     ("argument_index", "null".to_owned()),
                     ("redacted_input", string(&input)),
-                    (
-                        "error_id",
-                        string(crate::session_cmd::ERR_OP_PRECONDITION_FAILED),
-                    ),
+                    ("error_id", string(error_id)),
                     ("exit_id", string(exit.identifier)),
                     ("exit_code", exit.code.to_string()),
                     ("reason", string(&reason)),
@@ -199,13 +197,7 @@ pub fn execute_status_with(
                     ("partial_totals", "false".to_owned()),
                     ("retryable", "false".to_owned()),
                     ("recovery_class", string("never_unchanged")),
-                    (
-                        "correlation_id",
-                        string(&format!(
-                            "corr-fss-{}",
-                            crate::session_cmd::ERR_OP_PRECONDITION_FAILED
-                        )),
-                    ),
+                    ("correlation_id", string(&format!("corr-fss-{error_id}"))),
                     (
                         "proof_handle",
                         string("fss://proof/cli/status-site-refusal"),

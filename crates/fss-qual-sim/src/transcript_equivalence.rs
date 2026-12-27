@@ -40,8 +40,8 @@ use fss_core::json_input::{Value, parse_mcp_reply};
 use fss_core::{CanonicalEncoder, ContentDigest};
 
 use fss_cli::agent_json::{array, object, optional_string, string, strings};
+use fss_cli::crosswalk::response::{ResponseStatus, validate_live_response};
 use fss_cli::diagnostic::escape_json_str;
-use fss_cli::error::ExitIdentity;
 use fss_cli::fss_cmd::{execute_live_fss_with_exit, parse_fss_args};
 
 /// Maximum number of transcript steps admitted into one equivalence report.
@@ -1061,6 +1061,26 @@ pub fn project_surface_response(
     policy: &NormalizationPolicy,
     tokens: &TokenNormalizer,
 ) -> Result<SemanticProjection, EquivalenceError> {
+    project_observed_response(
+        surface,
+        ResponseStatus::ErrorFlag(is_error),
+        raw_json,
+        elapsed_us,
+        policy,
+        tokens,
+    )
+}
+
+/// Check the process code or typed exit before reducing it to a success bit.
+pub fn project_observed_response(
+    surface: SurfaceKind,
+    status: ResponseStatus,
+    raw_json: &str,
+    elapsed_us: u64,
+    policy: &NormalizationPolicy,
+    tokens: &TokenNormalizer,
+) -> Result<SemanticProjection, EquivalenceError> {
+    let is_error = status.is_error();
     policy.validate()?;
     if policy.mode == "exact" && !tokens.is_noop() {
         return Err(EquivalenceError::InvalidNormalizationPolicy {
@@ -1101,6 +1121,14 @@ pub fn project_surface_response(
             surface,
             detail: "invalid effectivePrivacyProjection for agent response v1".to_owned(),
         });
+    }
+    if schema == fss_core::AgentResponseEnvelope::SCHEMA {
+        validate_live_response(root, Some(status)).map_err(|detail| {
+            EquivalenceError::InvalidSurfaceJson {
+                surface,
+                detail: detail.to_owned(),
+            }
+        })?;
     }
     let contract_basis_digest = root.get("contractBasis").map(|basis| {
         let canonical =
@@ -1207,10 +1235,9 @@ pub fn execute_rust_api_argv(
     let started = Instant::now();
     let (raw_output, exit_id) = execute_live_fss_with_exit(command);
     let elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-    let is_error = exit_id != ExitIdentity::SUCCESS;
-    let projection = project_surface_response(
+    let projection = project_observed_response(
         SurfaceKind::RustApi,
-        is_error,
+        ResponseStatus::Identity(exit_id),
         &raw_output,
         elapsed_us,
         policy,
@@ -2051,12 +2078,15 @@ mod harness_driver {
     }
 
     impl TranscriptEquivalenceReceipt {
-        /// Independently verifies receipt digest integrity AND proves all 3 surface transcript digests
-        /// are equal.
+        /// Verify the seal and compare each surface commitment with the
+        /// transcript rebuilt from the ordered steps.
         pub fn verify(&self) -> Result<(), TranscriptEquivalenceError> {
-            if self.rust_api_transcript_digest != self.cli_binary_transcript_digest
-                || self.rust_api_transcript_digest != self.mcp_stdio_transcript_digest
-            {
+            let reference = self.rust_api_transcript_digest;
+            let transports = [
+                self.cli_binary_transcript_digest,
+                self.mcp_stdio_transcript_digest,
+            ];
+            if !transports.iter().all(|commitment| reference.eq(commitment)) {
                 return Err(TranscriptEquivalenceError::SurfaceSemanticDivergence {
                     step: self.scenario_id.clone(),
                     detail: "aggregate surface transcript digests disagree".to_owned(),
@@ -2069,7 +2099,9 @@ mod harness_driver {
                     detail: "egress_clean_verified must be true".to_owned(),
                 });
             }
-            if compute_receipt_digest(self) != self.receipt_digest {
+            let rebuilt = compute_transcript_digest(&self.steps);
+            let seal = compute_receipt_digest(self);
+            if !reference.eq(&rebuilt) || !self.receipt_digest.eq(&seal) {
                 return Err(TranscriptEquivalenceError::ReceiptTampered);
             }
             Ok(())
@@ -2513,6 +2545,22 @@ mod harness_driver {
                 detail: "invalid effectivePrivacyProjection for agent response v1".to_owned(),
             });
         }
+        if schema == fss_core::AgentResponseEnvelope::SCHEMA {
+            let status = if exec.surface == SurfaceKind::Mcp {
+                super::ResponseStatus::ErrorFlag(!exec.succeeded)
+            } else {
+                super::ResponseStatus::Process(exec.exit_code)
+            };
+            let invalid = |detail: &str| TranscriptEquivalenceError::InvalidEnvelope {
+                surface: exec.surface,
+                step: step.to_owned(),
+                detail: detail.to_owned(),
+            };
+            if status.is_error() == exec.succeeded {
+                return Err(invalid("exit code conflicts with success flag"));
+            }
+            super::validate_live_response(obj, Some(status)).map_err(invalid)?;
+        }
         let contract_version = obj
             .get("contractVersion")
             .or_else(|| obj.get("version"))
@@ -2731,6 +2779,27 @@ mod harness_driver {
         receipt
     }
 
+    #[test]
+    fn aggregate_must_match_steps_even_after_resealing() {
+        let step = VerifiedEquivalenceStep {
+            step_label: "wait".to_owned(),
+            mode: EquivalenceMode::BitExactSharedRoot,
+            operation_id: "AOP-009".to_owned(),
+            outcome: "refused".to_owned(),
+            error_id: Some("ERR-OP-RECEIPT-UNAVAILABLE-001".to_owned()),
+            agreed_projection_digest: ContentDigest::sha256(b"wait"),
+        };
+        let mut receipt =
+            seal_equivalence_receipt("test-wait", 42, TimestampNs(0), None, vec![step]);
+        assert!(receipt.verify().is_ok());
+        receipt.steps[0].agreed_projection_digest = ContentDigest::sha256(b"unrelated");
+        receipt.receipt_digest = compute_receipt_digest(&receipt);
+        assert_eq!(
+            receipt.verify(),
+            Err(TranscriptEquivalenceError::ReceiptTampered)
+        );
+    }
+
     fn extract_affordance_families(val: Option<&Value>) -> Vec<String> {
         let mut families: Vec<String> = val
             .and_then(Value::array)
@@ -2922,11 +2991,113 @@ mod tests {
 
     type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
+    // Keep the full registered basis on the wire even in the small projection
+    // controls. A partial basis would mask the exact property under test.
+    fn response_fixture(operation: &str, schema: &str, privacy: &str) -> String {
+        let basis = fss_cli::agent_json::contract_basis(
+            &fss_core::contract_basis::reference_contract_basis(),
+        );
+        format!(
+            r#"{{"schema":"fss.agent_response_envelope.v1","contractBasis":{basis},"operationId":"{operation}","payloadSchema":"{schema}","payload":null,"outcome":"ok","taskState":"none","errorId":null,"recoveryClass":"safe_read_retry","safeRetry":"yes_same_request","effectivePrivacyProjection":{privacy}}}"#
+        )
+    }
+
+    #[test]
+    fn uniform_bad_wait_replies_cannot_be_normalized_into_agreement() -> TestResult {
+        let refusal = response_fixture(
+            "AOP-009",
+            "fss.operation_receipt.v1",
+            r#"{"purpose":"review","policyGenerationId":"privacy-epoch:1","allowedDomains":[],"redactedDomains":["media"]}"#,
+        )
+        .replace(r#""outcome":"ok""#, r#""outcome":"refused""#)
+        .replace(r#""errorId":null"#, r#""errorId":"ERR-OP-RECEIPT-UNAVAILABLE-001""#)
+        .replace("safe_read_retry", "operator_action_required")
+        .replace("yes_same_request", "no");
+        let damaged = [
+            refusal.replace(
+                "ERR-OP-RECEIPT-UNAVAILABLE-001",
+                "ERR-OP-PRECONDITION-FAILED-001",
+            ),
+            refusal.replace(
+                "ERR-OP-RECEIPT-UNAVAILABLE-001",
+                "ERR-ALERT-APPROVAL-STALE-001",
+            ),
+            refusal.replace("ERR-OP-RECEIPT-UNAVAILABLE-001", "ERR-WAIT-UNKNOWN-987"),
+            refusal.replace("ERR-OP-RECEIPT-UNAVAILABLE-001", "ERR-OP-TIMEOUT-001"),
+            refusal.replace("AOP-009", "AOP-007"),
+            refusal.replace("operation_receipt", "agent_control_plan"),
+            refusal.replace("operator_action_required", "refresh_and_retry"),
+            refusal.replace(r#""safeRetry":"no""#, r#""safeRetry":"yes_same_request""#),
+            refusal.replace("errorRegistryDigest", "absentRegistryDigest"),
+            refusal.replace("sha256:", "sha256:0"),
+            refusal.replace(r#""outcome":"refused""#, r#""outcome":"ok""#),
+        ];
+        for surface in [
+            SurfaceKind::RustApi,
+            SurfaceKind::Cli,
+            SurfaceKind::Mcp,
+            SurfaceKind::EnvelopeDispatch,
+        ] {
+            let project = |reply: &str, failed: bool| {
+                project_surface_response(
+                    surface,
+                    failed,
+                    reply,
+                    1,
+                    &NormalizationPolicy::stateful_clone(),
+                    &TokenNormalizer::none(),
+                )
+            };
+            let step = |reply: &str, code: i32| {
+                project_surface_step(
+                    "wait",
+                    &SurfaceExecution {
+                        surface,
+                        succeeded: code == 0,
+                        exit_code: (surface != SurfaceKind::Mcp).then_some(code),
+                        envelope_json: reply.to_owned(),
+                    },
+                    EquivalenceMode::CanonicalSemanticClonedRoots,
+                )
+            };
+            project(&refusal, true)?;
+            step(&refusal, 5)?;
+            for (index, bad) in damaged.iter().enumerate() {
+                assert_ne!(&refusal, bad, "ineffective mutation {index}");
+                assert!(
+                    matches!(
+                        project(bad, true),
+                        Err(EquivalenceError::InvalidSurfaceJson { .. })
+                    ),
+                    "unrejected projection {index}"
+                );
+                assert!(
+                    matches!(
+                        step(bad, 5),
+                        Err(TranscriptEquivalenceError::InvalidEnvelope { .. })
+                    ),
+                    "unrejected step {index}"
+                );
+            }
+            assert!(project(&refusal, false).is_err());
+            assert!(step(&refusal, 0).is_err());
+            if surface != SurfaceKind::Mcp {
+                // A generic non-zero process status is insufficient.
+                assert!(step(&refusal, 1).is_err());
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn shared_privacy_projection_drift_is_refused_before_comparison() -> TestResult {
         let policy = NormalizationPolicy::stateful_clone();
         let tokens = TokenNormalizer::none();
-        let valid = r#"{"schema":"fss.agent_response_envelope.v1","effectivePrivacyProjection":{"purpose":"review","policyGenerationId":"privacy-epoch:0","allowedDomains":[],"redactedDomains":["media"]}}"#;
+        let valid = response_fixture(
+            "AOP-005",
+            "fss.agent_cognitive_envelope.v1",
+            r#"{"purpose":"review","policyGenerationId":"privacy-epoch:0","allowedDomains":[],"redactedDomains":["media"]}"#,
+        );
         let boundary = valid
             .replace("review", &"é".repeat(1024))
             .replace("privacy-epoch:0", &"p".repeat(256))
@@ -2966,7 +3137,7 @@ mod tests {
                     EquivalenceMode::BitExactSharedRoot,
                 )
             };
-            for json in [valid, &boundary] {
+            for json in [&valid, &boundary] {
                 project(json)?;
                 step(json)?;
             }
@@ -2986,13 +3157,20 @@ mod tests {
         Ok(())
     }
 
-    const PRIVACY_RESPONSE: &str = r#"{"schema":"fss.agent_response_envelope.v1","operationId":"AOP-005","effectivePrivacyProjection":{"purpose":"review","policyGenerationId":"privacy-epoch:1","allowedDomains":["reports"],"redactedDomains":["media"]}}"#;
+    fn privacy_response() -> String {
+        response_fixture(
+            "AOP-005",
+            "fss.agent_cognitive_envelope.v1",
+            r#"{"purpose":"review","policyGenerationId":"privacy-epoch:1","allowedDomains":["reports"],"redactedDomains":["media"]}"#,
+        )
+    }
 
     #[test]
     fn privacy_values_survive_clone_normalization() -> TestResult {
         let policy = NormalizationPolicy::stateful_clone();
         let mut tokens = TokenNormalizer::stateful_clone();
         tokens.push("media", "reports")?;
+        let valid = privacy_response();
         let project =
             |surface, json| project_surface_response(surface, false, json, 1, &policy, &tokens);
         let row = compare_step(
@@ -3000,12 +3178,9 @@ mod tests {
             "privacy",
             "AOP-005",
             &policy,
-            project(SurfaceKind::RustApi, PRIVACY_RESPONSE)?,
-            project(SurfaceKind::Cli, PRIVACY_RESPONSE)?,
-            project(
-                SurfaceKind::Mcp,
-                &PRIVACY_RESPONSE.replace("media", "reports"),
-            )?,
+            project(SurfaceKind::RustApi, &valid)?,
+            project(SurfaceKind::Cli, &valid)?,
+            project(SurfaceKind::Mcp, &valid.replace("media", "reports"))?,
         )?;
         assert!(!row.equivalent);
         Ok(())
@@ -3019,20 +3194,21 @@ mod tests {
             exit_code: Some(0),
             envelope_json: json.to_owned(),
         };
-        let api = exec(SurfaceKind::RustApi, PRIVACY_RESPONSE);
+        let valid = privacy_response();
+        let api = exec(SurfaceKind::RustApi, &valid);
         for mode in [
             EquivalenceMode::BitExactSharedRoot,
             EquivalenceMode::CanonicalSemanticClonedRoots,
         ] {
             for changed in [
-                PRIVACY_RESPONSE.replace("review", "record"),
-                PRIVACY_RESPONSE.replace("privacy-epoch:1", "privacy-epoch:2"),
-                PRIVACY_RESPONSE.replace("reports", "footage"),
-                PRIVACY_RESPONSE.replace("media", "pixels"),
+                valid.replace("review", "record"),
+                valid.replace("privacy-epoch:1", "privacy-epoch:2"),
+                valid.replace("reports", "footage"),
+                valid.replace("media", "pixels"),
             ] {
                 for (cli, mcp) in [
-                    (PRIVACY_RESPONSE, changed.as_str()),
-                    (changed.as_str(), PRIVACY_RESPONSE),
+                    (valid.as_str(), changed.as_str()),
+                    (changed.as_str(), valid.as_str()),
                     (changed.as_str(), changed.as_str()),
                 ] {
                     assert!(matches!(
@@ -3057,10 +3233,13 @@ mod tests {
         decision_fp: &str,
         extra_payload_field: &str,
     ) -> String {
+        let basis = fss_cli::agent_json::contract_basis(
+            &fss_core::contract_basis::reference_contract_basis(),
+        );
         format!(
-            r#"{{"schema":"fss.agent_response_envelope.v1","contractBasis":{{"registryVersion":"1","schemaEpoch":1}},"operationId":"AOP-003","principalId":"principal:test-owner","effectiveViewId":"AVIEW-002","effectiveCapabilities":["CAP-AGENT-SITUATION-READ-001"],
+            r#"{{"schema":"fss.agent_response_envelope.v1","contractBasis":{basis},"operationId":"AOP-003","principalId":"principal:test-owner","effectiveViewId":"AVIEW-002","effectiveCapabilities":["CAP-AGENT-SITUATION-READ-001"],
             "effectivePrivacyProjection":{{"purpose":"review","policyGenerationId":"privacy-epoch:0","allowedDomains":[],"redactedDomains":["media"]}},
-            "outcome":"{outcome}","errorId":{error_id},"payloadSchema":"fss.situation_capsule.v1","payload":{{"worldEnvelope":{{"worldEnvelopeDigest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"extra":"{extra_payload_field}","createdAtNs":"100"}},"payloadDigest":"{payload_digest}","epistemicState":"known","completeness":"complete","warnings":[],"contradictions":[],"degradation":[],"affordances":[{{"affordanceId":"affordance:orient:query","robustnessClass":"robust"}}],"decisionFingerprint":"{decision_fp}","recoveryClass":"none","safeRetry":"idempotent","resnapshotRequired":false,"createdAtNs":"100"}}"#
+            "outcome":"{outcome}","errorId":{error_id},"payloadSchema":"fss.situation_capsule.v1","payload":{{"worldEnvelope":{{"worldEnvelopeDigest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"extra":"{extra_payload_field}","createdAtNs":"100"}},"payloadDigest":"{payload_digest}","epistemicState":"known","completeness":"complete","warnings":[],"contradictions":[],"degradation":[],"affordances":[{{"affordanceId":"affordance:orient:query","robustnessClass":"robust"}}],"decisionFingerprint":"{decision_fp}","recoveryClass":"safe_read_retry","safeRetry":"yes_same_request","resnapshotRequired":false,"createdAtNs":"100"}}"#
         )
     }
 
@@ -3076,13 +3255,14 @@ mod tests {
             "same",
         );
         // Same semantic object with keys in different lexical order -> canonical digest MUST match.
-        let b = r#"{"createdAtNs":"100","resnapshotRequired":false,"safeRetry":"idempotent","recoveryClass":"none","decisionFingerprint":"sha256:2222222222222222222222222222222222222222222222222222222222222222","affordances":[{"robustnessClass":"robust","affordanceId":"affordance:orient:query"}],"degradation":[],"contradictions":[],"warnings":[],"completeness":"complete","epistemicState":"known","payloadDigest":"sha256:1111111111111111111111111111111111111111111111111111111111111111","payload":{"createdAtNs":"100","extra":"same","worldEnvelope":{"worldEnvelopeDigest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"payloadSchema":"fss.situation_capsule.v1","errorId":null,"outcome":"ok","effectiveCapabilities":["CAP-AGENT-SITUATION-READ-001"],
+        let b = r#"{"createdAtNs":"100","resnapshotRequired":false,"safeRetry":"yes_same_request","recoveryClass":"safe_read_retry","decisionFingerprint":"sha256:2222222222222222222222222222222222222222222222222222222222222222","affordances":[{"robustnessClass":"robust","affordanceId":"affordance:orient:query"}],"degradation":[],"contradictions":[],"warnings":[],"completeness":"complete","epistemicState":"known","payloadDigest":"sha256:1111111111111111111111111111111111111111111111111111111111111111","payload":{"createdAtNs":"100","extra":"same","worldEnvelope":{"worldEnvelopeDigest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"payloadSchema":"fss.situation_capsule.v1","errorId":null,"outcome":"ok","effectiveCapabilities":["CAP-AGENT-SITUATION-READ-001"],
             "effectivePrivacyProjection":{"redactedDomains":["media"],"allowedDomains":[],"policyGenerationId":"privacy-epoch:0","purpose":"review"},
-            "effectiveViewId":"AVIEW-002","principalId":"principal:test-owner","operationId":"AOP-003","contractBasis":{"schemaEpoch":1,"registryVersion":"1"},"schema":"fss.agent_response_envelope.v1"}"#;
+            "effectiveViewId":"AVIEW-002","principalId":"principal:test-owner","operationId":"AOP-003","contractBasis":BASIS,"schema":"fss.agent_response_envelope.v1"}"#
+            .replace("BASIS", &fss_cli::agent_json::contract_basis(&fss_core::contract_basis::reference_contract_basis()));
 
         let p_api =
             project_surface_response(SurfaceKind::RustApi, false, &a, 10, &policy, &tokens)?;
-        let p_cli = project_surface_response(SurfaceKind::Cli, false, b, 20, &policy, &tokens)?;
+        let p_cli = project_surface_response(SurfaceKind::Cli, false, &b, 20, &policy, &tokens)?;
         let p_mcp = project_surface_response(SurfaceKind::Mcp, false, &a, 30, &policy, &tokens)?;
         let row = compare_step(0, "orient", "AOP-003", &policy, p_api, p_cli, p_mcp)?;
         assert!(row.equivalent, "mismatches: {:?}", row.mismatches);
@@ -3165,8 +3345,25 @@ mod tests {
                 project_surface_response(SurfaceKind::RustApi, false, &base, 5, &policy, &tokens)?;
             let p_cli =
                 project_surface_response(SurfaceKind::Cli, false, &base, 5, &policy, &tokens)?;
-            let p_mcp =
-                project_surface_response(SurfaceKind::Mcp, false, &mutated, 5, &policy, &tokens)?;
+            let projected =
+                project_surface_response(SurfaceKind::Mcp, false, &mutated, 5, &policy, &tokens);
+            let p_mcp = if matches!(expected_field, "outcome" | "errorId") {
+                assert!(matches!(
+                    projected,
+                    Err(EquivalenceError::InvalidSurfaceJson { .. })
+                ));
+                // Check the comparator independently of the earlier raw response rejection.
+                let mut changed =
+                    project_surface_response(SurfaceKind::Mcp, false, &base, 5, &policy, &tokens)?;
+                if expected_field == "outcome" {
+                    changed.outcome = Some("refused".to_owned());
+                } else {
+                    changed.error_id = Some("ERR-AUTH-DENIED-001".to_owned());
+                }
+                changed
+            } else {
+                projected?
+            };
             let row = compare_step(0, expected_field, "AOP-003", &policy, p_api, p_cli, p_mcp)?;
             assert!(!row.equivalent, "expected failure for {expected_field}");
             assert!(
@@ -3314,13 +3511,14 @@ mod tests {
         );
 
         // Non-string array entries and malformed affordances must not vanish silently.
-        let malformed_env = r#"{"schema":"fss.agent_response_envelope.v1","operationId":"AOP-003","outcome":"ok",
-            "effectivePrivacyProjection":{"purpose":"review","policyGenerationId":"privacy-epoch:0","allowedDomains":[],"redactedDomains":["media"]},
-            "warnings":[123,"ok"],"affordances":[42,{"robustnessClass":"robust"}]}"#;
+        let malformed_env = privacy_response().replace(
+            r#""payload":null"#,
+            r#""payload":null,"warnings":[123,"ok"],"affordances":[42,{"robustnessClass":"robust"}]"#,
+        );
         let proj = project_surface_response(
             SurfaceKind::Cli,
             false,
-            malformed_env,
+            &malformed_env,
             1,
             &NormalizationPolicy::exact(),
             &TokenNormalizer::none(),

@@ -28,19 +28,19 @@ EXPECTED = "sha256:" + hashlib.sha256(b"unrelated mission").hexdigest()
 ZERO = "sha256:" + "0" * 64
 MISSING = "ERR-EVIDENCE-MISSING-001"
 INVALID = "ERR-AGENT-SESSION-STORE-INVALID-001"
-PRECONDITION = "ERR-OP-PRECONDITION-FAILED-001"
+REFUSED = "ERR-OP-REQUEST-REFUSED-001"
 LOCKED = "ERR-AGENT-SESSION-STORE-LOCKED-001"
 READ_ONLY = "ERR-OP-EXECUTION-FAILED-001"
 WRITER_BUSY = "ERR-OP-EXECUTION-FAILED-001"
 UNKNOWN = "ERR-AGENT-SESSION-NOT-FOUND-001"
 COMMANDS = {
-    "close": (["--close", PLAN], {"intent": "close"}, PRECONDITION),
+    "close": (["--close", PLAN], {"intent": "close"}, REFUSED),
     "bind": (["--mission-bind", PLAN, "--mission-deadline-ns", DEADLINE],
              {"intent": "mission-bind", "decision_deadline_ns": DEADLINE}, MISSING),
     "assess": (["--mission-assess", PLAN, "--expected-mission", EXPECTED],
                {"intent": "mission-assess", "expected_mission": EXPECTED}, MISSING),
     "zero": (["--mission-assess", PLAN, "--expected-mission", ZERO],
-             {"intent": "mission-assess", "expected_mission": ZERO}, PRECONDITION),
+             {"intent": "mission-assess", "expected_mission": ZERO}, REFUSED),
 }
 
 
@@ -207,7 +207,7 @@ class PlanAdmission(unittest.TestCase):
                 expected = override or (READ_ONLY if mount == "ro" and name != "zero" else missing)
                 # A malformed digest is rejected before opening a session writer.
                 if name == "zero" and (override == UNKNOWN or case.endswith("agent/sessions/LOCK")):
-                    expected = PRECONDITION
+                    expected = REFUSED
                 pair = []
                 for transport in ("cli", "mcp"):
                     with self.subTest(case=case, mount=mount, intent=name, transport=transport):

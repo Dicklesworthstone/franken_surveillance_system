@@ -52,8 +52,10 @@ pub const ERR_AGENT_HANDOFF_INVALID: &str = "ERR-AGENT-HANDOFF-INVALID-001";
 pub const ERR_AGENT_SESSION_STORE_LOCKED: &str = "ERR-AGENT-SESSION-STORE-LOCKED-001";
 /// Registered error identity: the agent-session store failed verification.
 pub const ERR_AGENT_SESSION_STORE_INVALID: &str = "ERR-AGENT-SESSION-STORE-INVALID-001";
-/// Registered error identity: an operation precondition does not hold.
-pub const ERR_OP_PRECONDITION_FAILED: &str = "ERR-OP-PRECONDITION-FAILED-001";
+/// Historical reader constant. Active producers must select a current disposition.
+pub const ERR_OP_PRECONDITION_FAILED: &str = fss_core::ERR_OP_PRECONDITION_FAILED_001;
+/// The request is invalid or its subject does not admit this transition.
+pub const ERR_OP_REQUEST_REFUSED: &str = fss_core::ERR_OP_REQUEST_REFUSED_001;
 /// Registered error identity: the principal lacks the required capability.
 pub const ERR_AUTH_DENIED: &str = "ERR-AUTH-DENIED-001";
 /// Registered error identity: a stable identity was reused for a different request.
@@ -1241,7 +1243,7 @@ pub(crate) fn classify(error: DeploymentSessionError) -> Result<Refusal, Deploym
         DeploymentSessionError::CaseRefused(case) => case_refusal(case, error.to_string()),
         DeploymentSessionError::ClaimRefused(ref claim) => claim_refusal(claim, error.to_string()),
         DeploymentSessionError::FindingRefused(_) => Refusal {
-            error_id: ERR_OP_PRECONDITION_FAILED,
+            error_id: ERR_OP_REQUEST_REFUSED,
             reason: error.to_string(),
             guidance: "A finding cites 1..256 evidence digests about a case (and hypothesis) \
                        visible to the session; it may disagree with or supersede only visible \
@@ -1267,7 +1269,7 @@ pub(crate) fn classify(error: DeploymentSessionError) -> Result<Refusal, Deploym
             safe_retry: ResponseSafeRetry::No,
         },
         DeploymentSessionError::FeedbackRefused(_) => Refusal {
-            error_id: ERR_OP_PRECONDITION_FAILED,
+            error_id: ERR_OP_REQUEST_REFUSED,
             reason: error.to_string(),
             guidance: "Cite 1..256 evidence digests about a target that exists where the session \
                        can see it (event at the session anchor, visible case, journal operation, \
@@ -1283,7 +1285,7 @@ pub(crate) fn classify(error: DeploymentSessionError) -> Result<Refusal, Deploym
             safe_retry: ResponseSafeRetry::No,
         },
         DeploymentSessionError::PlanUnknown => Refusal {
-            error_id: ERR_OP_PRECONDITION_FAILED,
+            error_id: ERR_OP_REQUEST_REFUSED,
             reason: error.to_string(),
             guidance: "Check the exact plan identity, mission and principal against the original authorized session before continuing.",
             recovery_class: "operator_action_required",
@@ -1299,7 +1301,11 @@ pub(crate) fn classify(error: DeploymentSessionError) -> Result<Refusal, Deploym
         DeploymentSessionError::PlanOpen(state) => {
             let reconcile = matches!(state, Some("adapter_accepted" | "indeterminate"));
             Refusal {
-                error_id: ERR_OP_PRECONDITION_FAILED,
+                error_id: if reconcile {
+                    fss_core::ERR_OP_RECONCILIATION_REQUIRED_001
+                } else {
+                    ERR_OP_REQUEST_REFUSED
+                },
                 reason: error.to_string(),
                 guidance: if state.is_none() {
                     "A plan has an outcome only once its effect is prepared and terminal: \
@@ -1316,11 +1322,15 @@ pub(crate) fn classify(error: DeploymentSessionError) -> Result<Refusal, Deploym
                 } else {
                     "backoff"
                 },
-                safe_retry: ResponseSafeRetry::YesAfterRefresh,
+                safe_retry: if reconcile {
+                    ResponseSafeRetry::YesAfterReconcile
+                } else {
+                    ResponseSafeRetry::YesAfterRefresh
+                },
             }
         }
         DeploymentSessionError::PlanInvalid(_) => Refusal {
-            error_id: ERR_OP_PRECONDITION_FAILED,
+            error_id: ERR_OP_REQUEST_REFUSED,
             reason: error.to_string(),
             guidance: "The published plan failed verification or conflicts: replan with \
                        `fss plan` and review the new plan.",
@@ -1335,7 +1345,7 @@ pub(crate) fn classify(error: DeploymentSessionError) -> Result<Refusal, Deploym
 fn case_refusal(case: InvestigationError, reason: String) -> Refusal {
     let (error_id, guidance, recovery_class, safe_retry) = match case {
         InvestigationError::Unavailable => (
-            ERR_OP_PRECONDITION_FAILED,
+            ERR_OP_REQUEST_REFUSED,
             "No case with that identity is visible to this session (unknown case, another \
              principal or mission, or an unavailable privacy domain): list cases with \
              `fss investigate --transition list`.",
@@ -1349,7 +1359,7 @@ fn case_refusal(case: InvestigationError, reason: String) -> Refusal {
             ResponseSafeRetry::No,
         ),
         InvestigationError::InvalidRecord => (
-            ERR_OP_PRECONDITION_FAILED,
+            ERR_OP_REQUEST_REFUSED,
             "The case content fails the investigation contract (identities, bounds, at least \
              two hypotheses, discriminators naming existing hypotheses, at least one stop rule, \
              a future deadline); correct it and retry.",
@@ -1385,14 +1395,14 @@ fn case_refusal(case: InvestigationError, reason: String) -> Refusal {
             ResponseSafeRetry::No,
         ),
         InvestigationError::InvalidTransition => (
-            ERR_OP_PRECONDITION_FAILED,
+            ERR_OP_REQUEST_REFUSED,
             "The lifecycle or disposition transition is not legal from the case's current \
              state; inspect the case.",
             "never_unchanged",
             ResponseSafeRetry::No,
         ),
         InvestigationError::UnresolvedAlternatives => (
-            ERR_OP_PRECONDITION_FAILED,
+            ERR_OP_REQUEST_REFUSED,
             "Live alternatives remain: a resolved conclusion needs a supported hypothesis and \
              a refuted one needs every hypothesis refuted. Discriminate first.",
             "never_unchanged",
@@ -1406,7 +1416,7 @@ fn case_refusal(case: InvestigationError, reason: String) -> Refusal {
             ResponseSafeRetry::No,
         ),
         InvestigationError::ResidualsRequired => (
-            ERR_OP_PRECONDITION_FAILED,
+            ERR_OP_REQUEST_REFUSED,
             "A conclusion must name one declared stop rule exactly and acknowledge every \
              residual unknown by identity.",
             "never_unchanged",
@@ -1442,7 +1452,7 @@ fn claim_refusal(
     use fss_reference::deployment_session::claims::ClaimError;
     let (error_id, guidance, recovery_class, safe_retry) = match claim {
         ClaimError::Unavailable => (
-            ERR_OP_PRECONDITION_FAILED,
+            ERR_OP_REQUEST_REFUSED,
             "No claim, case, or work item with that identity is visible to this session \
              (unknown, another principal or mission, or an unavailable privacy domain): list \
              claims with `fss investigate --transition claim-list`.",
@@ -1471,7 +1481,7 @@ fn claim_refusal(
             ResponseSafeRetry::YesAfterRefresh,
         ),
         ClaimError::InvalidLease => (
-            ERR_OP_PRECONDITION_FAILED,
+            ERR_OP_REQUEST_REFUSED,
             "The lease is lapsed, terminal, or out of bounds (1..=300000 ms on the admission \
              clock, within the session's expiry, and a renewal must strictly extend it): expire \
              or reclaim a lapsed claim.",
@@ -1479,14 +1489,14 @@ fn claim_refusal(
             ResponseSafeRetry::No,
         ),
         ClaimError::InvalidTransition => (
-            ERR_OP_PRECONDITION_FAILED,
+            ERR_OP_REQUEST_REFUSED,
             "The claim lifecycle does not admit that transition from its current state; \
              inspect the claim.",
             "never_unchanged",
             ResponseSafeRetry::No,
         ),
         ClaimError::DependencyPending => (
-            ERR_OP_PRECONDITION_FAILED,
+            ERR_OP_REQUEST_REFUSED,
             "A dependency claim has not completed at the session's anchor; complete it first.",
             "backoff",
             ResponseSafeRetry::YesAfterRefresh,
@@ -1504,7 +1514,7 @@ fn claim_refusal(
             ResponseSafeRetry::No,
         ),
         ClaimError::Contract(_) => (
-            ERR_OP_PRECONDITION_FAILED,
+            ERR_OP_REQUEST_REFUSED,
             "A claim, case, or session identity is malformed.",
             "never_unchanged",
             ResponseSafeRetry::No,
@@ -1842,7 +1852,7 @@ fn execute_open(
                 &snapshot.anchor,
                 snapshot.latest_evidence_time.0,
                 Refusal {
-                    error_id: ERR_OP_PRECONDITION_FAILED,
+                    error_id: ERR_OP_REQUEST_REFUSED,
                     reason,
                     guidance: "Pass the deployment's exact --site lineage identifier or omit --site.",
                     recovery_class: "never_unchanged",

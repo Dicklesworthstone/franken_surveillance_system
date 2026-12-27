@@ -15,9 +15,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use fss_cli::compact_envelope::{COMPACT_ENVELOPE_MAX_BYTES, COMPACT_PULSE_MAX_BYTES};
 use fss_cli::escape_json_str;
-use fss_cli::query_cmd::hydration::{
-    CAP_AGENT_HYDRATE_H3, ERR_CAPABILITY_DENIED, decode_base64,
-};
+use fss_cli::query_cmd::hydration::{CAP_AGENT_HYDRATE_H3, ERR_CAPABILITY_DENIED, decode_base64};
 use fss_codec_jpeg_encode::{EncodeBudget, EncodeConfig, EncodeLimits, PixelFormat, encode_jpeg};
 use fss_codec_mjpeg::{ComponentInterpretation, DecodeBudget, DecodeLimits, decode_luma_v1};
 use fss_core::json_input::{Value, parse_mcp_reply};
@@ -41,6 +39,7 @@ type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 const BEAD_ID: &str = "RC-T15";
 const SITE_ID: &str = "site:rc-t15-porch";
 const PRINCIPAL: &str = "principal:rc-t15-owner";
+const SITE_REFUSAL: &str = "ERR-OP-REQUEST-REFUSED-001";
 const MCP_INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"rc-t15","version":"1"}}}"#;
 const MCP_READY: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
 
@@ -267,7 +266,10 @@ impl RcT15Fixture {
             .map(|c| c.proposal_digest())
             .collect();
         let published = report.publish(&mut deployment, &approvals, &cx)?;
-        assert!(published >= 1, "fixture must publish at least one watch event");
+        assert!(
+            published >= 1,
+            "fixture must publish at least one watch event"
+        );
         drop(deployment);
 
         Ok(Self {
@@ -285,12 +287,7 @@ impl RcT15Fixture {
 
     fn call_mcp(&self, extra_flags: &[&str], request_line: &str) -> TestResult<Value> {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_fss-mcp"));
-        cmd.args([
-            "--root",
-            self.root_str()?,
-            "--principal",
-            PRINCIPAL,
-        ]);
+        cmd.args(["--root", self.root_str()?, "--principal", PRINCIPAL]);
         for flag in extra_flags {
             cmd.arg(flag);
         }
@@ -338,6 +335,157 @@ fn inventory(root: &Path) -> TestResult<Vec<(PathBuf, SystemTime, Option<Content
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(entries)
+}
+
+fn assert_site_refusal(
+    output: &std::process::Output,
+    root: &str,
+    requested: &str,
+    operation: Option<&str>,
+) -> TestResult<Value> {
+    assert_eq!(output.status.code(), Some(5));
+    assert!(output.stderr.is_empty());
+    let wire = std::str::from_utf8(&output.stdout)?;
+    assert!(!wire.contains(root));
+    assert!(!wire.contains(requested));
+    assert!(!wire.contains("sensor:porch-cam"));
+    let value = parse_mcp_reply(wire)?;
+    if let Some(operation) = operation {
+        assert_eq!(text(&value, "schema")?, AgentResponseEnvelope::SCHEMA);
+        assert_eq!(text(&value, "operationId")?, operation);
+        assert_eq!(text(&value, "errorId")?, SITE_REFUSAL);
+        assert_eq!(text(&value, "outcome")?, "refused");
+        assert_eq!(text(&value, "recoveryClass")?, "never_unchanged");
+        assert_eq!(text(&value, "safeRetry")?, "no");
+        assert_eq!(field(&value, "resnapshotRequired")?, &Value::Bool(false));
+        for key in [
+            "payload",
+            "outputAnchor",
+            "sessionId",
+            "missionId",
+            "workspaceRevision",
+        ] {
+            assert_eq!(field(&value, key)?, &Value::Null);
+        }
+        // Only the registered input anchor identifies the observed deployment.
+        assert_eq!(
+            text(field(&value, "inputAnchor")?, "deploymentId")?,
+            SITE_ID
+        );
+        assert_eq!(wire.matches(SITE_ID).count(), 1);
+        assert!(array(&value, "degradation")?.iter().any(|entry| {
+            entry
+                .text()
+                .is_some_and(|message| message.contains("omit --site"))
+        }));
+    } else {
+        assert_eq!(text(&value, "schema")?, "fss.cli_diagnostic.v1");
+        assert_eq!(text(&value, "error_id")?, SITE_REFUSAL);
+        assert_eq!(
+            text(&value, "correlation_id")?,
+            format!("corr-fss-{SITE_REFUSAL}")
+        );
+        assert_eq!(text(&value, "exit_id")?, "EXIT-AGENT-REFUSED-005");
+        assert_eq!(field(&value, "exit_code")?.integer(), Some(5));
+        assert_eq!(field(&value, "effect_started")?, &Value::Bool(false));
+        assert_eq!(field(&value, "retryable")?, &Value::Bool(false));
+        assert_eq!(text(&value, "recovery_class")?, "never_unchanged");
+        assert!(!wire.contains(SITE_ID));
+        assert!(text(&value, "reason")?.contains("--site"));
+    }
+    Ok(value)
+}
+
+fn check_bound_site_refusal(f: &RcT15Fixture, session_id: &str) -> TestResult {
+    use fss_reference::agent_session::checkpoint::journal::{
+        DurableSessionLimits, SessionRecoveryState, inspect_session_bytes,
+    };
+    use fss_reference::agent_session::work_claims::WorkClaimLimits;
+
+    let sessions = f.root.join("agent/sessions");
+    let journal = sessions.join("journal.fssj");
+    let pin = sessions.join("ROOT");
+    let inspect = || -> TestResult<SessionRecoveryState> {
+        let state = inspect_session_bytes(
+            &fs::read(&journal)?,
+            DurableSessionLimits::default(),
+            WorkClaimLimits::default(),
+        )?;
+        assert_eq!(state.inspection.incomplete_tail, None);
+        assert_eq!(
+            fs::read_to_string(&pin)?.trim_end(),
+            state.inspection.root.to_text()
+        );
+        Ok(state)
+    };
+    // Atomic clock pin replacement also changes the containing directory's mtime.
+    let unchanged_files = || -> TestResult<_> {
+        let mut files = inventory(&f.root)?;
+        files.retain(|(path, _, _)| path != &sessions && path != &journal && path != &pin);
+        Ok(files)
+    };
+    let files = unchanged_files()?;
+    let before = inspect()?;
+    let wrong_site = "site:wrong-bound";
+    let output = Command::new(env!("CARGO_BIN_EXE_fss"))
+        .args([
+            "session",
+            "orient",
+            "--json",
+            "--root",
+            f.root_str()?,
+            "--principal",
+            PRINCIPAL,
+            "--session",
+            session_id,
+            "--site",
+            wrong_site,
+        ])
+        .output()?;
+    let refusal = assert_site_refusal(&output, f.root_str()?, wrong_site, Some("AOP-003"))?;
+    assert!(!std::str::from_utf8(&output.stdout)?.contains(session_id));
+    assert!(
+        array(field(&refusal, "executionBoundary")?, "preservedTruth")?
+            .iter()
+            .any(|entry| entry
+                .text()
+                .is_some_and(|message| message.contains("clock")))
+    );
+    assert_eq!(unchanged_files()?, files);
+    let after = inspect()?;
+    assert_eq!(before.sessions.len(), after.sessions.len());
+    let mut clock_records = None;
+    for (previous, current) in before.sessions.iter().zip(&after.sessions) {
+        if previous.session.session_id.as_str() != session_id {
+            assert_eq!(previous, current);
+            continue;
+        }
+        assert_eq!(previous.session, current.session);
+        assert_eq!(previous.opening_digest, current.opening_digest);
+        assert_eq!(previous.basis, current.basis);
+        assert_eq!(previous.spent_tokens, current.spent_tokens);
+        assert_eq!(previous.closed, current.closed);
+        assert!(previous.last_observed_at <= current.last_observed_at);
+        clock_records = Some(usize::from(
+            previous.last_observed_at != current.last_observed_at,
+        ));
+    }
+    assert_eq!(
+        after.inspection.records,
+        before.inspection.records
+            + clock_records.ok_or("requested session missing from journal")?
+    );
+    assert_eq!(before.workspace_revisions, after.workspace_revisions);
+    assert_eq!(
+        before.workspace_checkpoint_digest,
+        after.workspace_checkpoint_digest
+    );
+    assert_eq!(before.missions, after.missions);
+    assert_eq!(before.claims, after.claims);
+    assert_eq!(before.cases, after.cases);
+    assert_eq!(before.follows, after.follows);
+    assert_eq!(before.supervisions, after.supervisions);
+    Ok(())
 }
 
 #[test]
@@ -449,20 +597,6 @@ fn compact_orientation_replays_exactly_across_fresh_processes() -> TestResult {
                 replay(PRINCIPAL, &wire, &(size - 1).to_string())?,
                 "ERR-AGENT-CONTEXT-INCOMPLETE-001",
             ),
-            (
-                orient(
-                    PRINCIPAL,
-                    &[
-                        "--hydrate-compact",
-                        wire.trim_end(),
-                        "--max-hydration-bytes",
-                        &limit,
-                        "--site",
-                        "site:wrong",
-                    ],
-                )?,
-                "ERR-OP-PRECONDITION-FAILED-001",
-            ),
         ] {
             assert!(!output.status.success());
             let refused = parse_mcp_reply(std::str::from_utf8(&output.stdout)?)?;
@@ -474,6 +608,18 @@ fn compact_orientation_replays_exactly_across_fresh_processes() -> TestResult {
             );
             assert_eq!(field(&refused, "payload")?, &Value::Null);
         }
+        let mismatch = orient(
+            PRINCIPAL,
+            &[
+                "--hydrate-compact",
+                wire.trim_end(),
+                "--max-hydration-bytes",
+                &limit,
+                "--site",
+                "site:wrong",
+            ],
+        )?;
+        assert_site_refusal(&mismatch, root, "site:wrong", Some("AOP-003"))?;
         assert_eq!(before, inventory(&f.root)?);
     }
     Ok(())
@@ -620,7 +766,10 @@ fn rc_t15_compact_envelopes_meet_byte_budgets_and_preserve_compression_receipt()
         text(&open_json, "schema")?,
         fss_cli::compact_envelope::COMPACT_RESPONSE_ENVELOPE_SCHEMA
     );
-    assert_eq!(text(&open_json, "fullSchema")?, AgentResponseEnvelope::SCHEMA);
+    assert_eq!(
+        text(&open_json, "fullSchema")?,
+        AgentResponseEnvelope::SCHEMA
+    );
     assert_eq!(text(&open_json, "wireProfile")?, "compact");
     assert_eq!(text(&open_json, "operationId")?, "AOP-001");
     let open_basis_digest = text(&open_json, "contractBasisDigest")?.to_owned();
@@ -786,6 +935,7 @@ fn rc_t15_compact_envelopes_meet_byte_budgets_and_preserve_compression_receipt()
         assert_eq!(journal_records()?, committed_records);
         assert_eq!(before, inventory(&f.root)?);
     }
+    check_bound_site_refusal(&f, &session_id)?;
     assert_eq!(
         text(&pulse_json, "contractBasisDigest")?,
         open_basis_digest.as_str()
@@ -970,21 +1120,43 @@ fn rc_t15_cli_ux_doctor_envelope_site_filter_budget_name_and_mcp_15_target_parit
 
     // 2. Uniform `--site` mismatch refuses fail-closed across doctor, status, orient, session open.
     let wrong_site = "site:wrong-property-99";
-    for (label, args) in [
+    let before = inventory(&f.root)?;
+    for (operation, args) in [
         (
-            "doctor",
-            vec!["doctor", "--json", "--root", f.root_str()?, "--site", wrong_site],
+            None,
+            vec![
+                "doctor",
+                "--json",
+                "--root",
+                f.root_str()?,
+                "--site",
+                wrong_site,
+            ],
         ),
         (
-            "status",
-            vec!["status", "--json", "--root", f.root_str()?, "--site", wrong_site],
+            None,
+            vec![
+                "status",
+                "--json",
+                "--root",
+                f.root_str()?,
+                "--site",
+                wrong_site,
+            ],
         ),
         (
-            "orient",
-            vec!["orient", "--json", "--root", f.root_str()?, "--site", wrong_site],
+            Some("AOP-003"),
+            vec![
+                "orient",
+                "--json",
+                "--root",
+                f.root_str()?,
+                "--site",
+                wrong_site,
+            ],
         ),
         (
-            "session open",
+            Some("AOP-001"),
             vec![
                 "session",
                 "open",
@@ -1001,20 +1173,8 @@ fn rc_t15_cli_ux_doctor_envelope_site_filter_budget_name_and_mcp_15_target_parit
         ),
     ] {
         let out = Command::new(fss).args(&args).output()?;
-        assert_ne!(
-            out.status.code(),
-            Some(0),
-            "`fss {label} --site {wrong_site}` must fail closed"
-        );
-        let combined = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            combined.contains("ERR-OP-PRECONDITION-FAILED-001"),
-            "`fss {label} --site` mismatch must surface ERR-OP-PRECONDITION-FAILED-001: {combined}"
-        );
+        assert_site_refusal(&out, f.root_str()?, wrong_site, operation)?;
+        assert_eq!(before, inventory(&f.root)?, "mutation during {args:?}");
     }
 
     // 3. Known command name is NOT redacted to `[redacted]` on unknown option error.

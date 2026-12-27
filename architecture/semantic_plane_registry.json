@@ -682,6 +682,7 @@
     "crates/fss-cli/src/config_cmd.rs": "support",
     "crates/fss-cli/src/continuity_query.rs": "support",
     "crates/fss-cli/src/crosswalk.rs": "support",
+    "crates/fss-cli/src/crosswalk/response.rs": "support",
     "crates/fss-cli/src/custody_review.rs": "support",
     "crates/fss-cli/src/custody_review/fixture.rs": "support",
     "crates/fss-cli/src/custody_review/tests.rs": "support",

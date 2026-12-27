@@ -20,6 +20,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use fss_cli::crosswalk::response::{ResponseStatus, validate_live_response};
 use fss_cli::escape_json_str;
 use fss_cli::query_cmd::ops_targets::{
     CAP_AGENT_INVESTIGATE, CAP_AGENT_PLAN_COMMIT, CAP_AGENT_PLAN_PREPARE, CAP_AGENT_QUERY,
@@ -272,9 +273,10 @@ impl OpsFixture {
                     _ => None,
                 })
                 .ok_or_else(|| format!("missing numeric id in reply: {line}"))?;
-            by_id.insert(id, parsed);
+            assert!(by_id.insert(id, parsed).is_none(), "duplicate reply {id}");
         }
         assert!(by_id.contains_key(&1), "missing initialize reply: {stdout}");
+        assert_eq!(by_id.len(), calls.len() + 1, "unexpected replies");
         calls
             .iter()
             .map(|(id, _, _)| {
@@ -301,13 +303,31 @@ fn bool_field(v: &Value, name: &str) -> Test<bool> {
         .boolean()
         .ok_or_else(|| format!("field `{name}` is not boolean").into())
 }
+fn checked_response(body: &str, status: ResponseStatus) -> Test<Value> {
+    let value = parse_mcp_reply(body.trim())?;
+    let response = value.object().ok_or("expected agent response")?;
+    validate_live_response(response, Some(status)).map_err(|reason| {
+        format!(
+            "{reason} ({status:?}) op={:?} payload={:?} error={:?} recovery={:?}",
+            response.get("operationId"),
+            response.get("payloadSchema"),
+            response.get("errorId"),
+            response.get("recoveryClass")
+        )
+    })?;
+    Ok(value)
+}
+
+fn checked_cli(output: &std::process::Output) -> Test<Value> {
+    checked_response(
+        std::str::from_utf8(&output.stdout)?,
+        ResponseStatus::Process(output.status.code()),
+    )
+}
+
 fn extract_envelope(reply: &Value) -> Test<(bool, Value)> {
     let result = field(reply, "result").map_err(|err| format!("{err}; reply={reply:?}"))?;
-    let is_error = result
-        .object()
-        .and_then(|o| o.get("isError"))
-        .and_then(Value::boolean)
-        .unwrap_or(false);
+    let is_error = bool_field(result, "isError")?;
     let raw_text = field(result, "content")?
         .array()
         .ok_or("content not array")?
@@ -316,7 +336,10 @@ fn extract_envelope(reply: &Value) -> Test<(bool, Value)> {
         .and_then(|o| o.get("text"))
         .and_then(Value::text)
         .ok_or("missing content[0].text")?;
-    Ok((is_error, parse_mcp_reply(raw_text)?))
+    Ok((
+        is_error,
+        checked_response(raw_text, ResponseStatus::ErrorFlag(is_error))?,
+    ))
 }
 
 fn make_evidence(seed: &[u8], domain: &str, relation: EvidenceEdgeRelation) -> EventEvidence {
@@ -527,10 +550,7 @@ fn live_mask_inventory_matches_across_mcp_query_and_privacy_list() -> Test {
             .args(["--principal", PRINCIPAL, "--session", id, "--json"])
             .output()?;
         assert!(reply.status.success(), "{reply:?}");
-        assert_eq!(
-            parse_mcp_reply(std::str::from_utf8(&reply.stdout)?)?,
-            envelope
-        );
+        assert_eq!(checked_cli(&reply)?, envelope);
     }
     Ok(())
 }
@@ -556,9 +576,11 @@ fn live_mask_inventory_rechecks_the_clock_custody_and_expiry_before_disclosure()
             (self.0)()
         }
     }
-    let refused = |(body, exit): (String, ExitIdentity)| {
+    let refused = |(body, exit): (String, ExitIdentity)| -> Test {
         assert_eq!(exit, ExitIdentity::AGENT_REFUSED, "{body}");
+        checked_response(&body, ResponseStatus::Identity(exit))?;
         assert!(!body.contains("sensorCount") && !body.contains("driveway-cam"));
+        Ok(())
     };
     const NOW: i128 = 1_800_000_000_000_000_000;
     for fault in ["expiry", "pin", "journal", "policy"] {
@@ -594,20 +616,21 @@ fn live_mask_inventory_rechecks_the_clock_custody_and_expiry_before_disclosure()
         let pin = dir.join(SESSION_ROOT_PIN_FILE);
         let journal = dir.join(SESSION_JOURNAL_FILE);
         let before = fs::read(&pin)?;
-        refused(execute_fss_with_exit(command()?));
+        refused(execute_fss_with_exit(command()?))?;
         for error in [SessionTimeError::Cancelled, SessionTimeError::Uncertain] {
-            refused(execute_fss_with_time(command()?, &Clock(|| Err(error))));
+            refused(execute_fss_with_time(command()?, &Clock(|| Err(error))))?;
         }
         assert_eq!(fs::read(&pin)?, before);
         let (body, exit) = execute_fss_with_time(command()?, &Clock(|| Ok(TimestampNs(NOW + 100))));
         assert_eq!(exit, ExitIdentity::SUCCESS, "{body}");
+        checked_response(&body, ResponseStatus::Identity(exit))?;
         assert!(body.contains("sensor:driveway-cam"));
         let admitted = fs::read(&pin)?;
         assert_ne!(admitted, before);
         refused(execute_fss_with_time(
             command()?,
             &Clock(|| Ok(TimestampNs(NOW + 50))),
-        ));
+        ))?;
         assert_eq!(fs::read(&pin)?, admitted);
 
         let calls = Cell::new(0);
@@ -637,7 +660,7 @@ fn live_mask_inventory_rechecks_the_clock_custody_and_expiry_before_disclosure()
             }
             Ok(TimestampNs(NOW + 100))
         });
-        refused(execute_fss_with_time(command()?, &clock));
+        refused(execute_fss_with_time(command()?, &clock))?;
         assert_eq!(calls.get(), 2);
         match fault {
             "pin" => assert_eq!(fs::read(&pin)?, b"changed"),
@@ -648,7 +671,7 @@ fn live_mask_inventory_rechecks_the_clock_custody_and_expiry_before_disclosure()
                 refused(execute_fss_with_time(
                     command()?,
                     &Clock(|| Ok(TimestampNs(NOW + 101))),
-                ));
+                ))?;
             }
         }
     }
@@ -693,6 +716,7 @@ fn mask_inventory_withholds_rows_on_cancellation_and_last_probe_session_revocati
         false
     });
     assert_eq!(exit, ExitIdentity::SUCCESS, "{body}");
+    checked_response(&body, ResponseStatus::Identity(exit))?;
     assert!(body.contains("sensor:driveway-cam"));
     let last = calls.load(Ordering::Relaxed);
     assert!(last > 1);
@@ -700,6 +724,7 @@ fn mask_inventory_withholds_rows_on_cancellation_and_last_probe_session_revocati
         calls.store(0, Ordering::Relaxed);
         let (body, exit) = run(&|| calls.fetch_add(1, Ordering::Relaxed) + 1 == stop);
         assert_eq!(exit, ExitIdentity::AGENT_REFUSED, "probe {stop}/{last}");
+        checked_response(&body, ResponseStatus::Identity(exit))?;
         assert_eq!(
             calls.load(Ordering::Relaxed),
             stop,
@@ -723,7 +748,10 @@ fn mask_inventory_withholds_rows_on_cancellation_and_last_probe_session_revocati
     assert!(revoked.load(Ordering::Relaxed));
     assert_eq!(exit, ExitIdentity::AGENT_REFUSED);
     assert_eq!(
-        text(&parse_mcp_reply(&body)?, "errorId")?,
+        text(
+            &checked_response(&body, ResponseStatus::Identity(exit))?,
+            "errorId"
+        )?,
         ERR_CAPABILITY_DENIED
     );
     assert!(!body.contains("sensorCount") && !body.contains("driveway-cam"));
@@ -765,6 +793,7 @@ fn mask_inventory_never_publishes_a_superseded_generation_at_the_final_probe() -
         false
     });
     assert_eq!(exit, ExitIdentity::SUCCESS, "{body}");
+    checked_response(&body, ResponseStatus::Identity(exit))?;
     assert!(body.contains(r#""policy_generation":1"#));
     let last = calls.swap(0, Ordering::Relaxed);
     let replaced = AtomicBool::new(false);
@@ -776,9 +805,11 @@ fn mask_inventory_never_publishes_a_superseded_generation_at_the_final_probe() -
     });
     assert!(replaced.load(Ordering::Relaxed));
     assert_eq!(exit, ExitIdentity::AGENT_REFUSED);
+    checked_response(&body, ResponseStatus::Identity(exit))?;
     assert!(!body.contains("sensorCount") && !body.contains("driveway-cam"));
     let (fresh, exit) = run(&|| false);
     assert_eq!(exit, ExitIdentity::SUCCESS);
+    checked_response(&fresh, ResponseStatus::Identity(exit))?;
     assert!(fresh.contains(r#""policy_generation":2"#));
     assert!(fresh.contains(r#""maskedPixels":768"#));
     Ok(())
@@ -866,7 +897,7 @@ fn migrated_mask_inventory_matches_both_transports_and_refuses_lost_custody() ->
                 .arg(&fixture.root)
                 .output()?;
             assert!(output.status.success(), "{output:?}");
-            let cli = parse_mcp_reply(std::str::from_utf8(&output.stdout)?.trim())?;
+            let cli = checked_cli(&output)?;
             assert_eq!(field(&cli, "payload")?, payload);
         }
     }
@@ -963,7 +994,7 @@ fn mask_inventory_refuses_damaged_current_policy_without_leaking_filtered_sensor
             ])
             .arg(&fixture.root)
             .output()?;
-        let cli = parse_mcp_reply(std::str::from_utf8(&output.stdout)?.trim())?;
+        let cli = checked_cli(&output)?;
         assert!(output.status.success(), "{cli:?}");
         assert_eq!(field(&cli, "payload")?, payload);
         assert_eq!(field(&cli, "warnings")?, warnings);
@@ -1112,6 +1143,14 @@ fn pure_mcp_operational_session_queries_probes_and_approval_gated_intents() -> T
         assert_eq!(text(&decisions[0], "outcome")?, expected);
     }
 
+    for preview in [&p1[9], &p1[10]] {
+        let (_, response) = extract_envelope(preview)?;
+        assert_eq!(text(&response, "safeRetry")?, "no");
+        assert_eq!(
+            text(&response, "recoveryClass")?,
+            "operator_action_required"
+        );
+    }
     let mask_app = text(
         field(&extract_envelope(&p1[9])?.1, "payload")?,
         "approvalDigest",
