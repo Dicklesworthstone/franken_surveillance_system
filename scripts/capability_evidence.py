@@ -7,6 +7,7 @@ The report verifies the catalog surface, never feature availability or grants.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import hmac
 import json
@@ -145,7 +146,9 @@ def check_card(payload: dict, trace: dict, identity: dict) -> None:
     require(same_json(payload, expected), "card_mismatch")
 
 
-def read_reply(binary: Path, directory: str, command: list[str], deadline: int, ceiling: int) -> tuple[bytes, dict]:
+@contextmanager
+def capture_reply(binary: Path, directory: str, command: list[str], deadline: int, ceiling: int):
+    """Share limits and verification while each verifier visibly launches its own probe."""
     start = time.monotonic_ns()
     remaining = (deadline - start) / 1e9
     require(remaining > 0, "time_budget")
@@ -155,26 +158,33 @@ def read_reply(binary: Path, directory: str, command: list[str], deadline: int, 
         and 0 < len(command[3]) <= 1024 and not command[3].startswith("-")
     ), "catalog_command_required")
     identity = package_cli.fingerprint(binary)
+    argv = (binary, *command)
     with tempfile.TemporaryFile(dir=directory) as stream:
-        result = subprocess.run(  # ubs:ignore — operator-selected executable, fixed catalog argv, no shell
-            [binary, *command], cwd=directory, stdin=subprocess.DEVNULL, stdout=stream,
-            stderr=subprocess.DEVNULL, check=False, timeout=min(remaining, 10),
-            env={"PATH": str(binary.parent), "HOME": directory, "LC_ALL": "C"},
-        )
-        end = time.monotonic_ns()
-        require(result.returncode == 0 and end <= deadline, "command_refused_or_late")
-        stream.seek(0)
-        raw = stream.read(ceiling + 1)
-    require(0 < len(raw) <= ceiling, "output_size")
-    require(package_cli.fingerprint(binary) == identity, "binary_changed")
-    return raw, {
-        "argv": ["fss", *command], "elapsedNs": end - start, "exit": result.returncode,
-        "stdoutBytes": len(raw), "stdoutDigest": digest(raw),
-    }
+        options = {
+            "cwd": directory, "stdin": subprocess.DEVNULL, "stdout": stream,
+            "stderr": subprocess.DEVNULL, "check": False, "timeout": min(remaining, 10),
+            "env": {"PATH": str(binary.parent), "HOME": directory, "LC_ALL": "C"},
+        }
+
+        def checked(result: subprocess.CompletedProcess) -> tuple[bytes, dict]:
+            end = time.monotonic_ns()
+            require(result.args == argv, "unexpected_command")
+            require(result.returncode == 0 and end <= deadline, "command_refused_or_late")
+            stream.seek(0)
+            raw = stream.read(ceiling + 1)
+            require(0 < len(raw) <= ceiling, "output_size")
+            require(package_cli.fingerprint(binary) == identity, "binary_changed")
+            return raw, {
+                "argv": ["fss", *command], "elapsedNs": end - start, "exit": result.returncode,
+                "stdoutBytes": len(raw), "stdoutDigest": digest(raw),
+            }
+
+        yield argv, options, checked
 
 
 def observe(binary: Path, directory: str, command: list[str], deadline: int, ceiling: int) -> tuple[dict, dict]:
-    raw, measurement = read_reply(binary, directory, command, deadline, ceiling)
+    with capture_reply(binary, directory, command, deadline, ceiling) as (argv, options, checked):
+        raw, measurement = checked(subprocess.run(argv, shell=False, **options))
     return decode(raw), measurement
 
 

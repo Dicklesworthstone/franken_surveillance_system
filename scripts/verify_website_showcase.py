@@ -280,8 +280,11 @@ def verify_capabilities_json() -> tuple[list[str], dict[str, object]]:
 
     try:
         with tempfile.TemporaryDirectory(prefix="fss-showcase-") as directory:
-            raw, _ = catalog.read_reply(fss_bin.absolute(), directory, ["capabilities", "--json"],
-                                        time.monotonic_ns() + 10_000_000_000, catalog.INDEX_LIMIT)
+            with catalog.capture_reply(
+                fss_bin.absolute(), directory, ["capabilities", "--json"],
+                time.monotonic_ns() + 10_000_000_000, catalog.INDEX_LIMIT,
+            ) as (argv, options, checked):
+                raw, _ = checked(subprocess.run(argv, shell=False, **options))  # ubs:ignore — operator-selected executable, fixed catalog argv, fingerprint checked before and after
         live_raw = raw.removesuffix(b"\n").decode("utf-8")
         live_caps = catalog.decode(raw)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:

@@ -17,6 +17,16 @@ import no_zero_cargo_theater_checker as checker  # noqa: E402
 
 
 class TestNoZeroCargoTheater(unittest.TestCase):
+    def test_showcase_must_launch_the_catalog_probe(self) -> None:
+        consumer = SCRIPTS / "verify_website_showcase.py"
+        self.assertEqual(checker.audit_script(consumer), [])
+        source = consumer.read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory(prefix="fss-theater-catalog-") as td:
+            removed = Path(td) / consumer.name
+            removed.write_text(source.replace("subprocess.run(", "read_fixture("), encoding="utf-8")
+            self.assertTrue(checker.audit_script(removed))
+
+
     def test_synthetic_python_receipt_without_cargo_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory(prefix="fss-theater-neg-") as td:
             d = Path(td)

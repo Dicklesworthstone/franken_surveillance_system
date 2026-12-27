@@ -124,6 +124,19 @@ class TestSixSurfaceStatusHonesty(unittest.TestCase):
             int((time.monotonic() - t0) * 1000),
         )
 
+    def test_catalog_capture_limits_apply_before_launch(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            for path, command, reason in (
+                (Path("fss"), ["capabilities", "--json"], "absolute_binary_required"),
+                (ROOT / "unused", ["--help"], "catalog_command_required"),
+                (ROOT / "unused", ["capabilities", "--json", "--evidence", "--help"],
+                 "catalog_command_required"),
+            ):
+                with self.subTest(command=command), self.assertRaisesRegex(ValueError, reason):
+                    with vws.catalog.capture_reply(path, directory, command, 1 << 62, 1024):
+                        self.fail("invalid command admitted")
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
     def test_stale_catalog_rejected_even_when_cli_output_and_digest_match(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             original = vws.CAPABILITIES_JSON
