@@ -338,12 +338,14 @@ pub(super) fn render(
     records: &[&CoverageRecord],
     status: CoverageStatus,
     approval: ContentDigest,
-    rerun: &str,
+    rerun: Option<&str>,
 ) -> String {
     let witnesses: usize = records.iter().map(|r| r.witnesses().count()).sum();
-    let command = match status {
-        CoverageStatus::Proposed => string(&format!("{rerun} --retain-coverage {approval}")),
-        CoverageStatus::Retained | CoverageStatus::AlreadyRetained => "null".to_owned(),
+    let command = match (status, rerun) {
+        (CoverageStatus::Proposed, Some(hint)) => {
+            string(&format!("{hint} --retain-coverage {approval}"))
+        }
+        _ => "null".to_owned(),
     };
     let rendered: Vec<String> = records.iter().map(|value| record(value)).collect();
     object(&[

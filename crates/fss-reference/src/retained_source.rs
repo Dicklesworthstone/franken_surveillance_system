@@ -37,6 +37,11 @@ mod sealed {
     use fss_core::EvidenceDelta;
 
     pub trait Sealed {
+        /// A native suffix must not create new completions for legacy recordings.
+        fn check_recorded_completion(&self, _sequence: u64) -> Result<(), FileIngestError> {
+            Ok(())
+        }
+
         /// Compare earlier declarations without disclosing their policy geometry.
         fn mask_policy_digest(
             &self,
@@ -189,6 +194,12 @@ impl<'a> RetainedHistory<'a> {
 /// Implementations expose exact native authority and bounded verified object reads. This
 /// interface deliberately contains no publisher, staging spool, recovery, or writer handle.
 pub trait RetainedSource: sealed::Sealed {
+    /// A known storage incompatibility with the recorded publisher. Absence
+    /// of a refusal grants no authority and makes no claim about writer locks.
+    fn recorded_publication_refusal(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Exact deployment namespace bound to the read authority.
     fn root(&self) -> &Path;
     /// Committed authority supplied by the native ledger owner.
@@ -457,6 +468,10 @@ impl<'a> ImmutableRetainedSource<'a> {
         RetainedHistory(&self.history)
     }
 
+    pub(crate) fn migration_basis(&self) -> Option<&crate::migration::VerifiedMigrationBasis> {
+        self.history.verified_migration_basis()
+    }
+
     /// Metadata snapshot at the exact opening authority position.
     #[must_use]
     pub fn snapshot(&self) -> &DeploymentSnapshot {
@@ -620,6 +635,16 @@ impl<'a> ImmutableRetainedSource<'a> {
 }
 
 impl sealed::Sealed for ImmutableRetainedSource<'_> {
+    fn check_recorded_completion(&self, sequence: u64) -> Result<(), FileIngestError> {
+        if self.history.has_native_packs() && sequence > self.migrated_through()? {
+            self.budget.fail();
+            return Err(corrupt(
+                "recorded completion is outside the migrated prefix",
+            ));
+        }
+        Ok(())
+    }
+
     fn mask_policy_digest(
         &self,
         declaration: &fss_core::EvidenceDelta,
@@ -658,6 +683,12 @@ impl sealed::Sealed for ImmutableRetainedSource<'_> {
     }
 }
 impl RetainedSource for ImmutableRetainedSource<'_> {
+    fn recorded_publication_refusal(&self) -> Option<&'static str> {
+        self.history
+            .has_native_packs()
+            .then_some(crate::ReferenceError::ERR_INGEST_RECORDED_LAYOUT)
+    }
+
     fn root(&self) -> &Path {
         &self.root
     }
@@ -688,8 +719,13 @@ impl RetainedSource for ImmutableRetainedSource<'_> {
     }
 
     fn tombstone_lookup_work(&self) -> u64 {
-        // Native immutable custody checks inspect the digest's exact tombstone path.
-        1
+        // One exact legacy path. Packed reads also consult the native deletion
+        // index at custody admission and immediately before reading the payload.
+        if self.history.has_native_packs() {
+            3
+        } else {
+            1
+        }
     }
 
     fn read_object_bounded(
@@ -698,6 +734,10 @@ impl RetainedSource for ImmutableRetainedSource<'_> {
         maximum: usize,
     ) -> Result<Vec<u8>, FileIngestError> {
         self.check_object_available(digest)?;
+        if self.history.has_native_packs() {
+            return self
+                .read_migrated_payload(digest, maximum.min(MAX_RETAINED_PAYLOAD_BYTES as usize));
+        }
         let maximum = self
             .budget
             .allowance(maximum.min(MAX_RETAINED_PAYLOAD_BYTES as usize))
@@ -739,9 +779,13 @@ impl RetainedSource for ImmutableRetainedSource<'_> {
             self.budget.fail();
             return Err(corrupt("retained object has committed deletion authority"));
         }
-        self.history
-            .wait_check_tombstone(digest)
-            .map_err(|error| read_error(&self.budget, error))?;
+        if self.history.has_native_packs() {
+            self.check_migrated_custody(digest, true)?;
+        } else {
+            self.history
+                .wait_check_tombstone(digest)
+                .map_err(|error| read_error(&self.budget, error))?;
+        }
         let mut custody = self.custody.borrow_mut();
         if !custody.contains(&digest) && custody.len() >= self.limits.max_read_objects {
             self.budget.exhaust();
@@ -767,6 +811,9 @@ impl RetainedSource for ImmutableRetainedSource<'_> {
             return Err(corrupt(
                 "retained publication has committed deletion authority",
             ));
+        }
+        if self.history.has_native_packs() {
+            return self.check_migrated_publication(slot, root, children);
         }
         let expected = root_record_bytes(slot, root, children)?;
         let actual = self

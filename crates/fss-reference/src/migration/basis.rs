@@ -9,7 +9,7 @@
 //! authority here. V2 batches do not retain their original v1 batch digests; reconstructing
 //! that journal chain would require rehashing the complete flat v1 object map at every
 //! commit. This witness verifies the full destination history and reconstructs original
-//! v1 state only at the final head and the deletion bases that require it.
+//! v1 state only at the final head and at deletion or retention decisions that require it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,7 +23,11 @@ use fss_projection_store::{
 };
 
 use super::{MigrationEquivalenceReceipt, MigrationError};
-use crate::reference_deployment::{FAMILY_DELETION_COMPLETION, FAMILY_DELETION_RECORD};
+use crate::deletion::{holds, retention::policy};
+use crate::reference_deployment::{
+    FAMILY_DELETION_COMPLETION, FAMILY_DELETION_RECORD, FAMILY_EVIDENCE_HOLD,
+    FAMILY_RETENTION_POLICY,
+};
 
 /// Maximum committed batches in one admitted migration-prefix verification.
 pub const MAX_MIGRATION_BASIS_BATCHES: u64 = 65_536;
@@ -41,7 +45,11 @@ pub const MAX_MIGRATION_BASIS_DELTAS: usize = 1_000_000;
 pub struct VerifiedMigrationBasis {
     receipt_digest: ContentDigest,
     migration_anchor: LedgerAnchor,
+    // A migrated site can omit the flat tombstone directory only when
+    // migration reported no denials. This never grants access to an object.
+    pub(crate) tombstones_migrated: u64,
     bases: BTreeMap<u64, (LedgerAnchor, LedgerAnchor)>,
+    retention: BTreeMap<u64, (ContentDigest, LedgerAnchor)>,
     deltas: BTreeSet<ContentDigest>,
     metadata: BTreeSet<ContentDigest>,
 }
@@ -114,6 +122,28 @@ impl VerifiedMigrationBasis {
                 .is_some_and(|(v2, v1)| current == v2 && plan == v1)
     }
 
+    /// Permit the original decision anchor only for its exact verified singleton.
+    /// This does not extend the set of legal bases for a deletion or a new writer.
+    pub(crate) fn matches_retention_basis(
+        migration: Option<&Self>,
+        batch: &EvidenceDeltaBatch,
+        recorded: &LedgerAnchor,
+    ) -> bool {
+        let Some(prefix) =
+            migration.filter(|p| batch.new_anchor.commit_sequence <= p.migrated_through())
+        else {
+            return &batch.basis_anchor == recorded;
+        };
+        prefix
+            .retention
+            .get(&batch.new_anchor.commit_sequence)
+            .is_some_and(|(verified, original)| {
+                original == recorded
+                    && *verified == batch.batch_digest
+                    && *verified == batch.computed_digest()
+            })
+    }
+
     /// Whether this exact projected delta belongs to the receipt-named migration prefix.
     #[must_use]
     pub fn admits_delta(&self, delta: &EvidenceDelta) -> bool {
@@ -154,6 +184,7 @@ struct PrefixVerifier {
     objects: BTreeMap<ObjectId, ObjectRevision>,
     merkle: RadixMerkleTrie,
     bases: BTreeMap<u64, (LedgerAnchor, LedgerAnchor)>,
+    retention: BTreeMap<u64, (ContentDigest, LedgerAnchor)>,
     deltas: BTreeSet<ContentDigest>,
     metadata: BTreeSet<ContentDigest>,
     delta_count: usize,
@@ -184,6 +215,7 @@ impl PrefixVerifier {
             objects: BTreeMap::new(),
             merkle: RadixMerkleTrie::default(),
             bases: BTreeMap::new(),
+            retention: BTreeMap::new(),
             deltas: BTreeSet::new(),
             metadata: BTreeSet::new(),
             delta_count: 0,
@@ -223,6 +255,27 @@ impl PrefixVerifier {
             self.bases.insert(
                 self.previous.commit_sequence,
                 (self.previous.clone(), legacy),
+            );
+        } else if let [delta] = batch.deltas.as_slice()
+            && ((delta.family == FAMILY_EVIDENCE_HOLD
+                && delta
+                    .object_id
+                    .as_str()
+                    .starts_with(holds::HOLD_OBJECT_PREFIX))
+                || (delta.family == FAMILY_RETENTION_POLICY
+                    && delta
+                        .object_id
+                        .as_str()
+                        .starts_with(policy::POLICY_OBJECT_PREFIX)))
+        {
+            if self.retention.len() >= holds::MAX_HOLDS * 2 + policy::MAX_POLICY_RECORDS {
+                return Err(invalid("migration retention history exceeds owner bounds"));
+            }
+            let mut legacy = self.previous.clone();
+            legacy.state_root = fss_core::reference_state_root(&self.objects);
+            self.retention.insert(
+                batch.new_anchor.commit_sequence,
+                (batch.batch_digest, legacy),
             );
         }
         for delta in &batch.deltas {
@@ -299,7 +352,9 @@ impl PrefixVerifier {
         Ok(VerifiedMigrationBasis {
             receipt_digest: receipt.receipt_digest,
             migration_anchor: self.previous,
+            tombstones_migrated: receipt.tombstones_migrated,
             bases: self.bases,
+            retention: self.retention,
             deltas: self.deltas,
             metadata: self.metadata,
         })

@@ -204,6 +204,12 @@ run `fss migrate --from ./recorded --to ./recorded-v2 --json`. Check
 `semantic_equivalence_verified` and keep the original. Migration cannot
 merge two existing histories. Private agent history requires separate approval.
 
+To [replay an original recording](docs/RECORDED_EVENT_WORKFLOW.md#replay-a-migrated-recording),
+repeat its unapproved `fss-event watch` against the stopped V2 copy with
+the same site, import identity and analysis options. The preview checks the
+packed source and current custody. It cannot publish a new recorded event.
+Keep the original approvals with their original deployment.
+
 For an authorized RTSP camera, supply its decoded width and height when creating the site.
 For example, a 160×128 lab stream on loopback can use the following commands.
 

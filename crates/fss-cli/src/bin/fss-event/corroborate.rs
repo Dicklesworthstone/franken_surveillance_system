@@ -1185,7 +1185,7 @@ fn run_with(
         &report,
         proposal,
         selected_guard,
-        deployment.current_anchor().commit_sequence,
+        deployment,
         fusion.as_ref(),
     )?;
     if fusion.is_some() {

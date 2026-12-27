@@ -3,9 +3,10 @@
 `fss-event` connects retained inference and local association to the existing event owner.
 It builds complete replayable analysis reports, prepares an exact candidate, publishes only
 that approved candidate, and reopens the event and its provenance after a process restart.
-The only trained model is the verified YOLOX-Nano package (`models/yolox-nano`), reachable
-through the watch/corroborate detection cascade and through retained package reports (the last
-two sections); its scores are uncalibrated. No calibrated detection quality, physical identity,
+The trained detector is the verified YOLOX-Nano package (`models/yolox-nano`), reachable
+through the watch/corroborate detection cascade and through retained package reports.
+The [model inventory](../models/README.md) distinguishes the detector from the separate
+crop verifier. Scores are uncalibrated. No calibrated detection quality, physical identity,
 threat classification, notification transport, or effect authority is introduced. Coverage
 witnesses exist only for `watch` and `corroborate`, and only when retained with their exact
 approval (see the coverage section).
@@ -146,6 +147,44 @@ staging, interruption after provenance publication, exact retry, restart without
 files, report/approval tampering, budget refusals, CLI report reconstruction and export safety.
 They were added but not executed in this editing environment because no Rust toolchain was
 available. This is an unqualified implementation, not a release or model-quality claim.
+
+## Replay a migrated recording
+
+Keep the import identifier and original command. After a stopped V1 to
+V2 migration, change the root to the new copy. Run `watch` without
+`--approve`, `--retain-health`, `--retain-coverage` or any output file.
+For example, given a recorded 640 by 360 porch clip, use
+
+```sh
+fss-event watch --root ./recorded-v2 --site site:juniper-house \
+  --import-id "$IMPORT_ID" --interpretation ycbcr --zone porch:0,0,640,360 \
+  --first-segment 0 --segment-count 64
+```
+
+The immutable reader requires a complete verified migration prefix.
+It checks that the original publication remains live, that packed objects
+belong to the prefix and have the original kind and digest, and that the
+current deletion records and privacy policy permit the read. Final checks
+share the original allowance. No loose V1 spool or movie path can fill a
+missing object. Native camera chunks continue to use their own source
+reader.
+
+On this layout short and whole-recording watch, dwell and corroboration
+previews add `publication_refusal_id` with the value
+`ERR-INGEST-RECORDED-LAYOUT-001`. The preview can report a prepared
+candidate or an existing event. Publication, alert and retention commands
+that require the V1 writer are unavailable. Treat a missing or null command
+as unavailable. The V1 report shapes are unchanged. An older reader that
+rejects the added field should keep using the stopped original for review.
+Do not copy approvals between roots. Each coverage witness names the
+authority used for that read. A restored site advances it again.
+
+To check the installed binaries, set `FSS_BIN` to the absolute path of the
+packaged `fss` and run `python3 -B -m unittest tests.test_rc_t181_recorded_layout`.
+The three-film test takes the source offline and repeats playback on the
+migration and on a [fenced restore](deployment_backup.md#recordings-with-holds-and-deletions).
+It compares all fields after verifying each allowed difference, including
+the V1 command arguments, the new authority and the rebound witness digests.
 
 ## Model-free candidates: `fss-event watch`
 

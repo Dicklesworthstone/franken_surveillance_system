@@ -469,6 +469,35 @@ const HELP: &str = "fss-event <report|prepare|publish|read|verify|watch|detect-o
     ERR-EVIDENCE-DELETED-001 (availability deleted). A sensor or event with no retained import\n\
     reports ERR-DELETION-SCOPE-EMPTY-001.\n";
 type RunResult<T> = Result<T, Box<dyn Error>>;
+
+// Analysis can succeed on migrated recordings whose publisher cannot run.
+// Bind every hint to the same retained source that supplied the sequence.
+struct ReportCommands<'a> {
+    sequence: u64,
+    rerun: Option<&'a str>,
+    refusal: Option<&'static str>,
+}
+
+impl<'a> ReportCommands<'a> {
+    fn new(source: &dyn fss_reference::RetainedSource, rerun: &'a str) -> Self {
+        let refusal = source.recorded_publication_refusal();
+        Self {
+            sequence: source.current_anchor().commit_sequence,
+            rerun: refusal.is_none().then_some(rerun),
+            refusal,
+        }
+    }
+
+    fn finish(&self, mut report: String) -> RunResult<String> {
+        if let Some(id) = self.refusal {
+            if report.pop() != Some('}') {
+                return Err("invalid preview framing".into());
+            }
+            report.push_str(&format!(",\"publication_refusal_id\":\"{id}\"}}"));
+        }
+        Ok(report)
+    }
+}
 type Values = BTreeMap<String, OsString>;
 #[derive(Debug)]
 enum Action {

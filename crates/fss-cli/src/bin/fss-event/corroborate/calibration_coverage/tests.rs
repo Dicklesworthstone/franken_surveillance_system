@@ -201,12 +201,19 @@ fn mixed_zones_publish_only_guard_bound_witnesses_and_approval() -> TestResult {
     let (nominal, guard) = guard(4.0, "operator_assumption")?;
     assert!(!guard.guarded.records()[0].zones[0].witnesses.is_empty());
     assert!(guard.guarded.records()[0].zones[1].witnesses.is_empty());
-    let json = guard.coverage_json("fss-event corroborate --root test --site site:guard-cli");
+    let json = guard.coverage_json(Some(
+        "fss-event corroborate --root test --site site:guard-cli",
+    ));
     assert!(json.contains("calibration_uncertainty"));
     assert!(json.contains(&guard.guarded.records()[0].digest().to_text()));
     assert!(json.contains(&approval_digest(&[&guard.guarded.records()[0]]).to_text()));
     assert!(!json.contains(&approval_digest(&[&nominal]).to_text()));
     assert!(json.contains("--retain-coverage"));
+    let immutable = guard.coverage_json(None);
+    assert!(immutable.contains("\"retain_command\":null"));
+    assert!(!immutable.contains("--retain-coverage"));
+    assert!(immutable.contains(&approval_digest(&[&guard.guarded.records()[0]]).to_text()));
+    assert!(immutable.contains("calibration_uncertainty"));
     Ok(())
 }
 
@@ -215,7 +222,7 @@ fn fully_uncertain_zones_still_have_explicit_retainable_exclusions() -> TestResu
     let (_, guard) = guard(400.0, "operator_assumption")?;
     assert_eq!(guard.guarded.records()[0].witnesses().count(), 0);
     assert_eq!(guard.guarded.records()[0].zones.len(), 2);
-    let json = guard.coverage_json("fss-event corroborate");
+    let json = guard.coverage_json(Some("fss-event corroborate"));
     assert!(json.contains("calibration_uncertainty"));
     assert!(json.contains(&approval_digest(&[&guard.guarded.records()[0]]).to_text()));
     assert!(!json.contains("\"records\":[]"));
@@ -306,8 +313,8 @@ fn repeated_projection_and_rendering_are_deterministic() -> TestResult {
     let (_, second) = guard(4.0, "operator_assumption")?;
     assert_eq!(first.to_json(), second.to_json());
     assert_eq!(
-        first.coverage_json("command"),
-        second.coverage_json("command")
+        first.coverage_json(Some("command")),
+        second.coverage_json(Some("command"))
     );
     assert_eq!(
         first.guarded.records()[0].to_bytes(),

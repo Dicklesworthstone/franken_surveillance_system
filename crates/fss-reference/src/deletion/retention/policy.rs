@@ -20,8 +20,9 @@ use crate::deletion::holds::{CAP_HOLD_COMMIT, CAP_HOLD_PREPARE};
 use crate::deletion::{
     DeletionError, DeletionIndex, DeletionPlan, DeletionScope, MAX_DELETION_RECORD_BYTES,
 };
+use crate::migration::VerifiedMigrationBasis;
 use crate::reference_deployment::FAMILY_RETENTION_POLICY;
-use crate::retained_source::RetainedSource;
+use crate::retained_source::{ImmutableRetainedSource, RetainedSource};
 use crate::{ReferenceDeployment, ReferenceError, ReplayCx};
 
 /// Canonical immutable authority record.
@@ -455,6 +456,7 @@ impl PolicyIndex {
         Self::from_history(
             deployment.ledger().current(),
             deployment.ledger().batches(),
+            None,
             cx,
             |digest, limit| {
                 deployment
@@ -469,6 +471,7 @@ impl PolicyIndex {
     fn from_history(
         snapshot: &LedgerSnapshot,
         batches: &[EvidenceDeltaBatch],
+        migration: Option<&VerifiedMigrationBasis>,
         cx: &ReplayCx,
         mut read: impl FnMut(ContentDigest, usize) -> Result<Vec<u8>, PolicyError>,
     ) -> Result<Self, PolicyError> {
@@ -504,7 +507,11 @@ impl PolicyIndex {
                     .ok_or(PolicyError::Limit)?;
                 let record = RetentionPolicyRecord::from_bytes(&bytes, delta.payload_digest)?;
                 if record.site != snapshot.anchor.site_lineage
-                    || record.basis != batch.basis_anchor
+                    || !VerifiedMigrationBasis::matches_retention_basis(
+                        migration,
+                        batch,
+                        &record.basis,
+                    )
                     || batch.deltas.len() != 1
                     || *delta != record.delta()?
                     || batch.batch_id != record.batch_id()?
@@ -589,17 +596,22 @@ impl PolicyIndex {
 /// Reuses the policy owner's exact history and impact checks without opening a publisher.
 /// The inspection owner performs authority admission and final custody/head revalidation.
 pub(crate) fn retained_policy_records(
-    source: &dyn RetainedSource,
+    source: &ImmutableRetainedSource<'_>,
     cx: &ReplayCx,
 ) -> Result<Vec<RetentionPolicyRecord>, PolicyError> {
     checkpoint(cx, STAGE_POLICY_READ)?;
     let ledger = source.ledger();
-    let index =
-        PolicyIndex::from_history(ledger.current(), ledger.batches(), cx, |digest, limit| {
+    let index = PolicyIndex::from_history(
+        ledger.current(),
+        ledger.batches(),
+        source.migration_basis(),
+        cx,
+        |digest, limit| {
             source
                 .read_object_bounded(digest, limit)
                 .map_err(PolicyError::from)
-        })?;
+        },
+    )?;
     index
         .current
         .values()

@@ -593,7 +593,7 @@ pub(super) fn maximal_watch_diagnostic(
     });
     // The returned maximal projection is only for enclosing-output admission. Never deliver
     // its placeholder sequence or retention status as an observed publication.
-    with_watch_diagnostic(report, diagnostic, maximal_retention.as_ref(), rerun)
+    with_watch_diagnostic(report, diagnostic, maximal_retention.as_ref(), Some(rerun))
 }
 
 /// The shared literal receipt proposal/retention fields for whole-recording commands.
@@ -601,7 +601,7 @@ pub(super) fn maximal_watch_diagnostic(
 pub(super) fn diagnostic_json(
     diagnostic: &HistoricalHealthDiagnostic,
     retention: Option<&HistoricalHealthRetention>,
-    rerun: &str,
+    rerun: Option<&str>,
 ) -> String {
     let status = match retention {
         Some(retention) if retention.already_retained => "already_retained",
@@ -633,10 +633,15 @@ pub(super) fn diagnostic_json(
         ),
         (
             "retain_command",
-            string(&format!(
-                "{rerun} --retain-health {}",
-                diagnostic.approval_digest()
-            )),
+            rerun.map_or_else(
+                || "null".into(),
+                |rerun| {
+                    string(&format!(
+                        "{rerun} --retain-health {}",
+                        diagnostic.approval_digest()
+                    ))
+                },
+            ),
         ),
         ("event_approval_required", "false".into()),
         ("current_health_proved", "false".into()),
@@ -649,7 +654,7 @@ pub(super) fn with_watch_diagnostic(
     report: String,
     diagnostic: Option<&HistoricalHealthDiagnostic>,
     retention: Option<&HistoricalHealthRetention>,
-    rerun: &str,
+    rerun: Option<&str>,
 ) -> Run<String> {
     let Some(diagnostic) = diagnostic else {
         return Ok(report);

@@ -29,8 +29,9 @@ use fss_core::{
 use super::walk::Universe;
 use super::{DeletionError, DeletionIndex, DeletionPlan, Finding};
 use crate::ingest::{FileIngestError, RetainedFileImport, RetainedReadLimits};
+use crate::migration::VerifiedMigrationBasis;
 use crate::reference_deployment::FAMILY_EVIDENCE_HOLD;
-use crate::retained_source::RetainedSource;
+use crate::retained_source::{ImmutableRetainedSource, RetainedSource};
 use crate::{ReferenceDeployment, ReferenceError, ReplayCx};
 
 /// Existing registered capability for inspection and preparation of retention changes.
@@ -472,32 +473,37 @@ pub(super) struct HoldIndex {
 pub(crate) fn verify_retained_hold_history<'a>(
     snapshot: &LedgerSnapshot,
     batches: impl IntoIterator<Item = &'a EvidenceDeltaBatch>,
+    migration: Option<&VerifiedMigrationBasis>,
     cx: &ReplayCx,
     read: impl FnMut(ContentDigest) -> Result<Vec<u8>, HoldError>,
 ) -> Result<BTreeSet<String>, HoldError> {
     // The V2 reader also checks that the separate daemon writer has never
     // taken over one of these identities, including a released one.
-    HoldIndex::from_history(snapshot, batches, cx, read)
+    HoldIndex::from_history(snapshot, batches, migration, cx, read)
         .map(|index| index.current.into_keys().collect())
 }
 
 /// Rebuild exact hold transitions through an immutable, bounded native custody owner.
 /// The inspection owner admits authority and revalidates every payload and the final head.
 pub(crate) fn retained_hold_records(
-    source: &dyn RetainedSource,
+    source: &ImmutableRetainedSource<'_>,
     cx: &ReplayCx,
 ) -> Result<Vec<HoldRecord>, HoldError> {
     let ledger = source.ledger();
-    Ok(
-        HoldIndex::from_history(ledger.current(), ledger.batches(), cx, |digest| {
+    Ok(HoldIndex::from_history(
+        ledger.current(),
+        ledger.batches(),
+        source.migration_basis(),
+        cx,
+        |digest| {
             source
                 .read_object_bounded(digest, MAX_HOLD_RECORD_BYTES)
                 .map_err(HoldError::from)
-        })?
-        .current
-        .into_values()
-        .collect(),
-    )
+        },
+    )?
+    .current
+    .into_values()
+    .collect())
 }
 
 impl HoldIndex {
@@ -506,6 +512,7 @@ impl HoldIndex {
         Self::from_history(
             deployment.ledger().current(),
             deployment.ledger().batches(),
+            None,
             cx,
             |digest| {
                 deployment
@@ -520,6 +527,7 @@ impl HoldIndex {
     fn from_history<'a>(
         snapshot: &LedgerSnapshot,
         batches: impl IntoIterator<Item = &'a EvidenceDeltaBatch>,
+        migration: Option<&VerifiedMigrationBasis>,
         cx: &ReplayCx,
         mut read: impl FnMut(ContentDigest) -> Result<Vec<u8>, HoldError>,
     ) -> Result<Self, HoldError> {
@@ -541,7 +549,11 @@ impl HoldIndex {
                 let bytes = read(delta.payload_digest)?;
                 let record = HoldRecord::from_bytes(&bytes, delta.payload_digest)?;
                 if record.site != snapshot.anchor.site_lineage
-                    || record.basis != batch.basis_anchor
+                    || !VerifiedMigrationBasis::matches_retention_basis(
+                        migration,
+                        batch,
+                        &record.basis,
+                    )
                     || batch.deltas.len() != 1
                     || *delta != record.delta()?
                     || batch.batch_id != record.batch_id()?

@@ -98,7 +98,7 @@ impl CoverageGuard {
     }
 
     /// The ordinary coverage renderer emits version-6 receipts and the *guarded* approval.
-    pub(super) fn coverage_json(&self, rerun: &str) -> String {
+    pub(super) fn coverage_json(&self, rerun: Option<&str>) -> String {
         let records: Vec<_> = self.guarded.records().iter().collect();
         super::super::coverage::render(&records, self.status, self.guarded.approval(), rerun)
     }

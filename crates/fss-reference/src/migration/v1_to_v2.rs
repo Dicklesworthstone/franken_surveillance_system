@@ -637,8 +637,12 @@ fn migrate_inner(
         .compact_catalog()
         .map_err(|err| MigrationError::Pack(err.to_string()))?;
 
-    // Preserve local object tombstone denial records byte-for-byte in <dest>/objects/tombstones/.
-    if !tombstone_files.is_empty() {
+    // The receipt counts the larger of physical and ledger denials. Even
+    // when every deletion is ledger-only, retain the inspected empty
+    // directory so a later reader never has to infer it from a missing path.
+    let (expected_holds, expected_masks, tombstones_migrated) =
+        count_canonical_entities(&v1_ledger.batches, &v1_local);
+    if tombstones_migrated != 0 || !tombstone_files.is_empty() {
         let dest_tombstones_dir = dest_root.join("objects").join(LOCAL_TOMBSTONES_DIR);
         fs::create_dir_all(&dest_tombstones_dir)
             .map_err(|err| MigrationError::io("create_tombstones_dir", err))?;
@@ -654,6 +658,7 @@ fn migrate_inner(
             }
         }
         sync_dir(&dest_tombstones_dir)?;
+        sync_dir(&dest_root.join("objects"))?;
     }
 
     // Phase 5: Materialize derived MvccProjectionStore (<dest>/projections/mvcc/) from v2 ledger + packs.
@@ -696,8 +701,6 @@ fn migrate_inner(
     }
 
     // Verify counts of materialized semantic entities match v1 canonical ledger history.
-    let (expected_holds, expected_masks, tombstones_migrated) =
-        count_canonical_entities(&v1_ledger.batches, &v1_local);
     let summary = snapshot.orient_summary();
     let events_migrated = summary.total_events as u64;
     let holds_migrated = expected_holds;

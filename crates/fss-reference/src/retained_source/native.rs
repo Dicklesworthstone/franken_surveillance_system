@@ -9,6 +9,7 @@ mod decode;
 mod event;
 mod h2;
 pub mod localization;
+mod migrated;
 mod prediction;
 mod privacy;
 
@@ -140,6 +141,7 @@ pub fn native_gop_ordinal(root_id: &str, sensor: &SensorId, generation: u64) -> 
 pub(super) struct NativeReadState {
     catalog: RefCell<Option<ReadonlyCatalogSnapshot>>,
     objects: RefCell<BTreeMap<ContentDigest, (u16, usize)>>,
+    migrated: migrated::RecordedPrefix,
     media_read_bytes: Cell<u64>,
 }
 
@@ -355,23 +357,7 @@ impl ImmutableRetainedSource<'_> {
         caller_probe: bool,
         legacy_metadata: bool,
     ) -> Result<Vec<u8>, FileIngestError> {
-        self.check_native_digest_available(digest, caller_probe)?;
-        let cancelled = || {
-            if caller_probe {
-                self.admission_cancelled()
-            } else {
-                self.context_cancelled()
-            }
-        };
-        let (actual_kind, bytes) = self
-            .history
-            .read_native_pack_object(
-                digest,
-                maximum.min(DEFAULT_MAX_OBJECT_BYTES as usize),
-                &self.budget,
-                &cancelled,
-            )
-            .map_err(|error| read_error(&self.budget, error))?;
+        let (actual_kind, bytes) = self.read_native_record(digest, maximum, caller_probe)?;
         if actual_kind != kind
             && !(legacy_metadata
                 && kind == PACK_KIND_METADATA
@@ -385,7 +371,40 @@ impl ImmutableRetainedSource<'_> {
                 "native pack object kind differs from its source contract",
             ));
         }
-        if kind == PACK_KIND_MEDIA_CHUNK {
+        self.observe_native_object(digest, actual_kind, bytes)
+    }
+
+    fn read_native_record(
+        &self,
+        digest: ContentDigest,
+        maximum: usize,
+        caller_probe: bool,
+    ) -> Result<(u16, Vec<u8>), FileIngestError> {
+        self.check_native_digest_available(digest, caller_probe)?;
+        let cancelled = || {
+            if caller_probe {
+                self.admission_cancelled()
+            } else {
+                self.context_cancelled()
+            }
+        };
+        self.history
+            .read_native_pack_object(
+                digest,
+                maximum.min(DEFAULT_MAX_OBJECT_BYTES as usize),
+                &self.budget,
+                &cancelled,
+            )
+            .map_err(|error| read_error(&self.budget, error))
+    }
+
+    fn observe_native_object(
+        &self,
+        digest: ContentDigest,
+        actual_kind: u16,
+        bytes: Vec<u8>,
+    ) -> Result<Vec<u8>, FileIngestError> {
+        if actual_kind == PACK_KIND_MEDIA_CHUNK {
             let total = self
                 .native
                 .media_read_bytes
@@ -422,6 +441,9 @@ impl ImmutableRetainedSource<'_> {
         let Some(expected) = expected else {
             return Ok(());
         };
+        for &digest in self.custody.borrow().iter() {
+            self.check_migrated_custody(digest, false)?;
+        }
         let objects = self.native.objects.borrow().clone();
         for (digest, (kind, length)) in objects {
             let _ = self.read_native_object_inner(digest, kind, length, false, false)?;

@@ -108,6 +108,7 @@ impl NativeReplay<'_> {
     pub(super) fn verify_holds(
         &self,
         snapshot: &LedgerSnapshot,
+        migration: Option<&crate::migration::VerifiedMigrationBasis>,
         max_object: usize,
         io: &ReadIo<'_>,
     ) -> Result<()> {
@@ -138,16 +139,17 @@ impl NativeReplay<'_> {
                 }
             }
         }
-        let checked = holds::verify_retained_hold_history(snapshot, legacy, io.cx(), |digest| {
-            self.packs
-                .read_verified_object(
-                    digest,
-                    MAX_HOLD_RECORD_BYTES.min(max_object),
-                    self.catalog,
-                    None,
-                )
-                .map_err(|_| HoldError::InvalidRecord)
-        });
+        let checked =
+            holds::verify_retained_hold_history(snapshot, legacy, migration, io.cx(), |digest| {
+                self.packs
+                    .read_verified_object(
+                        digest,
+                        MAX_HOLD_RECORD_BYTES.min(max_object),
+                        self.catalog,
+                        migration,
+                    )
+                    .map_err(|_| HoldError::InvalidRecord)
+            });
         io.check()?;
         let original = checked.map_err(|error| match error {
             HoldError::Cancelled => BackupError::Cancelled,

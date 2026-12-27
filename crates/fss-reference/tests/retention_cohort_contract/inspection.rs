@@ -10,7 +10,7 @@ use fss_reference::deletion::retention::policy::{
     PolicyChangeRequest, PolicyError, RetentionPolicyRecord, commit_policy_change, list_policies,
     preview_policy_change,
 };
-use fss_reference::retained_source::ImmutableRetainedReadLimits;
+use fss_reference::retained_source::{ImmutableRetainedReadLimits, RetainedReadUsage};
 
 fn limits() -> ImmutableRetainedReadLimits {
     let mut limits = inspection_limits();
@@ -45,6 +45,76 @@ fn adopt(f: &mut Fixture, prior: Option<ContentDigest>) -> TestResult<RetentionP
         &f.cx,
     )?
     .record)
+}
+
+#[test]
+fn migrated_holds_and_policy_history_retain_the_original_decision_anchors() -> TestResult {
+    use fss_reference::migration::{
+        MIGRATION_RECEIPT_FILENAME, MigrationRequest, migrate_v1_to_v2,
+    };
+    let mut f = Fixture::new("migrated-decision")?;
+    let free = f.ingest("released", 40)?;
+    let protected = f.ingest("active", 80)?;
+    f.hold("released", free, HoldState::Held)?;
+    f.hold("released", free, HoldState::Released)?;
+    f.hold("active", protected, HoldState::Held)?;
+    let first = adopt(&mut f, None)?;
+    assert!(first.affected_plan().is_some());
+    adopt(&mut f, Some(first.digest()))?;
+    let holds = list_holds(&f.deployment, &f.authority, &f.cx)?;
+    let policies = list_policies(&f.deployment, &f.authority, &f.cx)?;
+    let from = f.deployment.root().to_path_buf();
+    let to = f.directory.0.join("packed");
+    drop(f.deployment);
+    f.cx.drain_and_finalize();
+    let receipt = migrate_v1_to_v2(&MigrationRequest::new(&from, &to), &|| false)?;
+    fs::rename(&from, f.directory.0.join("offline"))?;
+    let before = snapshot(&to)?;
+    let cx = ReplayCx::from_context_authority_read_only(&f.authority, to.clone())?;
+    let held = inspect_holds(&to, &f.authority, limits(), &cx, &|| false);
+    let adopted = inspect_policies(&to, &f.authority, limits(), &cx, &|| false);
+    eprintln!(
+        "migrated decision reads {:?} {:?}",
+        held.as_ref().map(|r| r.read_usage),
+        adopted.as_ref().map(|r| r.read_usage)
+    );
+    let held = held?;
+    let adopted = adopted?;
+    assert_eq!(held.anchor, receipt.dest_v2_anchor);
+    assert_eq!(adopted.anchor, receipt.dest_v2_anchor);
+    assert_eq!(held.records, holds);
+    assert_eq!(adopted.records, policies);
+    assert_eq!(held.records.len(), 2);
+    for (original, restored) in holds.iter().zip(&held.records) {
+        assert_eq!(original.to_bytes(), restored.to_bytes());
+        assert_eq!(original.approval(), restored.approval());
+    }
+    assert_eq!(adopted.records.len(), 1);
+    assert_eq!(adopted.records[0].to_bytes(), policies[0].to_bytes());
+    assert_eq!(adopted.records[0].approval(), policies[0].approval());
+    check_allowances(&to, &f.authority, &cx, held.read_usage, adopted.read_usage)?;
+    assert_eq!(snapshot(&to)?, before);
+    let check_refused = || {
+        assert!(inspect_holds(&to, &f.authority, limits(), &cx, &|| false).is_err());
+        assert!(inspect_policies(&to, &f.authority, limits(), &cx, &|| false).is_err());
+    };
+    let proof = to.join(MIGRATION_RECEIPT_FILENAME);
+    fs::rename(&proof, f.directory.0.join("saved-proof"))?;
+    check_refused();
+    let mut changed = receipt.clone();
+    changed.source_v1_anchor.state_root = ContentDigest::sha256(b"unrelated authority");
+    changed.receipt_digest = changed.compute_digest()?;
+    fs::write(&proof, changed.to_json())?;
+    check_refused();
+    fs::rename(&proof, f.directory.0.join("changed-proof"))?;
+    fs::rename(f.directory.0.join("saved-proof"), &proof)?;
+    assert_eq!(snapshot(&to)?, before);
+    assert_eq!(
+        inspect_holds(&to, &f.authority, limits(), &cx, &|| false)?.records,
+        holds
+    );
+    cx.drain_and_finalize();
+    Ok(())
 }
 
 #[test]
@@ -103,32 +173,59 @@ fn exact_complete_allowance_succeeds_but_one_missing_byte_or_read_refuses() -> T
     let cx = read_cx(&f)?;
     let held = inspect_holds(f.deployment.root(), &f.authority, limits(), &cx, &|| false)?;
     let policies = inspect_policies(f.deployment.root(), &f.authority, limits(), &cx, &|| false)?;
+    check_allowances(
+        f.deployment.root(),
+        &f.authority,
+        &cx,
+        held.read_usage,
+        policies.read_usage,
+    )?;
+    assert_eq!(snapshot(f.deployment.root())?, before);
+    cx.drain_and_finalize();
+    Ok(())
+}
+
+fn check_allowances(
+    root: &Path,
+    authority: &ContextAuthority,
+    cx: &ReplayCx,
+    holds: RetainedReadUsage,
+    policies: RetainedReadUsage,
+) -> TestResult {
     for policy in [false, true] {
-        let usage = if policy {
-            policies.read_usage
-        } else {
-            held.read_usage
-        };
+        let usage = if policy { policies } else { holds };
         let mut exact = limits();
         exact.max_read_bytes = usize::try_from(usage.read_bytes)?;
         exact.max_read_objects = usize::try_from(usage.read_objects)?;
-        let run = |limit| -> bool {
+        let run = |limit, cancelled: &(dyn Fn() -> bool + Sync)| -> bool {
             if policy {
-                inspect_policies(f.deployment.root(), &f.authority, limit, &cx, &|| false).is_ok()
+                inspect_policies(root, authority, limit, cx, cancelled).is_ok()
             } else {
-                inspect_holds(f.deployment.root(), &f.authority, limit, &cx, &|| false).is_ok()
+                inspect_holds(root, authority, limit, cx, cancelled).is_ok()
             }
         };
-        assert!(run(exact));
+        let checkpoints = std::sync::atomic::AtomicUsize::new(0);
+        let counter = || checkpoints.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert!(run(exact, &|| {
+            counter();
+            false
+        }));
+        let last = checkpoints.swap(0, std::sync::atomic::Ordering::Relaxed) - 1;
+        assert!(last > 0);
+        assert!(!run(exact, &|| counter() == last));
         let mut short = exact;
         short.max_read_bytes -= 1;
-        assert!(!run(short), "final byte allowance must not replenish");
+        assert!(
+            !run(short, &|| false),
+            "final byte allowance must not replenish"
+        );
         short = exact;
         short.max_read_objects -= 1;
-        assert!(!run(short), "final read allowance must not replenish");
+        assert!(
+            !run(short, &|| false),
+            "final read allowance must not replenish"
+        );
     }
-    assert_eq!(snapshot(f.deployment.root())?, before);
-    cx.drain_and_finalize();
     Ok(())
 }
 

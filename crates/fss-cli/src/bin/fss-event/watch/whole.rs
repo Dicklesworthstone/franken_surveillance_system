@@ -119,13 +119,7 @@ impl Inputs {
         };
         // Keep the native preflight before any publication or output.
         if fusion.is_some() {
-            render_watch(
-                action,
-                &report,
-                deployment.current_anchor().commit_sequence,
-                None,
-                fusion.as_ref(),
-            )?;
+            render_watch(action, &report, deployment, None, fusion.as_ref())?;
         }
         let sequence = if report.health_diagnostic().is_some() {
             u64::MAX
@@ -248,13 +242,14 @@ fn plan(
 pub(super) fn render_watch(
     action: &WatchAction,
     report: &LongWatchReport,
-    sequence: u64,
+    source: &dyn RetainedSource,
     retention: Option<&HistoricalHealthRetention>,
     fusion: Option<&EventFusionReport>,
 ) -> RunResult<String> {
+    let commands = super::super::ReportCommands::new(source, &action.rerun);
     render(
-        action,
-        report.to_json(sequence, Some(&action.rerun))?,
+        &commands,
+        report.to_json(commands.sequence, commands.rerun)?,
         report.health_diagnostic(),
         retention,
         fusion,
@@ -264,13 +259,14 @@ pub(super) fn render_watch(
 pub(super) fn render_dwell(
     action: &WatchAction,
     report: &LongDwellReport,
-    sequence: u64,
+    source: &dyn RetainedSource,
     retention: Option<&HistoricalHealthRetention>,
     fusion: Option<&EventFusionReport>,
 ) -> RunResult<String> {
+    let commands = super::super::ReportCommands::new(source, &action.rerun);
     render(
-        action,
-        report.to_json(sequence, Some(&action.rerun))?,
+        &commands,
+        report.to_json(commands.sequence, commands.rerun)?,
         report.health_diagnostic(),
         retention,
         fusion,
@@ -278,13 +274,13 @@ pub(super) fn render_dwell(
 }
 
 fn render(
-    action: &WatchAction,
+    commands: &super::super::ReportCommands<'_>,
     native: String,
     diagnostic: Option<&HistoricalHealthDiagnostic>,
     retention: Option<&HistoricalHealthRetention>,
     fusion: Option<&EventFusionReport>,
 ) -> RunResult<String> {
     let native =
-        super::super::health::with_watch_diagnostic(native, diagnostic, retention, &action.rerun)?;
-    Ok(super::super::detector::with_fusion(native, fusion)?)
+        super::super::health::with_watch_diagnostic(native, diagnostic, retention, commands.rerun)?;
+    commands.finish(super::super::detector::with_fusion(native, fusion)?)
 }

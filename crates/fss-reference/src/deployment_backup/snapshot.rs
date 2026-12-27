@@ -352,6 +352,7 @@ fn snapshot_inner(
     let holds = crate::deletion::holds::verify_retained_hold_history(
         &ledger.snapshot,
         &ledger.batches,
+        None,
         io.cx(),
         |digest| {
             fss_publication::read_verified_with_io(

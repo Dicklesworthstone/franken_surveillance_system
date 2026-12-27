@@ -311,13 +311,7 @@ fn whole_preview_finds_both_camera_entries_beyond_the_short_window() -> Test {
     );
     let expected = format!(
         "{}\n",
-        streaming::render(
-            &action,
-            &native,
-            fixture.deployment.current_anchor().commit_sequence,
-            None,
-            fusion.as_ref(),
-        )?
+        streaming::render(&action, &native, &fixture.deployment, None, fusion.as_ref(),)?
     );
     let mut preview = Vec::new();
     run(&action, &mut preview)?;
@@ -382,13 +376,7 @@ fn whole_health_degraded_quiet_preview_preserves_diagnostics_and_blocks_derived_
     );
     let expected = format!(
         "{}\n",
-        streaming::render(
-            &action,
-            &native,
-            fixture.deployment.current_anchor().commit_sequence,
-            None,
-            fusion.as_ref(),
-        )?
+        streaming::render(&action, &native, &fixture.deployment, None, fusion.as_ref(),)?
     );
     let mut preview = Vec::new();
     run(&action, &mut preview)?;

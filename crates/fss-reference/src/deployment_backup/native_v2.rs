@@ -37,7 +37,8 @@ use fss_pack::{
     decode_sealed_footer, verify_record_slice,
 };
 use fss_projection_store::{
-    CanonicalBatchSource, MvccProjectionStore, PackStorePayloadResolver, ProjectionStore,
+    CanonicalBatchSource, MvccProjectionStore, PackStorePayloadResolver, ProjectionError,
+    ProjectionStore,
 };
 use fss_search::dbsp_provenance::LIVE_SEARCH_SUBDIR;
 
@@ -353,6 +354,9 @@ struct V2Inventory {
     boundary: Option<PackBoundaryRecord>,
     with_agent: bool,
     migrated_history: bool,
+    // A verified V1 migration can have ledger denials and an inspected,
+    // empty local tombstone directory. Its presence is part of custody.
+    tombstone_directory: bool,
     excluded_roots: BTreeSet<String>,
     rebuilt_derived_roots: BTreeSet<String>,
     key_recovery_requirements: BTreeSet<String>,
@@ -651,6 +655,7 @@ fn scan_v2_inventory(
         boundary,
         with_agent,
         migrated_history,
+        tombstone_directory: dirs_to_scan.iter().any(|name| name == "objects/tombstones"),
         excluded_roots,
         rebuilt_derived_roots,
         key_recovery_requirements,
@@ -1071,6 +1076,17 @@ impl RestoreReader<'_> {
         {
             return Err(BackupError::Corrupt("migration_receipt_basis"));
         }
+        if receipt.tombstones_migrated != 0
+            && (!manifest
+                .scope()
+                .supported_roots
+                .iter()
+                .any(|name| name == "objects/tombstones")
+                || !fs::symlink_metadata(self.root.join("objects/tombstones"))
+                    .is_ok_and(|meta| meta.is_dir()))
+        {
+            return Err(BackupError::RecoveryRequired("migration_tombstones"));
+        }
         let basis = VerifiedMigrationBasis::verify_batches(
             &history.genesis_anchor,
             &history.batches,
@@ -1203,7 +1219,14 @@ pub(crate) fn verify_restore_fence(
         check: &|| reader.check(),
     };
     verify_packed_restore(&inputs, layout, history, point, limits, &packs, &catalog)
-        .map(|(fence, _, _)| fence)
+        .map(|proof| proof.fence)
+}
+
+struct VerifiedRestore {
+    fence: RestoreFence,
+    deletion: DeletionIndex,
+    daemon: Option<DaemonHistory>,
+    migration: Option<VerifiedMigrationBasis>,
 }
 
 fn verify_packed_restore(
@@ -1214,7 +1237,7 @@ fn verify_packed_restore(
     limits: BackupLimits,
     packs: &OfflinePackInventory,
     catalog: &ReadonlyCatalogSnapshot,
-) -> Result<(RestoreFence, DeletionIndex, Option<DaemonHistory>)> {
+) -> Result<VerifiedRestore> {
     let metadata = |digest, maximum| {
         (reader.check)()?;
         if !packs
@@ -1269,7 +1292,12 @@ fn verify_packed_restore(
         return Err(BackupError::RecoveryRequired("restore_deletion"));
     }
     (reader.check)()?;
-    Ok((fence, deletion, manifest.daemon))
+    Ok(VerifiedRestore {
+        fence,
+        deletion,
+        daemon: manifest.daemon,
+        migration,
+    })
 }
 
 fn build_snapshot(
@@ -1490,7 +1518,7 @@ pub(super) fn v2_snapshot_with_agent(
     if first.migrated_history && (!has_receipt || restore_position.is_some()) {
         return Err(BackupError::RecoveryRequired("agent_migration_basis"));
     }
-    if restore_position.is_none() && has_receipt {
+    let migration = if restore_position.is_none() && has_receipt {
         let receipt_bytes = io.read_exact(
             &root.join(MIGRATION_RECEIPT_FILENAME),
             MAX_MIGRATION_RECEIPT_BYTES as u64,
@@ -1520,25 +1548,41 @@ pub(super) fn v2_snapshot_with_agent(
             {
                 return Err(BackupError::RecoveryRequired("agent_migration_owner"));
             }
-            let verified = VerifiedMigrationBasis::verify_batches(
-                &inspected.genesis_anchor,
-                &inspected.batches,
-                &receipt,
-                &|| io.check().is_err(),
-            );
-            io.check()?;
-            verified.map_err(|_| BackupError::Corrupt("agent_migration_basis"))?;
         }
-    }
+        // A deletion plan names its original V1 basis, even if the site never
+        // had an agent session. Authenticate that prefix before using it.
+        let verified = VerifiedMigrationBasis::verify_batches(
+            &inspected.genesis_anchor,
+            &inspected.batches,
+            &receipt,
+            &|| io.check().is_err(),
+        );
+        io.check()?;
+        let basis = verified.map_err(|_| {
+            BackupError::Corrupt(
+                if first.migrated_history || receipt.agent_files_verified != 0 {
+                    "agent_migration_basis"
+                } else {
+                    "migration_basis"
+                },
+            )
+        })?;
+        if receipt.tombstones_migrated != 0 && !first.tombstone_directory {
+            return Err(BackupError::RecoveryRequired("migration_tombstones"));
+        }
+        Some(basis)
+    } else {
+        None
+    };
 
     // Verify canonical deletion history and guard against rollback through deletion.
-    let (deletion, inherited) = if let Some(position) = restore_position {
+    let (deletion, inherited, migration) = if let Some(position) = restore_position {
         let reader = RestoreReader {
             root,
             read: &|path, size| io.read_exact(path, size),
             check: &|| io.check(),
         };
-        let (_, deletion, archived) = verify_packed_restore(
+        let verified = verify_packed_restore(
             &reader,
             &layout,
             &inspected,
@@ -1547,7 +1591,17 @@ pub(super) fn v2_snapshot_with_agent(
             &packs,
             &catalog,
         )?;
-        (deletion, archived)
+        (verified.deletion, verified.daemon, verified.migration)
+    } else if let Some(basis) = &migration {
+        let maximum =
+            MAX_DELETION_RECORD_BYTES.min(deployment_limits.spool_object_max_bytes as usize);
+        let deletion = DeletionIndex::from_native_batches_with_migration(
+            &inspected.batches,
+            basis,
+            |digest| packs.read_verified_object(digest, maximum, &catalog, Some(basis)),
+            || io.check(),
+        )?;
+        (deletion, None, migration)
     } else {
         let deletion = DeletionIndex::from_batches::<BackupError>(&inspected.batches, |digest| {
             packs.read_verified_object(
@@ -1557,7 +1611,7 @@ pub(super) fn v2_snapshot_with_agent(
                 None,
             )
         })?;
-        (deletion, None)
+        (deletion, None, None)
     };
     // A restore carries earlier history as evidence only. A daemon run in
     // the destination establishes a separate physical writer generation.
@@ -1662,6 +1716,7 @@ pub(super) fn v2_snapshot_with_agent(
 
     replay.verify_holds(
         &snapshot,
+        migration.as_ref(),
         deployment_limits.spool_object_max_bytes as usize,
         io,
     )?;
@@ -1685,6 +1740,7 @@ pub(super) fn v2_snapshot_with_agent(
         || first.search != second.search
         || first.boundary != second.boundary
         || first.migrated_history != second.migrated_history
+        || first.tombstone_directory != second.tombstone_directory
         || first.excluded_roots != second.excluded_roots
         || capture_histories()? != physical
     {
@@ -1716,11 +1772,7 @@ pub(super) fn v2_snapshot_with_agent(
     if standing_effects.is_some() {
         supported_roots.insert("effects/standing_alerts.fssj".to_owned());
     }
-    if first
-        .files
-        .iter()
-        .any(|f| f.path.starts_with("objects/tombstones/"))
-    {
+    if first.tombstone_directory {
         supported_roots.insert("objects/tombstones".to_owned());
     }
     if first.files.iter().any(|f| f.path.starts_with("state/")) {
@@ -1807,6 +1859,14 @@ pub(super) fn create_v2_tree(
     };
     for &rel in base_dirs {
         writer.ensure_directory(&root.join(rel), gate)?;
+    }
+    if manifest
+        .scope()
+        .supported_roots
+        .iter()
+        .any(|name| name == "objects/tombstones")
+    {
+        writer.ensure_directory(&root.join("objects/tombstones"), gate)?;
     }
     if for_restore
         && manifest
@@ -1937,8 +1997,9 @@ pub(super) fn append_v2_fence_and_rebuild(
                 MAX_MIGRATION_RECEIPT_BYTES,
             )
             .map_err(|_| BackupError::Corrupt("restore_migration_receipt"))?;
-            let basis = VerifiedMigrationBasis::verify(&ledger, &receipt, &|| false)
-                .map_err(|_| BackupError::Corrupt("restore_migration_basis"))?;
+            let basis = VerifiedMigrationBasis::verify(&ledger, &receipt, &|| gate().is_err());
+            gate()?;
+            let basis = basis.map_err(|_| BackupError::Corrupt("restore_migration_basis"))?;
             Some(Arc::new(basis))
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -1954,40 +2015,46 @@ pub(super) fn append_v2_fence_and_rebuild(
     };
     if ledger.head_anchor().commit_sequence > 0 {
         let budget = fss_pack::PackReadBudget::new(64 * 1024 * 1024);
+        let mut failure = None;
         ledger
             .visit_batches_range(1, ledger.head_anchor().commit_sequence, &mut |b| {
                 let mig = deletion_authority.migration_basis().cloned();
-                let _: std::result::Result<(), DeletionError> = deletion_authority
-                    .observe_verified_batch(
-                        b,
-                        |digest, max_len| {
-                            if pack_store
-                                .object_tombstone(&digest)
-                                .map_err(|_| DeletionError::RecordMismatch)?
-                                .is_some()
-                            {
-                                return Err(DeletionError::RecordMismatch);
-                            }
-                            let loc = pack_store
-                                .lookup(&digest)
-                                .map_err(|_| DeletionError::RecordMismatch)?
-                                .ok_or(DeletionError::RecordMismatch)?;
-                            if (loc.object_kind != PACK_KIND_METADATA
-                                && !(loc.object_kind == PACK_KIND_RAW_PAYLOAD
-                                    && mig.as_ref().is_some_and(|m| m.admits_metadata(digest))))
-                                || loc.len > max_len.min(MAX_DELETION_RECORD_BYTES) as u64
-                            {
-                                return Err(DeletionError::RecordMismatch);
-                            }
-                            pack_store
-                                .read_verified_with_budget(&digest, &budget)
-                                .map_err(|_| DeletionError::RecordMismatch)
-                        },
-                        || Ok(()),
-                    );
+                let result: Result<()> = deletion_authority.observe_verified_batch(
+                    b,
+                    |digest, max_len| {
+                        if pack_store
+                            .object_tombstone(&digest)
+                            .map_err(|_| DeletionError::RecordMismatch)?
+                            .is_some()
+                        {
+                            return Err(DeletionError::RecordMismatch.into());
+                        }
+                        let loc = pack_store
+                            .lookup(&digest)
+                            .map_err(|_| DeletionError::RecordMismatch)?
+                            .ok_or(DeletionError::RecordMismatch)?;
+                        if (loc.object_kind != PACK_KIND_METADATA
+                            && !(loc.object_kind == PACK_KIND_RAW_PAYLOAD
+                                && mig.as_ref().is_some_and(|m| m.admits_metadata(digest))))
+                            || loc.len > max_len.min(MAX_DELETION_RECORD_BYTES) as u64
+                        {
+                            return Err(DeletionError::RecordMismatch.into());
+                        }
+                        pack_store
+                            .read_verified_with_budget(&digest, &budget)
+                            .map_err(|_| DeletionError::RecordMismatch.into())
+                    },
+                    gate,
+                );
+                if let Err(error) = result {
+                    failure = Some(error);
+                    return Err(ProjectionError::InvalidRequest(
+                        "restore deletion replay refused",
+                    ));
+                }
                 Ok(())
             })
-            .map_err(|_| BackupError::Corrupt("restore_deletion_replay"))?;
+            .map_err(|_| failure.unwrap_or(BackupError::Corrupt("restore_deletion_replay")))?;
     }
 
     let native_resolver = PackStorePayloadResolver::new(&pack_store);

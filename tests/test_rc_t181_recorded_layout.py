@@ -1,4 +1,5 @@
-"""RC-T181. Installed recorded-file storage boundary. Set FSS_BIN to the package's fss."""
+"""RC-T181 and RC-T184. Installed recorded-file boundary. Set FSS_BIN to the package's fss."""
+import copy
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ MOVIES = (
 REFUSAL = "ERR-INGEST-RECORDED-LAYOUT-001"
 from scripts.verify_agent_reply import Rejected, strict_json
 from tests.installed_contract import InstalledContract
+from tests.recorded_replay import compare_replay, verify_imports
 
 sys.path.insert(0, str(REPO / "scripts/e2e"))
 try:
@@ -134,6 +136,7 @@ class RecordedLayout(unittest.TestCase):
 
     def record(self, root):
         inputs = []
+        reads = []
         for i, (_, _, zone, _) in enumerate(MOVIES):
             receipt = self.ingest(root, i)
             inputs.append(receipt["input_sha256"])
@@ -146,16 +149,94 @@ class RecordedLayout(unittest.TestCase):
                 args += ["--pixel-threshold", "12", "--threshold-sigma", "2",
                          "--min-region-pixels", "100", "--confirmation-hits", "2"]
             args += ["--first-segment", "0", "--segment-count", receipt["segment_count"] if i == 1 else "64"]
-            preview = json.loads(self.command("fss-event", *args).stdout)
+            reads.append(args[3:])
+            preview = strict_json(self.command("fss-event", *args).stdout)
             if i == 1:
                 args += ["--retain-coverage", preview["coverage"]["approval_digest"]]
             else:
                 args += ["--approve", preview["candidates"][0]["proposal_digest"]]
-            outcome = json.loads(self.command("fss-event", *args).stdout)
+            outcome = strict_json(self.command("fss-event", *args).stdout)
             self.assertEqual(outcome["published_count"], int(i != 1))
             for key in ("alert_authorized", "effects_authorized", "absence_certifiable"):
                 self.assertIs(outcome[key], False)
-        return inputs
+        return inputs, reads
+
+    def replay(self, root, reads):
+        before = fingerprint(root)
+        results = []
+        for args in reads:
+            wire = self.command("fss-event", "watch", "--root", root, *args).stdout
+            report = strict_json(wire)
+            self.assertEqual(report["published_count"], 0)
+            for key in ("alert_authorized", "effects_authorized", "absence_certifiable"):
+                self.assertIs(report[key], False)
+            results.append(report)
+        self.assertEqual(fingerprint(root), before)
+        return results
+
+    def check_other_previews(self, root, reads):
+        before = fingerprint(root)
+        args = ["watch", "--root", root, *reads[0]]
+        args[args.index("--segment-count") + 1] = "8"
+        short = self.command("fss-event", *args, "--max-read-objects", "1", code=1)
+        self.assertFalse(short.stdout)
+        self.assertIn(b"refusal_id=ERR-BUDGET-EXHAUSTED-001", short.stderr)
+        dwell = ["--dwell-for-ns", "200000000", "--dwell-max-gap-ns", "200000000"]
+        for mode, extra in (("recorded_dwell", dwell), ("long_watch", ["--stream-watch"]),
+                            ("long_dwell", [*dwell, "--stream-dwell"])):
+            wire = self.command("fss-event", *args, *extra).stdout
+            doc = strict_json(wire)
+            self.assertEqual(doc["format"], "fss." + mode + "_report.v1")
+            self.assertEqual(doc["publication_refusal_id"], REFUSAL)
+            self.assertEqual(doc["authority_sequence"], 14)
+            self.assertEqual(doc["candidate_count"], 2)
+            self.assertEqual(len(doc["candidates"]), 2)
+            for key in ("absence_certifiable", "alert_authorized", "corroborated"):
+                self.assertIs(doc[key], False)
+            self.assertNotIn(b"fss-event ", wire)
+            for candidate in doc["candidates"]:
+                self.assertIsNone(candidate["publish_command"])
+        self.assertEqual(fingerprint(root), before)
+
+    def restored_replay(self, root, native, reads, receipt, originals, films):
+        bundle = self.base / "backup"
+        destination = self.base / "restored"
+        source = fingerprint(native)
+
+        def backup(*args):
+            return strict_json(self.command("fss", "backup", *args, "--json").stdout)
+
+        flags = ["--root", native, "--bundle", bundle, "--allow-originals"]
+        plan = backup("plan", *flags)
+        self.assertFalse(bundle.exists())
+        self.assertEqual(plan["source_anchor"]["authorityRoot"], receipt["dest_v2_anchor"]["state_root"])
+        pin = plan["manifest_digest"]
+        self.assertEqual(plan["approval_digest"], pin)
+        create = backup("create", *flags, "--approve", pin)
+        self.assertEqual(fingerprint(native), source)
+        read = ["--bundle", bundle, "--allow-originals", "--approve", pin]
+        at_rest = fingerprint(bundle)
+        inspect = backup("inspect", *read)
+        restore = backup("restore", *read, "--root", destination)
+        for doc, status in ((plan, "planned"), (create, "created"), (inspect, "verified"), (restore, "restored")):
+            self.assertEqual((doc["manifest_digest"], doc["status"], doc["profile"]),
+                             (pin, status, "reference-native-v2"))
+            self.assertEqual(doc["source_anchor"], plan["source_anchor"])
+        self.assertEqual(fingerprint(bundle), at_rest)
+        fence = restore["restoration"]
+        # Neither source name nor the bundle remains available during the stopped read.
+        offline = self.base / "packed-offline"
+        native.rename(offline)
+        bundle.rename(self.base / "bundle-offline")
+        restored = self.replay(destination, reads)
+        rows = compare_replay(root, reads, receipt, originals, restored, fence)
+        self.assertEqual([row["common"] for row in rows], [row["common"] for row in films])
+        with self.assertRaises(ValueError):
+            compare_replay(root, reads, receipt, originals, restored)
+        self.assertFalse(native.exists())
+        self.assertEqual(fingerprint(offline), source)
+        offline.rename(native)
+        return dict(manifest=pin, site=fingerprint(destination), fence=fence["destination_anchor"], films=rows)
 
     def orientations(self, root, phase):
         before = fingerprint(root)
@@ -213,15 +294,47 @@ class RecordedLayout(unittest.TestCase):
 
     def test_three_movies_migrate_to_a_separate_authority(self):
         root, native = self.base / "recorded", self.base / "native"
-        inputs = self.record(root)
+        inputs, reads = self.record(root)
+        expected = [digest(self.options(root, i)[5].read_bytes()) for i in range(3)]
+        verify_imports(reads, inputs, expected)
+        with self.assertRaises(ValueError):
+            verify_imports(reads, list(reversed(inputs)), expected)
         before = fingerprint(root)
         p = self.command("fss", "migrate", "--from", root, "--to", native, "--json")
-        receipt = json.loads(p.stdout)
+        receipt = strict_json(p.stdout)
         self.assertTrue(receipt["semantic_equivalence_verified"])
-        self.assertEqual(receipt, json.loads((native / "migration_receipt.json").read_bytes()))
+        self.assertEqual(receipt, strict_json((native / "migration_receipt.json").read_bytes()))
         self.assertEqual(fingerprint(root), before)
         after = fingerprint(native)
         self.check_native_refusal(native)
+        originals = self.replay(root, reads)
+        offline = self.base / "offline"
+        root.rename(offline)
+        copies = self.replay(native, reads)
+        films = compare_replay(root, reads, receipt, originals, copies)
+        self.check_other_previews(native, reads)
+        self.assertEqual(fingerprint(native), after)
+        # A proof consumer must reject changed content even when all three JSON objects parse.
+        for path, value in (
+            (("absence_certifiable",), True), (("effects_authorized",), True),
+            (("candidates",), copies[0]["candidates"][:-1]),
+            (("candidates", 0, "publish_command"), "unavailable"),
+            (("coverage", "records", 0, "zones", 0, "witnesses", 0, "witness", "anchor", "authorityRoot"),
+             receipt["source_v1_anchor"]["state_root"]),
+        ):
+            altered = copy.deepcopy(copies)
+            cursor = altered[0]
+            for part in path[:-1]:
+                cursor = cursor[part]
+            cursor[path[-1]] = value
+            with self.assertRaises(ValueError):
+                compare_replay(root, reads, receipt, originals, altered)
+        with self.assertRaises(ValueError):
+            compare_replay(root, reads, receipt, originals, copies[:-1])
+        restored = self.restored_replay(root, native, reads, receipt, originals, films)
+        self.assertFalse(root.exists())
+        self.assertEqual(fingerprint(offline), before)
+        offline.rename(root)
         rows = self.orientations(native, "initial")
         search = native / "state/live_search"
         search.mkdir(parents=True)
@@ -230,8 +343,10 @@ class RecordedLayout(unittest.TestCase):
             f.write(b"incomplete")
         rows += self.orientations(native, "corrupt")
         self.assertEqual(len({r["root"] for r in rows}), 1)
+        self.assertEqual(rows[0]["root"], receipt["dest_v2_anchor"]["state_root"])
         self.assertEqual(fingerprint(root), before)
-        self.report(inputs=inputs, source=before, migrated=after, migration=receipt["receipt_digest"], views=rows)
+        self.report(inputs=inputs, source=before, migrated=after, migration=receipt["receipt_digest"],
+                    views=rows, films=films, restored=restored)
 
 
 if __name__ == "__main__":

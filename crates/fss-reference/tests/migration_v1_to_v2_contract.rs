@@ -51,6 +51,9 @@ mod mixed_native_deletion;
 #[path = "migration_v1_to_v2_contract/projection.rs"]
 mod projection;
 
+#[path = "migration_v1_to_v2_contract/recorded.rs"]
+mod recorded;
+
 #[path = "migration_v1_to_v2_contract/verified_basis.rs"]
 mod verified_basis;
 

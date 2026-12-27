@@ -9,7 +9,7 @@
 
 mod matroska;
 mod movie;
-pub(super) mod root_binding;
+pub(crate) mod root_binding;
 
 pub use matroska::RetainedMatroskaSelection;
 pub use movie::{MAX_MOVIE_ORIGIN_READ_BYTES, RetainedMovieSelection};
@@ -595,6 +595,7 @@ impl RetainedFileImport {
             .find(|b| b.batch_id == batch_id)
             .ok_or_else(|| invalid("completed import authority is absent"))?;
         let (import_root, manifest_digest) = completion_digests(batch, &hex)?;
+        deployment.check_recorded_completion(batch.new_anchor.commit_sequence)?;
         let bytes = deployment.read_object_bounded(
             manifest_digest,
             maximum_manifest_bytes.min(MAX_RETAINED_MANIFEST_BYTES),

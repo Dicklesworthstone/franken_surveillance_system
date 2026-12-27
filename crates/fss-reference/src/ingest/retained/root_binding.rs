@@ -250,7 +250,7 @@ fn verify_with_context(
 
 /// A current, canonical reachability claim must already exist at the consuming publication.
 /// Shared by the aggregate and its typed parts; returning the batch preserves its exact order.
-fn check_reachability<'a>(
+pub(crate) fn check_reachability<'a>(
     deployment: &'a dyn RetainedSource,
     slot: &SlotName,
     root: ContentDigest,

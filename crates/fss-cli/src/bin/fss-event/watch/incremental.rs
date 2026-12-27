@@ -300,7 +300,7 @@ pub(super) fn run(
             )?,
             report.health_diagnostic(),
             None,
-            &continuation,
+            Some(&continuation),
         )?)
     } else {
         None
@@ -552,7 +552,7 @@ fn run_completed_health(
         )?,
         Some(diagnostic),
         Some(&retained),
-        &continuation,
+        Some(&continuation),
     )?;
     let output = render(native)?;
     if let Some(path) = &action.report_out {
@@ -635,7 +635,7 @@ fn run_completed_fusion(
             )?,
             report.health_diagnostic(),
             None,
-            &continuation,
+            Some(&continuation),
         )?,
         Some(&fusion),
     )?;

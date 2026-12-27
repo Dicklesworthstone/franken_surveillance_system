@@ -97,17 +97,18 @@ impl ShortInputs {
         report: &CorroborationReport,
         proposal: &CorroborationReport,
         guard: Option<&calibration_coverage::CoverageGuard>,
-        sequence: u64,
+        source: &dyn RetainedSource,
         fusion: Option<&EventFusionReport>,
     ) -> RunResult<String> {
+        let commands = super::super::ReportCommands::new(source, &action.rerun);
         let records: Vec<_> = proposal.coverage().iter().collect();
         let coverage = match guard {
-            Some(guard) => guard.coverage_json(&action.rerun),
+            Some(guard) => guard.coverage_json(commands.rerun),
             None => super::super::coverage::render(
                 &records,
                 proposal.coverage_status(),
                 proposal.coverage_approval(),
-                &action.rerun,
+                commands.rerun,
             ),
         };
         let alert_hint = format!(
@@ -116,9 +117,9 @@ impl ShortInputs {
             quote(&action.site)
         );
         let json = report.to_json_with_coverage(
-            sequence,
-            Some(&action.rerun),
-            Some(&alert_hint),
+            commands.sequence,
+            commands.rerun,
+            commands.rerun.map(|_| alert_hint.as_str()),
             Some(&coverage),
         );
         // Pose provenance joins the report only when some camera has a pose, so reports without
@@ -146,6 +147,6 @@ impl ShortInputs {
             }
             None => json,
         };
-        Ok(super::super::detector::with_fusion(json, fusion)?)
+        commands.finish(super::super::detector::with_fusion(json, fusion)?)
     }
 }

@@ -93,7 +93,7 @@ fn with_diagnostics(
     report: String,
     diagnostics: &[CameraDiagnostic<'_>],
     retention: Option<&HistoricalHealthRetention>,
-    rerun: &str,
+    rerun: Option<&str>,
 ) -> RunResult<String> {
     let report = if diagnostics.is_empty() {
         report
@@ -330,7 +330,7 @@ pub(super) fn run(
             report.to_json(sequence, Some(&action.rerun))?,
             &diagnostics,
             maximal_retention.as_ref(),
-            &action.rerun,
+            Some(&action.rerun),
         )?;
         super::super::detector::with_fusion(preview, fusion.as_ref())?;
         selected.map(|diagnostic| (diagnostic.record_digest(), diagnostic.approval_digest()))
@@ -352,7 +352,7 @@ pub(super) fn run(
     let complete = render(
         action,
         &report,
-        deployment.current_anchor().commit_sequence,
+        deployment,
         retention.as_ref(),
         fusion.as_ref(),
     )?;
@@ -385,15 +385,16 @@ pub(super) fn revalidate_fusion_delivery(
 pub(super) fn render(
     action: &CorroborateAction,
     report: &LongCorroborationReport,
-    sequence: u64,
+    source: &dyn RetainedSource,
     retention: Option<&HistoricalHealthRetention>,
     fusion: Option<&EventFusionReport>,
 ) -> RunResult<String> {
+    let commands = super::super::ReportCommands::new(source, &action.rerun);
     let native = with_diagnostics(
-        report.to_json(sequence, Some(&action.rerun))?,
+        report.to_json(commands.sequence, commands.rerun)?,
         &camera_diagnostics(action, report)?,
         retention,
-        &action.rerun,
+        commands.rerun,
     )?;
-    Ok(super::super::detector::with_fusion(native, fusion)?)
+    commands.finish(super::super::detector::with_fusion(native, fusion)?)
 }

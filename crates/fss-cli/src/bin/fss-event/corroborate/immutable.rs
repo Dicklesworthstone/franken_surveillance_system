@@ -87,13 +87,7 @@ fn inspect(
     }
     let complete = if let Some(limits) = &action.streaming {
         let (report, fusion) = streaming::analyze(action, &source, limits, cx, scalar)?;
-        let json = streaming::render(
-            action,
-            &report,
-            source.current_anchor().commit_sequence,
-            None,
-            fusion.as_ref(),
-        )?;
+        let json = streaming::render(action, &report, &source, None, fusion.as_ref())?;
         // A health-degraded diagnostic is still a valid preview. Every original source and
         // capsule must remain intact; the publication gate applies only to derived advice.
         if fusion.is_some() {
@@ -165,7 +159,7 @@ fn short_preview(
         &report,
         &report,
         guard.as_ref(),
-        source.current_anchor().commit_sequence,
+        source,
         fusion.as_ref(),
     )?;
     // Include every original and supporting capsule in final custody, even when the

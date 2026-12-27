@@ -112,13 +112,7 @@ fn inspect(
         PreviewInputs::Whole(inputs) => {
             if let Some(limits) = &action.stream_watch {
                 let (report, fusion) = inputs.watch(action, &source, limits, cx, scalar)?;
-                let json = whole::render_watch(
-                    action,
-                    &report,
-                    source.current_anchor().commit_sequence,
-                    None,
-                    fusion.as_ref(),
-                )?;
+                let json = whole::render_watch(action, &report, &source, None, fusion.as_ref())?;
                 // Diagnostic previews remain readable when health blocks publication.
                 // Fusion and the publishing owner retain their stricter health gates.
                 report.revalidate_preview_source(&source, cx)?;
@@ -128,13 +122,7 @@ fn inspect(
                     "whole-recording dwell limits are missing",
                 ))?;
                 let (report, fusion) = inputs.dwell(action, &source, limits, cx, scalar)?;
-                let json = whole::render_dwell(
-                    action,
-                    &report,
-                    source.current_anchor().commit_sequence,
-                    None,
-                    fusion.as_ref(),
-                )?;
+                let json = whole::render_dwell(action, &report, &source, None, fusion.as_ref())?;
                 report.revalidate_preview_source(&source, cx)?;
                 json
             }
@@ -160,12 +148,7 @@ fn inspect(
                     (None, _) => None,
                     _ => return Err(EventFusionError::Scope.into()),
                 };
-                let json = render_short_dwell(
-                    action,
-                    &report,
-                    source.current_anchor().commit_sequence,
-                    fusion.as_ref(),
-                )?;
+                let json = render_short_dwell(action, &report, &source, fusion.as_ref())?;
                 report.revalidate_derived_source(&source, cx)?;
                 json
             } else {
@@ -185,13 +168,7 @@ fn inspect(
                     (None, _) => None,
                     _ => return Err(EventFusionError::Scope.into()),
                 };
-                let json = render_short_watch(
-                    action,
-                    &report,
-                    &report,
-                    source.current_anchor().commit_sequence,
-                    fusion.as_ref(),
-                )?;
+                let json = render_short_watch(action, &report, &report, &source, fusion.as_ref())?;
                 report.revalidate_derived_source(&source, cx)?;
                 json
             }

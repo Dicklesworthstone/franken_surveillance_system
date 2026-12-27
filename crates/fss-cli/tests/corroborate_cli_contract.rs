@@ -259,6 +259,67 @@ fn published_event(name: &str) -> TestResult<(OwnedDirectory, String, String)> {
 }
 
 #[test]
+fn migrated_previews_preserve_two_camera_evidence_and_offer_no_publication() -> TestResult {
+    use fss_reference::migration::{MigrationRequest, migrate_v1_to_v2};
+    let directory = OwnedDirectory::new("packed-pair")?;
+    let pair = Pair {
+        east: import(&directory, Motion::Right, "sensor:east", Some(ON_TIME))?,
+        west: import(&directory, Motion::Left, "sensor:west", Some(ON_TIME))?,
+        west_ground: MIRROR,
+        zone: DOOR,
+        time_gate_ns: "250000000",
+    };
+    let root = directory.root();
+    let preview = corroborate(&root, &pair, &[])?;
+    success(&preview);
+    let proposal = json_field(&preview, "proposal_digest")?;
+    let fresh = directory.0.join("fresh");
+    migrate_v1_to_v2(&MigrationRequest::new(&root, &fresh), &|| false)?;
+    let published = corroborate(&root, &pair, &["--approve", &proposal])?;
+    success(&published);
+    let retained = directory.0.join("retained");
+    migrate_v1_to_v2(&MigrationRequest::new(&root, &retained), &|| false)?;
+    fs::rename(&root, directory.0.join("offline"))?;
+    for (copy, status, original) in [
+        (&fresh, "prepared", &preview),
+        (&retained, "already_published", &published),
+    ] {
+        let report = corroborate(copy, &pair, &[])?;
+        success(&report);
+        for field in ["proposal_digest", "authority_sequence", "event_id"] {
+            assert_eq!(json_field(&report, field)?, json_field(original, field)?);
+        }
+        assert_eq!(json_field(&report, "status")?, status);
+        assert_eq!(json_field(&report, "published_count")?, "0");
+        assert_eq!(json_field(&report, "alert_prepared")?, "false");
+        assert_eq!(json_field(&report, "alert_command")?, "null");
+        assert_eq!(json_field(&report, "publish_command")?, "null");
+        assert_eq!(
+            occurrences(&report, "\"failure_domain\":\"recorded-sensor:"),
+            2
+        );
+        let stream = corroborate(copy, &pair, &["--stream-corroborate"])?;
+        success(&stream);
+        assert_eq!(
+            json_field(&stream, "format")?,
+            "fss.long_corroboration_report.v1"
+        );
+        for output in [&report, &stream] {
+            assert_eq!(
+                json_field(output, "publication_refusal_id")?,
+                "ERR-INGEST-RECORDED-LAYOUT-001"
+            );
+            assert_eq!(occurrences(output, "fss-event "), 0);
+        }
+        let refused = corroborate(copy, &pair, &["--approve", &proposal])?;
+        assert!(!refused.status.success());
+        assert_eq!(refusal(&refused), "ERR-INGEST-RECORDED-LAYOUT-001");
+        assert_eq!(corroborate(copy, &pair, &[])?.stdout, report.stdout);
+    }
+    Ok(())
+}
+
+#[test]
 fn two_sensors_entering_one_zone_yield_one_corroborated_event_and_policy_prepare_alert()
 -> TestResult {
     let directory = OwnedDirectory::new("corroborated")?;

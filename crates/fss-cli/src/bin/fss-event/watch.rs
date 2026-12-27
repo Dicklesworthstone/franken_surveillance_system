@@ -735,7 +735,7 @@ fn run_streaming_watch(
         whole::render_watch(
             action,
             &report,
-            deployment.current_anchor().commit_sequence,
+            deployment,
             retention.as_ref(),
             fusion.as_ref(),
         )?
@@ -865,21 +865,11 @@ fn run_with(
         };
         // Admit the entire native report plus advice before any publication or export.
         // Fusion admission forbids authority writes; ordinary dwell publication is unchanged.
-        render_short_dwell(
-            action,
-            &report,
-            deployment.current_anchor().commit_sequence,
-            fusion.as_ref(),
-        )?;
+        render_short_dwell(action, &report, deployment, fusion.as_ref())?;
         if !action.approvals.is_empty() {
             report.publish(deployment, &action.approvals, cx)?;
         }
-        let json = render_short_dwell(
-            action,
-            &report,
-            deployment.current_anchor().commit_sequence,
-            fusion.as_ref(),
-        )?;
+        let json = render_short_dwell(action, &report, deployment, fusion.as_ref())?;
         if fusion.is_some() {
             report.revalidate_derived_source(deployment, cx)?;
             cx.checkpoint("event_fusion:dwell_delivery")?;
@@ -938,13 +928,7 @@ fn run_with(
         None
     };
     let proposal = reproposed.as_ref().unwrap_or(&report);
-    let json = render_short_watch(
-        action,
-        &report,
-        proposal,
-        deployment.current_anchor().commit_sequence,
-        fusion.as_ref(),
-    )?;
+    let json = render_short_watch(action, &report, proposal, deployment, fusion.as_ref())?;
     if fusion.is_some() {
         report.revalidate_derived_source(deployment, cx)?;
         cx.checkpoint("event_fusion:watch_delivery")?;
@@ -961,27 +945,29 @@ fn render_short_watch(
     action: &WatchAction,
     report: &WatchReport,
     proposal: &WatchReport,
-    sequence: u64,
+    source: &dyn RetainedSource,
     fusion: Option<&EventFusionReport>,
 ) -> RunResult<String> {
+    let commands = super::ReportCommands::new(source, &action.rerun);
     let coverage = super::coverage::render(
         &[proposal.coverage()],
         proposal.coverage_status(),
         proposal.coverage_approval(),
-        &action.rerun,
+        commands.rerun,
     );
-    let native = report.to_json_with_coverage(sequence, Some(&action.rerun), Some(&coverage));
-    Ok(super::detector::with_fusion(native, fusion)?)
+    let native = report.to_json_with_coverage(commands.sequence, commands.rerun, Some(&coverage));
+    commands.finish(super::detector::with_fusion(native, fusion)?)
 }
 
 fn render_short_dwell(
     action: &WatchAction,
     report: &DwellReport,
-    sequence: u64,
+    source: &dyn RetainedSource,
     fusion: Option<&EventFusionReport>,
 ) -> RunResult<String> {
-    Ok(super::detector::with_fusion(
-        report.to_json(sequence, Some(&action.rerun))?,
+    let commands = super::ReportCommands::new(source, &action.rerun);
+    commands.finish(super::detector::with_fusion(
+        report.to_json(commands.sequence, commands.rerun)?,
         fusion,
     )?)
 }
@@ -1070,7 +1056,7 @@ fn run_streaming(
         whole::render_dwell(
             action,
             &report,
-            deployment.current_anchor().commit_sequence,
+            deployment,
             retention.as_ref(),
             fusion.as_ref(),
         )?
@@ -1158,13 +1144,7 @@ fn run_immutable_ignore_preview(action: &WatchAction, out: &mut impl Write) -> R
             (None, _) => None,
             _ => return Err(EventFusionError::Scope.into()),
         };
-        let json = render_short_watch(
-            action,
-            &report,
-            &report,
-            source.current_anchor().commit_sequence,
-            fusion.as_ref(),
-        )?;
+        let json = render_short_watch(action, &report, &report, &source, fusion.as_ref())?;
         report.revalidate_derived_source(&source, &cx)?;
         let json = format!("{json}\n");
         if json.len() > super::MAX_ANALYSIS_REPORT_BYTES {

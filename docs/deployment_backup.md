@@ -312,6 +312,35 @@ of 16 times the data limit plus four 32 MiB manifest allowances. The
 ordinary migration and destination comparison have separate bounds,
 including 64 MiB per agent file and directory depth 32.
 
+## Recordings with holds and deletions
+
+An approved hold, policy change or completed deletion can refer to the
+original V1 storage state. The first backup of a migration verifies the
+complete prefix named by `migration_receipt.json`. It reconstructs the
+original state at each relevant decision and checks it against the
+corresponding V2 batch. A matching sequence number alone is insufficient.
+The check also runs on the restored history before a later backup. The
+ordinary approval rules apply to subsequent transactions. If deletion
+replay fails, restoration stops before activation.
+
+The migration receipt counts the larger of the logical and physical
+deletion totals. When there are deletions, migration now preserves the
+inspected `objects/tombstones` directory even if it was empty. Backup
+includes this directory in its existing list of supported roots. A
+positive count and a missing directory can also indicate a damaged copy.
+Keep that copy offline. Preserve the original and any newer history.
+If the stopped original is still authoritative, verify it and repeat
+the transfer into a fresh directory. Never create an empty directory to
+make an uncertain copy appear complete. An older executable may refuse
+the new scope. Use a matching reader to inspect or restore the bundle.
+
+The [recorded migration tests](../crates/fss-reference/tests/migration_v1_to_v2_contract/recorded.rs)
+exercise a held JPEG, a deleted peer, permission refusal, absent proof,
+damaged payload and a second backup. The [retention tests](../crates/fss-reference/tests/retention_cohort_contract/inspection.rs)
+compare active and released holds and two adopted policy generations
+with the original records. A successful read grants no publication or
+deletion authority.
+
 ## Reviewing a plan with the unified CLI
 
 Quiesce the site. Choose a private, new bundle directory outside the source tree.
