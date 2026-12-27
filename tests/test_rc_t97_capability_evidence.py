@@ -21,6 +21,38 @@ from scripts import capability_evidence as audit  # noqa: E402
 
 
 class CatalogSnapshotTests(unittest.TestCase):
+    def test_package_identity_is_separate_from_the_recorded_diagnostic_build(self):
+        recorded, _, _ = audit.load_inventory(ROOT)
+        original = audit.encode(recorded)
+        self.assertEqual(audit.check_live_index(recorded, recorded, None), recorded["buildProvenance"])
+        for mode, binding in (("git_checkout", "clean_git"), ("archive_snapshot", "clean_archive")):
+            source = dict(clean_tree=True, source_kind=mode, manifest_root_sha256=audit.digest(b"manifest"))
+            if mode == "git_checkout":
+                source.update(git_commit_sha="a" * 40, git_tree_sha256="b" * 40)
+            identity = dict(recorded["buildProvenance"], clean_tree=True,
+                            source_mode=mode, binding_status=binding,
+                            git_commit_sha=source.get("git_commit_sha"),
+                            git_tree_sha256=source.get("git_tree_sha256"),
+                            manifest_root_sha256=source["manifest_root_sha256"],
+                            admission_receipt_sha256=audit.TREE.build_env_vars(source)["FSS_BUILD_ADMISSION_DIGEST"])
+            live = dict(recorded, buildProvenance=identity)
+            self.assertEqual(audit.check_live_index(recorded, live, source), identity)
+            for key in (*identity, "notRegistered"):
+                bad = dict(identity)
+                bad[key] = 1 if key == "clean_tree" else "different"
+                with self.subTest(mode=mode, key=key), self.assertRaises(ValueError):
+                    audit.check_live_index(recorded, dict(live, buildProvenance=bad), source)
+            for bad_source in [None, dict(source, clean_tree=False),
+                               dict(source, manifest_root_sha256=audit.digest(b"older"))]:
+                with self.assertRaises(ValueError):
+                    audit.check_live_index(recorded, live, bad_source)
+            for bad_live in (recorded, dict(live, qualified=["not-qualified"]),
+                             dict(live, implemented=live["implemented"][:-1]),
+                             dict(live, buildProvenance=dict(reversed(identity.items())))):
+                with self.assertRaises(ValueError):
+                    audit.check_live_index(recorded, bad_live, source)
+            self.assertEqual(audit.encode(recorded), original)
+
     def test_changed_claims_refuse_even_with_a_consistent_inner_digest(self):
         public = audit.decode((ROOT / audit.INDEX).read_bytes())
         original, _, _ = audit.load_inventory(ROOT)

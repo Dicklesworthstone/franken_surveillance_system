@@ -17,7 +17,8 @@ Verifies (Python 3 stdlib only, zero external dependencies):
    - Every `native/objects/<sha256>.(json|txt)` reference resolves on disk with an exact
      SHA-256 digest match.
 2. `website/public/capabilities.json`:
-   - Matches live `fss capabilities --json` output verbatim with zero claim inflation.
+   - Checks the complete diagnostic catalog and its exact byte digest. For packaged
+     builds, verifies the live identity against this clean source and all catalog bytes.
    - Verifies retained qualification proof receipt pointers and SHA-256 digests.
 """
 
@@ -291,11 +292,22 @@ def verify_capabilities_json() -> tuple[list[str], dict[str, object]]:
         errors.append(f"`fss capabilities --json` failed ({type(exc).__name__})")
         return errors, {}
 
-    recorded_caps = doc.get("capabilities")
-    if not catalog.same_json(recorded_caps, live_caps):
-        errors.append("website/public/capabilities.json `capabilities` differs from live `fss capabilities --json`")
-    if doc.get("capabilities_sha256") != sha256_prefixed(live_raw.encode("utf-8")):
-        errors.append("website/public/capabilities.json `capabilities_sha256` disagrees with live output digest")
+    # A recorded build cannot contain the commit that includes its own bytes.
+    # Pin the diagnostic document as published, then check the live binary
+    # under its independently observed source identity. All other bytes agree.
+    binding = None
+    try:
+        index, _, _ = catalog.load_inventory(ROOT)
+        catalog.checked_index(doc, index["version"], index["buildProvenance"]["toolchain_channel"])
+        catalog.require(catalog.encode(doc["capabilities"]) == catalog.encode(index), "recorded_index")
+        admission = None
+        if not catalog.same_json(live_caps["buildProvenance"], index["buildProvenance"]):
+            admission = catalog.TREE.check_tree(ROOT, require_clean=True, verify_manifest_contents=True)
+        binding = catalog.check_live_index(index, live_caps, admission)
+        catalog.require(live_raw.encode("utf-8") == catalog.encode(live_caps), "noncanonical_index")
+    except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as exc:
+        reason = str(exc) if type(exc) is ValueError and str(exc).isidentifier() else type(exc).__name__
+        errors.append(f"website/public/capabilities.json failed catalog or build identity verification ({reason})")
 
     badge = doc.get("badge_summary") or {}
     if not isinstance(badge, dict):
@@ -351,6 +363,9 @@ def verify_capabilities_json() -> tuple[list[str], dict[str, object]]:
 
     stats = {
         "fss_binary": str(fss_bin),
+        "build_provenance": binding,
+        "recorded_catalog_sha256": doc.get("capabilities_sha256"),
+        "live_catalog_sha256": sha256_prefixed(live_raw.encode("utf-8")),
         "status": live_status,
         "qualified_count": len(live_qualified),
         "implemented_count": len(live_caps.get("implemented") or []),
@@ -389,7 +404,7 @@ def main(argv: list[str] | None = None) -> int:
             f"0 accidental refusals, {len(native_stats['intentional_safety_refusals'])} intentional safety refusals preserved, "
             f"{native_stats['pulse_ok_calls']} pulse ok, {native_stats['decision_diff_ok_calls']} decision_diff ok, "
             f"{native_stats['verified_retained_objects']} retained objects SHA-256 verified); "
-            f"capabilities.json synced verbatim with live `fss capabilities --json` "
+            f"capabilities.json matches live `fss capabilities --json` under verified build identity "
             f"(implemented={cap_stats['implemented_count']}, qualified={cap_stats['qualified_count']}, "
             f"proof_receipts={cap_stats['verified_proof_receipts']})."
         )

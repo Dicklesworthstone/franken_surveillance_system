@@ -114,9 +114,15 @@ class TestSixSurfaceStatusHonesty(unittest.TestCase):
         self.assertEqual(live_caps["qualified"], [])
         errors, stats = vws.verify_capabilities_json()
         self.assertEqual(errors, [], f"verify_capabilities_json failed: {errors}")
+        public = vws.catalog.decode(vws.CAPABILITIES_JSON.read_bytes())
+        expected = dict(public["capabilities"], buildProvenance=live_caps["buildProvenance"])
+        self.assertEqual(proc.stdout.removesuffix("\n").encode(), vws.catalog.encode(expected))
+        self.assertEqual(stats["build_provenance"], live_caps["buildProvenance"])
+        self.assertEqual(stats["recorded_catalog_sha256"], public["capabilities_sha256"])
+        self.assertEqual(stats["live_catalog_sha256"], vws.catalog.digest(vws.catalog.encode(expected)))
         _emit_jsonl(
             "test_2_live_fss_capabilities",
-            "verbatim_match",
+            "verified_identity_and_exact_catalog",
             "pass",
             f"fss_bin={fss_bin} implemented={stats['implemented_count']} qualified=0",
             _sha256_bytes(fss_bin.read_bytes()),

@@ -188,6 +188,24 @@ def observe(binary: Path, directory: str, command: list[str], deadline: int, cei
     return decode(raw), measurement
 
 
+def check_live_index(index: dict, live: dict, admission: dict | None) -> dict:
+    """Compare to a checked diagnostic catalog, binding every field of a packaged build."""
+    identity = live["buildProvenance"]
+    require(isinstance(identity, dict) and set(identity) == set(index["buildProvenance"]),
+            "unknown_identity_fields")
+    if admission is None:
+        require(same_json(identity, index["buildProvenance"]), "diagnostic_binding")
+        expected = index
+    else:
+        require(admission.get("clean_tree") is True, "snapshot_unadmitted")
+        package_cli.check_provenance(admission, {"fss": identity})
+        for key in ("package_version", "toolchain_channel"):
+            require(identity[key] == index["buildProvenance"][key], "version_mismatch")
+        expected = dict(index, buildProvenance={k: identity[k] for k in index["buildProvenance"]})
+    require(encode(live) == encode(expected), "different_index")
+    return identity
+
+
 def audit(package: Path, source: Path, diagnostic_pin: str | None, report: dict) -> None:
     source = source.resolve(strict=True)
     package = package.resolve(strict=True)
@@ -209,16 +227,7 @@ def audit(package: Path, source: Path, diagnostic_pin: str | None, report: dict)
     deadline = time.monotonic_ns() + MAX_SECONDS * 1_000_000_000
     with tempfile.TemporaryDirectory(prefix="fss-capability-index-") as directory:
         live, index_measurement = observe(binary, directory, ["capabilities", "--json"], deadline, INDEX_LIMIT)
-        identity = live["buildProvenance"]
-        require(set(identity) == set(index["buildProvenance"]), "unknown_identity_fields")
-        if admission is None:
-            require(same_json(identity, index["buildProvenance"]), "diagnostic_binding")
-        else:
-            package_cli.check_provenance(admission, {"fss": identity})
-            for key in ("package_version", "toolchain_channel"):
-                require(identity[key] == index["buildProvenance"][key], "version_mismatch")
-        expected = dict(index, buildProvenance=identity)
-        require(encode(live) == encode(expected), "different_index")
+        identity = check_live_index(index, live, admission)
         report.update(buildProvenance=identity, index=index_measurement)
         report["semanticDigest"] = digest(encode({k: v for k, v in live.items() if k != "buildProvenance"}))
         rows = []
