@@ -825,6 +825,40 @@ The standard views are `pulse`, `brief`, `case`, `forensic`, `operation`, `hando
 omission, and available for priced hydration. CLI, Rust API, MCP, TUI, reports, and future desktop
 or mobile surfaces render the same operation/view registries and may not redefine them.
 
+### Keeping local operational notes
+
+Use a private directory on a local filesystem with file locking. Its parent
+must exist. A note stays advisory even if many searches return it.
+
+```bash
+fss memory store --root ./notes --id lens-1 --subject north --claim 'Check for glare at dusk' --json
+fss memory query --root ./notes --subject north --json
+fss memory invert --root ./notes --id lens-1 --reason 'The window has moved' --json
+```
+
+Store assigns the host clock once. An identical retry with the same ID reuses
+that time and preserves any inversion. For replay, supply integer nanoseconds
+with `--now-ns` on store or query. Changing an input or inversion reason
+conflicts. A different note needs a new ID. Keep sensitive material out of
+these commands. `reconcile --observed` compares a caller's assertion. It
+cannot verify an observation, change policy, or grant an effect.
+
+Readers check every line of `agent/memory/operational_memory.jsonl` before
+returning results. Allow at most 4 MiB, 8,192 lines, 64 KiB per line including
+LF, and 4,096 distinct notes. A query or comparison returns at most 256
+eligible notes and 1 MiB of JSON. Narrow the subject if the output would
+exceed a limit. Notes outside their time window contribute to
+`outsideValidity`. An empty query never proves an event was absent.
+
+Stop older writers before upgrading. Exact legacy rows can precede linked
+v2 entries. Their original digest covered only ID, subject, claim and time.
+Review older decay and inversion fields against a trusted copy. Keep
+`journalHead` separately if you need to detect a replaced or rolled-back
+history. If a writer is busy, wait and repeat the same command. If a write
+was interrupted, preserve the file, compare the tail and head with the last
+confirmed receipt and restore a verified copy if validation fails. Never
+append past a partial line.
+
 ### Previewing session cancellation
 
 Use the absolute deployment path, the retained session ID and its owner principal.

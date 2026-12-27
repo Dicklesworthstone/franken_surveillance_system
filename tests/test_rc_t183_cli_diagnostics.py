@@ -209,18 +209,26 @@ class Diagnostics(unittest.TestCase):
         invert = ("invert", "--id", "memory:note", "--reason", "moved")
         self.out.touch()
         err = "ERR-MEMORY-APPEND-001"
-        self.refused("memory", *store, "--root", self.out, error=err,
-                     effect=True, recovery=RECONCILE)
+        self.refused("memory", *store, "--root", self.out, error=err)
         self.invoke("memory", *store, "--root", self.site, "--json", writes=True)
         journal = self.site / "agent/memory/operational_memory.jsonl"
         if os.name == "posix" and os.geteuid() != 0:
             journal.chmod(0o400)
             try:
-                self.refused("memory", *invert, "--root", self.site, error=err,
-                             effect=True, recovery=RECONCILE)
+                self.refused("memory", *invert, "--root", self.site, error=err)
             finally:
                 journal.chmod(0o600)
         self.invoke("memory", *invert, "--root", self.site, "--json", writes=True)
+        if os.name == "posix":
+            # A real partial append requires reconciliation. An open
+            # refusal above has not started writing a memory record.
+            before = journal.read_bytes()
+            out, diagnostics = self.invoke("memory", "store", "--root", self.site,
+                "--id", "memory:second", "--subject", "birds", "--claim", "flew",
+                "--json", code=1, file_limit=len(before)+9, writes=True)
+            self.assertFalse(diagnostics)
+            self.check(out, "memory", err, RUNTIME, 1, RECONCILE, effect=True)
+            self.assertEqual(journal.read_bytes()[:-9], before)
         journal.write_bytes(b'{"memoryId":"private-note"')
         for args in (("query",), invert, ("reconcile", "--subject", "birds", "--observed", "flew")):
             with self.subTest(verb=args[0]):

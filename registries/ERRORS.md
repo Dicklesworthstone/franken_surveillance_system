@@ -607,6 +607,12 @@ operation states rather than generic errors.
 | `ERR-EVIDENCE-MERKLE-MISMATCH-001` | report block inventory disagrees with the verified payloads | check the exact original export and regenerate the complete report under a new approval |
 | `ERR-MEMORY-READ-001` | operational memory journal read or decoding failed | check read access and journal integrity. Preserve the original |
 | `ERR-MEMORY-APPEND-001` | the requested memory append could not be confirmed | reconcile the journal and requested memory ID before any retry |
+| `ERR-MEMORY-DUPLICATE-CONFLICT-001` | a stored identity has different input fields or an earlier inversion reason | query the original, then repeat the same operation or use a fresh ID for a different note |
+| `ERR-MEMORY-NOT-FOUND-001` | inversion has no corresponding stored note | check the memory root and ID |
+| `ERR-MEMORY-INVALID-INPUT-001` | a local advisory field failed validation | check the ID, text and decay limits and omit private material |
+| `ERR-MEMORY-BUDGET-EXCEEDED-001` | the complete history or requested projection exceeds a bound | use a narrower query or preserve an oversized journal for offline review |
+| `ERR-MEMORY-CLOCK-001` | no usable clock observation for advisory time | check the clock or supply an explicit replay time for store or query |
+| `ERR-MEMORY-LOCKED-001` | another operation holds the journal | wait for that operation to finish and retry the identical request |
 | `ERR-STATUS-UNREADABLE-001` | `fss status --root`: a required status input (`LAYOUT`, a journal, a capsule metadata object, or the agent handoff publication directory) cannot be read; no inventory is printed | restore read access to the deployment root, then rerun the read-only status |
 | `ERR-STATUS-CORRUPT-001` | `fss status --root`: committed history, a capsule metadata object, a capsule identity, or a published agent handoff (tampered, broken, mis-slotted, or foreign to the site lineage) failed verification; no inventory is printed | run `fss doctor --json --root <dir>` and follow its recovery affordances; never repair through status |
 | `ERR-STATUS-OVER-BUDGET-001` | `fss status --root`: a journal, object, stream, capsule, metadata, handoff, or output bound was exceeded; the read is refused and no count is ever a total from a partial replay | raise `--max-journal-bytes` within its ceiling or inspect a narrower root; never retry unchanged |

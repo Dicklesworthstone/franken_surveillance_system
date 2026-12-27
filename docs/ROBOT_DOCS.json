@@ -2067,6 +2067,36 @@
       "id": "ERR-MEMORY-APPEND-001"
     },
     {
+      "description": "the complete history or requested projection exceeds a bound",
+      "guidance": "use a narrower query or preserve an oversized journal for offline review",
+      "id": "ERR-MEMORY-BUDGET-EXCEEDED-001"
+    },
+    {
+      "description": "no usable clock observation for advisory time",
+      "guidance": "check the clock or supply an explicit replay time for store or query",
+      "id": "ERR-MEMORY-CLOCK-001"
+    },
+    {
+      "description": "a stored identity has different input fields or an earlier inversion reason",
+      "guidance": "query the original, then repeat the same operation or use a fresh ID for a different note",
+      "id": "ERR-MEMORY-DUPLICATE-CONFLICT-001"
+    },
+    {
+      "description": "a local advisory field failed validation",
+      "guidance": "check the ID, text and decay limits and omit private material",
+      "id": "ERR-MEMORY-INVALID-INPUT-001"
+    },
+    {
+      "description": "another operation holds the journal",
+      "guidance": "wait for that operation to finish and retry the identical request",
+      "id": "ERR-MEMORY-LOCKED-001"
+    },
+    {
+      "description": "inversion has no corresponding stored note",
+      "guidance": "check the memory root and ID",
+      "id": "ERR-MEMORY-NOT-FOUND-001"
+    },
+    {
       "description": "operational memory journal read or decoding failed",
       "guidance": "check read access and journal integrity. Preserve the original",
       "id": "ERR-MEMORY-READ-001"

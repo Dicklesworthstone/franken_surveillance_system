@@ -99,8 +99,7 @@ impl OwnedTempDir {
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let dir =
             std::env::temp_dir().join(format!("fss-rc-t13-{tag}-{}-{seq}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir)?;
+        fs::create_dir(&dir)?;
         Ok(Self(dir))
     }
 }
@@ -578,6 +577,56 @@ fn rc_t13_operational_memory_remembered_never_overrides_observed_and_decays() ->
     assert!(!pack.selected_rows.is_empty());
     assert!(!pack.grants_effect_authority);
     pack.compression_receipt.validate()?;
+    let pin = |bytes: &[u8]| -> TestResult<ContentDigest> {
+        let reply = parse_mcp_reply(std::str::from_utf8(bytes)?)?;
+        let head = reply
+            .object()
+            .and_then(|o| o.get("journalHead")?.text())
+            .ok_or("missing head")?;
+        Ok(ContentDigest::parse(head)?)
+    };
+    assert_eq!(pack.anchor.commit_sequence, 3);
+    assert_eq!(pack.anchor.state_root, pin(&inj_store.stdout)?);
+    assert!(!pack.certifies_physical_absence);
+    assert!(!pack.mutates_policy_or_truth);
+    for row in &pack.selected_rows {
+        if row.memory_id == "mem:inj:1" {
+            assert_eq!(row.recorded_at_anchor_seq, 3);
+            assert_eq!(row.recorded_at_anchor_digest, pack.anchor.state_root);
+            assert!(row.tainted);
+        } else {
+            assert_eq!(row.memory_id, "mem:driveway:1");
+            assert_eq!(row.recorded_at_anchor_seq, 2);
+            assert_eq!(row.recorded_at_anchor_digest, pin(&invert.stdout)?);
+        }
+    }
+    let journal = root.join("agent/memory/operational_memory.jsonl");
+    let before = fs::read(&journal)?;
+    let mut broken = before.clone();
+    broken.pop();
+    fs::write(&journal, &broken)?;
+    let rejected = build_cli_memory_context_pack(
+        &root,
+        "pack-cli-driveway-1",
+        "driveway alert investigation",
+        Some("zone:driveway"),
+        t_day10,
+    );
+    assert!(
+        rejected.is_err_and(|msg| msg.contains("ERR-MEMORY-READ-001") && !msg.contains("driveway"))
+    );
+    assert_eq!(fs::read(&journal)?, broken);
+    fs::write(&journal, before)?;
+    assert_eq!(
+        build_cli_memory_context_pack(
+            &root,
+            "pack-cli-driveway-1",
+            "driveway alert investigation",
+            Some("zone:driveway"),
+            t_day10
+        )?,
+        pack
+    );
 
     emit_jsonl(&JsonlRecord {
         test_name: "rc_t13_operational_memory_remembered_never_overrides_observed_and_decays",

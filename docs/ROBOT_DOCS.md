@@ -974,6 +974,12 @@ All stable error identities and normative recovery guidance cataloged from `regi
 | `ERR-LEDGER-SEALED-NAMESPACE-001` | batch writes the sealed publication-lineage namespace (a lineage or proof-marker family or object) outside record_reference_publication, or the gated writer was handed an unsealed batch | reject input; record publications only through record_reference_publication |
 | `ERR-LEDGER-STORAGE-CHECKPOINT-001` | evidence batch committed durably but optional checkpoint maintenance failed; exact commit receipt retained | repair checkpoint storage and retry 'force_checkpoint'; do not submit the committed batch as new evidence |
 | `ERR-MEMORY-APPEND-001` | the requested memory append could not be confirmed | reconcile the journal and requested memory ID before any retry |
+| `ERR-MEMORY-BUDGET-EXCEEDED-001` | the complete history or requested projection exceeds a bound | use a narrower query or preserve an oversized journal for offline review |
+| `ERR-MEMORY-CLOCK-001` | no usable clock observation for advisory time | check the clock or supply an explicit replay time for store or query |
+| `ERR-MEMORY-DUPLICATE-CONFLICT-001` | a stored identity has different input fields or an earlier inversion reason | query the original, then repeat the same operation or use a fresh ID for a different note |
+| `ERR-MEMORY-INVALID-INPUT-001` | a local advisory field failed validation | check the ID, text and decay limits and omit private material |
+| `ERR-MEMORY-LOCKED-001` | another operation holds the journal | wait for that operation to finish and retry the identical request |
+| `ERR-MEMORY-NOT-FOUND-001` | inversion has no corresponding stored note | check the memory root and ID |
 | `ERR-MEMORY-READ-001` | operational memory journal read or decoding failed | check read access and journal integrity. Preserve the original |
 | `ERR-MODEL-GENERATION-001` | mixed or stale model/index generation | rebuild/retry at coherent generation |
 | `ERR-MODEL-OUTPUT-001` | malformed/out-of-bounds model output | reject output; terminate/quarantine generation |

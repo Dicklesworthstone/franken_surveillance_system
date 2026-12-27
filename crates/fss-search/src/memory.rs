@@ -584,6 +584,12 @@ fn validate_id(field: &'static str, raw: &str) -> Result<(), MemoryError> {
     Ok(())
 }
 
+/// Apply the same bounded text and privacy checks to operator-supplied
+/// supporting text as to the statement of a sealed memory row.
+pub fn validate_memory_text(text: &str) -> Result<(), MemoryError> {
+    validate_statement("advisory text", text)
+}
+
 fn validate_statement(field: &'static str, text: &str) -> Result<(), MemoryError> {
     if text.trim().is_empty()
         || text.len() > MAX_MEMORY_STATEMENT_BYTES

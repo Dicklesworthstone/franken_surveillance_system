@@ -8,11 +8,8 @@
 //! NEVER overrides `Observed` canonical truth and grants zero effect authority).
 
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use fss_core::json_input::{Value, parse_mcp_reply};
 use fss_core::{ContentDigest, KnowledgeState, LedgerAnchor, ProvenanceClass, TimestampNs};
 use fss_reference::agent_orient::{OrientLimits, read_deployment};
 use fss_reference::live_search_memory::{
@@ -34,10 +31,15 @@ use fss_search::memory_guard::{
 };
 use fss_search::memory_non_authority::scan_memory_for_authority_injection;
 
+use crate::RequestControl;
 use crate::error::{CliError, ExitIdentity};
 use crate::json_output::{array, object, string};
-use crate::orient_cmd::{ExecutionDiagnostic, Recovery};
+use crate::orient_cmd::ExecutionDiagnostic;
 use crate::token::ArgToken;
+
+mod journal;
+mod memory;
+pub(crate) use memory::execute_memory_with_control;
 
 /// Default capability required to search non-redacted committed events.
 pub const CAP_SEARCH_EVENTS: &str = "CAP-AGENT-QUERY-001";
@@ -109,12 +111,27 @@ impl OperationalMemoryNote {
     /// (`FSS-171`), enforcing `ProvenanceClass::Remembered`, raw-secret refusal, and zero
     /// capability/policy authority.
     pub fn to_canonical_memory_row(&self, site_id: &str) -> Result<MemoryRow, MemoryError> {
+        self.to_anchored_row(site_id, 1, ContentDigest::sha256(site_id.as_bytes()))
+    }
+
+    fn to_anchored_row(
+        &self,
+        site_id: &str,
+        sequence: u64,
+        state_root: ContentDigest,
+    ) -> Result<MemoryRow, MemoryError> {
+        if !(0.0..=1.0).contains(&self.base_confidence)
+            || !(1.0..=3650.0).contains(&self.half_life_days)
+            || self.inverted_antipattern != self.inversion_reason.is_some()
+        {
+            return Err(MemoryError::InvalidInput("invalid advisory fields".into()));
+        }
         let mut zones = BTreeSet::new();
         zones.insert(self.subject.clone());
         let base_bps =
             ((self.base_confidence.clamp(0.0, 1.0) * 10_000.0).round() as u32).min(10_000) as u16;
         let hl_days = (self.half_life_days.round() as u32).max(1);
-        MemoryRow::seal(MemoryRowDraft {
+        let mut draft = MemoryRowDraft {
             memory_id: self.memory_id.clone(),
             level: MemoryLevel::Semantic,
             kind: if self.inverted_antipattern {
@@ -132,7 +149,7 @@ impl OperationalMemoryNote {
                 device_generations: BTreeSet::new(),
                 model_generations: BTreeSet::new(),
                 firmware_generations: BTreeSet::new(),
-                valid_from_ns: TimestampNs(0),
+                valid_from_ns: TimestampNs(self.created_at_ns),
                 valid_until_ns: None,
                 privacy_ttl_until_ns: TimestampNs(
                     self.created_at_ns.saturating_add(3650 * NS_PER_DAY),
@@ -140,8 +157,8 @@ impl OperationalMemoryNote {
                 policy_epoch: 1,
                 privacy_epoch: 1,
             },
-            recorded_at_anchor_seq: 1,
-            recorded_at_anchor_digest: ContentDigest::sha256(site_id.as_bytes()),
+            recorded_at_anchor_seq: sequence,
+            recorded_at_anchor_digest: state_root,
             recorded_at: TimestampNs(self.created_at_ns),
             freshness: FreshnessSpec {
                 confidence_bps: base_bps,
@@ -164,7 +181,14 @@ impl OperationalMemoryNote {
             invalidators: Vec::new(),
             grants_capability: false,
             mutates_policy_or_truth: false,
-        })
+        };
+        let row = MemoryRow::seal(draft.clone())?;
+        if scan_memory_for_authority_injection(std::slice::from_ref(&row)).is_empty() {
+            Ok(row)
+        } else {
+            draft.tainted = true;
+            MemoryRow::seal(draft)
+        }
     }
 }
 
@@ -178,23 +202,32 @@ pub fn build_cli_memory_context_pack(
     subject: Option<&str>,
     now_ns: i128,
 ) -> Result<DeterministicContextPack, String> {
-    let notes = load_memory_notes(root)?;
+    let history =
+        journal::inspect(root, &RequestControl::uncancelled()).map_err(|e| e.refusal().0)?;
     let site_id = "site:local-cli";
+    // This is a private advisory history. No deployment observation or
+    // projection-store authority is acquired by reading it.
     let anchor = LedgerAnchor {
         site_lineage: site_id.to_owned(),
         ledger_epoch: 1,
-        commit_sequence: 1,
+        commit_sequence: history.rows as u64,
         adapter_registry_epoch: 1,
         schema_epoch: 1,
         policy_epoch: 1,
         privacy_epoch: 1,
-        state_root: ContentDigest::sha256(site_id.as_bytes()),
+        state_root: history.head.unwrap_or_else(|| ContentDigest::sha256(b"")),
     };
     let mut store = OperationalMemoryStore::new(anchor.clone()).map_err(|e| e.to_string())?;
-    for note in &notes {
-        if let Ok(row) = note.to_canonical_memory_row(site_id) {
-            let _ = store.insert_row(row, false);
-        }
+    for note in &history.notes {
+        let (sequence, head) = history
+            .position(&note.memory_id)
+            .ok_or("invalid journal position")?;
+        let row = note
+            .to_anchored_row(site_id, sequence, head)
+            .map_err(|_| "invalid advisory row")?;
+        store
+            .insert_row(row, false)
+            .map_err(|_| "memory projection refused")?;
     }
     let trauma = TraumaGuardLedger::new(TraumaGuardPolicy::default()).map_err(|e| e.to_string())?;
     let mut caps = BTreeSet::new();
@@ -297,8 +330,8 @@ pub enum MemoryCommand {
         confidence_permille: u16,
         /// Decay half-life in days (`1..=3650`, default `30`).
         half_life_days: u32,
-        /// Creation timestamp ns.
-        now_ns: i128,
+        /// Supplied creation time for replay. The live CLI uses its host clock on omission.
+        now_ns: Option<i128>,
         /// Emit JSON.
         json: bool,
     },
@@ -308,8 +341,8 @@ pub enum MemoryCommand {
         root: PathBuf,
         /// Optional subject filter.
         subject: Option<String>,
-        /// Evaluation timestamp ns for decay calculation.
-        now_ns: i128,
+        /// Supplied evaluation time for replay. The live CLI uses its host clock on omission.
+        now_ns: Option<i128>,
         /// Emit JSON.
         json: bool,
     },
@@ -350,133 +383,22 @@ impl MemoryCommand {
     }
 }
 
-fn memory_journal_path(root: &Path) -> PathBuf {
-    root.join("agent")
-        .join("memory")
-        .join("operational_memory.jsonl")
-}
-
-/// Appends one `OperationalMemoryNote` to the deployment's append-only agent memory journal.
+/// Validate a complete operation and append it once, preserving earlier bytes.
 pub fn append_memory_note(root: &Path, note: &OperationalMemoryNote) -> Result<(), String> {
-    let path = memory_journal_path(root);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("failed creating memory dir `{}`: {e}", parent.display()))?;
-    }
-    let line = object(&[
-        ("memoryId", string(&note.memory_id)),
-        ("subject", string(&note.subject)),
-        ("claim", string(&note.claim)),
-        ("provenance", string(note.provenance.as_str())),
-        ("baseConfidence", format!("{:.6}", note.base_confidence)),
-        ("halfLifeDays", format!("{:.3}", note.half_life_days)),
-        ("createdAtNs", note.created_at_ns.to_string()),
-        ("invertedAntipattern", note.inverted_antipattern.to_string()),
-        (
-            "inversionReason",
-            note.inversion_reason
-                .as_deref()
-                .map_or_else(|| "null".to_owned(), string),
-        ),
-        ("digest", string(&note.digest.to_text())),
-    ]);
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(|e| format!("failed opening memory journal `{}`: {e}", path.display()))?;
-    writeln!(file, "{line}")
-        .map_err(|e| format!("failed writing memory journal `{}`: {e}", path.display()))?;
-    Ok(())
+    journal::apply(
+        root,
+        journal::Mutation::Note(note, journal::Origin::Supplied),
+        &RequestControl::uncancelled(),
+    )
+    .map(|_| ())
+    .map_err(|err| err.refusal().0)
 }
 
-/// Loads all operational memory notes from `<root>/agent/memory/operational_memory.jsonl`, folding
-/// append-only anti-pattern inversions without ever deleting historical entries.
+/// Return a complete, ordered fold of the advisory journal or an explicit error.
 pub fn load_memory_notes(root: &Path) -> Result<Vec<OperationalMemoryNote>, String> {
-    let path = memory_journal_path(root);
-    if !path.is_file() {
-        return Ok(Vec::new());
-    }
-    let content = fs::read_to_string(&path)
-        .map_err(|e| format!("failed reading memory journal `{}`: {e}", path.display()))?;
-    let mut by_id: Vec<OperationalMemoryNote> = Vec::new();
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let val = parse_mcp_reply(trimmed)
-            .map_err(|e| format!("corrupt memory journal JSONL line: {e}"))?;
-        let obj = val.object().ok_or("memory journal line not an object")?;
-        let memory_id = obj
-            .get("memoryId")
-            .and_then(Value::text)
-            .unwrap_or_default()
-            .to_owned();
-        let subject = obj
-            .get("subject")
-            .and_then(Value::text)
-            .unwrap_or_default()
-            .to_owned();
-        let claim = obj
-            .get("claim")
-            .and_then(Value::text)
-            .unwrap_or_default()
-            .to_owned();
-        let base_confidence = obj
-            .get("baseConfidence")
-            .and_then(|v| match v {
-                Value::Number(s) | Value::Text(s) => s.parse::<f64>().ok(),
-                _ => None,
-            })
-            .unwrap_or(0.5);
-        let half_life_days = obj
-            .get("halfLifeDays")
-            .and_then(|v| match v {
-                Value::Number(s) | Value::Text(s) => s.parse::<f64>().ok(),
-                _ => None,
-            })
-            .unwrap_or(30.0);
-        let created_at_ns = obj
-            .get("createdAtNs")
-            .and_then(|v| match v {
-                Value::Number(s) | Value::Text(s) => s.parse::<i128>().ok(),
-                _ => None,
-            })
-            .unwrap_or(0);
-        let inverted = obj
-            .get("invertedAntipattern")
-            .and_then(Value::boolean)
-            .unwrap_or(false);
-        let inversion_reason = obj
-            .get("inversionReason")
-            .and_then(Value::text)
-            .map(ToOwned::to_owned);
-        let digest_text = obj.get("digest").and_then(Value::text).unwrap_or_default();
-        let digest = ContentDigest::parse(digest_text)
-            .unwrap_or_else(|_| ContentDigest::sha256(trimmed.as_bytes()));
-
-        if let Some(existing) = by_id.iter_mut().find(|n| n.memory_id == memory_id) {
-            if inverted {
-                existing.inverted_antipattern = true;
-                existing.inversion_reason = inversion_reason;
-            }
-        } else {
-            by_id.push(OperationalMemoryNote {
-                memory_id,
-                subject,
-                claim,
-                provenance: ProvenanceClass::Remembered,
-                base_confidence,
-                half_life_days,
-                created_at_ns,
-                inverted_antipattern: inverted,
-                inversion_reason,
-                digest,
-            });
-        }
-    }
-    Ok(by_id)
+    journal::inspect(root, &RequestControl::uncancelled())
+        .map(|history| history.notes)
+        .map_err(|err| err.refusal().0)
 }
 
 /// Parses `fss search --root <dir> --query <q> [--capability <cap>...] [--domain <kind>] [--top-k <n>] [--json]`.
@@ -601,170 +523,133 @@ pub fn parse_search_args(tokens: &[ArgToken]) -> Result<SearchCmdArgs, CliError>
 
 /// Parses `fss memory <store|query|invert|reconcile> ...`.
 pub fn parse_memory_args(tokens: &[ArgToken]) -> Result<MemoryCommand, CliError> {
+    use crate::orient_cmd::{collect_options, required_root, take};
     const CMD: &str = "memory";
-    let Some(sub) = tokens.get(1) else {
-        return Err(CliError::MissingValue {
-            option: "<store|query|invert|reconcile>".to_owned(),
-            command: Some(CMD.to_owned()),
-            expected: "memory subcommand: store, query, invert, or reconcile".to_owned(),
-        });
-    };
-    let sub_str = sub.as_str();
-    let mut root: Option<PathBuf> = None;
-    let mut memory_id: Option<String> = None;
-    let mut subject: Option<String> = None;
-    let mut claim: Option<String> = None;
-    let mut reason: Option<String> = None;
-    let mut observed: Option<String> = None;
-    let mut confidence_permille: u16 = 750;
-    let mut half_life_days: u32 = 30;
-    let mut now_ns: i128 = 1_700_000_000_000_000_000;
-    let mut json = false;
-
-    let mut idx = 2;
-    while idx < tokens.len() {
-        let tok = &tokens[idx];
-        let text = tok.as_str();
-        if text == "--json" {
-            json = true;
-            idx += 1;
-            continue;
-        }
-        let (name, inline) = match text.split_once('=') {
-            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
-            _ => (text, None),
-        };
-        let val = match inline {
-            Some(v) => v.to_owned(),
-            None => {
-                idx += 1;
-                tokens
-                    .get(idx)
-                    .map(|next| next.raw.clone())
-                    .ok_or_else(|| CliError::MissingValue {
-                        option: name.to_owned(),
-                        command: Some(CMD.to_owned()),
-                        expected: format!("value for `{name}`"),
-                    })?
-            }
-        };
-        match name {
-            "--root" => root = Some(PathBuf::from(val)),
-            "--id" => memory_id = Some(val),
-            "--subject" => subject = Some(val),
-            "--claim" => claim = Some(val),
-            "--reason" => reason = Some(val),
-            "--observed" => observed = Some(val),
-            "--confidence-permille" => {
-                confidence_permille =
-                    val.parse::<u16>()
-                        .ok()
-                        .filter(|n| *n <= 1000)
-                        .ok_or_else(|| CliError::MalformedValue {
-                            option: name.to_owned(),
-                            value: val,
-                            reason: "expected integer in 0..=1000".to_owned(),
-                            command: Some(CMD.to_owned()),
-                            index: tok.index,
-                        })?;
-            }
-            "--half-life-days" => {
-                half_life_days = val
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|n| (1..=3650).contains(n))
-                    .ok_or_else(|| CliError::MalformedValue {
-                        option: name.to_owned(),
-                        value: val,
-                        reason: "expected integer in 1..=3650".to_owned(),
-                        command: Some(CMD.to_owned()),
-                        index: tok.index,
-                    })?;
-            }
-            "--now-ns" => {
-                now_ns = val.parse::<i128>().map_err(|_| CliError::MalformedValue {
-                    option: name.to_owned(),
-                    value: val,
-                    reason: "expected integer nanoseconds".to_owned(),
-                    command: Some(CMD.to_owned()),
-                    index: tok.index,
-                })?;
-            }
-            _ => {
-                return Err(CliError::UnknownOption {
-                    option: name.to_owned(),
-                    command: Some(CMD.to_owned()),
-                    index: tok.index,
-                });
-            }
-        }
-        idx += 1;
-    }
-
-    let root = root.ok_or_else(|| CliError::MissingValue {
-        option: "--root".to_owned(),
+    let missing = |name: &str| CliError::MissingValue {
+        option: name.to_owned(),
         command: Some(CMD.to_owned()),
-        expected: "deployment root directory".to_owned(),
-    })?;
-
-    match sub_str {
-        "store" => Ok(MemoryCommand::Store {
-            root,
-            memory_id: memory_id.ok_or_else(|| CliError::MissingValue {
-                option: "--id".to_owned(),
-                command: Some("memory store".to_owned()),
-                expected: "memory identifier".to_owned(),
-            })?,
-            subject: subject.ok_or_else(|| CliError::MissingValue {
-                option: "--subject".to_owned(),
-                command: Some("memory store".to_owned()),
-                expected: "memory subject".to_owned(),
-            })?,
-            claim: claim.ok_or_else(|| CliError::MissingValue {
-                option: "--claim".to_owned(),
-                command: Some("memory store".to_owned()),
-                expected: "advisory claim text".to_owned(),
-            })?,
-            confidence_permille,
-            half_life_days,
-            now_ns,
-            json,
-        }),
+        expected: format!("a value for {name}"),
+    };
+    let malformed = |name: &str, index: usize, reason: &str| CliError::MalformedValue {
+        option: name.into(),
+        value: "[redacted]".into(),
+        reason: reason.into(),
+        command: Some(CMD.into()),
+        index,
+    };
+    let sub = tokens
+        .get(1)
+        .ok_or_else(|| missing("<store|query|invert|reconcile>"))?
+        .as_str();
+    let options: &[&str] = match sub {
+        "store" => &[
+            "--root",
+            "--id",
+            "--subject",
+            "--claim",
+            "--confidence-permille",
+            "--half-life-days",
+            "--now-ns",
+        ],
+        "query" => &["--root", "--subject", "--now-ns"],
+        "invert" => &["--root", "--id", "--reason"],
+        "reconcile" => &["--root", "--subject", "--observed"],
+        _ => {
+            return Err(CliError::UnknownCommand {
+                command: sub.into(),
+                context: Some(CMD.into()),
+                index: 1,
+            });
+        }
+    };
+    if tokens.len() > 20
+        || tokens
+            .iter()
+            .any(|token| token.raw.len() > crate::token::MAX_ARG_TOKEN_BYTES)
+    {
+        return Err(malformed(CMD, 1, "memory request exceeds command bounds"));
+    }
+    let json = tokens.iter().any(|t| t.as_str() == "--json");
+    let mut args = tokens[1..].to_vec();
+    for (index, token) in args.iter().enumerate().skip(1) {
+        if options.contains(&token.as_str())
+            && args
+                .get(index + 1)
+                .is_none_or(|next| next.as_str().starts_with("--"))
+        {
+            return Err(missing(token.as_str()));
+        }
+    }
+    if !json {
+        args.push(ArgToken::new(tokens.len(), "--json".into()));
+    }
+    let values = collect_options(CMD, &args, options)?;
+    let root = required_root(CMD, &values)?;
+    let required = |flag: &str| {
+        take(&values, flag)
+            .map(|(_, v, _)| v.clone())
+            .ok_or_else(|| missing(flag))
+    };
+    let now_ns = take(&values, "--now-ns")
+        .map(|(_, v, i)| {
+            v.parse::<i128>()
+                .map_err(|_| malformed("--now-ns", *i, "expected integer nanoseconds"))
+        })
+        .transpose()?;
+    match sub {
+        "store" => {
+            let confidence_permille = take(&values, "--confidence-permille")
+                .map(|(_, v, i)| {
+                    v.parse::<u16>().ok().filter(|n| *n <= 1000).ok_or_else(|| {
+                        malformed("--confidence-permille", *i, "expected integer in 0..=1000")
+                    })
+                })
+                .transpose()?
+                .unwrap_or(750);
+            let half_life_days = take(&values, "--half-life-days")
+                .map(|(_, v, i)| {
+                    v.parse::<u32>()
+                        .ok()
+                        .filter(|n| (1..=3650).contains(n))
+                        .ok_or_else(|| {
+                            malformed("--half-life-days", *i, "expected integer in 1..=3650")
+                        })
+                })
+                .transpose()?
+                .unwrap_or(30);
+            Ok(MemoryCommand::Store {
+                root,
+                memory_id: required("--id")?,
+                subject: required("--subject")?,
+                claim: required("--claim")?,
+                confidence_permille,
+                half_life_days,
+                now_ns,
+                json,
+            })
+        }
         "query" => Ok(MemoryCommand::Query {
             root,
-            subject,
+            subject: take(&values, "--subject").map(|(_, v, _)| v.clone()),
             now_ns,
             json,
         }),
         "invert" => Ok(MemoryCommand::Invert {
             root,
-            memory_id: memory_id.ok_or_else(|| CliError::MissingValue {
-                option: "--id".to_owned(),
-                command: Some("memory invert".to_owned()),
-                expected: "memory identifier".to_owned(),
-            })?,
-            reason: reason.unwrap_or_else(|| "harmful_feedback_antipattern".to_owned()),
+            memory_id: required("--id")?,
+            reason: take(&values, "--reason").map_or_else(
+                || "harmful_feedback_antipattern".to_owned(),
+                |(_, v, _)| v.clone(),
+            ),
             json,
         }),
         "reconcile" => Ok(MemoryCommand::Reconcile {
             root,
-            subject: subject.ok_or_else(|| CliError::MissingValue {
-                option: "--subject".to_owned(),
-                command: Some("memory reconcile".to_owned()),
-                expected: "subject key".to_owned(),
-            })?,
-            observed_claim: observed.ok_or_else(|| CliError::MissingValue {
-                option: "--observed".to_owned(),
-                command: Some("memory reconcile".to_owned()),
-                expected: "fresh observed evidence claim".to_owned(),
-            })?,
+            subject: required("--subject")?,
+            observed_claim: required("--observed")?,
             json,
         }),
-        other => Err(CliError::UnknownCommand {
-            command: other.to_owned(),
-            context: Some(CMD.to_owned()),
-            index: sub.index,
-        }),
+        _ => Err(missing("<store|query|invert|reconcile>")),
     }
 }
 
@@ -945,199 +830,9 @@ pub fn execute_search(args: &SearchCmdArgs) -> (String, ExitIdentity) {
     (out, ExitIdentity::SUCCESS)
 }
 
-fn memory_read_refusal() -> (String, ExitIdentity) {
-    ExecutionDiagnostic::new(
-        "memory",
-        "ERR-MEMORY-READ-001",
-        ExitIdentity::RUNTIME_FAILURE,
-    )
-    .refusal(
-        "The operational memory journal could not be read or decoded.",
-        "Check read access and verify the complete journal. Preserve the original.",
-    )
-}
-
-fn memory_append_refusal() -> (String, ExitIdentity) {
-    ExecutionDiagnostic::new("memory", "ERR-MEMORY-APPEND-001", ExitIdentity::RUNTIME_FAILURE)
-        .recovery(Recovery::WriteStarted)
-        .refusal("Could not confirm the memory journal append.",
-                 "Check the journal and the requested memory ID for partial or duplicate records before any retry.")
-}
-
-/// Executes `fss memory <store|query|invert|reconcile>`.
+/// Execute a local memory request with a fresh host clock.
 #[must_use]
 pub fn execute_memory(cmd: &MemoryCommand) -> (String, ExitIdentity) {
-    match cmd {
-        MemoryCommand::Store {
-            root,
-            memory_id,
-            subject,
-            claim,
-            confidence_permille,
-            half_life_days,
-            now_ns,
-            ..
-        } => {
-            let base_conf = f64::from(*confidence_permille) / 1000.0;
-            let digest = ContentDigest::sha256(
-                format!("mem:{memory_id}:{subject}:{claim}:{now_ns}").as_bytes(),
-            );
-            let note = OperationalMemoryNote {
-                memory_id: memory_id.clone(),
-                subject: subject.clone(),
-                claim: claim.clone(),
-                provenance: ProvenanceClass::Remembered,
-                base_confidence: base_conf,
-                half_life_days: f64::from(*half_life_days),
-                created_at_ns: *now_ns,
-                inverted_antipattern: false,
-                inversion_reason: None,
-                digest,
-            };
-            // Enforce canonical FSS-171 MemoryRow invariants (secret exclusion, ID/text hygiene,
-            // ProvenanceClass::Remembered, zero capability/policy authority) BEFORE persisting!
-            if let Err(err) = note.to_canonical_memory_row("site:local-cli") {
-                return (
-                    object(&[
-                        ("format", string("fss-operational-memory/v1")),
-                        ("action", string("store")),
-                        ("errorId", string(err.code())),
-                        ("reason", string(&err.to_string())),
-                    ]),
-                    ExitIdentity::AGENT_REFUSED,
-                );
-            }
-            if append_memory_note(root, &note).is_err() {
-                return memory_append_refusal();
-            }
-            let out = object(&[
-                ("format", string("fss-operational-memory/v1")),
-                ("action", string("store")),
-                ("memoryId", string(&note.memory_id)),
-                ("provenance", string(note.provenance.as_str())),
-                ("authoritative", "false".to_owned()),
-                ("digest", string(&note.digest.to_text())),
-            ]);
-            (out, ExitIdentity::SUCCESS)
-        }
-        MemoryCommand::Query {
-            root,
-            subject,
-            now_ns,
-            ..
-        } => {
-            let notes = match load_memory_notes(root) {
-                Ok(n) => n,
-                Err(_) => return memory_read_refusal(),
-            };
-            let rows: Vec<String> = notes
-                .iter()
-                .filter(|n| subject.as_deref().is_none_or(|s| s == n.subject))
-                .map(|n| {
-                    let injection_tainted = n
-                        .to_canonical_memory_row("site:local-cli")
-                        .map(|r| !scan_memory_for_authority_injection(&[r]).is_empty())
-                        .unwrap_or(true);
-                    object(&[
-                        ("memoryId", string(&n.memory_id)),
-                        ("subject", string(&n.subject)),
-                        ("claim", string(&n.claim)),
-                        ("provenance", string(n.provenance.as_str())),
-                        (
-                            "decayedConfidence",
-                            format!("{:.6}", n.decayed_confidence(*now_ns)),
-                        ),
-                        ("invertedAntipattern", n.inverted_antipattern.to_string()),
-                        ("injectionTainted", injection_tainted.to_string()),
-                        ("grantsEffectAuthority", "false".to_owned()),
-                    ])
-                })
-                .collect();
-            let out = object(&[
-                ("format", string("fss-operational-memory/v1")),
-                ("action", string("query")),
-                ("authoritative", "false".to_owned()),
-                ("notes", array(&rows)),
-            ]);
-            (out, ExitIdentity::SUCCESS)
-        }
-        MemoryCommand::Invert {
-            root,
-            memory_id,
-            reason,
-            ..
-        } => {
-            let notes = match load_memory_notes(root) {
-                Ok(n) => n,
-                Err(_) => return memory_read_refusal(),
-            };
-            let Some(mut target) = notes.into_iter().find(|n| n.memory_id == *memory_id) else {
-                return (
-                    object(&[
-                        ("format", string("fss-operational-memory/v1")),
-                        ("action", string("invert")),
-                        ("errorId", string("ERR-MEMORY-NOT-FOUND-001")),
-                    ]),
-                    ExitIdentity::AGENT_REFUSED,
-                );
-            };
-            target.inverted_antipattern = true;
-            target.inversion_reason = Some(reason.clone());
-            if append_memory_note(root, &target).is_err() {
-                return memory_append_refusal();
-            }
-            let out = object(&[
-                ("format", string("fss-operational-memory/v1")),
-                ("action", string("invert")),
-                ("memoryId", string(&target.memory_id)),
-                ("invertedAntipattern", "true".to_owned()),
-                ("auditHistoryPreserved", "true".to_owned()),
-            ]);
-            (out, ExitIdentity::SUCCESS)
-        }
-        MemoryCommand::Reconcile {
-            root,
-            subject,
-            observed_claim,
-            ..
-        } => {
-            let notes = match load_memory_notes(root) {
-                Ok(n) => n,
-                Err(_) => return memory_read_refusal(),
-            };
-            let verdicts: Vec<String> = notes
-                .iter()
-                .filter(|n| n.subject == *subject)
-                .map(|n| {
-                    let v = reconcile_memory_with_observed(n, observed_claim);
-                    object(&[
-                        ("memoryId", string(&n.memory_id)),
-                        ("winningProvenance", string(v.winning_provenance.as_str())),
-                        ("canonicalClaim", string(&v.canonical_claim)),
-                        (
-                            "contradictionDetected",
-                            v.contradiction_detected.to_string(),
-                        ),
-                        (
-                            "rememberedOverrodeObserved",
-                            v.remembered_overrode_observed.to_string(),
-                        ),
-                        ("advisoryNote", string(&v.advisory_note)),
-                    ])
-                })
-                .collect();
-            let out = object(&[
-                ("format", string("fss-operational-memory/v1")),
-                ("action", string("reconcile")),
-                (
-                    "canonicalWinner",
-                    string(ProvenanceClass::Observed.as_str()),
-                ),
-                ("canonicalClaim", string(observed_claim)),
-                ("rememberedOverrodeObserved", "false".to_owned()),
-                ("verdicts", array(&verdicts)),
-            ]);
-            (out, ExitIdentity::SUCCESS)
-        }
-    }
+    let clock = crate::session_time::HostSessionTime::default();
+    execute_memory_with_control(cmd, Some(&clock), &RequestControl::uncancelled())
 }
