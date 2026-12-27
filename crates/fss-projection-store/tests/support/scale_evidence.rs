@@ -77,7 +77,7 @@ pub struct Interruption {
 }
 
 impl Attempt<'_> {
-    fn log(&mut self, event: &str, fields: &str) -> TestResult {
+    pub(super) fn log(&mut self, event: &str, fields: &str) -> TestResult {
         let row = format!(
             "{{\"schema\":\"fss.scale_cut_attempt.v1\",\"cut_index\":{},\"phase\":\"{}\",\"event\":\"{event}\",\"elapsed_us\":{},{fields}}}",
             self.index,

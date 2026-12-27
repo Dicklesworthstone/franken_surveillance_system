@@ -449,12 +449,37 @@ class TestScaleEvidence(unittest.TestCase):
                         verb = "ACK_SEQ" if phase == phases[2] else "ACK_TRIPLE"
                         d = sha(f"test fixture {i}")
                         acks = [f"{verb}:{k}:{d}:{d}" for k in range(1, 9)]
-                for elapsed, event in enumerate((
+                history = [
                     dict(event="scheduled", delay_us=delay, source=source),
                     dict(event="interrupted", signal=9, ready=True, acks=acks),
-                    dict(event="recovered", prefix=prefix),
-                    dict(event="verified", result=sha(json.dumps(row))),
-                )):
+                ]
+                recovered = dict(event="recovered", prefix=prefix)
+                if migration:
+                    history.append(recovered)
+                else:
+                    dirs = ["objects", "objects/index", "objects/packs", "objects/roots"]
+                    if phase == phases[2]:
+                        dirs = ["checkpoints", "epochs"]
+                        stage = "checkpoints/.seq-00000000000000000007.fssc.tmp"
+                        dest = "checkpoints/quarantine/.seq-00000000000000000007.fssc.tmp.interrupted"
+                    elif phase == phases[4]:
+                        dirs = (["ledger", "ledger/checkpoints", "ledger/epochs", "packs"]
+                                + ["packs/" + name for name in dirs] + ["projections", "projections/mvcc"])
+                        stage = "projections/mvcc/.mvcc.snap.tmp"
+                        dest = "projections/mvcc/quarantine/.mvcc.snap.tmp.interrupted-0001"
+                    else:
+                        stage = "objects/index/pack-index.fssi.tmp"
+                        dest = None
+                    original = dict(path=stage, bytes=4, digest=sha("file"))
+                    before = dict(event="before_open", directories=dirs, files=11, stages=[original])
+                    after = dict(directories=dirs, files=10, stages=[])
+                    if dest:
+                        after.update(directories=sorted([*dirs, dest.rsplit("/", 1)[0]]), files=11,
+                                     stages=[dict(original, path=dest)])
+                    history.extend([before, dict(event="after_open", **after), recovered,
+                                    dict(event="after_verification", **after)])
+                history.append(dict(event="verified", result=sha(json.dumps(row))))
+                for elapsed, event in enumerate(history):
                     events.append(dict(schema="fss.scale_cut_attempt.v1", cut_index=i+1,
                                        phase=phase, elapsed_us=elapsed*20000,
                                        producer_digest=row["producer_digest"], run_id=row["run_id"], **event))
@@ -469,18 +494,18 @@ class TestScaleEvidence(unittest.TestCase):
             ledger = phase == "ledger_epoch_checkpoint"
             for _ in range(10):
                 storage.append(dict(
-                    schema="fss.sigkill_campaign.v1", record_type="cut", cut_index=len(storage) + 1,
+                    schema="fss.sigkill_campaign.v2", record_type="cut", cut_index=len(storage) + 1,
                     category=phase, killed_by_sigkill=True, status="pass", failure_disposition=None,
                     pre_kill_acks=3 if phase == phases[3] else 8, recovered_count=9,
                     delay_us=12000, elapsed_ms=20,
                     truncated_tail_bytes=None if ledger else 0, data_loss_count=0,
-                    partial_roots_count=0, orphan_files_after_recovery=None if ledger else 0,
+                    partial_roots_count=0, orphan_files_after_recovery=0,
                     scrubber_clean=None if ledger else True, scrubbed_objects=None if ledger else 3,
                     projection_equivalent=True if phase == "mvcc_wal_snapshot" else None,
                     completed_compactions=1 if phase == "pack_compaction_unlink" else None,
                 ))
         storage.append(dict(
-            schema="fss.sigkill_campaign.v1", record_type="summary", total_cuts=50,
+            schema="fss.sigkill_campaign.v2", record_type="summary", total_cuts=50,
             categories=5, cuts_per_category=10, data_loss_total=0, partial_roots_total=0,
             orphans_total=0, all_scrubber_clean=True, all_projection_equivalent=True,
         ))
@@ -604,6 +629,10 @@ class TestScaleEvidence(unittest.TestCase):
                 })
                 self.assertEqual(result["sigkill_campaign"]["total_sigkill_cuts"], 56)
                 self.assertEqual(result["sigkill_campaign"]["applicable_pack_scrubs"], 40)
+                self.assertEqual(result["sigkill_campaign"]["measured_storage_cuts"], 50)
+                self.assertEqual(result["sigkill_campaign"]["stages_before_open"], 50)
+                self.assertEqual(result["sigkill_campaign"]["stages_preserved"], 20)
+                self.assertEqual(result["sigkill_campaign"]["pack_stages_cleared"], 30)
                 self.assertTrue(result["slo_gates"]["full_brief_migration_speedup_gte_5x"])
                 self.assertTrue(result["slo_gates"]["full_brief_v2_p99_lt_10ms"])
                 self.assertEqual(result["producer_exit"], producer_exit)
@@ -786,10 +815,10 @@ class TestScaleEvidence(unittest.TestCase):
             (storage, 1, "signal", None),
             (storage, 1, "ready", False),
             (storage, 1, "acks", []),
-            (storage, 2, "prefix", True),
+            (storage, 4, "prefix", True),
             (storage, 2, "elapsed_us", 5),
-            (storage, 3, "result", "sha256:" + "f" * 64),
-            (storage, 4*30+1, "acks", ["ACK_COMPACT:1:0:0:0"]),
+            (storage, 6, "result", "sha256:" + "f" * 64),
+            (storage, 7*30+1, "acks", ["ACK_COMPACT:1:0:0:0"]),
             (migration, 1, "acks", ["KILL_NOW:other"]),
             (migration, 1, "event", "failed"),
             (migration, 2, "prefix", 0),
@@ -804,6 +833,48 @@ class TestScaleEvidence(unittest.TestCase):
         for name in (storage, migration):
             self.run_reader({k: v for k, v in base.items() if k != name})
             self.run_reader({**base, name: base[name].split("\n", 1)[1]})
+
+    def test_inventory_cannot_omit_a_namespace_or_lose_staged_bytes(self):
+        base = self.inputs()
+        name = "sigkill_campaign_attempts.jsonl"
+        lines = base[name].splitlines(keepends=True)
+        ledger, mixed = 7*20, 7*40
+        pack = json.loads(lines[2])["stages"][0]
+        retained = json.loads(lines[ledger+3])["stages"][0]
+        snapshot = json.loads(lines[mixed+5])["stages"][0]
+        for offset, key, value in (
+            (2, "directories", ["objects/packs"]),
+            (2, "files", True), (2, "files", 0), (2, "files", 65_536),
+            (2, "stages", [pack, pack]),
+            (2, "stages", [dict(pack, path="objects/index/unowned.tmp")]),
+            (2, "stages", [dict(pack, digest="sha256:" + "a"*63)]),
+            (2, "stages", [dict(pack, bytes=0)]),
+            (2, "stages", [dict(pack, bytes=512*1024*1024+1)]),
+            (2, "stages", [dict(pack, bytes=4.0)]),
+            (3, "stages", [pack]), (5, "stages", [pack]),
+            (ledger+2, "event", "unmeasured"),
+            (ledger+2, "stages", []), (ledger+3, "stages", []),
+            (ledger+5, "stages", [dict(retained, bytes=3)]),
+            (ledger+3, "stages", [dict(retained, digest="sha256:" + "a"*64)]),
+            (mixed+2, "directories", ["ledger", "packs", "projections"]),
+            (mixed+5, "stages", [dict(snapshot, path=snapshot["path"] + ".other")]),
+        ):
+            with self.subTest(offset=offset, key=key, value=value):
+                changed = list(lines)
+                changed[offset] = json.dumps({**json.loads(lines[offset]), key: value}) + "\n"
+                self.run_reader({**base, name: "".join(changed)})
+
+    def test_ledger_needs_an_actual_zero_even_with_a_recomputed_result_digest(self):
+        base = self.inputs()
+        cuts = "sigkill_campaign.jsonl"
+        log = "sigkill_campaign_attempts.jsonl"
+        for missing in (None, False, 0.0):
+            rows = base[cuts].splitlines()
+            events = base[log].splitlines()
+            rows[20] = json.dumps(dict(json.loads(rows[20]), orphan_files_after_recovery=missing))
+            value = "sha256:" + hashlib.sha256(rows[20].encode()).hexdigest()
+            events[7*20+6] = json.dumps(dict(json.loads(events[7*20+6]), result=value))
+            self.run_reader({**base, cuts: "\n".join(rows)+"\n", log: "\n".join(events)+"\n"})
 
     def test_timing_requirements_apply_even_to_self_consistent_ratios(self):
         base = self.inputs()
@@ -877,6 +948,7 @@ class TestScaleEvidence(unittest.TestCase):
             (storage, 0, "scrubbed_objects", 0),
             (storage, 0, "completed_compactions", 1),
             (storage, 20, "scrubber_clean", True),
+            (storage, 20, "schema", "fss.sigkill_campaign.v1"),
             (storage, 20, "projection_equivalent", True),
             (storage, 20, "recovered_count", 2),
             (storage, 30, "category", "pack_append_rotation"),

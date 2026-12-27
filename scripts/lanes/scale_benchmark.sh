@@ -168,19 +168,98 @@ def number(row, key):
     require(type(v) in (int, float) and math.isfinite(v) and v >= 0, key)
     return v
 
+def inventory(event, phase):
+    pack = {"objects", "objects/packs", "objects/index", "objects/roots"}
+    ledger = {"epochs", "checkpoints"}
+    mixed = phase == "mvcc_wal_snapshot"
+    if mixed:
+        required = ({"ledger", "packs", "projections", "projections/mvcc"}
+                    | {"ledger/" + p for p in ledger} | {"packs/" + p for p in pack})
+        quarantine = {"ledger/quarantine", "ledger/checkpoints/quarantine",
+                      "projections/mvcc/quarantine"}
+    elif phase == "ledger_epoch_checkpoint":
+        required = ledger
+        quarantine = {"quarantine", "checkpoints/quarantine"}
+    else:
+        required, quarantine = pack, set()
+    directories = event["directories"]
+    require(type(directories) is list and all(type(d) is str for d in directories)
+            and directories == sorted(set(directories)), "unique inventory directories")
+    scope = set(directories)
+    require(required <= scope <= required | quarantine, "storage inventory scope")
+    files = count(event, "files", 1)
+    entries = event["stages"]
+    require(type(entries) is list and len(entries) <= min(256, files)
+            and len(scope) + files <= 65_536, "storage inventory counts")
+    stages = {}
+    total = 0
+    for entry in entries:
+        path = entry["path"]
+        digest = entry["digest"]
+        size = count(entry, "bytes")
+        require(type(path) is str and 0 < len(path) <= 512 and path not in stages
+                and path.rpartition("/")[0] in scope, "staging file path")
+        require(type(digest) is str and re.fullmatch(SHA, digest), "staging digest")
+        if size == 0:
+            require(digest == sha(""), "empty staging file")
+        stages[path] = (size, digest)
+        total += size
+    require(list(stages) == sorted(stages) and total <= 512*1024*1024, "staging inventory")
+    return scope, stages
+
+def verify_stages(phase, before, opened, final):
+    # Only newly generated stores are admitted. A fresh quarantine target
+    # has no collision. Each retained file must have the pre-open identity.
+    scope, stages = inventory(before, phase)
+    require(not any(d.endswith("quarantine") for d in scope), "fresh storage cut")
+    retained = {}
+    prefix = "ledger/" if phase == "mvcc_wal_snapshot" else ""
+    pack = "packs/" if phase == "mvcc_wal_snapshot" else ""
+    for path, identity in stages.items():
+        leaf = path.rsplit("/", 1)[1]
+        if re.fullmatch(prefix + r"epochs/\.[0-9]{16}\.fssj\.tmp", path):
+            dst = prefix + "quarantine/" + leaf + ".interrupted"
+        elif re.fullmatch(prefix + r"checkpoints/\.seq-[0-9]{20}\.fssc\.tmp", path):
+            dst = prefix + "checkpoints/quarantine/" + leaf + ".interrupted"
+        elif path == "projections/mvcc/.mvcc.snap.tmp":
+            dst = "projections/mvcc/quarantine/.mvcc.snap.tmp.interrupted-0001"
+        else:
+            require(re.fullmatch(pack + r"objects/(?:index/pack-(?:boundary\.fssb|index\.fssi)"
+                                 r"|roots/catalog\.snap|packs/pack-[0-9]{8}-[0-9]{12}\.pack\.compact)\.tmp",
+                                 path), "pack stage")
+            continue
+        retained[dst] = identity
+    for event in (opened, final):
+        current, observed = inventory(event, phase)
+        require(scope <= current and observed == retained, "unrecovered stage or quarantine drift")
+        scope = current
+    return len(stages), len(retained)
+
 def cut_log(name, cuts, migration=False):
     events = load(name + "_attempts.jsonl")
-    require(len(events) == len(cuts) * 4, "complete cut histories")
+    order = (("scheduled", "interrupted", "recovered", "verified") if migration else
+             ("scheduled", "interrupted", "before_open", "after_open", "recovered",
+              "after_verification", "verified"))
+    stride = len(order)
+    require(len(events) == len(cuts) * stride, "complete cut histories")
+    measured = staged = retained = 0
     for offset, row in enumerate(cuts):
         phase = row["stage" if migration else "category"]
-        start, kill, recovery, verified = events[offset*4:offset*4+4]
+        steps = events[offset*stride:(offset+1)*stride]
         times = []
-        for event, expected in zip((start, kill, recovery, verified),
-                                   ("scheduled", "interrupted", "recovered", "verified")):
+        for event, expected in zip(steps, order):
             fields(event, "cut event", schema="fss.scale_cut_attempt.v1", cut_index=offset+1,
                    phase=phase, event=expected)
             times.append(count(event, "elapsed_us"))
         require(times == sorted(times) and times[-1] > 0, "cut clock")
+        if migration:
+            start, kill, recovery, verified = steps
+        else:
+            start, kill, before, opened, recovery, final, verified = steps
+            found, kept = verify_stages(phase, before, opened, final)
+            measured += 1
+            staged += found
+            retained += kept
         fields(kill, "observed signal", signal=9, ready=True)
         fields(verified, "verified result", result=line_digests[name + ".jsonl"][offset])
         acks = kill["acks"]
@@ -200,6 +279,8 @@ def cut_log(name, cuts, migration=False):
                    source=sha(f"fss.storage_cut_input.v1:{phase}:{c}:{delay}"))
             fields(row, "storage prefix", recovered_count=count(recovery, "prefix", 1))
             storage_progress(phase, row, c, acks)
+    return dict(measured_storage_cuts=measured, stages_before_open=staged,
+                stages_preserved=retained, pack_stages_cleared=staged-retained)
 
 def storage_progress(phase, row, c, acks):
     compact = phase == "pack_compaction_unlink"
@@ -244,9 +325,10 @@ def storage_evidence(rows):
     scrubs = 0
     for i, row in enumerate(cuts):
         phase = PHASES[i // 10]
-        fields(row, f"storage[{i+1}]", schema="fss.sigkill_campaign.v1", record_type="cut",
+        fields(row, f"storage[{i+1}]", schema="fss.sigkill_campaign.v2", record_type="cut",
                cut_index=i+1, category=phase, status="pass", failure_disposition=None,
                killed_by_sigkill=True, data_loss_count=0, partial_roots_count=0,
+               orphan_files_after_recovery=0,
                projection_equivalent=True if phase == "mvcc_wal_snapshot" else None)
         count(row, "delay_us", 1)
         count(row, "elapsed_ms", 1)
@@ -255,27 +337,26 @@ def storage_evidence(rows):
             # This cut opens only the epoch ledger and verifies the complete
             # chain. It has no pack scrub or pack truncation measurement.
             fields(row, phase, scrubber_clean=None, scrubbed_objects=None,
-                   truncated_tail_bytes=None, orphan_files_after_recovery=None)
+                   truncated_tail_bytes=None)
         else:
-            fields(row, phase, scrubber_clean=True, orphan_files_after_recovery=0)
+            fields(row, phase, scrubber_clean=True)
             count(row, "scrubbed_objects", 1)
             count(row, "truncated_tail_bytes")
             scrubs += 1
         categories[phase] = categories.get(phase, 0) + 1
-    cut_log("sigkill_campaign", cuts)
+    stages = cut_log("sigkill_campaign", cuts)
     totals = dict(
         total_cuts=len(cuts), categories=len(categories), cuts_per_category=10,
         data_loss_total=sum(c["data_loss_count"] for c in cuts),
         partial_roots_total=sum(c["partial_roots_count"] for c in cuts),
-        orphans_total=sum(c["orphan_files_after_recovery"] for c in cuts
-                          if c["orphan_files_after_recovery"] is not None),
+        orphans_total=sum(c["orphan_files_after_recovery"] for c in cuts),
         all_scrubber_clean=all(c["scrubber_clean"] for c in cuts if c["scrubber_clean"] is not None),
         all_projection_equivalent=all(c["projection_equivalent"] for c in cuts
                                       if c["projection_equivalent"] is not None),
     )
-    fields(rows[-1], "storage summary", schema="fss.sigkill_campaign.v1",
+    fields(rows[-1], "storage summary", schema="fss.sigkill_campaign.v2",
            record_type="summary", **totals)
-    return totals, categories, scrubs
+    return totals, categories, scrubs, stages
 
 def migration_evidence(rows):
     require(len(rows) == len(MIGRATION) + 1, "migration roster")
@@ -330,7 +411,7 @@ def scale_evidence(report, series):
 try:
     require(re.fullmatch(r"run\.[a-zA-Z0-9]{8}", run_id) and log_dir.name == run_id,
             "campaign directory")
-    sigkill_summary, by_category, scrub_count = storage_evidence(load("sigkill_campaign.jsonl"))
+    sigkill_summary, by_category, scrub_count, stages = storage_evidence(load("sigkill_campaign.jsonl"))
     mig_summary, orientation_gates = migration_evidence(load("migration_speedup.jsonl"))
     scale_report = load("scale_million_report.json")
     slo_gates = scale_evidence(scale_report, load("scale_timeseries.jsonl"))
@@ -379,6 +460,7 @@ consolidated = {
         "core_storage_cuts": sigkill_summary["total_cuts"],
         "migration_cuts": mig_summary["sigkill_cuts_passed"],
         "applicable_pack_scrubs": scrub_count,
+        **stages,
         "applicable_projection_replays": by_category["mvcc_wal_snapshot"],
         "cuts_by_category": by_category,
         "data_loss_total": sigkill_summary["data_loss_total"],

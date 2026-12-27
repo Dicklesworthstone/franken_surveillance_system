@@ -28,10 +28,10 @@ use fss_core::{
 };
 use fss_ledger::{EpochLedgerConfig, IncompleteTailPolicy, MerkleEpochLedger};
 use fss_pack::{
-    BackgroundScrubber, COMPACT_STAGING_SUFFIX, CompactionPolicy, DurabilityMode,
-    PACK_KIND_MEDIA_CHUNK, PACK_KIND_METADATA, PACK_KIND_RAW_PAYLOAD, PackConfig, PackObjectInput,
-    PackStore, QuotaPolicy, RetentionCandidate, RetentionPlanOutcome, RetentionRingConfig,
-    RootStatus, ScrubBudget, ScrubVerdict as PackScrubVerdict, VirtualRootRecord, plan_retention,
+    BackgroundScrubber, CompactionPolicy, DurabilityMode, PACK_KIND_MEDIA_CHUNK,
+    PACK_KIND_METADATA, PACK_KIND_RAW_PAYLOAD, PackConfig, PackObjectInput, PackStore, QuotaPolicy,
+    RetentionCandidate, RetentionPlanOutcome, RetentionRingConfig, RootStatus, ScrubBudget,
+    ScrubVerdict as PackScrubVerdict, VirtualRootRecord, plan_retention,
 };
 use fss_projection_store::{
     CanonicalBatchSource, HistoryChainMode, MvccProjectionStore, PackStorePayloadResolver,
@@ -508,18 +508,267 @@ fn verify_full_scrubber_clean(store: &PackStore) -> TestResult<u64> {
     }
 }
 
-fn count_staging_orphans(packs_dir: &Path) -> TestResult<usize> {
-    if !packs_dir.exists() {
-        return Ok(0);
-    }
-    let mut orphans = 0_usize;
-    for entry in fs::read_dir(packs_dir)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
-        if name.ends_with(COMPACT_STAGING_SUFFIX) || name.ends_with(".tmp") {
-            orphans += 1;
+// A cut directory contains only worker-generated names. Capture every
+// staging namespace, including files that recovery may subsequently move.
+// Never follow a link, emit an absolute path or interpret a failed scan as zero.
+#[derive(Debug, Eq, PartialEq, Clone, Copy)]
+struct Stage {
+    bytes: u64,
+    digest: ContentDigest,
+}
+
+#[derive(Default)]
+struct Inventory {
+    directories: BTreeSet<String>,
+    files: usize,
+    stages: BTreeMap<String, Stage>,
+}
+
+impl Inventory {
+    fn scan(root: &Path) -> TestResult<Self> {
+        use fss_core::{DigestAlgorithm, Sha256Hasher};
+        use std::io::Read;
+        if !fs::symlink_metadata(root)?.is_dir() {
+            return Err("cut root is not a directory".into());
         }
+        let mut snapshot = Self::default();
+        let mut dirs = vec![String::new()];
+        let mut budget = 512_u64 * 1024 * 1024;
+        let mut buf = [0; 8192];
+        while let Some(prefix) = dirs.pop() {
+            for item in fs::read_dir(root.join(&prefix))? {
+                let item = item?;
+                let raw = item.file_name();
+                let name = raw.to_str().ok_or("non-text worker entry")?;
+                let relative = if prefix.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                if relative.len() > 512
+                    || !name
+                        .bytes()
+                        .all(|ch| ch.is_ascii_alphanumeric() || b"._-".contains(&ch))
+                    || snapshot.directories.len() + snapshot.files >= 65_536
+                {
+                    return Err("invalid or oversized cut inventory".into());
+                }
+                let kind = item.file_type()?;
+                if kind.is_dir() {
+                    snapshot.directories.insert(relative.clone());
+                    dirs.push(relative);
+                    continue;
+                }
+                if !kind.is_file() {
+                    return Err("nonregular entry in cut inventory".into());
+                }
+                snapshot.files += 1;
+                if !name.ends_with(".tmp") && !name.contains(".tmp.interrupted") {
+                    continue;
+                }
+                if snapshot.stages.len() >= 256 {
+                    return Err("too many staged files in one cut".into());
+                }
+                let mut file = fs::File::open(item.path())?;
+                let meta = file.metadata()?;
+                #[cfg(unix)]
+                if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+                    return Err("aliased staging file".into());
+                }
+                let bytes = meta.len();
+                budget = budget.checked_sub(bytes).ok_or("staging byte budget")?;
+                let mut source = (&mut file).take(bytes + 1);
+                let mut hash = Sha256Hasher::new();
+                loop {
+                    let n = source.read(&mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    hash.update(&buf[..n]);
+                }
+                if hash.total_bytes() != bytes {
+                    return Err("staging length changed during observation".into());
+                }
+                let digest = ContentDigest::new(DigestAlgorithm::Sha256, hash.finalize()?);
+                snapshot.stages.insert(relative, Stage { bytes, digest });
+            }
+        }
+        if snapshot.files == 0 {
+            return Err("empty cut inventory".into());
+        }
+        Ok(snapshot)
     }
-    Ok(orphans)
+
+    fn observe(
+        attempt: &mut scale_evidence::Attempt<'_>,
+        root: &Path,
+        point: &str,
+    ) -> TestResult<Self> {
+        let state = match Self::scan(root) {
+            Ok(state) => state,
+            Err(err) => {
+                attempt.log("unmeasured", &format!("\"point\":\"{point}\""))?;
+                return Err(err);
+            }
+        };
+        let dirs = state
+            .directories
+            .iter()
+            .map(|dir| format!("\"{dir}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let stages = state
+            .stages
+            .iter()
+            .map(|(path, file)| {
+                format!(
+                    "{{\"path\":\"{path}\",\"bytes\":{},\"digest\":\"{}\"}}",
+                    file.bytes, file.digest
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        attempt.log(
+            point,
+            &format!(
+                "\"directories\":[{dirs}],\"files\":{},\"stages\":[{stages}]",
+                state.files
+            ),
+        )?;
+        Ok(state)
+    }
+
+    fn orphans(&self) -> usize {
+        self.stages.keys().filter(|p| p.ends_with(".tmp")).count()
+    }
+
+    fn verify_recovery(&self, recovered: &Self) -> TestResult {
+        // A fresh campaign has no pre-existing quarantine collisions.
+        // Pack stages are disposable after the pack owner's recovery.
+        let mut expected = BTreeMap::new();
+        for (path, id) in &self.stages {
+            let retained = if let Some((base, name)) = path.split_once("epochs/.") {
+                format!("{base}quarantine/.{name}.interrupted")
+            } else if let Some((base, name)) = path.split_once("checkpoints/.") {
+                format!("{base}checkpoints/quarantine/.{name}.interrupted")
+            } else if path == "projections/mvcc/.mvcc.snap.tmp" {
+                "projections/mvcc/quarantine/.mvcc.snap.tmp.interrupted-0001".to_owned()
+            } else if path.contains("objects/") && path.ends_with(".tmp") {
+                continue;
+            } else {
+                return Err("unexpected stage before reopening a fresh cut".into());
+            };
+            expected.insert(retained, *id);
+        }
+        if recovered.stages != expected {
+            return Err("unrecovered stage or changed quarantine bytes".into());
+        }
+        Ok(())
+    }
+}
+
+struct StorageCut<'a> {
+    attempt: scale_evidence::Attempt<'a>,
+    root: PathBuf,
+    before: Inventory,
+}
+
+impl StorageCut<'_> {
+    fn check(&mut self, point: &str) -> TestResult<usize> {
+        let after = Inventory::observe(&mut self.attempt, &self.root, point)?;
+        if !self.before.directories.is_subset(&after.directories) {
+            return Err("part of cut inventory disappeared".into());
+        }
+        self.before.verify_recovery(&after)?;
+        Ok(after.orphans())
+    }
+
+    fn finish(mut self, row: &str) -> TestResult {
+        self.check("after_verification")?;
+        self.attempt.finish(row)
+    }
+}
+
+#[test]
+fn whole_cut_counts_the_epoch_checkpoint_index_and_mvcc_stages() -> TestResult {
+    let dir = TempCrashDir::new("missed-stages")?;
+    for path in [
+        "ledger/epochs/.0000000000000002.fssj.tmp",
+        "ledger/checkpoints/.seq-00000000000000000007.fssc.tmp",
+        "projections/mvcc/.mvcc.snap.tmp",
+        "packs/objects/index/pack-index.fssi.tmp",
+        "packs/objects/index/pack-boundary.fssb.tmp",
+        "packs/objects/roots/catalog.snap.tmp",
+        "packs/objects/packs/pack-00000001-000000000002.pack.compact.tmp",
+    ] {
+        let stage = dir.root.join(path);
+        fs::create_dir_all(stage.parent().ok_or("stage without parent")?)?;
+        fs::write(stage, path.as_bytes())?;
+    }
+    fs::write(dir.root.join("LOCK"), b"")?;
+    let before = Inventory::scan(&dir.root)?;
+    assert_eq!(before.orphans(), 7);
+    assert_eq!(before.files, 8);
+    assert!(before.verify_recovery(&before).is_err());
+    assert!(Inventory::scan(&dir.root.join("absent")).is_err());
+    let after = TempCrashDir::new("observed-stages")?;
+    for (path, retained) in [
+        (
+            "ledger/epochs/.0000000000000002.fssj.tmp",
+            "ledger/quarantine/.0000000000000002.fssj.tmp.interrupted",
+        ),
+        (
+            "ledger/checkpoints/.seq-00000000000000000007.fssc.tmp",
+            "ledger/checkpoints/quarantine/.seq-00000000000000000007.fssc.tmp.interrupted",
+        ),
+        (
+            "projections/mvcc/.mvcc.snap.tmp",
+            "projections/mvcc/quarantine/.mvcc.snap.tmp.interrupted-0001",
+        ),
+    ] {
+        let destination = after.root.join(retained);
+        fs::create_dir_all(destination.parent().ok_or("bad quarantine")?)?;
+        fs::write(destination, path.as_bytes())?;
+    }
+    let preserved = Inventory::scan(&after.root)?;
+    assert_eq!(preserved.orphans(), 0);
+    before.verify_recovery(&preserved)?;
+    let file = after
+        .root
+        .join("projections/mvcc/quarantine/.mvcc.snap.tmp.interrupted-0001");
+    fs::write(&file, "projections/mvcc/.mvcc.snap.tmX")?;
+    assert!(
+        before
+            .verify_recovery(&Inventory::scan(&after.root)?)
+            .is_err()
+    );
+    #[cfg(unix)]
+    {
+        fs::hard_link(&file, after.root.join("alias"))?;
+        assert!(Inventory::scan(&after.root).is_err());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unmeasured_inventory_records_its_failure_and_never_contributes_a_result() -> TestResult {
+    let evidence = TempCrashDir::new("inventory-failure-proof")?;
+    let data = TempCrashDir::new("inventory-failure-data")?;
+    let mut producer = scale_run::Producer::new(log_output_dir())?;
+    producer.directory.clone_from(&evidence.root);
+    let mut campaign = scale_evidence::Campaign::new(producer, "alias")?;
+    let mut attempt = campaign.begin(21, PHASE_LEDGER_EPOCH, 1, ContentDigest::sha256(b"alias"))?;
+    std::os::unix::fs::symlink(&data.root, data.root.join("link"))?;
+    assert!(Inventory::observe(&mut attempt, &data.root, "before_open").is_err());
+    drop(attempt);
+    drop(campaign);
+    let observed = fs::read_to_string(evidence.root.join("alias_attempts.jsonl"))?;
+    assert!(observed.contains("\"event\":\"unmeasured\""));
+    assert!(observed.contains("\"point\":\"before_open\""));
+    assert!(observed.contains("\"event\":\"failed\""));
+    assert_eq!(fs::metadata(evidence.root.join("alias.jsonl"))?.len(), 0);
+    Ok(())
 }
 
 struct CutRecord {
@@ -535,7 +784,7 @@ struct CutRecord {
     failure_disposition: Option<String>,
     data_loss_count: u64,
     partial_roots_count: u64,
-    orphan_files_after_recovery: Option<usize>,
+    orphan_files_after_recovery: usize,
     scrubber_clean: Option<bool>,
     scrubbed_objects: Option<u64>,
     completed_compactions: Option<u64>,
@@ -543,10 +792,6 @@ struct CutRecord {
 }
 
 fn json_opt_u64(v: Option<u64>) -> String {
-    v.map_or_else(|| "null".to_owned(), |x| x.to_string())
-}
-
-fn json_opt_usize(v: Option<usize>) -> String {
     v.map_or_else(|| "null".to_owned(), |x| x.to_string())
 }
 
@@ -576,7 +821,7 @@ impl CutRecord {
     fn to_jsonl(&self) -> String {
         format!(
             concat!(
-                "{{\"schema\":\"fss.sigkill_campaign.v1\",\"record_type\":\"cut\",",
+                "{{\"schema\":\"fss.sigkill_campaign.v2\",\"record_type\":\"cut\",",
                 "\"cut_index\":{},\"category\":\"{}\",\"delay_us\":{},",
                 "\"killed_by_sigkill\":{},\"pre_kill_acks\":{},",
                 "\"status\":\"{}\",\"failure_disposition\":{},",
@@ -598,7 +843,7 @@ impl CutRecord {
             json_opt_u64(self.truncated_tail_bytes),
             self.data_loss_count,
             self.partial_roots_count,
-            json_opt_usize(self.orphan_files_after_recovery),
+            self.orphan_files_after_recovery,
             json_opt_u64(self.scrubbed_objects),
             json_opt_u64(self.completed_compactions),
             json_opt_bool(self.scrubber_clean),
@@ -614,7 +859,7 @@ fn interrupt<'a>(
     index: usize,
     c: usize,
     delay_us: u64,
-) -> TestResult<(scale_evidence::Attempt<'a>, scale_evidence::Interruption)> {
+) -> TestResult<(StorageCut<'a>, scale_evidence::Interruption)> {
     let recipe = format!("fss.storage_cut_input.v1:{phase}:{c}:{delay_us}");
     let mut attempt = campaign.begin(
         index,
@@ -635,7 +880,15 @@ fn interrupt<'a>(
         Duration::from_secs(30),
         Duration::from_micros(delay_us),
     )?;
-    Ok((attempt, outcome))
+    let before = Inventory::observe(&mut attempt, dir, "before_open")?;
+    Ok((
+        StorageCut {
+            attempt,
+            root: dir.to_owned(),
+            before,
+        },
+        outcome,
+    ))
 }
 
 /// An unacknowledged commit may also have survived. Compare every
@@ -681,7 +934,9 @@ fn interrupted_ledger_retains_preopen_progress_when_the_writer_is_busy() -> Test
     let (cut, outcome) = interrupt(&mut campaign, PHASE_LEDGER_EPOCH, &data.root, 21, 0, 12_000)?;
     let evidence_file = evidence.root.join("locked_attempts.jsonl");
     let observed = fs::read_to_string(&evidence_file)?;
-    assert_eq!(observed.lines().count(), 2);
+    assert_eq!(observed.lines().count(), 3);
+    assert!(observed.contains("\"event\":\"before_open\""));
+    assert!(observed.contains("\"epochs\""));
     assert!(observed.contains("\"signal\":9"));
     assert!(observed.contains(outcome.ack_lines.last().ok_or("missing ACK")?));
     let open = || {
@@ -761,9 +1016,10 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         }
 
         let reopened = PackStore::open(&dir.root, pack_cfg_for_sigkill(8 * 1024))?;
+        let orphans = cut.check("after_open")?;
         // Capture recovered prefix & object count BEFORE any post-recovery append!
         let recovered_before_write = reopened.telemetry_snapshot()?.indexed_objects as u64;
-        cut.recovered(recovered_before_write)?;
+        cut.attempt.recovered(recovered_before_write)?;
         assert_eq!(acked.len(), outcome.ack_lines.len());
         assert!(recovered_before_write >= acked.len() as u64);
         let truncated_tail = reopened.recovery_report().packs.truncated_tail_bytes;
@@ -778,8 +1034,6 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
                 "acknowledged pack object {idx} lost or corrupted"
             );
         }
-        let orphans = count_staging_orphans(&dir.root.join("objects/packs"))?;
-        assert_eq!(orphans, 0, "orphaned pack staging files after reopen");
         let scrubbed = verify_full_scrubber_clean(&reopened)?;
         // Confirm post-recovery append works cleanly.
         let post = deterministic_payload("post-recovery", c, 999_999, 512);
@@ -805,7 +1059,7 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             failure_disposition: None,
             data_loss_count: 0,
             partial_roots_count: 0,
-            orphan_files_after_recovery: Some(orphans),
+            orphan_files_after_recovery: orphans,
             scrubber_clean: Some(true),
             scrubbed_objects: Some(scrubbed),
             completed_compactions: None,
@@ -854,6 +1108,7 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         }
 
         let reopened = PackStore::open(&dir.root, pack_cfg_for_sigkill(12 * 1024))?;
+        let orphans = cut.check("after_open")?;
         let truncated_tail = reopened.recovery_report().packs.truncated_tail_bytes;
         // Every pre-kill acknowledged root MUST be Live and backed by verified bytes.
         assert_eq!(ack_roots.len(), outcome.ack_lines.len());
@@ -883,10 +1138,8 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             }
             cursor = page.next_cursor;
         }
-        cut.recovered(total_visible_roots)?;
+        cut.attempt.recovered(total_visible_roots)?;
         assert!(total_visible_roots >= ack_roots.len() as u64);
-        let orphans = count_staging_orphans(&dir.root.join("objects/packs"))?;
-        assert_eq!(orphans, 0);
         let scrubbed = verify_full_scrubber_clean(&reopened)?;
 
         let rec = CutRecord {
@@ -902,7 +1155,7 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             failure_disposition: None,
             data_loss_count: 0,
             partial_roots_count: 0,
-            orphan_files_after_recovery: Some(orphans),
+            orphan_files_after_recovery: orphans,
             scrubber_clean: Some(true),
             scrubbed_objects: Some(scrubbed),
             completed_compactions: None,
@@ -935,7 +1188,8 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             ledger_cfg_for_sigkill(),
             IncompleteTailPolicy::Truncate,
         )?;
-        cut.recovered(reopened.commit_sequence())?;
+        let orphans = cut.check("after_open")?;
+        cut.attempt.recovered(reopened.commit_sequence())?;
         verify_acknowledged_prefix(
             &dir.root,
             "site:sigkill-ledger",
@@ -983,7 +1237,7 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             failure_disposition: None,
             data_loss_count: 0,
             partial_roots_count: 0,
-            orphan_files_after_recovery: None,
+            orphan_files_after_recovery: orphans,
             scrubber_clean: None,
             scrubbed_objects: None,
             completed_compactions: None,
@@ -1042,20 +1296,14 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         );
 
         let reopened = PackStore::open(&dir.root, pack_cfg_for_sigkill(8 * 1024))?;
+        let orphans = cut.check("after_open")?;
         let recovered = reopened.telemetry_snapshot()?.indexed_objects as u64;
-        cut.recovered(recovered)?;
+        cut.attempt.recovered(recovered)?;
         assert!(recovered >= held_items.len() as u64);
         let truncated_tail = reopened.recovery_report().packs.truncated_tail_bytes;
-        let orphans = count_staging_orphans(&dir.root.join("objects/packs"))?;
-        assert_eq!(
-            orphans, 0,
-            "PackStore::open must automatically clean *.pack.compact.tmp staging files"
-        );
 
         // Reclaim any superseded old packs left by post-index-swap/pre-unlink SIGKILL.
         let _reclaim = reopened.reclaim_superseded_packs(CompactionPolicy::default())?;
-        let orphans_after = count_staging_orphans(&dir.root.join("objects/packs"))?;
-        assert_eq!(orphans_after, 0);
 
         // 100% of acknowledged held objects MUST verify bit-for-bit!
         for (i, &(seq, digest)) in held_items.iter().enumerate() {
@@ -1083,7 +1331,7 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             failure_disposition: None,
             data_loss_count: 0,
             partial_roots_count: 0,
-            orphan_files_after_recovery: Some(orphans_after),
+            orphan_files_after_recovery: orphans,
             scrubber_clean: Some(true),
             scrubbed_objects: Some(scrubbed),
             completed_compactions: Some(compactions),
@@ -1120,14 +1368,6 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             ledger_cfg_for_sigkill(),
             IncompleteTailPolicy::Truncate,
         )?;
-        cut.recovered(ledger.commit_sequence())?;
-        verify_acknowledged_prefix(
-            &dir.root.join("ledger"),
-            "site:sigkill-mvcc",
-            "ACK_TRIPLE",
-            &outcome.ack_lines,
-            &ledger,
-        )?;
         let packs = PackStore::open(dir.root.join("packs"), pack_cfg_for_sigkill(16 * 1024))?;
         let truncated_tail = packs.recovery_report().packs.truncated_tail_bytes;
         let resolver = PackStorePayloadResolver::new(&packs);
@@ -1136,6 +1376,15 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             &ledger,
             &resolver,
             proj_cfg_for_sigkill(),
+        )?;
+        let orphans = cut.check("after_open")?;
+        cut.attempt.recovered(ledger.commit_sequence())?;
+        verify_acknowledged_prefix(
+            &dir.root.join("ledger"),
+            "site:sigkill-mvcc",
+            "ACK_TRIPLE",
+            &outcome.ack_lines,
+            &ledger,
         )?;
 
         assert_eq!(proj.head_anchor().commit_sequence, ledger.commit_sequence());
@@ -1159,8 +1408,6 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             oracle_snap.state_digest(),
             "MVCC projection diverged from canonical ledger oracle after SIGKILL"
         );
-        let orphans = count_staging_orphans(&dir.root.join("packs/objects/packs"))?;
-        assert_eq!(orphans, 0);
         let scrubbed = verify_full_scrubber_clean(&packs)?;
 
         let rec = CutRecord {
@@ -1176,7 +1423,7 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
             failure_disposition: None,
             data_loss_count: 0,
             partial_roots_count: 0,
-            orphan_files_after_recovery: Some(orphans),
+            orphan_files_after_recovery: orphans,
             scrubber_clean: Some(true),
             scrubbed_objects: Some(scrubbed),
             completed_compactions: None,
@@ -1193,10 +1440,7 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
     assert!(records.iter().all(|r| r.killed_by_sigkill));
     let data_loss_total: u64 = records.iter().map(|r| r.data_loss_count).sum();
     let partial_roots_total: u64 = records.iter().map(|r| r.partial_roots_count).sum();
-    let orphans_total: usize = records
-        .iter()
-        .filter_map(|r| r.orphan_files_after_recovery)
-        .sum();
+    let orphans_total: usize = records.iter().map(|r| r.orphan_files_after_recovery).sum();
     let all_scrubber_clean = records.iter().filter_map(|r| r.scrubber_clean).all(|ok| ok);
     let all_projection_equivalent = records
         .iter()
@@ -1241,7 +1485,7 @@ fn sigkill_crash_cut_recovery_campaign_50_cuts() -> TestResult {
         40
     );
     campaign.summary(&format!(
-        "{{\"schema\":\"fss.sigkill_campaign.v1\",\"record_type\":\"summary\",\"total_cuts\":{},\"categories\":5,\"cuts_per_category\":{},\"data_loss_total\":{},\"partial_roots_total\":{},\"orphans_total\":{},\"all_scrubber_clean\":{},\"all_projection_equivalent\":{}}}",
+        "{{\"schema\":\"fss.sigkill_campaign.v2\",\"record_type\":\"summary\",\"total_cuts\":{},\"categories\":5,\"cuts_per_category\":{},\"data_loss_total\":{},\"partial_roots_total\":{},\"orphans_total\":{},\"all_scrubber_clean\":{},\"all_projection_equivalent\":{}}}",
         records.len(),
         CUTS_PER_CATEGORY,
         data_loss_total,
