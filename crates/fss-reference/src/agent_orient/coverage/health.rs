@@ -7,10 +7,16 @@
 
 use std::collections::BTreeMap;
 
-use fss_core::{ContentDigest, ContractError, EvidenceDeltaBatch, Plane, SensorId};
+use fss_core::{
+    ContentDigest, ContractError, EvidenceDeltaBatch, LedgerAnchor, ObjectRevision, Plane, SensorId,
+};
 
 use super::{CoverageRecord, RetainedCoverage, ZoneWitness};
-use crate::agent_orient::{HistoricalHealthMetadata, RetainedHistoricalHealth};
+use crate::agent_orient::reader::Reader;
+use crate::agent_orient::types::corrupt;
+use crate::agent_orient::{
+    DeploymentReadError, HistoricalHealthMetadata, RetainedHistoricalHealth,
+};
 use crate::ingest::historical_health::HistoricalHealthRecord;
 use crate::ingest::sensor_health::HealthFinding;
 
@@ -21,6 +27,14 @@ const MAX_HEALTH_CHECKS: usize = 524_288;
 /// Aggregate history comparisons for reconstructing every coverage record's privacy binding.
 /// The ledger byte ceiling alone does not bound repeated scans over the same history.
 const MAX_PRIVACY_CHECKS: usize = 1_048_576;
+
+fn charge(checks: &mut usize, count: usize) -> Result<(), ContractError> {
+    *checks = checks.saturating_add(count);
+    if *checks > MAX_PRIVACY_CHECKS {
+        return Err(ContractError::CountBoundExceeded);
+    }
+    Ok(())
+}
 
 /// One retained witness withheld by a diagnostic over the same source and interpretation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -73,33 +87,48 @@ pub(in crate::agent_orient) fn privacy_at_basis(
     record: &CoverageRecord,
     batches: &[EvidenceDeltaBatch],
     checks: &mut usize,
-) -> Result<Option<(ContentDigest, u64)>, ContractError> {
+    migrated: bool,
+    reader: &Reader<'_>,
+) -> Result<Option<(ContentDigest, u64)>, DeploymentReadError> {
+    let invalid = |error| {
+        corrupt(format!(
+            "coverage record {} privacy basis: {error}",
+            record.digest()
+        ))
+    };
+    let admit = || {
+        reader
+            .admit()
+            .map_err(|_| corrupt("retained read authority cancelled"))
+    };
+    admit()?;
     // Charge the entire possible anchor search before examining it, then every prefix delta
     // below. The caller shares this counter across all retained coverage records.
-    *checks = checks.saturating_add(batches.len());
-    if *checks > MAX_PRIVACY_CHECKS {
-        return Err(ContractError::CountBoundExceeded);
+    charge(checks, batches.len()).map_err(invalid)?;
+    let prefix_len = usize::try_from(record.basis.commit_sequence)
+        .map_err(|_| invalid(ContractError::StaleAnchor))?;
+    let prefix = batches
+        .get(..prefix_len)
+        .ok_or_else(|| invalid(ContractError::StaleAnchor))?;
+    let head = prefix
+        .last()
+        .map(|b| &b.new_anchor)
+        .or_else(|| batches.first().map(|b| &b.basis_anchor))
+        .ok_or_else(|| invalid(ContractError::StaleAnchor))?;
+    let mut legacy = migrated.then(BTreeMap::new);
+    if !migrated && head != &record.basis {
+        return Err(invalid(ContractError::StaleAnchor));
     }
-    let prefix_len = if batches
-        .first()
-        .is_some_and(|batch| batch.basis_anchor == record.basis)
-    {
-        0
-    } else {
-        batches
-            .iter()
-            .position(|batch| batch.new_anchor == record.basis)
-            .map(|position| position + 1)
-            .ok_or(ContractError::StaleAnchor)?
-    };
-    let sensor = SensorId::parse(&record.sensor_id)?;
-    let object = crate::ingest::privacy_mask::mask_object_id(&sensor)?;
+    let sensor = SensorId::parse(&record.sensor_id).map_err(invalid)?;
+    let object = crate::ingest::privacy_mask::mask_object_id(&sensor).map_err(invalid)?;
     let mut generation = None;
     let mut policy = None;
-    for delta in batches[..prefix_len].iter().flat_map(|batch| &batch.deltas) {
-        *checks += 1;
-        if *checks > MAX_PRIVACY_CHECKS {
-            return Err(ContractError::CountBoundExceeded);
+    for delta in prefix.iter().flat_map(|batch| &batch.deltas) {
+        admit()?;
+        charge(checks, 1).map_err(invalid)?;
+        if let Some(objects) = &mut legacy {
+            charge(checks, 1).map_err(invalid)?;
+            objects.insert(delta.object_id.clone(), ObjectRevision::from(delta));
         }
         if delta.object_id != object {
             continue;
@@ -107,16 +136,28 @@ pub(in crate::agent_orient) fn privacy_at_basis(
         let expected = generation
             .unwrap_or(0_u64)
             .checked_add(1)
-            .ok_or(ContractError::GenerationConflict)?;
+            .ok_or_else(|| invalid(ContractError::GenerationConflict))?;
         if delta.family != crate::reference_deployment::FAMILY_PRIVACY_MASK_POLICY
             || delta.plane != Plane::Authority
             || delta.prior_generation != generation
             || delta.new_generation != expected
         {
-            return Err(ContractError::GenerationConflict);
+            return Err(invalid(ContractError::GenerationConflict));
         }
         generation = Some(expected);
         policy = Some((delta.payload_digest, expected));
+    }
+    if let Some(objects) = legacy {
+        charge(checks, objects.len()).map_err(invalid)?;
+        admit()?;
+        let original = LedgerAnchor {
+            state_root: fss_core::reference_state_root(&objects),
+            ..head.clone()
+        };
+        admit()?;
+        if original != record.basis {
+            return Err(invalid(ContractError::StaleAnchor));
+        }
     }
     Ok(policy)
 }

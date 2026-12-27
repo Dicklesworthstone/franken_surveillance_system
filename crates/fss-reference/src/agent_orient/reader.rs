@@ -56,7 +56,10 @@ pub struct DeploymentHistory {
     pub(super) layout_bytes: u64,
     pub(super) layout_digest: ContentDigest,
     pub(super) genesis_anchor: LedgerAnchor,
-    pub(super) retained_ledger_snapshot: fss_core::LedgerSnapshot,
+    // Only V1 inspection already materializes the current object map. Native
+    // inspection verifies a trie and returns its count, never an empty map.
+    reference_snapshot: Option<fss_core::LedgerSnapshot>,
+    verified_live_objects: u64,
     pub(super) batches: Vec<EvidenceDeltaBatch>,
     pub(super) ledger_positions: Vec<fss_ledger::CommittedBatchPosition>,
     pub(super) ledger_tail_uncommitted: bool,
@@ -566,6 +569,7 @@ impl DeploymentHistory {
         reader
             .admit()
             .map_err(|_| corrupt("retained read authority cancelled"))?;
+        let ledger_tail_uncommitted = !ledger.is_clean();
         Ok(Self {
             site_lineage: site,
             root: root.to_owned(),
@@ -576,10 +580,11 @@ impl DeploymentHistory {
             layout_bytes: layout_len,
             layout_digest,
             genesis_anchor,
-            retained_ledger_snapshot: ledger.snapshot.clone(),
-            batches: ledger.batches.clone(),
+            verified_live_objects: ledger.snapshot.objects.len() as u64,
+            reference_snapshot: Some(ledger.snapshot),
+            batches: ledger.batches,
             ledger_positions,
-            ledger_tail_uncommitted: !ledger.is_clean(),
+            ledger_tail_uncommitted,
             standing: Standing::Separate,
             effect_bytes,
             effect_records,
@@ -693,10 +698,15 @@ impl DeploymentHistory {
         if cancelled.is_some_and(|c| c()) {
             return Err(corrupt("retained read authority cancelled"));
         }
-        let retained_ledger_snapshot = fss_core::LedgerSnapshot {
-            anchor: inspected.head_anchor.clone(),
-            objects: std::collections::BTreeMap::new(),
-        };
+        let last = inspected
+            .batches
+            .last()
+            .map_or(&inspected.genesis_anchor, |batch| &batch.new_anchor);
+        if last != &inspected.head_anchor {
+            return Err(corrupt(
+                "native epoch head differs from the last verified batch",
+            ));
+        }
         Ok(Self {
             site_lineage: site,
             root: root.to_owned(),
@@ -707,7 +717,8 @@ impl DeploymentHistory {
             layout_bytes: layout_len,
             layout_digest,
             genesis_anchor: inspected.genesis_anchor,
-            retained_ledger_snapshot,
+            verified_live_objects: inspected.live_objects,
+            reference_snapshot: None,
             batches: inspected.batches,
             ledger_positions: inspected.positions,
             ledger_tail_uncommitted: inspected.incomplete_tail,
@@ -726,8 +737,51 @@ impl DeploymentHistory {
         })
     }
 
-    pub(crate) fn retained_ledger_snapshot(&self) -> &fss_core::LedgerSnapshot {
-        &self.retained_ledger_snapshot
+    /// Transfer the V1 materialization or derive the V2 one exactly once for an
+    /// immutable owner. Metadata-only orientation and revalidation need no map.
+    /// Each native revision (including tombstones) replaces the prior generation.
+    /// Epoch verification already checked the order, generations and head root.
+    pub(crate) fn take_retained_snapshot(
+        &mut self,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<fss_core::LedgerSnapshot, DeploymentReadError> {
+        if cancelled() {
+            return Err(corrupt("retained read authority cancelled"));
+        }
+        if self.pack_catalog.is_none() {
+            return self
+                .reference_snapshot
+                .take()
+                .ok_or_else(|| corrupt("missing reference ledger head"));
+        }
+        let mut objects = std::collections::BTreeMap::new();
+        for batch in &self.batches {
+            if cancelled() {
+                return Err(corrupt("retained read authority cancelled"));
+            }
+            for delta in &batch.deltas {
+                if cancelled() {
+                    return Err(corrupt("retained read authority cancelled"));
+                }
+                objects.insert(
+                    delta.object_id.clone(),
+                    fss_core::ObjectRevision::from(delta),
+                );
+            }
+        }
+        if objects.len() as u64 != self.verified_live_objects {
+            return Err(corrupt(
+                "native revision count differs from the verified ledger",
+            ));
+        }
+        let anchor = self
+            .batches
+            .last()
+            .map_or(&self.genesis_anchor, |batch| &batch.new_anchor);
+        Ok(fss_core::LedgerSnapshot {
+            anchor: anchor.clone(),
+            objects,
+        })
     }
 
     pub(crate) fn has_uncommitted_tail(&self) -> bool {

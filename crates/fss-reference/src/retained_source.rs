@@ -22,6 +22,7 @@ use crate::agent_orient::{
     DeploymentHistory, DeploymentReadError, DeploymentSnapshot, HistoryPosition,
     MetadataReadBudget, OrientLimits,
 };
+use crate::ingest::privacy_mask::MAX_MASK_POLICY_BYTES;
 use crate::ingest::{FileIngestError, retained::MAX_RETAINED_PAYLOAD_BYTES};
 use crate::{ReferenceDeployment, ReplayCx};
 
@@ -32,7 +33,25 @@ pub(crate) const STAGE: &str = "retained_source:read";
 static NEVER_CANCEL: fn() -> bool = || false;
 
 mod sealed {
-    pub trait Sealed {}
+    use super::{ContentDigest, FileIngestError};
+    use fss_core::EvidenceDelta;
+
+    pub trait Sealed {
+        /// Compare earlier declarations without disclosing their policy geometry.
+        fn mask_policy_digest(
+            &self,
+            declaration: &EvidenceDelta,
+        ) -> Result<ContentDigest, FileIngestError> {
+            Ok(declaration.payload_digest)
+        }
+
+        /// Load a declared policy under its storage owner, without allowing
+        /// other loose-object consumers to interpret arbitrary pack records.
+        fn read_mask_bytes(
+            &self,
+            declaration: &EvidenceDelta,
+        ) -> Result<(ContentDigest, Vec<u8>), FileIngestError>;
+    }
 }
 
 /// Exact snapshot bounds and the aggregate allowance for one immutable source owner.
@@ -222,7 +241,18 @@ pub trait RetainedSource: sealed::Sealed {
     }
 }
 
-impl sealed::Sealed for ReferenceDeployment {}
+impl sealed::Sealed for ReferenceDeployment {
+    fn read_mask_bytes(
+        &self,
+        declaration: &fss_core::EvidenceDelta,
+    ) -> Result<(ContentDigest, Vec<u8>), FileIngestError> {
+        let digest = declaration.payload_digest;
+        Ok((
+            digest,
+            self.read_object_bounded(digest, MAX_MASK_POLICY_BYTES)?,
+        ))
+    }
+}
 impl RetainedSource for ReferenceDeployment {
     fn root(&self) -> &Path {
         ReferenceDeployment::root(self)
@@ -321,6 +351,7 @@ pub struct ImmutableRetainedSource<'a> {
     cx: &'a ReplayCx,
     cancelled: &'a (dyn Fn() -> bool + Sync),
     history: DeploymentHistory,
+    current: LedgerSnapshot,
     snapshot: DeploymentSnapshot,
     budget: MetadataReadBudget,
     objects: RefCell<BTreeMap<ContentDigest, usize>>,
@@ -385,7 +416,7 @@ impl<'a> ImmutableRetainedSource<'a> {
         if admission() {
             return Err(cancelled_error());
         }
-        let history = DeploymentHistory::read_metadata_cancellable(
+        let mut history = DeploymentHistory::read_metadata_cancellable(
             root,
             &limits.snapshot,
             &budget,
@@ -401,12 +432,16 @@ impl<'a> ImmutableRetainedSource<'a> {
         let snapshot = history
             .snapshot_at_cancellable(history.head(), &admission)
             .map_err(|error| read_error(&budget, error))?;
+        let current = history
+            .take_retained_snapshot(&admission)
+            .map_err(|error| read_error(&budget, error))?;
         Ok(Self {
             root: root.to_path_buf(),
             limits,
             cx,
             cancelled,
             history,
+            current,
             snapshot,
             budget,
             objects: RefCell::new(BTreeMap::new()),
@@ -584,7 +619,44 @@ impl<'a> ImmutableRetainedSource<'a> {
     }
 }
 
-impl sealed::Sealed for ImmutableRetainedSource<'_> {}
+impl sealed::Sealed for ImmutableRetainedSource<'_> {
+    fn mask_policy_digest(
+        &self,
+        declaration: &fss_core::EvidenceDelta,
+    ) -> Result<ContentDigest, FileIngestError> {
+        self.admit()?;
+        if self.history.has_native_packs() {
+            self.native_mask_policy_digest(declaration)
+        } else {
+            Ok(declaration.payload_digest)
+        }
+    }
+
+    fn read_mask_bytes(
+        &self,
+        declaration: &fss_core::EvidenceDelta,
+    ) -> Result<(ContentDigest, Vec<u8>), FileIngestError> {
+        self.admit()?;
+        if declaration.family != crate::reference_deployment::FAMILY_PRIVACY_MASK_POLICY
+            || declaration.plane != Plane::Authority
+            || self.current.objects.get(&declaration.object_id)
+                != Some(&fss_core::ObjectRevision::from(declaration))
+        {
+            self.budget.fail();
+            return Err(corrupt(
+                "mask metadata does not match the current authority",
+            ));
+        }
+        if !self.history.has_native_packs() {
+            let digest = declaration.payload_digest;
+            return Ok((
+                digest,
+                self.read_object_bounded(digest, MAX_MASK_POLICY_BYTES)?,
+            ));
+        }
+        self.read_native_mask(declaration)
+    }
+}
 impl RetainedSource for ImmutableRetainedSource<'_> {
     fn root(&self) -> &Path {
         &self.root
@@ -592,7 +664,7 @@ impl RetainedSource for ImmutableRetainedSource<'_> {
 
     fn ledger(&self) -> RetainedLedger<'_> {
         RetainedLedger {
-            current: self.history.retained_ledger_snapshot(),
+            current: &self.current,
             batches: self.history.batches_through_head(),
         }
     }

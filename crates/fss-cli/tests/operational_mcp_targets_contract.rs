@@ -54,6 +54,9 @@ use fss_reference::{
 };
 
 type Test<T = ()> = Result<T, Box<dyn Error>>;
+#[path = "operational_mcp_targets_contract/masks.rs"]
+mod masks;
+
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 const PRINCIPAL: &str = "principal:ops-mcp-owner";
@@ -155,6 +158,10 @@ fn write_authority(root: &Path) -> Test<(ContextAuthority, ReplayCx)> {
 
 impl OpsFixture {
     fn build(tag: &str) -> Test<Self> {
+        Self::build_with_policy(tag, None)
+    }
+
+    fn build_with_policy(tag: &str, policy: Option<&PrivacyMaskPolicy>) -> Test<Self> {
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         // Short path keeps `<root>/run/daemon.sock` well under macOS SUN_LEN (104 bytes).
         let dir = PathBuf::from(format!("/tmp/fss-o-{tag}-{}-{seq}", std::process::id()));
@@ -163,6 +170,10 @@ impl OpsFixture {
         let root = dir.join("d");
         let (_, cx) = write_authority(&root)?;
         let mut deployment = ReferenceDeployment::open(&root, SITE, &cx)?;
+        if let Some(policy) = policy {
+            let preview = preview_mask(&deployment, policy)?;
+            declare_mask(&mut deployment, policy, preview.approval, &cx)?;
+        }
 
         let mut mjpeg = Vec::new();
         for idx in 0..8_u32 {
@@ -176,6 +187,15 @@ impl OpsFixture {
             StreamId::parse("stream:main")?,
         )
         .with_receive_time(TimestampNs(1_700_000_000_000_000_000));
+        let ingest_req = if policy.is_some() {
+            ingest_req.with_capture_hint(fss_reference::ingest::file_adapter::CaptureHint::new(
+                TimestampNs(1_699_999_999_000_000_000),
+                2_000_000,
+                25.0,
+            )?)
+        } else {
+            ingest_req
+        };
         let receipt = FileIngestAdapter::ingest(ingest_req, &cx, &mut deployment)?;
 
         let watch_plan = WatchPlan {
@@ -761,6 +781,110 @@ fn mask_inventory_never_publishes_a_superseded_generation_at_the_final_probe() -
     assert_eq!(exit, ExitIdentity::SUCCESS);
     assert!(fresh.contains(r#""policy_generation":2"#));
     assert!(fresh.contains(r#""maskedPixels":768"#));
+    Ok(())
+}
+
+#[test]
+fn migrated_mask_inventory_matches_both_transports_and_refuses_lost_custody() -> Test {
+    use fss_pack::{DurabilityMode, ObjectTombstoneLog};
+    use fss_reference::migration::{MigrationRequest, migrate_v1_to_v2};
+
+    let mut fixture = OpsFixture::build("mask-v2")?;
+    let sensor = SensorId::parse("sensor:private-room")?;
+    let (_, cx) = write_authority(&fixture.root)?;
+    let current = PrivacyMaskPolicy::new(sensor.clone(), [96, 64], &[[8, 8, 32, 24]])?;
+    {
+        let mut deployment = ReferenceDeployment::open(&fixture.root, SITE, &cx)?;
+        let initial = PrivacyMaskPolicy::new(sensor, [96, 64], &[[0, 0, 8, 8]])?;
+        for policy in [&initial, &current] {
+            let preview = preview_mask(&deployment, policy)?;
+            declare_mask(&mut deployment, policy, preview.approval, &cx)?;
+        }
+    }
+    cx.drain_and_finalize();
+    let destination = fixture.dir.join("v2");
+    migrate_v1_to_v2(&MigrationRequest::new(&fixture.root, &destination), &|| {
+        false
+    })?;
+    let selected = r#"{"target":"privacy-masks","sensor":"sensor:private-room"}"#;
+    let mut original = None;
+    let historical = read_deployment(&fixture.root, &OrientLimits::default())?.coverage;
+    assert!(
+        historical
+            .iter()
+            .all(|row| row.record.witnesses().next().is_none())
+    );
+    assert!(
+        historical
+            .iter()
+            .all(|row| row.privacy_policy_digest.is_none())
+    );
+    for root in [fixture.root.clone(), destination] {
+        fixture.root = root;
+        let observed = read_deployment(&fixture.root, &OrientLimits::default())?;
+        assert!(
+            !observed.coverage.is_empty(),
+            "migration lost the retained watch"
+        );
+        assert_eq!(observed.coverage, historical);
+        let replies =
+            fixture.run_mcp_session(&[CAP_AGENT_QUERY], &[(2, "query", selected.into())])?;
+        let (failed, envelope) = extract_envelope(&replies[0])?;
+        assert!(!failed, "{envelope:?}");
+        let payload = field(&envelope, "payload")?;
+        let rows = field(payload, "masks")?.array().ok_or("mask rows")?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(text(&rows[0], "sensorId")?, "sensor:private-room");
+        let binding = field(&rows[0], "mask")?;
+        assert_eq!(field(binding, "policy_generation")?.integer(), Some(2));
+        assert_eq!(text(binding, "policy_digest")?, current.digest().to_text());
+        let impact = field(&rows[0], "coverageImpact")?;
+        assert_eq!(field(impact, "maskedPixels")?.integer(), Some(768));
+        assert!(!bool_field(impact, "absenceAuthorized")?);
+        assert!(!bool_field(payload, "effectsAuthorized")?);
+        if let Some(previous) = &original {
+            assert_eq!(rows, previous);
+        } else {
+            original = Some(rows.to_vec());
+        }
+        for args in [
+            &["query", "--target", "privacy-masks"][..],
+            &["privacy", "list"][..],
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_fss"))
+                .args(args)
+                .args([
+                    "--sensor",
+                    "sensor:private-room",
+                    "--json",
+                    "--principal",
+                    PRINCIPAL,
+                    "--capability",
+                    CAP_AGENT_QUERY,
+                    "--root",
+                ])
+                .arg(&fixture.root)
+                .output()?;
+            assert!(output.status.success(), "{output:?}");
+            let cli = parse_mcp_reply(std::str::from_utf8(&output.stdout)?.trim())?;
+            assert_eq!(field(&cli, "payload")?, payload);
+        }
+    }
+    let log = fixture.root.join("objects/roots/object-tombstones.fssr");
+    let mut tombstones = ObjectTombstoneLog::open(&log, DurabilityMode::Fsync)?;
+    assert_eq!(
+        tombstones.append_batch(&[(current.digest(), ContentDigest::sha256(b"policy retired"))])?,
+        1
+    );
+    drop(tombstones);
+    let replies = fixture.run_mcp_session(&[CAP_AGENT_QUERY], &[(3, "query", selected.into())])?;
+    let (failed, refusal) = extract_envelope(&replies[0])?;
+    assert!(failed);
+    assert_eq!(
+        text(&refusal, "errorId")?,
+        fss_cli::orient_cmd::ERR_AGENT_CONTEXT_INCOMPLETE
+    );
+    assert_eq!(field(&refusal, "payload")?, &Value::Null);
     Ok(())
 }
 

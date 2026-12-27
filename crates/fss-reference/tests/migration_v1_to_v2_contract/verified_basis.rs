@@ -217,6 +217,102 @@ fn migration_witness_checks_cancellation_through_the_final_proof_boundary() -> T
 }
 
 #[test]
+fn immutable_current_objects_match_before_and_after_migration() -> TestResult {
+    use fss_reference::ingest::privacy_mask::{current_mask_policies, mask_object_id};
+    use fss_reference::retained_source::RetainedSource;
+
+    let ws = TempWorkspace::new("immutable-object-map")?;
+    let fixture = build_rich_v1_deployment(&ws.0)?;
+    let destination = ws.0.join("v2-revisions");
+    let authority = make_authority()?;
+    let sensor = &fixture.mask_sensor;
+    let policy = PrivacyMaskPolicy::new(sensor.clone(), [640, 480], &[[40, 50, 60, 70]])?;
+    let cx = ReplayCx::from_context_authority(&authority, fixture.v1_root.clone())?;
+    {
+        let mut deployment = ReferenceDeployment::open(&fixture.v1_root, SITE, &cx)?;
+        let preview = preview_mask(&deployment, &policy)?;
+        declare_mask(&mut deployment, &policy, preview.approval, &cx)?;
+    }
+    cx.drain_and_finalize();
+    migrate_v1_to_v2(
+        &MigrationRequest::new(&fixture.v1_root, &destination),
+        &|| false,
+    )?;
+    let limits = ImmutableRetainedReadLimits {
+        snapshot: OrientLimits::default(),
+        max_read_bytes: 64 * 1024 * 1024,
+        max_read_objects: 16_384,
+    };
+    let event_id = ObjectId::parse(format!("object:event:{}", fixture.event_id.as_str()))?;
+    let mask_id = mask_object_id(sensor)?;
+    let mut expected = None;
+    for (format, root) in [("v1", &fixture.v1_root), ("v2", &destination)] {
+        let before = directory_sha256_inventory(root)?;
+        let cx = ReplayCx::from_context_authority_read_only(&authority, root.clone())?;
+        let owner = ImmutableRetainedSource::open(root, limits, &cx)?;
+        let opening = owner.usage();
+        let ledger = owner.ledger();
+        let current = ledger.current();
+        assert_eq!(
+            &current.anchor,
+            &ledger.batches().last().ok_or("empty fixture")?.new_anchor
+        );
+        let mut last = BTreeMap::new();
+        for batch in ledger.batches().iter().rev() {
+            for delta in &batch.deltas {
+                last.entry(delta.object_id.clone())
+                    .or_insert_with(|| fss_core::ObjectRevision::from(delta));
+            }
+        }
+        assert_eq!(
+            current.objects.len(),
+            last.len(),
+            "{format} live object count"
+        );
+        assert_eq!(current.objects, last);
+        assert_eq!(
+            current
+                .objects
+                .get(&event_id)
+                .ok_or("event missing")?
+                .generation,
+            2
+        );
+        let mask = current.objects.get(&mask_id).ok_or("mask missing")?;
+        assert_eq!((mask.generation, mask.payload_digest), (2, policy.digest()));
+        assert!(
+            !current
+                .objects
+                .contains_key(&ObjectId::parse("object:unknown")?)
+        );
+        assert_eq!(owner.usage(), opening);
+        if let Some(original) = expected.as_ref() {
+            assert_eq!(&current.objects, original);
+        } else {
+            expected = Some(current.objects.clone());
+        }
+        let binding = current_mask_policies(&owner, Some(sensor), &|| false)?
+            .next()
+            .ok_or("missing binding")??;
+        assert_eq!(
+            (binding.generation, binding.digest),
+            (mask.generation, mask.payload_digest)
+        );
+        owner.revalidate()?;
+        eprintln!(
+            "RC-T168 {format} batches={} objects={} open={opening:?} total={:?}",
+            ledger.batches().len(),
+            last.len(),
+            owner.usage()
+        );
+        drop(owner);
+        cx.drain_and_finalize();
+        assert_eq!(directory_sha256_inventory(root)?, before);
+    }
+    Ok(())
+}
+
+#[test]
 fn immutable_migration_receipt_is_budgeted_and_revalidated_after_open() -> TestResult {
     let ws = TempWorkspace::new("immutable-migration-receipt")?;
     let fixture = build_rich_v1_deployment(&ws.0)?;

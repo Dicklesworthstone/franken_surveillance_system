@@ -36,7 +36,7 @@ use fss_pack::{
 use fss_projection_store::{CoverageStatus, CoverageWitnessPayload, FAMILY_FOOTAGE_IMPORT};
 
 use super::{FileIngestError, ImmutableRetainedSource, RetainedSource, corrupt, read_error};
-use crate::ingest::privacy_mask::MaskBinding;
+use crate::ingest::privacy_mask::{MAX_MASK_POLICY_BYTES, MaskBinding, mask_object_id};
 use crate::ingest::recorded_decode::RecordedDecodeError;
 
 const MAX_NATIVE_METADATA_BYTES: usize = 64 * 1024;
@@ -272,9 +272,59 @@ impl ImmutableRetainedSource<'_> {
         self.read_native_object_inner(digest, kind, maximum, true, false)
     }
 
+    fn migrated_mask(&self, declaration: &fss_core::EvidenceDelta) -> bool {
+        self.history
+            .verified_migration_basis()
+            .is_some_and(|basis| basis.admits_delta(declaration))
+    }
+
+    /// A migrated mask points directly at V1 policy bytes. The native writer
+    /// commits a projection descriptor and a distinct metadata child. Never
+    /// reinterpret an undecodable descriptor as a legacy declaration.
+    pub(super) fn native_mask_policy_digest(
+        &self,
+        declaration: &fss_core::EvidenceDelta,
+    ) -> Result<ContentDigest, FileIngestError> {
+        if self.migrated_mask(declaration) {
+            return Ok(declaration.payload_digest);
+        }
+        let bytes = self.read_native_object(
+            declaration.payload_digest,
+            PACK_KIND_METADATA,
+            MAX_MASK_POLICY_BYTES,
+        )?;
+        use fss_projection_store::ProjectionRecordPayload;
+        if let Ok(ProjectionRecordPayload::PrivacyMask(mask)) =
+            ProjectionRecordPayload::decode_bytes(&bytes)
+            && mask_object_id(&mask.sensor_id).as_ref() == Ok(&declaration.object_id)
+        {
+            return Ok(mask.policy_digest);
+        }
+        self.budget.fail();
+        Err(corrupt(
+            "native privacy descriptor differs from the mask authority",
+        ))
+    }
+
+    pub(super) fn read_native_mask(
+        &self,
+        declaration: &fss_core::EvidenceDelta,
+    ) -> Result<(ContentDigest, Vec<u8>), FileIngestError> {
+        if self.migrated_mask(declaration) {
+            let digest = declaration.payload_digest;
+            return Ok((
+                digest,
+                self.read_native_metadata(digest, MAX_MASK_POLICY_BYTES)?,
+            ));
+        }
+        let digest = self.native_mask_policy_digest(declaration)?;
+        let bytes = self.read_native_object(digest, PACK_KIND_METADATA, MAX_MASK_POLICY_BYTES)?;
+        Ok((digest, bytes))
+    }
+
     /// Exact metadata named by the verified migration prefix retains its original pack
     /// kind. Every later object remains subject to the native kind contract.
-    fn read_native_metadata(
+    pub(super) fn read_native_metadata(
         &self,
         digest: ContentDigest,
         maximum: usize,

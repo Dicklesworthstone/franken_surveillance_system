@@ -561,11 +561,32 @@ impl DeploymentHistory {
             }
             let record = CoverageRecord::from_bytes(&bytes, digest)
                 .map_err(|error| corrupt(format!("coverage record {digest}: {error}")))?;
-            let privacy =
-                coverage::privacy_at_basis(&record, batches, &mut coverage_privacy_checks)
-                    .map_err(|error| {
-                        corrupt(format!("coverage record {digest} privacy basis: {error}"))
-                    })?;
+            // A migrated watch keeps the original V1 analysis anchor. Only
+            // its exact publication inside the verified prefix can use the
+            // reference state root. Native successors use native anchors.
+            let migrated = self.verified_migration_basis().is_some_and(|basis| {
+                committed_sequence <= basis.migrated_through() && basis.admits_delta(delta)
+            });
+            if migrated
+                && (record.basis.commit_sequence >= committed_sequence
+                    || delta.plane != fss_core::Plane::Authority
+                    || delta.object_id
+                        != record
+                            .object_id()
+                            .map_err(|_| corrupt("invalid migrated coverage identity"))?
+                    || delta.validity != record.analysed)
+            {
+                return Err(corrupt(
+                    "migrated watch differs from its coverage publication",
+                ));
+            }
+            let privacy = coverage::privacy_at_basis(
+                &record,
+                batches,
+                &mut coverage_privacy_checks,
+                migrated,
+                &reader,
+            )?;
             let movie_timing_unverified =
                 legacy_timing.unverified(&record, &deletions, |metadata| {
                     reader.read_object(

@@ -545,9 +545,9 @@ fn check_generation(delta: &EvidenceDelta, prior: Option<u64>) -> Result<(), Pri
     Ok(())
 }
 
-/// Every retained generation of `sensor`'s mask object: (generation, payload, prior generation).
+/// V1 writer generations. Only the reference format names the policy directly.
 fn retained_generations(
-    deployment: &dyn RetainedSource,
+    deployment: &ReferenceDeployment,
     sensor: &SensorId,
 ) -> Result<Vec<(u64, ContentDigest, Option<u64>)>, PrivacyMaskError> {
     retained_generations_from_batches(deployment.ledger().batches(), sensor)
@@ -557,6 +557,20 @@ fn retained_generations_from_batches(
     batches: &[EvidenceDeltaBatch],
     sensor: &SensorId,
 ) -> Result<Vec<(u64, ContentDigest, Option<u64>)>, PrivacyMaskError> {
+    map_generations(batches, sensor, |delta| {
+        Ok((
+            delta.new_generation,
+            delta.payload_digest,
+            delta.prior_generation,
+        ))
+    })
+}
+
+fn map_generations<T>(
+    batches: &[EvidenceDeltaBatch],
+    sensor: &SensorId,
+    mut project: impl FnMut(&EvidenceDelta) -> Result<T, PrivacyMaskError>,
+) -> Result<Vec<T>, PrivacyMaskError> {
     let object = mask_object_id(sensor)?;
     // Inspect the reserved object in ledger order. Filtering on family first would
     // turn a malformed first generation into permission to export unmasked media.
@@ -568,7 +582,7 @@ fn retained_generations_from_batches(
         .filter(|delta| delta.object_id == object)
     {
         check_generation(delta, prior)?;
-        generations.push((delta.new_generation, delta.payload_digest, prior));
+        generations.push(project(delta)?);
         prior = Some(delta.new_generation);
     }
     Ok(generations)
@@ -590,26 +604,23 @@ pub(crate) fn refuse_unmasked_history(
 }
 
 fn read_policy(
-    deployment: &dyn RetainedSource,
+    deployment: &ReferenceDeployment,
     sensor: &SensorId,
     generation: u64,
     digest: ContentDigest,
 ) -> Result<RetainedMaskPolicy, PrivacyMaskError> {
-    let bytes = read_policy_bytes(deployment, digest)?;
+    let bytes = deployment
+        .read_object_bounded(digest, MAX_MASK_POLICY_BYTES)
+        .map_err(policy_read_error)?;
     decode_retained_policy(&bytes, sensor, generation, digest)
 }
 
-fn read_policy_bytes(
-    deployment: &dyn RetainedSource,
-    digest: ContentDigest,
-) -> Result<Vec<u8>, PrivacyMaskError> {
-    deployment
-        .read_object_bounded(digest, MAX_MASK_POLICY_BYTES)
-        .map_err(|error| match error {
-            super::FileIngestError::CancellationRequested { .. } => PrivacyMaskError::Cancelled,
-            super::FileIngestError::Spool(error) => PrivacyMaskError::Spool(error),
-            _ => PrivacyMaskError::InvalidRecord,
-        })
+fn policy_read_error(error: super::FileIngestError) -> PrivacyMaskError {
+    match error {
+        super::FileIngestError::CancellationRequested { .. } => PrivacyMaskError::Cancelled,
+        super::FileIngestError::Spool(error) => PrivacyMaskError::Spool(error),
+        _ => PrivacyMaskError::InvalidRecord,
+    }
 }
 
 fn decode_retained_policy(
@@ -675,8 +686,9 @@ pub fn current_mask_policies<'a>(
         if cancelled() {
             return Err(PrivacyMaskError::Cancelled);
         }
-        let digest = head.payload_digest;
-        let bytes = read_policy_bytes(deployment, digest)?;
+        let (digest, bytes) = deployment
+            .read_mask_bytes(head)
+            .map_err(policy_read_error)?;
         let policy = PrivacyMaskPolicy::from_bytes(&bytes, digest)?;
         if mask_object_id(policy.sensor_id())? != *object {
             return Err(PrivacyMaskError::InvalidRecord);
@@ -695,15 +707,13 @@ pub fn current_mask(
     deployment: &dyn RetainedSource,
     sensor: &SensorId,
 ) -> Result<MaskBinding, PrivacyMaskError> {
-    let generations = retained_generations(deployment, sensor)?;
-    match generations.last() {
+    let mut policies = current_mask_policies(deployment, Some(sensor), &|| false)?;
+    match policies.next().transpose()? {
         None => Ok(MaskBinding::NoPolicy),
-        Some((generation, digest, _)) => Ok(MaskBinding::Policy(Box::new(read_policy(
-            deployment,
-            sensor,
-            *generation,
-            *digest,
-        )?))),
+        Some(current) if current.policy.sensor_id() == sensor => {
+            Ok(MaskBinding::Policy(Box::new(current)))
+        }
+        Some(_) => Err(PrivacyMaskError::InvalidRecord),
     }
 }
 
@@ -713,12 +723,16 @@ pub fn superseded_bindings(
     deployment: &dyn RetainedSource,
     sensor: &SensorId,
 ) -> Result<Vec<ContentDigest>, PrivacyMaskError> {
-    let generations = retained_generations(deployment, sensor)?;
-    let Some((_, current, _)) = generations.last() else {
+    let generations = map_generations(deployment.ledger().batches(), sensor, |delta| {
+        deployment
+            .mask_policy_digest(delta)
+            .map_err(policy_read_error)
+    })?;
+    let Some(current) = generations.last() else {
         return Ok(Vec::new());
     };
     let mut out = vec![binding_digest(None)];
-    for (_, digest, _) in &generations {
+    for digest in &generations {
         if digest != current {
             out.push(binding_digest(Some(*digest)));
         }

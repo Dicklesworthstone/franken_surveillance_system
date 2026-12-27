@@ -37,6 +37,11 @@ use fss_reference::{
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+#[path = "rc_t66_v2_backup_contract/masks.rs"]
+mod masks;
+#[path = "rc_t66_v2_backup_contract/pack_replacement.rs"]
+mod pack_replacement;
+
 const SITE: &str = "site:rc-t66-native";
 const VAULT_SECRET_CANARY: &[u8] = b"SECRET-CANARY-NEVER-COPY-99887766";
 
@@ -212,6 +217,84 @@ fn create_v2_site(root: &Path, populate: bool) -> TestResult<ContentDigest> {
     let layout = DeploymentLayoutV2::new(SITE, limits.canonical_digest()?);
     fs::write(root.join("LAYOUT"), layout.to_canonical_text())?;
     Ok(committed_payload_digest)
+}
+
+#[test]
+fn immutable_native_objects_are_pinned_to_the_verified_head() -> TestResult {
+    use fss_reference::agent_orient::OrientLimits;
+    use fss_reference::retained_source::{
+        ImmutableRetainedReadLimits, ImmutableRetainedSource, RetainedSource,
+    };
+    let limits = ImmutableRetainedReadLimits {
+        snapshot: OrientLimits::default(),
+        max_read_bytes: 64 * 1024 * 1024,
+        max_read_objects: 16_384,
+    };
+    for populated in [false, true] {
+        let temp = TempRoot::new("revisions")?;
+        let root = temp.path();
+        let digest = create_v2_site(root, populated)?;
+        let cx = make_cx(root)?;
+        assert!(ImmutableRetainedSource::open_cancellable(root, limits, &cx, &|| true).is_err());
+        let pinned = ImmutableRetainedSource::open(root, limits, &cx)?;
+        let open = pinned.usage();
+        let ledger_path = root.join("ledger");
+        let mut writer = MerkleEpochLedger::open(
+            &ledger_path,
+            SITE,
+            EpochLedgerConfig::default(),
+            IncompleteTailPolicy::Reject,
+        )?;
+        assert_eq!(pinned.ledger().current().objects, writer.snapshot_objects());
+        assert_eq!(&pinned.ledger().current().anchor, writer.head_anchor());
+        assert_eq!(
+            pinned.ledger().current().objects.len(),
+            usize::from(populated)
+        );
+        assert_eq!(pinned.usage(), open);
+        pinned.revalidate()?;
+        eprintln!(
+            "RC-T168 native populated={populated} open={open:?} total={:?}",
+            pinned.usage()
+        );
+        let short = ImmutableRetainedReadLimits {
+            max_read_bytes: usize::try_from(open.read_bytes)?
+                .checked_sub(1)
+                .ok_or("no metadata reads")?,
+            ..limits
+        };
+        assert!(ImmutableRetainedSource::open(root, short, &cx).is_err());
+        if populated {
+            let mut delta = pinned.ledger().batches()[0].deltas[0].clone();
+            delta.delta_id = "delta:rc-t66:2".into();
+            delta.prior_generation = Some(1);
+            delta.new_generation = 2;
+            let id = delta.object_id.clone();
+            let batch =
+                writer.prepare_batch(BatchId::parse("batch:rc-t66:2")?, vec![delta], [digest])?;
+            writer.append_batch(batch)?;
+            assert_eq!(pinned.ledger().current().objects[&id].generation, 1);
+            assert!(pinned.revalidate().is_err());
+            let fresh = ImmutableRetainedSource::open(root, limits, &cx)?;
+            assert_eq!(fresh.ledger().current().objects, writer.snapshot_objects());
+            assert_eq!(fresh.ledger().current().objects[&id].generation, 2);
+            fresh.revalidate()?;
+        }
+        drop(writer);
+        drop(pinned);
+        let active = fss_ledger::epoch_file_path(&ledger_path.join("epochs"), 0);
+        let original = fs::read(&active)?;
+        let mut torn = original.clone();
+        torn.push(1);
+        fs::write(&active, torn)?;
+        assert!(ImmutableRetainedSource::open(root, limits, &cx).is_err());
+        let mut corrupt = original;
+        corrupt[0] ^= 1;
+        fs::write(&active, corrupt)?;
+        assert!(ImmutableRetainedSource::open(root, limits, &cx).is_err());
+        cx.drain_and_finalize();
+    }
+    Ok(())
 }
 
 fn dir_contains_bytes(root: &Path, needle: &[u8]) -> TestResult<bool> {
