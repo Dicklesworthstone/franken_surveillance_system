@@ -33,6 +33,9 @@ use fss_pack::{
 };
 use fss_runtime::authority::AuthorityCx;
 
+#[path = "rc_t118_pack_boundary_recovery/exhaustive.rs"]
+mod exhaustive;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);

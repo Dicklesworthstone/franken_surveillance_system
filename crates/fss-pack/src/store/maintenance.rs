@@ -377,7 +377,8 @@ impl PackStore {
 
     /// Compacts eligible packs while preserving exact packs under unresolved repair custody.
     /// The authority owner supplies this set from canonical diagnosis witnesses. Skipped
-    /// packs are not opened or rewritten; other packs retain the usual tombstone checks.
+    /// packs are not opened or rewritten. Reclamation that depends on a protected
+    /// replacement, active writer or surviving tip is deferred without a receipt.
     pub fn compact_sealed_packs_excluding(
         &self,
         proof: &TombstoneCommitProof,
@@ -419,7 +420,11 @@ impl PackStore {
                 break;
             }
             report.packs_scanned = report.packs_scanned.saturating_add(1);
-            let receipt = self.compact_pack_internal(pack_id, proof, policy, None)?;
+            let Some(receipt) =
+                self.try_compact_pack(pack_id, proof, policy, None, protected_packs)?
+            else {
+                continue;
+            };
             match receipt.action {
                 PackCompactionAction::UnlinkedEmpty => {
                     report.packs_unlinked_empty = report.packs_unlinked_empty.saturating_add(1);
@@ -453,6 +458,20 @@ impl PackStore {
         policy: CompactionPolicy,
         cut_point: Option<PackCutPoint>,
     ) -> Result<PackCompactionReceipt, PackError> {
+        self.try_compact_pack(pack_id, proof, policy, cut_point, &BTreeSet::new())?
+            .ok_or_else(|| PackError::RetentionPolicyViolation {
+                detail: "compaction deferred without a protected pack".to_owned(),
+            })
+    }
+
+    fn try_compact_pack(
+        &self,
+        pack_id: PackId,
+        proof: Option<&TombstoneCommitProof>,
+        policy: CompactionPolicy,
+        cut_point: Option<PackCutPoint>,
+        protected_packs: &BTreeSet<PackId>,
+    ) -> Result<Option<PackCompactionReceipt>, PackError> {
         // A digest selected for copying must remain live until the replacement is installed.
         let _catalog = self.catalog.read().map_err(|_| PackError::LockPoisoned)?;
         execute_pack_compaction(
@@ -468,11 +487,9 @@ impl PackStore {
             pack_id,
             proof,
             policy,
-            || {
-                let mut writer = self.writer.lock().map_err(|_| PackError::LockPoisoned)?;
-                writer.allocate_next_pack_id()
-            },
+            &self.writer,
             cut_point,
+            protected_packs,
         )
     }
 }

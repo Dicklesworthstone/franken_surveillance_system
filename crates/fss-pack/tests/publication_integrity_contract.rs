@@ -303,6 +303,69 @@ fn tombstones_prevent_reappend_and_every_publication_before_and_after_reopen() -
 }
 
 #[test]
+fn aliases_share_only_the_current_publication_verification() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let store = PackStore::open(&dir.0, PackConfig::default())?;
+    let source = [0x51; 4096];
+    let attached = b"current metadata";
+    let locations = store.append_batch(&[
+        PackObjectInput::new(PACK_KIND_RAW_PAYLOAD, 0, &source),
+        PackObjectInput::new(PACK_KIND_METADATA, 0, attached),
+    ])?;
+    let body = ContentDigest::sha256(&source);
+    let meta = ContentDigest::sha256(attached);
+    let records = (0..500)
+        .map(|i| {
+            let reference = match i % 3 {
+                0 => None,
+                1 => Some(meta),
+                _ => Some(body),
+            };
+            root(&format!("alias-{i}"), body, reference)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let before = store.telemetry_snapshot()?;
+    let receipts = store.publish_roots_batch(&records)?;
+    assert_eq!(receipts.len(), records.len());
+    let published = store.telemetry_snapshot()?;
+    assert_eq!(
+        published.catalog_fsync_count,
+        before.catalog_fsync_count + 1
+    );
+    assert_eq!(
+        published.cumulative_read_bytes - before.cumulative_read_bytes,
+        u64::try_from(source.len() + attached.len())?
+    );
+
+    let location = locations[1];
+    let path = store.packs_dir().join(location.pack_id.file_name());
+    let mut file = OpenOptions::new().write(true).open(path)?;
+    file.seek(SeekFrom::Start(
+        location.offset + PACK_RECORD_HEADER_LEN as u64,
+    ))?;
+    file.write_all(b"!")?;
+    file.sync_all()?;
+    let next = [
+        root("next", body, None)?,
+        root("next-meta", body, Some(meta))?,
+    ];
+    assert!(matches!(
+        store.publish_roots_batch(&next),
+        Err(PackError::CrcMismatch { .. } | PackError::DigestMismatch { .. })
+    ));
+    let refused = store.telemetry_snapshot()?;
+    assert_eq!(refused.live_roots, 500);
+    assert_eq!(refused.catalog_fsync_count, published.catalog_fsync_count);
+    assert_eq!(
+        refused.cumulative_read_bytes - published.cumulative_read_bytes,
+        u64::try_from(source.len())?
+    );
+    assert!(store.get_root("next")?.is_none());
+    assert!(store.get_root("next-meta")?.is_none());
+    Ok(())
+}
+
+#[test]
 fn one_bad_metadata_reference_refuses_the_entire_root_batch() -> TestResult {
     let dir = TestDirectory::new()?;
     let store = PackStore::open(&dir.0, PackConfig::default())?;

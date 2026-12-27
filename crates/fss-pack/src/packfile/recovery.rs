@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, SeekFrom};
 use std::path::Path;
 
-use fss_core::{ContentDigest, Sha256Hasher};
+use fss_core::{ContentDigest, Sha256Hasher, sha256};
 
 use crate::compaction::COMPACT_STAGING_SUFFIX;
 use crate::error::{PackError, PackIoOperation};
@@ -221,7 +221,19 @@ pub(crate) fn recover_packs_and_index(
         .map_or(1, |s| s.saturating_add(1));
 
     let index_path = index_dir.join("pack-index.fssi");
-    match PackIndex::load_verified(&index_path, &on_disk_packs) {
+    let mut outcome = PackIndex::load_verified(&index_path, &on_disk_packs);
+    if let IndexLoadOutcome::Loaded(loaded) = &outcome
+        && (loaded.packs().values().rev().skip(1).any(|p| !p.sealed)
+            || boundary.is_some_and(|b| {
+                b.state != PackBoundaryState::Sealed
+                    && loaded.pack_entry(b.pack_id).is_some_and(|p| p.sealed)
+            }))
+    {
+        // A byte-for-byte inventory match does not complete a seal. In
+        // particular a previous compactor could leave a nonfinal writer.
+        outcome = IndexLoadOutcome::NeedsRebuild(IndexRebuildReason::ActivePackRecovered);
+    }
+    match outcome {
         IndexLoadOutcome::Loaded(mut loaded) => {
             for sha in tombstoned.keys() {
                 let _ = loaded.remove_sha256(sha);
@@ -349,32 +361,12 @@ fn rebuild_index_from_packs(
             Err(error) => return Err(error),
         };
         if let Some(footer) = sealed_footer {
-            // If an IntentInFlight boundary targeted this exact pack for a seal and the full
-            // sealed pack landed intact, advance the durable boundary record to Sealed.
             if let Some(b) = boundary
                 && b.pack_id == pack_id
-                && b.state == PackBoundaryState::IntentInFlight
+                && b.state != PackBoundaryState::Sealed
             {
-                if current_len != b.intended_end_offset {
-                    return Err(PackError::CorruptPack {
-                        pack_id,
-                        offset: current_len,
-                        detail: "sealed pack length disagrees with in-flight durable boundary"
-                            .to_owned(),
-                    });
-                }
-                let mut full_hash = Sha256Hasher::new();
-                let mut f_reopen =
-                    File::open(&path).map_err(|err| PackError::io(PackIoOperation::Open, err))?;
-                let _ = super::verified::verify(&mut f_reopen, pack_id)?;
-                let mut offset_hash = 0_u64;
-                let mut buf = [0_u8; 8192];
-                while offset_hash < current_len {
-                    let take = (current_len - offset_hash).min(buf.len() as u64) as usize;
-                    read_exact_at_bounded(&file, offset_hash, &mut buf[..take])?;
-                    full_hash.update(&buf[..take]);
-                    offset_hash += take as u64;
-                }
+                let digest = verify_finished_seal(&file, &footer, current_len, b, config)?;
+                config.durability.sync_file(&file)?;
                 let generation = next_boundary_generation;
                 next_boundary_generation = next_boundary_generation
                     .checked_add(1)
@@ -383,7 +375,7 @@ fn rebuild_index_from_packs(
                     pack_id,
                     generation,
                     current_len,
-                    full_hash.finalize()?,
+                    digest,
                     footer.entries.len() as u64,
                 );
                 sealed_rec.save_atomic(index_dir, config.durability)?;
@@ -406,6 +398,15 @@ fn rebuild_index_from_packs(
 
         drop(file);
         let applicable = boundary.filter(|b| b.pack_id == pack_id);
+        if let Some(b) = applicable
+            && b.state == PackBoundaryState::Committed
+            && pos != last_idx
+            && current_len > b.committed_offset
+        {
+            let reader =
+                File::open(&path).map_err(|err| PackError::io(PackIoOperation::Open, err))?;
+            verify_recovery_footer(&reader, current_len, b, config, false)?;
+        }
         let tail = recover_active_pack_tail(
             packs_dir,
             index_dir,
@@ -446,11 +447,27 @@ fn rebuild_index_from_packs(
             let footer_offset = recovered.offset;
             let (footer_bytes, _whole) =
                 encode_sealed_footer(&recovered.entries, footer_offset, recovered.hasher.clone())?;
-            write_all_bounded(&mut recovered.file, &footer_bytes)?;
-            config.durability.sync_file(&recovered.file)?;
             let sealed_len = footer_offset
                 .checked_add(footer_bytes.len() as u64)
                 .ok_or(PackError::ArithmeticOverflow)?;
+            if applicable.is_some() {
+                let intent = PackBoundaryRecord::intent_in_flight(
+                    pack_id,
+                    next_boundary_generation,
+                    footer_offset,
+                    recovered.hasher.clone().finalize()?,
+                    recovered.entries.len() as u64,
+                    sealed_len,
+                    sha256(&footer_bytes),
+                    true,
+                );
+                next_boundary_generation = next_boundary_generation
+                    .checked_add(1)
+                    .ok_or(PackError::ArithmeticOverflow)?;
+                intent.save_atomic(index_dir, config.durability)?;
+            }
+            write_all_bounded(&mut recovered.file, &footer_bytes)?;
+            config.durability.sync_file(&recovered.file)?;
             if applicable.is_some() {
                 let mut full_hash = recovered.hasher.clone();
                 full_hash.update(&footer_bytes);
@@ -466,6 +483,7 @@ fn rebuild_index_from_packs(
                     recovered.entries.len() as u64,
                 );
                 sealed_rec.save_atomic(index_dir, config.durability)?;
+                boundary_recovery_applied = true;
             }
             for entry in &entries {
                 if !tombstoned.contains_key(&entry.sha256) {
@@ -593,6 +611,82 @@ fn hash_file_slice(file: &File, start: u64, end: u64) -> Result<[u8; 32], PackEr
         pos += take as u64;
     }
     Ok(hasher.finalize()?)
+}
+
+/// Older recovery writers emitted a deterministic footer immediately after
+/// the committed records. No extra record or different footer is admissible.
+fn verify_recovery_footer(
+    file: &File,
+    file_len: u64,
+    b: PackBoundaryRecord,
+    config: PackConfig,
+    complete: bool,
+) -> Result<[u8; 32], PackError> {
+    let corrupt = || PackError::CorruptPack {
+        pack_id: b.pack_id,
+        offset: b.committed_offset,
+        detail: "recovery seal disagrees with the committed records".to_owned(),
+    };
+    let suffix_len = file_len
+        .checked_sub(b.committed_offset)
+        .ok_or_else(corrupt)?;
+    let (mut hasher, entries, _) =
+        verify_complete_prefix(file, b.pack_id, b.committed_offset, config.max_object_bytes)?;
+    if entries.len() as u64 != b.committed_entry_count
+        || hasher.clone().finalize()? != b.committed_prefix_sha256
+    {
+        return Err(corrupt());
+    }
+    let (expected, _) = encode_sealed_footer(&entries, b.committed_offset, hasher.clone())?;
+    if suffix_len > expected.len() as u64 || complete != (suffix_len == expected.len() as u64) {
+        return Err(corrupt());
+    }
+    let suffix_len = usize::try_from(suffix_len).map_err(|_| PackError::ArithmeticOverflow)?;
+    let mut observed = [0_u8; 8192];
+    for (i, chunk) in expected[..suffix_len].chunks(observed.len()).enumerate() {
+        let at = b.committed_offset + (i * observed.len()) as u64;
+        read_exact_at_bounded(file, at, &mut observed[..chunk.len()])?;
+        if &observed[..chunk.len()] != chunk {
+            return Err(corrupt());
+        }
+    }
+    hasher.update(&expected);
+    Ok(hasher.finalize()?)
+}
+
+/// An explicit seal intent may also contain new records. Check both halves
+/// of the promised write and the full sealed inventory before publication.
+fn verify_finished_seal(
+    mut file: &File,
+    footer: &PackFooter,
+    file_len: u64,
+    b: PackBoundaryRecord,
+    config: PackConfig,
+) -> Result<[u8; 32], PackError> {
+    if b.state == PackBoundaryState::Committed {
+        return verify_recovery_footer(file, file_len, b, config, true);
+    }
+    let corrupt = || PackError::CorruptPack {
+        pack_id: b.pack_id,
+        offset: b.committed_offset,
+        detail: "sealed pack disagrees with its write intent".to_owned(),
+    };
+    if !b.seal_planned()
+        || b.intended_end_offset != file_len
+        || b.committed_offset > footer.footer_offset
+    {
+        return Err(corrupt());
+    }
+    let (hasher, entries, _) =
+        verify_complete_prefix(file, b.pack_id, b.committed_offset, config.max_object_bytes)?;
+    if entries.len() as u64 != b.committed_entry_count
+        || hasher.finalize()? != b.committed_prefix_sha256
+        || hash_file_slice(file, b.committed_offset, file_len)? != b.intended_batch_sha256
+    {
+        return Err(corrupt());
+    }
+    let (_, digest) = super::verified::verify(&mut file, b.pack_id)?;
+    Ok(digest.bytes())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1092,11 +1186,31 @@ pub(crate) fn inspect_packs_read_only(
     let mut verified_prefix_offset = 0_u64;
     let mut recoverable_tail_bytes = 0_u64;
 
+    let final_id = on_disk_packs.keys().next_back().copied();
+    let mut interrupted_seal = false;
     for (pack_id, file_len) in on_disk_packs {
         let path = packs_dir.join(pack_id.file_name());
         let file = File::open(&path).map_err(|err| PackError::io(PackIoOperation::Open, err))?;
         match read_sealed_footer_from_file(&file, pack_id, file_len) {
-            Ok(_) => {
+            Ok(footer) => {
+                if let Some(b) = boundary
+                    && b.pack_id == pack_id
+                    && b.state != PackBoundaryState::Sealed
+                {
+                    if let Err(err) = verify_finished_seal(&file, &footer, file_len, b, config) {
+                        return Ok(PackInspectionReport {
+                            health_state: PackHealthState::AmbiguousOrCorrupt,
+                            sealed_pack_count,
+                            active_pack_id,
+                            verified_prefix_offset,
+                            recoverable_tail_bytes,
+                            boundary_record: boundary,
+                            bytes_inspected: bytes_inspected.saturating_add(file_len),
+                            diagnosis: format!("seal verification failed on {pack_id}: {err}"),
+                        });
+                    }
+                    interrupted_seal = true;
+                }
                 sealed_pack_count += 1;
                 bytes_inspected = bytes_inspected.saturating_add(file_len);
                 continue;
@@ -1106,6 +1220,29 @@ pub(crate) fn inspect_packs_read_only(
         }
 
         active_pack_id = Some(pack_id);
+        if let Some(b) = boundary
+            && b.pack_id == pack_id
+            && b.state == PackBoundaryState::Committed
+            && (Some(pack_id) != final_id || file_len > b.committed_offset)
+        {
+            bytes_inspected = bytes_inspected.saturating_add(file_len);
+            if let Err(err) = verify_recovery_footer(&file, file_len, b, config, false) {
+                return Ok(PackInspectionReport {
+                    health_state: PackHealthState::AmbiguousOrCorrupt,
+                    sealed_pack_count,
+                    active_pack_id,
+                    verified_prefix_offset: 0,
+                    recoverable_tail_bytes: 0,
+                    boundary_record: boundary,
+                    bytes_inspected,
+                    diagnosis: format!("recovery footer verification failed on {pack_id}: {err}"),
+                });
+            }
+            verified_prefix_offset = b.committed_offset;
+            recoverable_tail_bytes = file_len - b.committed_offset;
+            interrupted_seal = true;
+            continue;
+        }
         if let Some(b) = boundary
             && b.pack_id == pack_id
             && b.state == PackBoundaryState::IntentInFlight
@@ -1223,13 +1360,21 @@ pub(crate) fn inspect_packs_read_only(
     }
 
     Ok(PackInspectionReport {
-        health_state: PackHealthState::Healthy,
+        health_state: if interrupted_seal {
+            PackHealthState::RecoverableInterruptedTail
+        } else {
+            PackHealthState::Healthy
+        },
         sealed_pack_count,
         active_pack_id,
         verified_prefix_offset,
         recoverable_tail_bytes,
         boundary_record: boundary,
         bytes_inspected,
-        diagnosis: "healthy".to_owned(),
+        diagnosis: if interrupted_seal {
+            "verified interrupted seal requires writer recovery".to_owned()
+        } else {
+            "healthy".to_owned()
+        },
     })
 }

@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 //! Current byte-custody checks at the virtual-root publication boundary.
 
+use std::collections::BTreeSet;
+
 use fss_core::ContentDigest;
 
 use super::PackStore;
@@ -35,6 +37,27 @@ impl<'a> PublicationCustody<'a> {
             && metadata != record.root_digest
         {
             self.verify_object(metadata)?;
+        }
+        Ok(())
+    }
+
+    /// All aliases in this one catalog transaction share the same guarded
+    /// bytes. Keep at most two digest keys per input and no payloads. Visit
+    /// in request order so the first failed reference remains deterministic.
+    pub(super) fn verify_batch(&self, records: &[VirtualRootRecord]) -> Result<(), PackError> {
+        if let [only] = records {
+            return self.verify_root(only);
+        }
+        let mut verified = BTreeSet::new();
+        for record in records {
+            for digest in [Some(record.root_digest), record.metadata_digest]
+                .into_iter()
+                .flatten()
+            {
+                if verified.insert(digest) {
+                    self.verify_object(digest)?;
+                }
+            }
         }
         Ok(())
     }

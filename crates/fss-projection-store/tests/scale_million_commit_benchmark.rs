@@ -653,6 +653,48 @@ fn measure_milestone(
     Ok((record, ledger, proj))
 }
 
+/// RC-T165. Inspect the files at each measured stop, before an explicit
+/// shutdown seal or a writer reopen could hide a stale compaction boundary.
+fn verify_pack_tip(root: &Path, config: PackConfig, commits: u64) -> TestResult {
+    use fss_pack::{PackBoundaryRecord, PackBoundaryState, PackHealthState, PackId};
+    let packs = root.join("objects/packs");
+    let mut newest = None;
+    for item in fs::read_dir(&packs)? {
+        let name = item?.file_name();
+        if let Some(id) = PackId::parse_file_name(&name.to_string_lossy()) {
+            newest = newest.max(Some(id));
+        }
+    }
+    let record = PackBoundaryRecord::load_verified(&root.join("objects/index"))?
+        .ok_or("missing pack boundary at measured stop")?;
+    assert_eq!(Some(record.pack_id), newest);
+    let inspection = PackStore::inspect_read_only(root, config)?;
+    assert_eq!(inspection.health_state, PackHealthState::Healthy);
+    let bytes = fs::read(packs.join(record.pack_id.file_name()))?;
+    assert_eq!(record.committed_offset, bytes.len() as u64);
+    assert_eq!(
+        record.committed_prefix_sha256,
+        ContentDigest::sha256(&bytes).bytes()
+    );
+    if let Some(active) = inspection.active_pack_id {
+        assert_eq!(active, record.pack_id);
+        assert_eq!(record.state, PackBoundaryState::Committed);
+    } else {
+        let footer = fss_pack::packfile::verify_sealed_pack_bytes(record.pack_id, &bytes)?;
+        assert_eq!(footer.entries.len() as u64, record.committed_entry_count);
+        assert_eq!(record.state, PackBoundaryState::Sealed);
+    }
+    println!(
+        "RC-T165 changes={commits} tip={} generation={} state={:?} bytes={} records={}",
+        record.pack_id,
+        record.generation,
+        record.state,
+        bytes.len(),
+        record.committed_entry_count
+    );
+    Ok(())
+}
+
 #[test]
 fn scale_100_camera_million_commit_benchmark() -> TestResult {
     let profile = ScaleProfile::from_env();
@@ -1358,6 +1400,7 @@ fn scale_100_camera_million_commit_benchmark() -> TestResult {
             peak_rss_mib = peak_rss_mib.max(rec.rss_mib);
             peak_on_disk_pack_bytes = peak_on_disk_pack_bytes.max(rec.on_disk_pack_bytes);
             println!("{}", rec.to_json());
+            verify_pack_tip(&packs_root, pack_cfg, commits_done)?;
             milestones_out.push(rec);
             wave_latencies_since_milestone.clear();
             amortized_since_milestone.clear();
@@ -1369,6 +1412,7 @@ fn scale_100_camera_million_commit_benchmark() -> TestResult {
     let _ = packs.seal_active_pack()?;
     let catalog_compact = packs.compact_catalog()?;
     let _ = packs.save_index_snapshot()?;
+    verify_pack_tip(&packs_root, pack_cfg, commits_done)?;
 
     // Verify 100% of pinned held GOP payloads survive compaction and verify bit-for-bit!
     assert!(!pinned_gop_payloads.is_empty());

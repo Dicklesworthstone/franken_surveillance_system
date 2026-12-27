@@ -23,6 +23,11 @@ use fss_pack::{
     TombstoneCommitProof, VirtualRootRecord, compact_staging_file_name, plan_retention,
 };
 
+#[path = "retention_compaction_contract/pack_boundaries.rs"]
+mod pack_boundaries;
+#[path = "retention_compaction_contract/recovery_seal.rs"]
+mod recovery_seal;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);

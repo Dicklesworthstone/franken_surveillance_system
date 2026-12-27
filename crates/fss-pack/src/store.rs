@@ -326,6 +326,7 @@ impl PackStore {
 
     /// Persists the derived `pack-index.fssi` snapshot atomically.
     pub fn save_index_snapshot(&self) -> Result<usize, PackError> {
+        let _writer = self.writer.lock().map_err(|_| PackError::LockPoisoned)?;
         let snapshot = self
             .index
             .read()
@@ -442,9 +443,7 @@ impl PackStore {
             .map_err(|_| PackError::LockPoisoned)?;
         let mut catalog_guard = self.catalog.write().map_err(|_| PackError::LockPoisoned)?;
         let custody = publication::PublicationCustody::new(self)?;
-        for rec in root_records {
-            custody.verify_root(rec)?;
-        }
+        custody.verify_batch(root_records)?;
         catalog_guard.publish_roots_batch(root_records)
     }
 

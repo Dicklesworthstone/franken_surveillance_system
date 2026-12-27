@@ -10,7 +10,7 @@ pub mod boundary;
 mod recovery;
 pub(crate) mod verified;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom};
 use std::path::PathBuf;
@@ -195,7 +195,7 @@ pub struct PackRecoveryReport {
     pub boundary_state: Option<PackBoundaryState>,
     /// Durable boundary generation observed on open, if present.
     pub boundary_generation: Option<u64>,
-    /// True iff an authenticated `IntentInFlight` boundary proof authorized recovering an incomplete tail or rolling forward a verified write.
+    /// True when a verified boundary authorized tail repair or completion of an interrupted seal.
     pub boundary_recovery_applied: bool,
     /// Overall pack-store health classification after recovery.
     pub health_state: PackHealthState,
@@ -287,14 +287,125 @@ impl PackWriter {
         self.active.as_ref().map(|a| a.pack_id)
     }
 
-    /// Allocates a strictly increasing unused [`PackId`] in the configured epoch for online compaction.
-    pub(crate) fn allocate_next_pack_id(&mut self) -> Result<PackId, PackError> {
+    /// Seal before reserving a higher id. Appends during the copy must then
+    /// receive a still higher id and retain their own publication boundary.
+    pub(crate) fn reserve_compaction_pack(&mut self) -> Result<PackId, PackError> {
+        self.seal_active()?;
+        if let Some(id) = self.active_pack_id() {
+            return Err(PackError::PackNotSealed(id));
+        }
         let pack_id = PackId::new(self.config.epoch, self.next_seq);
         self.next_seq = self
             .next_seq
             .checked_add(1)
             .ok_or(PackError::ArithmeticOverflow)?;
         Ok(pack_id)
+    }
+
+    /// Called after the replacement bytes and directory entry are durable,
+    /// with the same per-store writer guard as append and seal publication.
+    pub(crate) fn publish_compaction_pack(
+        &mut self,
+        id: PackId,
+        len: u64,
+        count: u64,
+        digest: [u8; 32],
+    ) -> Result<(), PackError> {
+        let current = PackBoundaryRecord::load_verified(&self.index_dir)?;
+        if let Some(b) = current {
+            if b.state == PackBoundaryState::IntentInFlight {
+                return Err(PackError::PackNotSealed(b.pack_id));
+            }
+            if b.pack_id > id {
+                // A later append or replacement won the race.
+                return Ok(());
+            }
+        }
+        let generation = self.alloc_boundary_generation()?;
+        self.publish_boundary(&PackBoundaryRecord::sealed(
+            id, generation, len, digest, count,
+        ))
+    }
+
+    /// Retiring the last sealed pack without a replacement must not leave
+    /// the proof pointing at a deleted file. Re-read any surviving tip from
+    /// its records and footer. The index only identifies a candidate.
+    /// Return false while verifying the next proof would touch a pack under repair.
+    pub(crate) fn prepare_pack_unlink(
+        &mut self,
+        id: PackId,
+        protected_packs: &BTreeSet<PackId>,
+    ) -> Result<bool, PackError> {
+        let Some(b) = PackBoundaryRecord::load_verified(&self.index_dir)? else {
+            return Ok(true);
+        };
+        if b.pack_id != id {
+            return Ok(true);
+        }
+        if b.state != PackBoundaryState::Sealed {
+            return Err(PackError::PackNotSealed(id));
+        }
+        let survivor = self
+            .index
+            .read()
+            .map_err(|_| PackError::LockPoisoned)?
+            .packs()
+            .values()
+            .rev()
+            .find(|p| p.pack_id != id)
+            .copied();
+        if survivor.is_some_and(|tip| protected_packs.contains(&tip.pack_id)) {
+            return Ok(false);
+        }
+        let generation = self.alloc_boundary_generation()?;
+        if let Some(tip) = survivor {
+            if !tip.sealed || tip.pack_id > id {
+                return Err(PackError::PackNotSealed(tip.pack_id));
+            }
+            let path = self.packs_dir.join(tip.pack_id.file_name());
+            let mut file =
+                File::open(path).map_err(|err| PackError::io(PackIoOperation::Open, err))?;
+            let len = file
+                .metadata()
+                .map_err(|err| PackError::io(PackIoOperation::Metadata, err))?
+                .len();
+            let (footer, digest) = verified::verify(&mut file, tip.pack_id)?;
+            if len != tip.file_len {
+                return Err(PackError::CorruptIndex {
+                    detail: "surviving pack length changed".to_owned(),
+                });
+            }
+            self.publish_boundary(&PackBoundaryRecord::sealed(
+                tip.pack_id,
+                generation,
+                len,
+                digest.bytes(),
+                footer.entries.len() as u64,
+            ))?;
+            return Ok(true);
+        }
+        // Keep the generation and next pack id monotonic across a fully
+        // retired store. No record is synthesized for an empty writer.
+        self.ensure_active_pack()?;
+        let active = self.active.as_ref().ok_or(PackError::ArithmeticOverflow)?;
+        self.config.durability.sync_file(&active.file)?;
+        let pack_id = active.pack_id;
+        self.publish_boundary(&PackBoundaryRecord::committed(
+            pack_id,
+            generation,
+            0,
+            sha256(&[]),
+            0,
+        ))?;
+        self.index
+            .write()
+            .map_err(|_| PackError::LockPoisoned)?
+            .upsert_pack(PackInventoryEntry {
+                pack_id,
+                file_len: 0,
+                sealed: false,
+            });
+        Ok(true)
     }
 
     /// Appends a batch of objects sequentially into the active packfile (rotating and sealing
@@ -517,6 +628,13 @@ impl PackWriter {
             };
 
             let planned_end_offset = sealed_total_len.unwrap_or(rec_offset);
+            // At offset zero this write is the entire resulting pack, including
+            // an inline seal. Later writes need a separate suffix digest.
+            let batch_sha = if rollback_offset == 0 {
+                post_prefix_sha
+            } else {
+                sha256(&write_buf)
+            };
             let intent_gen = self.alloc_boundary_generation()?;
             let intent = PackBoundaryRecord::intent_in_flight(
                 pack_id,
@@ -525,7 +643,7 @@ impl PackWriter {
                 rollback_prefix_sha,
                 rollback_entries_len as u64,
                 planned_end_offset,
-                sha256(&write_buf),
+                batch_sha,
                 sealed_total_len.is_some(),
             );
             if let Err(err) = self.publish_boundary(&intent) {

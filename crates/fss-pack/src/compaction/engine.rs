@@ -2,9 +2,10 @@
 //! Live-byte accounting, verified live-object streaming, atomic index swap, and reader-epoch
 //! drain execution for online sealed packfile compaction.
 
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use fss_core::{ContentDigest, Sha256Hasher};
@@ -17,7 +18,10 @@ use crate::format::{
     write_all_bounded,
 };
 use crate::index::{PackIndex, PackInventoryEntry};
-use crate::packfile::read_sealed_footer_from_file;
+use crate::packfile::{
+    PackBoundaryRecord, PackBoundaryState, PackWriter, read_sealed_footer_from_file,
+    read_verified_location, verify_sealed_pack_with_digest,
+};
 use crate::retention::{ObjectTombstoneLog, TombstoneCommitProof};
 
 use super::{
@@ -139,11 +143,18 @@ pub(crate) fn verify_dead_entries_authorized(
     Ok(proof_digest)
 }
 
+struct StagedPack {
+    entries: Vec<PackFooterEntry>,
+    len: u64,
+    path: PathBuf,
+    digest: [u8; 32],
+}
+
 /// Streams live entries from `source_pack_id`, re-verifies every CRC32C and SHA-256 digest,
 /// writes and fsyncs a fresh sealed staging pack (`*.pack.compact.tmp`), and returns the new
 /// footer entries, sealed byte length, and staging path.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn write_compacted_staging_pack(
+fn write_compacted_staging_pack(
     packs_dir: &Path,
     fd_pool: &FdPool,
     durability: DurabilityMode,
@@ -152,7 +163,7 @@ pub(crate) fn write_compacted_staging_pack(
     source_pack_id: PackId,
     target_pack_id: PackId,
     live_entries: &[PackFooterEntry],
-) -> Result<(Vec<PackFooterEntry>, u64, PathBuf), PackError> {
+) -> Result<StagedPack, PackError> {
     let staging_path = packs_dir.join(compact_staging_file_name(target_pack_id));
     let mut staging_file = OpenOptions::new()
         .create(true)
@@ -219,6 +230,7 @@ pub(crate) fn write_compacted_staging_pack(
 
         let (footer_bytes, _whole_sha) =
             encode_sealed_footer(&new_entries, out_offset, hasher.clone())?;
+        hasher.update(&footer_bytes);
         write_all_bounded(&mut staging_file, &footer_bytes)?;
         durability.sync_file(&staging_file)?;
 
@@ -230,7 +242,12 @@ pub(crate) fn write_compacted_staging_pack(
 
     drop(staging_file);
     match copy_res {
-        Ok(sealed_len) => Ok((new_entries, sealed_len, staging_path)),
+        Ok(len) => Ok(StagedPack {
+            entries: new_entries,
+            len,
+            path: staging_path,
+            digest: hasher.finalize()?,
+        }),
         Err(err) => {
             let _ = fs::remove_file(&staging_path);
             Err(err)
@@ -240,26 +257,28 @@ pub(crate) fn write_compacted_staging_pack(
 
 /// Executes atomic replacement, reader-epoch drain, and old packfile unlink for one sealed pack.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn execute_pack_compaction<F>(
+pub(crate) fn execute_pack_compaction(
     packs_dir: &Path,
     index_dir: &Path,
     fd_pool: &FdPool,
     index_lock: &RwLock<PackIndex>,
     tombstones_lock: &RwLock<ObjectTombstoneLog>,
-    reader_epochs: &ReaderEpochTracker,
+    reader_epochs: &Arc<ReaderEpochTracker>,
     durability: DurabilityMode,
     max_object_bytes: u64,
     max_read_bytes: u64,
     pack_id: PackId,
     proof: Option<&TombstoneCommitProof>,
     policy: CompactionPolicy,
-    allocate_target_id: F,
+    writer: &Mutex<PackWriter>,
     cut_point: Option<PackCutPoint>,
-) -> Result<PackCompactionReceipt, PackError>
-where
-    F: FnOnce() -> Result<PackId, PackError>,
-{
+    protected_packs: &BTreeSet<PackId>,
+) -> Result<Option<PackCompactionReceipt>, PackError> {
     let policy = policy.validate()?;
+    if protected_packs.contains(&pack_id) {
+        return Ok(None);
+    }
+    let copy_pin = reader_epochs.pin()?;
     let (stats, live_entries, dead_entries, proof_digest, old_file_bytes) = {
         let index_guard = index_lock.read().map_err(|_| PackError::LockPoisoned)?;
         let tomb_guard = tombstones_lock
@@ -280,7 +299,7 @@ where
             &tomb_guard,
         )?;
         if stats.live_ratio_ppm >= policy.min_live_ratio_ppm {
-            return Ok(PackCompactionReceipt {
+            return Ok(Some(PackCompactionReceipt {
                 source_pack_id: pack_id,
                 action: PackCompactionAction::SkippedAboveThreshold,
                 stats_before: stats,
@@ -288,7 +307,36 @@ where
                 bytes_reclaimed: 0,
                 drained_reader_epoch: None,
                 tombstone_proof_digest: proof_digest,
-            });
+            }));
+        }
+        // The lookup table is rebuildable. It cannot by itself authorize
+        // unlinking a second copy of an object after interrupted compaction.
+        for entry in &dead_entries {
+            if !tomb_guard.contains_sha256(&entry.sha256) {
+                let loc = index_guard.get_sha256(&entry.sha256).ok_or(
+                    PackError::UncommittedTombstone {
+                        pack_id,
+                        digest: entry.digest(),
+                    },
+                )?;
+                if protected_packs.contains(&loc.pack_id) {
+                    return Ok(None);
+                }
+                if loc.pack_id == pack_id
+                    || (loc.object_kind, loc.flags, loc.len) != (entry.kind, entry.flags, entry.len)
+                {
+                    return Err(PackError::CorruptIndex {
+                        detail: "superseded object has no equivalent location".to_owned(),
+                    });
+                }
+                read_verified_location(
+                    fd_pool,
+                    entry.digest(),
+                    loc,
+                    max_object_bytes,
+                    max_read_bytes,
+                )?;
+            }
         }
         (
             stats,
@@ -299,7 +347,25 @@ where
         )
     };
 
+    // Verify continuous record coverage too. A plausible but incomplete
+    // footer must not hide a held object from the liveness walk.
+    let (source, digest) = verify_sealed_pack_with_digest(packs_dir, pack_id)?;
+    if let Some(b) = PackBoundaryRecord::load_verified(index_dir)?
+        && b.pack_id == pack_id
+        && (b.state != PackBoundaryState::Sealed
+            || b.committed_offset != old_file_bytes
+            || b.committed_entry_count != source.entries.len() as u64
+            || b.committed_prefix_sha256 != digest.bytes())
+    {
+        return Err(PackError::CorruptPack {
+            pack_id,
+            offset: 0,
+            detail: "compaction source disagrees with its sealed boundary".to_owned(),
+        });
+    }
+
     let (action, copied_live_objects, new_file_bytes) = if live_entries.is_empty() {
+        let _writer = writer.lock().map_err(|_| PackError::LockPoisoned)?;
         {
             let mut index_guard = index_lock.write().map_err(|_| PackError::LockPoisoned)?;
             for dead in &dead_entries {
@@ -318,8 +384,22 @@ where
         let _ = index_snap.save_atomic(index_dir, durability)?;
         (PackCompactionAction::UnlinkedEmpty, 0_u64, 0_u64)
     } else {
-        let target_pack_id = allocate_target_id()?;
-        let (new_entries, sealed_len, staging_path) = write_compacted_staging_pack(
+        let target_pack_id = {
+            let mut publisher = writer.lock().map_err(|_| PackError::LockPoisoned)?;
+            if publisher
+                .active_pack_id()
+                .is_some_and(|id| protected_packs.contains(&id))
+            {
+                return Ok(None);
+            }
+            publisher.reserve_compaction_pack()?
+        };
+        let StagedPack {
+            entries: new_entries,
+            len: sealed_len,
+            path: staging_path,
+            digest,
+        } = write_compacted_staging_pack(
             packs_dir,
             fd_pool,
             durability,
@@ -336,10 +416,17 @@ where
             ));
         }
 
+        let mut publisher = writer.lock().map_err(|_| PackError::LockPoisoned)?;
         let final_new_path = packs_dir.join(target_pack_id.file_name());
         fs::rename(&staging_path, &final_new_path)
             .map_err(|err| PackError::io(PackIoOperation::Rename, err))?;
         sync_dir(packs_dir, durability)?;
+        publisher.publish_compaction_pack(
+            target_pack_id,
+            sealed_len,
+            new_entries.len() as u64,
+            digest,
+        )?;
 
         if matches!(
             cut_point,
@@ -402,12 +489,17 @@ where
         ));
     }
 
+    drop(copy_pin);
     let retired_epoch = reader_epochs.advance_epoch()?;
     reader_epochs.wait_for_drain(
         retired_epoch,
         Duration::from_millis(policy.reader_drain_timeout_ms),
     )?;
 
+    let mut publisher = writer.lock().map_err(|_| PackError::LockPoisoned)?;
+    if !publisher.prepare_pack_unlink(pack_id, protected_packs)? {
+        return Ok(None);
+    }
     fd_pool.invalidate(pack_id);
     let old_path = packs_dir.join(pack_id.file_name());
     if old_path.exists() {
@@ -425,7 +517,7 @@ where
         .clone();
     let _ = final_index_snap.save_atomic(index_dir, durability)?;
 
-    Ok(PackCompactionReceipt {
+    Ok(Some(PackCompactionReceipt {
         source_pack_id: pack_id,
         action,
         stats_before: stats,
@@ -433,5 +525,5 @@ where
         bytes_reclaimed: old_file_bytes.saturating_sub(new_file_bytes),
         drained_reader_epoch: Some(retired_epoch),
         tombstone_proof_digest: proof_digest,
-    })
+    }))
 }
