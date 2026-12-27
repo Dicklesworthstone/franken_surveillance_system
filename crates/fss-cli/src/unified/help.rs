@@ -309,7 +309,7 @@ fn action_guidance(verb: &VerbSpec) -> &'static str {
             "This operation can contact devices. Use only the authorized scope and the approvals shown above."
         }
         ("media", "import") => {
-            "Writes retained media directly and can initialize a new deployment. Check the root and site before importing."
+            "Writes retained media directly to a recorded V1 root and can initialize a new one. Use a separate destination from a native V2 camera site."
         }
         ("media", "decode") => {
             "Decodes directly. Requested image and receipt files are written during this run."

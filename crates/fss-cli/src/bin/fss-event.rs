@@ -1269,6 +1269,16 @@ pub(crate) fn main() -> ExitCode {
             Ok(()) => ExitCode::from(0),
             Err(e) => {
                 eprintln!("{ERR_CLI_RUNTIME_FAILURE}: {e}");
+                if matches!(
+                    e.downcast_ref::<fss_reference::ReferenceError>(),
+                    Some(fss_reference::ReferenceError::NativeDeploymentLayout)
+                ) {
+                    eprintln!(
+                        "refusal_id={}",
+                        fss_reference::ReferenceError::ERR_INGEST_RECORDED_LAYOUT
+                    );
+                    return ExitCode::from(ExitIdentity::RUNTIME_FAILURE.code);
+                }
                 if let Some(refusal) = e.downcast_ref::<fss_reference::ingest::FileIngestError>() {
                     if let Some(id) = refusal.stable_id() {
                         eprintln!("refusal_id={id}");

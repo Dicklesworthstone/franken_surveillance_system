@@ -1837,6 +1837,11 @@
       "id": "ERR-INGEST-MP4-REFUSED-001"
     },
     {
+      "description": "a recorded-file command requiring a V1 publisher found the V2 epoch layout before opening the V1 journals",
+      "guidance": "keep the native deployment intact. Choose the original V1 recorded root or a separate new root for imports. An explicit migration to an absent destination creates a separate copy. It cannot merge histories",
+      "id": "ERR-INGEST-RECORDED-LAYOUT-001"
+    },
+    {
       "description": "boundary converted an internal panic to structured crash receipt",
       "guidance": "quarantine, preserve support bundle",
       "id": "ERR-INTERNAL-PANIC-001"

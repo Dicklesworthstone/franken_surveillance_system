@@ -195,6 +195,15 @@ and `fss infer package-detect --retain yes`. Supply `--site` when creating a roo
 `fss backup plan` reads the source and needs `--bundle` to propose a creation command.
 For `fss event alert`, preparing an intent and dispatching it require separate approvals.
 
+Use **separate roots for recorded files and native cameras**. The recorded-file
+writer uses V1 storage. Quickstart creates a V2 site with an epoch ledger.
+Pointing the recorded writer at a native site returns
+`ERR-INGEST-RECORDED-LAYOUT-001`. Keep its ledger intact. To create a V2
+copy of a stopped recorded deployment, choose a new, absent destination and
+run `fss migrate --from ./recorded --to ./recorded-v2 --json`. Check
+`semantic_equivalence_verified` and keep the original. Migration cannot
+merge two existing histories. Private agent history requires separate approval.
+
 For an authorized RTSP camera, supply its decoded width and height when creating the site.
 For example, a 160×128 lab stream on loopback can use the following commands.
 

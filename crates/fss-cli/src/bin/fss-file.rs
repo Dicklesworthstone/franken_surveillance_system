@@ -203,7 +203,8 @@ const HELP: &str = "fss-file <import|import-ts|inspect|verify|extract|select-mov
           The 2B default geometry budget includes conservative bounded archive reads;\n\
           total_geometry_work_units includes those admissions, geometry_work_units does not.\n\
   Options use separate values. Paths accept native OS strings. Outputs must be new files\n\
-  outside the deployment. Import requires explicit receive time; no host clock is inferred.\n\
+  outside the deployment. Recorded media uses a separate V1 root. Keep native V2 sites\n\
+  intact. Import requires explicit receive time. No host clock is inferred.\n\
   decode uses the canonical JPEG codec, retains source-linked luma and publishes a receipt.\n\
   Privacy: every decode applies the sensor's current retained privacy mask (fss-event\n\
   privacy-mask declare) before any consumer or export, and prints its binding\n\
@@ -1146,8 +1147,28 @@ pub(crate) fn main() -> ExitCode {
             Err(_) => ExitCode::from(ExitIdentity::RUNTIME_FAILURE.code),
         },
         Ok(Some(options)) => {
-            match run(options, &mut io::stdout().lock()) {
+            let json = options.json;
+            let mut stdout = io::stdout().lock();
+            match run(options, &mut stdout) {
                 Ok(()) => ExitCode::from(ExitIdentity::SUCCESS.code),
+                Err(error)
+                    if matches!(
+                        error.downcast_ref::<fss_reference::ReferenceError>(),
+                        Some(fss_reference::ReferenceError::NativeDeploymentLayout)
+                    ) =>
+                {
+                    if json {
+                        let _ =
+                            writeln!(stdout, "{}", fss_cli::diagnostic::recorded_layout_refusal());
+                    } else {
+                        eprintln!("{ERR_CLI_RUNTIME_FAILURE}: {error}");
+                        eprintln!(
+                            "refusal_id={}",
+                            fss_reference::ReferenceError::ERR_INGEST_RECORDED_LAYOUT
+                        );
+                    }
+                    ExitCode::from(ExitIdentity::RUNTIME_FAILURE.code)
+                }
                 Err(error) => {
                     eprintln!("{ERR_CLI_RUNTIME_FAILURE}: {error}");
                     if let Some(refusal) = error

@@ -21,6 +21,72 @@ use crate::adapter_replay::{ReplayAdmission, ReplayCx};
 use crate::alert::ReferenceAlertProvider;
 use crate::durable_effect::{DurableEffectError, DurableEffectJournal};
 use crate::error::ReferenceError;
+use crate::migration::{
+    DeploymentFormatVersion, MAX_DESCRIPTOR_BYTES, MIGRATE_INCOMPLETE_FILENAME, classify_layout,
+    read_bounded_utf8,
+};
+
+/// Only the recorded layout has a flat authority journal. Check the layout
+/// before testing for that journal, both before and under the publisher lock.
+/// A missing descriptor can initialize only a genuinely empty V1 skeleton.
+fn admit_layout(
+    root: &Path,
+    mode: DeploymentOpenMode,
+) -> Result<Option<DeploymentLayout>, ReferenceError> {
+    let invalid = || ReferenceError::NotADeployment {
+        path: root.to_path_buf(),
+    };
+    match fs::symlink_metadata(root) {
+        // Existing V1 callers may select a deployment through a directory
+        // symlink. A dangling link or a non-directory is never initialized.
+        Ok(_) if !root.is_dir() => return Err(invalid()),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    // Never consume an interrupted transfer, including a guard without
+    // any descriptor yet. Do not read a private transfer marker's contents.
+    for guard in [
+        crate::deployment_backup::RESTORE_INCOMPLETE_FILENAME,
+        MIGRATE_INCOMPLETE_FILENAME,
+    ] {
+        match fs::symlink_metadata(root.join(guard)) {
+            Ok(_) => return Err(invalid()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let path = root.join(DEPLOYMENT_LAYOUT_FILENAME);
+    let layout = match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+        Ok(meta) if !meta.is_file() => return Err(invalid()),
+        Ok(_) => match classify_layout(
+            root,
+            &read_bounded_utf8(&path, MAX_DESCRIPTOR_BYTES).map_err(|_| invalid())?,
+        )? {
+            DeploymentFormatVersion::V1 { layout } => Some(layout),
+            DeploymentFormatVersion::V2 { .. } => {
+                return Err(ReferenceError::NativeDeploymentLayout);
+            }
+            DeploymentFormatVersion::NotADeployment { .. }
+            | DeploymentFormatVersion::MigrateIncomplete { .. } => return Err(invalid()),
+        },
+    };
+    match mode {
+        DeploymentOpenMode::InitializeAndReconcile => {
+            if layout.is_none() && !is_skeleton_or_empty(root)? {
+                return Err(invalid());
+            }
+            require_journals_or_empty_skeleton(root)?;
+        }
+        DeploymentOpenMode::ExistingAndReconcile
+        | DeploymentOpenMode::ExistingWithoutEffectReconciliation => {
+            require_existing_layout_and_journals(root)?;
+        }
+    }
+    Ok(layout)
+}
 
 impl ReferenceDeployment {
     /// Opens or reopens a reference deployment with standard publication limits.
@@ -142,39 +208,10 @@ impl ReferenceDeployment {
         validate_site_lineage(site_lineage)?;
 
         let root_buf = root.to_path_buf();
-        // A regular file, a symlink to one, or a dangling symlink is never a deployment root.
-        if fs::symlink_metadata(root).is_ok() && !root.is_dir() {
-            return Err(ReferenceError::NotADeployment { path: root_buf });
-        }
-        // Restore writes this guard before populating a fresh directory and removes it only
-        // after the copied journals, custody and durable effect fence are complete. LAYOUT
-        // alone must never make an interrupted restoration available to ordinary writers.
-        match fs::symlink_metadata(root.join(crate::deployment_backup::RESTORE_INCOMPLETE_FILENAME))
-        {
-            Ok(_) => return Err(ReferenceError::NotADeployment { path: root_buf }),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-
         let ledger_path = root.join(RELATIVE_PATH_LEDGER);
         let objects_dir = root.join(RELATIVE_PATH_OBJECTS);
         let effects_path = root.join(RELATIVE_PATH_EFFECTS);
-        let layout_path = root.join(DEPLOYMENT_LAYOUT_FILENAME);
-
-        // Advisory pre-check before anything is created, so a foreign directory is refused with
-        // zero side effects. The authoritative check is repeated under the deployment lock below.
-        match mode {
-            DeploymentOpenMode::InitializeAndReconcile => {
-                if root.exists() && !layout_path.exists() && !is_skeleton_or_empty(root)? {
-                    return Err(ReferenceError::NotADeployment { path: root_buf });
-                }
-                require_journals_or_empty_skeleton(root)?;
-            }
-            DeploymentOpenMode::ExistingAndReconcile
-            | DeploymentOpenMode::ExistingWithoutEffectReconciliation => {
-                require_existing_layout_and_journals(root)?;
-            }
-        }
+        admit_layout(root, mode)?;
 
         if mode == DeploymentOpenMode::InitializeAndReconcile && !root.exists() {
             fs::create_dir_all(root)?;
@@ -189,30 +226,8 @@ impl ReferenceDeployment {
         let publisher = LocalRootPublisher::open(&objects_dir, pub_limits)?;
         after_lock(root);
 
-        // Repeat the guard after acquiring the publisher lock so a concurrent restoration
-        // cannot become an initializer merely by winning the advisory pre-check race.
-        match fs::symlink_metadata(root.join(crate::deployment_backup::RESTORE_INCOMPLETE_FILENAME))
-        {
-            Ok(_) => return Err(ReferenceError::NotADeployment { path: root_buf }),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-
-        // 2. Initialize or verify layout descriptor atomically.
-        // Authoritative classification under the lock, before any cleanup or write: a root without
-        // LAYOUT must still be empty or a bare deployment skeleton.
-        match mode {
-            DeploymentOpenMode::InitializeAndReconcile => {
-                if !layout_path.exists() && !is_skeleton_or_empty(root)? {
-                    return Err(ReferenceError::NotADeployment { path: root_buf });
-                }
-                require_journals_or_empty_skeleton(root)?;
-            }
-            DeploymentOpenMode::ExistingAndReconcile
-            | DeploymentOpenMode::ExistingWithoutEffectReconciliation => {
-                require_existing_layout_and_journals(root)?;
-            }
-        }
+        // 2. Only the under-lock decision can authorize cleanup or initialization.
+        let existing_layout = admit_layout(root, mode)?;
         for entry in fs::read_dir(root)? {
             let entry = entry?;
             let name = entry.file_name();
@@ -221,9 +236,7 @@ impl ReferenceDeployment {
             }
         }
         let limits_digest = limits.canonical_digest()?;
-        let layout = if layout_path.exists() {
-            let content = fs::read_to_string(&layout_path)?;
-            let parsed = DeploymentLayout::parse_canonical_text(&content)?;
+        let layout = if let Some(parsed) = existing_layout {
             if parsed.site_lineage != site_lineage {
                 return Err(ReferenceError::SiteLineageMismatch {
                     expected: site_lineage.to_owned(),

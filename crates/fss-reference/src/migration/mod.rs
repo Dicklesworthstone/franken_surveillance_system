@@ -87,7 +87,7 @@ pub const ERR_MIGRATION_INVALID_PATH_001: &str = "ERR-MIGRATION-INVALID-PATH-001
 pub const ERR_MIGRATION_IO_001: &str = "ERR-MIGRATION-IO-001";
 
 /// Maximum admitted byte length when reading `LAYOUT` or `.migrate-incomplete`.
-const MAX_DESCRIPTOR_BYTES: usize = 4_096;
+pub(crate) const MAX_DESCRIPTOR_BYTES: usize = 4_096;
 
 /// On-disk canonical `LAYOUT` descriptor for a v2 deployment root.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -487,10 +487,24 @@ pub fn detect_deployment_format(root: &Path) -> Result<DeploymentFormatVersion, 
         }
     };
 
-    if let Ok(v1_layout) = DeploymentLayout::parse_canonical_text(&layout_text) {
-        return Ok(DeploymentFormatVersion::V1 { layout: v1_layout });
-    }
-    if let Ok(v2_layout) = DeploymentLayoutV2::parse_canonical_text(&layout_text) {
+    Ok(classify_layout(root, &layout_text).unwrap_or_else(|_| {
+        DeploymentFormatVersion::NotADeployment {
+            reason: "LAYOUT matches neither canonical v1 nor canonical v2 schema".to_owned(),
+        }
+    }))
+}
+
+/// Both callers own root and marker admission. The recorded writer must
+/// retain the original V1 parse error when neither layout is valid.
+pub(crate) fn classify_layout(
+    root: &Path,
+    text: &str,
+) -> Result<DeploymentFormatVersion, crate::ReferenceError> {
+    let legacy_error = match DeploymentLayout::parse_canonical_text(text) {
+        Ok(layout) => return Ok(DeploymentFormatVersion::V1 { layout }),
+        Err(error) => error,
+    };
+    if let Ok(v2_layout) = DeploymentLayoutV2::parse_canonical_text(text) {
         let epochs_dir = root.join(&v2_layout.ledger_relpath).join("epochs");
         match fs::symlink_metadata(&epochs_dir) {
             Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {
@@ -504,9 +518,7 @@ pub fn detect_deployment_format(root: &Path) -> Result<DeploymentFormatVersion, 
         }
     }
 
-    Ok(DeploymentFormatVersion::NotADeployment {
-        reason: "LAYOUT matches neither canonical v1 nor canonical v2 schema".to_owned(),
-    })
+    Err(legacy_error)
 }
 
 /// Requires `root` to be a complete, verified v2 deployment root, returning structured

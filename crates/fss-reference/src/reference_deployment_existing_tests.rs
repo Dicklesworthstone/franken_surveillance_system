@@ -93,6 +93,85 @@ fn assert_missing(
 }
 
 #[test]
+fn recorded_opens_identify_native_layout_before_publication_and_after_lock() -> TestResult {
+    use crate::migration::{DeploymentLayoutV2, MIGRATE_INCOMPLETE_FILENAME};
+
+    let native = DeploymentLayoutV2::new(SITE, DeploymentLimits::standard().canonical_digest()?)
+        .to_canonical_text();
+    let fixture = Fixture::new("native-layout")?;
+    let root = &fixture.root;
+    fs::create_dir_all(root.join("ledger/epochs"))?;
+    fs::write(root.join(DEPLOYMENT_LAYOUT_FILENAME), &native)?;
+    let temporary = root.join("LAYOUT.tmp.native");
+    fs::write(&temporary, b"unfinished native layout")?;
+    for result in [
+        ReferenceDeployment::open(root, SITE, &fixture.cx),
+        fixture.evaluate_open(),
+        fixture.effect_open(),
+    ] {
+        assert!(matches!(
+            result,
+            Err(ReferenceError::NativeDeploymentLayout)
+        ));
+    }
+    assert!(!root.join(RELATIVE_PATH_OBJECTS).exists());
+    assert!(!root.join(RELATIVE_PATH_LEDGER).exists());
+    assert!(!root.join(RELATIVE_PATH_EFFECTS).exists());
+    assert_eq!(fs::read(&temporary)?, b"unfinished native layout");
+    fs::write(root.join(MIGRATE_INCOMPLETE_FILENAME), b"unfinished")?;
+    assert!(matches!(
+        fixture.effect_open(),
+        Err(ReferenceError::NotADeployment { .. })
+    ));
+    fixture.cx.request_cancellation();
+    assert!(matches!(
+        ReferenceDeployment::open(root, SITE, &fixture.cx),
+        Err(ReferenceError::CancellationRequested { .. })
+    ));
+
+    // Even a pair of plausible V1 journals cannot override a new V2 descriptor.
+    for mode in [
+        DeploymentOpenMode::InitializeAndReconcile,
+        DeploymentOpenMode::ExistingAndReconcile,
+        DeploymentOpenMode::ExistingWithoutEffectReconciliation,
+    ] {
+        let raced = Fixture::new("native-after-lock")?;
+        drop(raced.initialize()?);
+        let root = &raced.root;
+        let temporary = root.join("LAYOUT.tmp.preserve");
+        fs::write(&temporary, b"unfinished")?;
+        let before = fs::read(root.join(RELATIVE_PATH_LEDGER))?;
+        let switched = Cell::new(false);
+        let result = ReferenceDeployment::open_with_mode(
+            root,
+            SITE,
+            DeploymentLimits::standard(),
+            &raced.cx,
+            &|root| {
+                switched.set(
+                    fs::create_dir_all(root.join("ledger/epochs"))
+                        .and_then(|()| fs::write(root.join(DEPLOYMENT_LAYOUT_FILENAME), &native))
+                        .is_ok(),
+                );
+            },
+            mode,
+        );
+        assert!(switched.get());
+        assert!(matches!(
+            result,
+            Err(ReferenceError::NativeDeploymentLayout)
+        ));
+        assert_eq!(fs::read(&temporary)?, b"unfinished");
+        assert_eq!(fs::read(root.join(RELATIVE_PATH_LEDGER))?, before);
+        assert_eq!(
+            fs::read_to_string(root.join(DEPLOYMENT_LAYOUT_FILENAME))?,
+            native
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn evaluation_open_never_initializes_an_absent_or_empty_root() -> TestResult {
     let fixture = Fixture::new("absent")?;
     assert!(!fixture.root.exists());

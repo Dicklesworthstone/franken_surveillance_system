@@ -11,6 +11,22 @@ const PROOF_HANDLE: &str = "fss://proof/cli/parse-failure";
 
 pub use crate::json_output::escape_json_str;
 
+/// Report an incompatible layout before any recorded-file operation starts.
+/// The machine response never needs a path, input name or camera identity.
+#[must_use]
+pub fn recorded_layout_refusal() -> String {
+    crate::orient_cmd::execution_diagnostic_with_detail(
+        "media",
+        std::path::Path::new("[redacted]"),
+        fss_reference::ReferenceError::ERR_INGEST_RECORDED_LAYOUT,
+        crate::ExitIdentity::RUNTIME_FAILURE,
+        Some("Recorded-file operations require V1 storage. This site uses native V2 storage."),
+        Some(
+            "Use the original recorded root or a separate new root for imports. Keep the native site intact.",
+        ),
+    )
+}
+
 /// Formats the human-readable diagnostic message and the machine-readable JSON log.
 #[must_use]
 pub fn render_diagnostic(

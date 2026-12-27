@@ -175,6 +175,9 @@ pub enum ReferenceError {
         /// Root path that failed deployment validation.
         path: PathBuf,
     },
+    /// The V1 reader or writer cannot use this native epoch and pack layout.
+    /// This says nothing about the health of either native store.
+    NativeDeploymentLayout,
     /// A required journal is absent from a deployment that retains durable state.
     /// Opening must not create empty replacement history over surviving custody or effects.
     MissingDeploymentJournal {
@@ -442,6 +445,9 @@ impl fmt::Display for ReferenceError {
                     path.display()
                 )
             }
+            Self::NativeDeploymentLayout => formatter.write_str(
+                "This V1 operation cannot use a native V2 deployment. Use the original recorded root or a separate new root for file imports. Keep the V2 site and its epoch ledger intact.",
+            ),
             Self::MissingDeploymentJournal { path } => {
                 write!(
                     formatter,
@@ -531,6 +537,9 @@ impl fmt::Display for ReferenceError {
 }
 
 impl ReferenceError {
+    /// Stable recorded-file admission identity for an incompatible native layout.
+    pub const ERR_INGEST_RECORDED_LAYOUT: &str = "ERR-INGEST-RECORDED-LAYOUT-001";
+
     /// Returns true if this error indicates the deployment root is locked.
     #[must_use]
     pub const fn is_deployment_locked(&self) -> bool {
@@ -599,6 +608,7 @@ impl Error for ReferenceError {
             | Self::IncompleteJournalTail { .. }
             | Self::CancellationRequested { .. }
             | Self::NotADeployment { .. }
+            | Self::NativeDeploymentLayout
             | Self::MissingDeploymentJournal { .. }
             | Self::CapacityExceeded { .. }
             | Self::ScanLimitExceeded { .. }
