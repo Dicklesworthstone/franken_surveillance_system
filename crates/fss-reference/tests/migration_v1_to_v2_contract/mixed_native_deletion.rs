@@ -65,6 +65,53 @@ fn append_native_deletion(root: &Path, target: EventId, fault: &str) -> TestResu
 }
 
 #[test]
+fn native_append_after_a_forced_rebuild_preserves_the_prior_view_and_invalidates_its_scrub()
+-> TestResult {
+    use fss_reference::agent_orient::projection_bridge::ScrubStatus;
+    let ws = TempWorkspace::new("post-rebuild-native")?;
+    let fixture = build_rich_v1_deployment(&ws.0)?;
+    let root = ws.0.join("rebuilt-site");
+    let receipt = migrate_v1_to_v2(&MigrationRequest::new(&fixture.v1_root, &root), &|| false)?;
+    let limits = OrientLimits::default();
+    let forced = ProjectionBridge::rebuild_from_canonical(&root, &limits)?;
+    let first = forced.store().snapshot_latest();
+    assert!(first.get_event(&fixture.event_id).is_some());
+    assert_eq!(first.anchor().commit_sequence, receipt.batches_migrated);
+    assert_eq!(
+        forced.health_view().scrub_status,
+        ScrubStatus::NeverScrubbed
+    );
+    let scrub = forced.scrub_and_record_receipt(TimestampNs(25_000))?;
+    drop(forced);
+    let head = append_native_deletion(&root, fixture.event_id.clone(), "valid")?;
+    let caught = ProjectionBridge::open_or_catch_up(&root, &limits)?;
+    let second = caught.store().snapshot_latest();
+    assert_eq!(second.anchor().commit_sequence, head.commit_sequence);
+    assert_eq!(second.anchor().authority_root, head.state_root);
+    assert_eq!(caught.health_view().replayed_batches, 1);
+    assert_eq!(caught.health_view().scrub_receipt, Some(scrub));
+    assert_eq!(
+        caught.health_view().scrub_status,
+        ScrubStatus::VerifiedStale { behind_commits: 1 }
+    );
+    assert!(second.get_event(&fixture.event_id).is_none());
+    assert!(first.get_event(&fixture.event_id).is_some());
+    assert_ne!(second.state_digest(), first.state_digest());
+    drop(caught);
+    let rebuilt = ProjectionBridge::rebuild_from_canonical(&root, &limits)?;
+    assert_eq!(
+        rebuilt.store().snapshot_latest().state_digest(),
+        second.state_digest()
+    );
+    assert_eq!(
+        rebuilt.health_view().scrub_status,
+        ScrubStatus::NeverScrubbed
+    );
+    assert!(rebuilt.health_view().scrub_receipt.is_none());
+    Ok(())
+}
+
+#[test]
 fn mixed_native_deletion_after_migration_preserves_queries_and_reference_closure() -> TestResult {
     let ws = TempWorkspace::new("mixed-native-deletion")?;
     let fixture = build_rich_v1_deployment(&ws.0)?;

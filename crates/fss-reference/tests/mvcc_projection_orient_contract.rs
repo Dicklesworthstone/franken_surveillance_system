@@ -393,6 +393,145 @@ fn cancellation_after_writer_admission_preserves_staging_and_allows_retry() -> T
 }
 
 #[test]
+fn missing_event_bytes_preserve_the_scrubbed_snapshot_until_a_verified_retry() -> TestResult {
+    use fss_pack::{PackConfig, PackStore};
+    use fss_reference::migration::{MigrationRequest, migrate_v1_to_v2};
+    use std::collections::BTreeMap;
+    fn inventory(dir: &std::path::Path) -> TestResult<BTreeMap<PathBuf, Vec<u8>>> {
+        let mut rows = BTreeMap::new();
+        let mut pending = vec![dir.to_owned()];
+        while let Some(parent) = pending.pop() {
+            for child in fs::read_dir(parent)? {
+                let item = child?;
+                if item.file_type()?.is_dir() {
+                    pending.push(item.path());
+                } else {
+                    assert!(item.file_type()?.is_file());
+                    rows.insert(item.path(), fs::read(item.path())?);
+                }
+            }
+        }
+        Ok(rows)
+    }
+
+    for native in [false, true] {
+        let temp = TempRoot::new("rebuild-payload")?;
+        let v1 = temp.0.join("recorded");
+        let cx = make_cx(&v1)?;
+        let mut writer = ReferenceDeployment::open(&v1, SITE, &cx)?;
+        let publish = |idx| -> TestResult<ReferencePolicyDecision> {
+            Ok(ReferencePolicyDecision {
+                event: make_event(idx)?,
+                action: ReferencePolicyAction::Hold,
+            })
+        };
+        let first = writer.publish_event(&publish(0)?, &cx)?;
+        writer.publish_event(&publish(1)?, &cx)?;
+        let digest = first.event_object_digest;
+        let loose = writer.publisher().spool().object_path(digest);
+        let expected = writer.publisher().spool().read(digest)?;
+        assert_eq!(ContentDigest::sha256(&expected), digest);
+        drop(writer);
+        cx.drain_and_finalize();
+
+        let (root, payload) = if native {
+            let root = temp.0.join("native");
+            migrate_v1_to_v2(&MigrationRequest::new(&v1, &root), &|| false)?;
+            let packs = PackStore::open(&root, PackConfig::default())?;
+            let reader = packs.reader();
+            let record = reader.lookup(&digest)?.ok_or("event is not packed")?;
+            assert_eq!(reader.read_verified(&digest)?, expected);
+            let path = packs.packs_dir().join(record.pack_id.file_name());
+            (root, path)
+        } else {
+            (v1, loose)
+        };
+        let limits = OrientLimits::default();
+        let open = || ProjectionBridge::open_or_catch_up(&root, &limits);
+        let force = || ProjectionBridge::rebuild_from_canonical(&root, &limits);
+        let before = open()?;
+        let scrub = before.scrub_and_record_receipt(TimestampNs(100_000_000))?;
+        let view = before.store().snapshot_latest();
+        let fingerprint = view.state_digest();
+        let dir = before.projection_dir().to_owned();
+        assert_eq!(before.health_view().scrub_receipt.as_ref(), Some(&scrub));
+        assert_eq!(before.orient_summary().0.total_events, 2);
+        let stage = dir.join(".mvcc.snap.tmp");
+        fs::write(&stage, b"interrupted publication")?;
+        let bytes = inventory(&dir)?;
+        assert!(force().is_err(), "a second writer acquired the projection");
+        assert_eq!(inventory(&dir)?, bytes);
+        drop(before);
+
+        let offline = temp.0.join("offline");
+        fs::rename(&payload, &offline)?;
+        assert!(
+            force().is_err(),
+            "missing canonical payload accepted, native={native}"
+        );
+        assert!(
+            !payload.try_exists()?,
+            "the missing authority was recreated"
+        );
+        assert_eq!(
+            inventory(&dir)?,
+            bytes,
+            "failed replay changed published or staged bytes"
+        );
+        assert_eq!(view.state_digest(), fingerprint);
+        fs::rename(&offline, &payload)?;
+
+        let after = force()?;
+        assert_eq!(after.store().snapshot_latest().state_digest(), fingerprint);
+        assert_eq!(view.state_digest(), fingerprint);
+        assert_eq!(after.orient_summary().0.total_events, 2);
+        let report = after.store().recovery_report();
+        assert_eq!(
+            report.replayed_ledger_batches,
+            report.head_anchor.commit_sequence
+        );
+        let archive = dir.join("quarantine");
+        for (active, retained) in [
+            ("mvcc.snap", "mvcc.snap.superseded-0001"),
+            ("mvcc.wal", "mvcc.wal.superseded-0001"),
+            (".mvcc.snap.tmp", ".mvcc.snap.tmp.interrupted-0001"),
+        ] {
+            assert_eq!(
+                bytes.get(&dir.join(active)),
+                Some(&fs::read(archive.join(retained))?)
+            );
+        }
+        assert_eq!(after.health_view().scrub_status, ScrubStatus::NeverScrubbed);
+        assert!(after.health_view().scrub_receipt.is_none());
+        drop(after);
+        let cold = open()?;
+        assert_eq!(cold.store().snapshot_latest().state_digest(), fingerprint);
+        assert_eq!(cold.health_view().scrub_status, ScrubStatus::NeverScrubbed);
+        assert!(cold.health_view().scrub_receipt.is_none());
+        let fresh = cold.scrub_and_record_receipt(TimestampNs(200_000_000))?;
+        assert_ne!(fresh, scrub);
+        drop(cold);
+        assert_eq!(open()?.health_view().scrub_receipt, Some(fresh));
+        if !native {
+            let cx = make_cx(&root)?;
+            let mut writer = ReferenceDeployment::open(&root, SITE, &cx)?;
+            writer.publish_event(&publish(2)?, &cx)?;
+            drop(writer);
+            cx.drain_and_finalize();
+            let later = open()?;
+            assert_eq!(later.orient_summary().0.total_events, 3);
+            assert_eq!(
+                later.health_view().scrub_status,
+                ScrubStatus::VerifiedStale { behind_commits: 1 }
+            );
+            assert_ne!(later.store().snapshot_latest().state_digest(), fingerprint);
+            assert_eq!(view.state_digest(), fingerprint);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn decoupled_mvcc_orient_preserves_epistemic_honesty_matches_full_replay_and_rebuilds_bit_exact()
 -> TestResult {
     let temp = TempRoot::new("parity")?;
