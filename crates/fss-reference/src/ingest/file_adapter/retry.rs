@@ -6,7 +6,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fss_core::{BatchId, ContentDigest, EvidenceDelta, EvidenceDeltaBatch};
+use fss_core::{
+    BatchId, CaptureInterval, ContentDigest, EvidenceDelta, EvidenceDeltaBatch, SensorCapsule,
+};
 
 use super::{FileImportManifest, FileIngestError, PlannedBatch};
 use crate::ingest::retained::{MAX_RETAINED_PAYLOAD_BYTES, RetainedFileImport, RetainedReadLimits};
@@ -24,6 +26,48 @@ fn conflict(batch_id: &BatchId, detail: &str) -> FileIngestError {
         batch_id: batch_id.clone(),
         detail: detail.to_owned(),
     }
+}
+
+/// The old file writer used the first and last samples in source order. Match
+/// that exact plan only to re-read a completed import. Preflight still checks
+/// every capsule, the initial delta and all custody bytes before returning.
+/// An incomplete prefix must match the current plan to permit another write.
+pub(super) fn initial_validity(
+    deployment: &ReferenceDeployment,
+    manifest: &BatchId,
+    capsules: &[SensorCapsule],
+    enclosure: CaptureInterval,
+    cx: &ReplayCx,
+) -> Result<CaptureInterval, FileIngestError> {
+    let (Some(first), Some(last)) = (capsules.first(), capsules.last()) else {
+        return Ok(enclosure);
+    };
+    let Ok(previous) = CaptureInterval::new(first.capture.earliest, last.capture.latest) else {
+        // An inverted interval could never have passed the old writer.
+        return Ok(enclosure);
+    };
+    if previous == enclosure {
+        return Ok(enclosure);
+    }
+    for (index, batch) in deployment.ledger().batches().iter().rev().enumerate() {
+        if index % 256 == 0 {
+            checkpoint(cx)?;
+        }
+        if &batch.batch_id != manifest {
+            continue;
+        }
+        if batch.deltas.iter().all(|delta| delta.validity == enclosure) {
+            return Ok(enclosure);
+        }
+        if batch.deltas.iter().all(|delta| delta.validity == previous) {
+            return Ok(previous);
+        }
+        return Err(conflict(
+            manifest,
+            "completion changes the recording interval",
+        ));
+    }
+    Ok(enclosure)
 }
 
 /// Compare the complete payload, not anchors that necessarily differ on a later retry.

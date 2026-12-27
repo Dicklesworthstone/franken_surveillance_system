@@ -39,6 +39,18 @@ import or retry with unrepresentable timing fails even if the source already
 exists. A successful `verify` checks retained bytes and does not validate the
 operator's clock.
 
+For time-labelled recordings the recording interval spans the earliest lower
+bound and latest upper bound across **all** samples. Presentation order can
+differ from file order. This interval cannot certify continuous coverage or
+absence between samples. Untimed recordings retain their unknown clock status.
+
+Earlier writers used the first and last samples in file order. An exact retry
+of a completed import can reuse that original interval after the retained
+plan and bytes match. It leaves the historical receipt intact. If the old
+writer stopped partway through a recording and the new interval differs,
+the retry reports a plan conflict. Preserve that site for reconciliation.
+The importer cannot combine two different recording intervals in one history.
+
 Each ordinary `import` drives the core acquisition lifecycle, and a completed import retains it in its
 completing ledger batch. `import`, `inspect` and `verify` print it after replaying it through the
 core session: `acquisition_history=requested,authenticated,adapter_accepted,degraded,cancelled`,

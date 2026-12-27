@@ -2523,12 +2523,16 @@ impl FileIngestAdapter {
                 (ContentDigest::sha256(&bytes), bytes)
             })
             .collect();
-        let overall_validity = if let (Some(first), Some(last)) =
-            (scanned.capsules.first(), scanned.capsules.last())
+        // Capsules stay in source order. Container presentation may start or
+        // finish on an interior sample. This bound never certifies coverage.
+        let overall_validity = match scanned
+            .capsules
+            .iter()
+            .map(|c| c.capture)
+            .reduce(CaptureInterval::hull)
         {
-            CaptureInterval::new(first.capture.earliest, last.capture.latest)?
-        } else {
-            CaptureInterval::new(TimestampNs(0), receive_time)?
+            Some(interval) => interval,
+            None => CaptureInterval::new(TimestampNs(0), receive_time)?,
         };
         let import_object_id =
             ObjectId::parse(format!("object:file-import:{import_identity_hex}"))?;
@@ -2571,7 +2575,13 @@ impl FileIngestAdapter {
                 object_id: import_object_id.clone(),
                 prior_generation: None,
                 new_generation: 1,
-                validity: overall_validity,
+                validity: retry::initial_validity(
+                    deployment,
+                    &manifest_batch_id,
+                    &scanned.capsules,
+                    overall_validity,
+                    cx,
+                )?,
                 plane: Plane::Authority,
                 payload_digest: custody_manifest_digest,
                 witness_digest: None,

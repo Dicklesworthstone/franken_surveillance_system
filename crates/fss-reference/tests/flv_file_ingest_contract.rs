@@ -30,7 +30,8 @@ use fss_reference::ingest::recorded_decode::{RecordedDecodeError, retained_sourc
 use fss_reference::ingest::rgb_package::RgbDetectorPackage;
 use fss_reference::ingest::{
     CaptureHint, FLV_PARAMETER_SET_REASON_PREFIX, FileFormatHint, FileIngestAdapter,
-    FileIngestError, FileIngestReceipt, FileIngestRequest, RetainedFileImport, RetainedReadLimits,
+    FileIngestError, FileIngestOutcome, FileIngestReceipt, FileIngestRequest, RetainedFileImport,
+    RetainedReadLimits,
 };
 use fss_reference::{ReferenceDeployment, ReplayCx, ScalarExecCx};
 use support::{TestResult, directory, snapshot};
@@ -230,6 +231,140 @@ fn cold_auto_and_explicit_import_keep_original_flv_custody_and_frozen_avc_pixels
             assert_eq!(frame.receipt().import_root(), imported.receipt.import_root);
         }
         assert_eq!(snapshot(&imported.root)?, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn publication_spans_all_presentation_times_even_when_a_recording_ends_on_a_b_frame() -> TestResult
+{
+    use fss_core::CanonicalEncode;
+    use fss_reference::ingest::file_adapter::STAGE_COMMIT_CAPSULES;
+    // First four original samples have PTS 400, 1000, 600, 800 ms. Keep the
+    // compressed source in decode order and vary the presentation clock only.
+    let movie = AvcMp4::parse(MP4, None, DemuxLimits::default())?;
+    let cases: &[(&[i32], bool)] = &[
+        (&[400, 1000, 600, 800], true),
+        (&[400, 1000, 600], true),
+        (&[800, 1000, 400, 600], true),
+        (&[400, 1000, 600, 800, 1200], true),
+        (&[400], true),
+        (&[400, 1000, 600, 800], false),
+    ];
+    for &(pts, timed) in cases {
+        let dir = directory("flv-reordered")?;
+        let input = dir.join("input.flv");
+        let root = dir.join("site");
+        let mut bytes = wire::header(false);
+        wire::configuration(&mut bytes, wire::avcc(MP4)?);
+        for (i, (sample, time)) in movie.samples().iter().zip(pts).enumerate() {
+            let dts = u32::try_from(i)? * 200;
+            wire::sample(
+                &mut bytes,
+                &MP4[sample.source.clone()],
+                dts,
+                time - i32::try_from(dts)?,
+                sample.contains_idr,
+            );
+        }
+        fs::write(&input, &bytes)?;
+        let mut plan = request(&input)?;
+        let start = 10_000_000_000;
+        if timed {
+            plan.capture_hint = Some(CaptureHint::new(TimestampNs(start), 3, 123.0)?);
+        }
+        let lo = *pts.iter().min().ok_or("no PTS")?;
+        let hi = *pts.iter().max().ok_or("no PTS")?;
+        let interval = |first: i32, last: i32| {
+            if timed {
+                CaptureInterval::new(
+                    TimestampNs(start + i128::from(first - lo) * 1_000_000 - 3),
+                    TimestampNs(start + i128::from(last - lo) * 1_000_000 + 3),
+                )
+            } else {
+                CaptureInterval::new(TimestampNs(0), RECEIVE)
+            }
+        };
+        let enclosure = interval(lo, hi)?;
+        let resume = timed && pts == [400, 1000, 600, 800];
+        if resume {
+            let interrupted = context(&root)?;
+            let mut deployment = ReferenceDeployment::open(&root, SITE, &interrupted)?;
+            interrupted.set_cancel_at_checkpoint_occurrence(STAGE_COMMIT_CAPSULES, 2);
+            assert!(matches!(
+                FileIngestAdapter::ingest(plan.clone(), &interrupted, &mut deployment),
+                Err(FileIngestError::CancellationRequested {
+                    stage: STAGE_COMMIT_CAPSULES
+                })
+            ));
+            assert_eq!(deployment.ledger().batches().len(), 1);
+        }
+        let cx = context(&root)?;
+        let mut deployment = ReferenceDeployment::open(&root, SITE, &cx)?;
+        let receipt = FileIngestAdapter::ingest(plan.clone(), &cx, &mut deployment)?;
+        assert_eq!(
+            receipt.outcome,
+            if resume {
+                FileIngestOutcome::Resumed
+            } else {
+                FileIngestOutcome::New
+            }
+        );
+        assert!(!receipt.absence_certifiable);
+        assert_eq!(receipt.capsules.len(), pts.len());
+        for (index, (capsule, time)) in receipt.capsules.iter().zip(pts).enumerate() {
+            assert_eq!(capsule.sequence, u64::try_from(index)?);
+            assert_eq!(capsule.capture, interval(*time, *time)?);
+            assert_eq!(capsule.clock_basis, ClockBasis::Estimated);
+        }
+        drop(deployment);
+        let mut deployment = ReferenceDeployment::reopen(&root, SITE, &cx)?;
+        let before = snapshot(&root)?;
+        let mut counts = [0; 5];
+        for delta in deployment.ledger().batches().iter().flat_map(|b| &b.deltas) {
+            let index = match delta.family.as_str() {
+                "sensor_capsule" => {
+                    let capsule = receipt
+                        .capsules
+                        .iter()
+                        .find(|c| {
+                            ContentDigest::sha256(&c.canonical_bytes()) == delta.payload_digest
+                        })
+                        .ok_or("unrecognized capsule")?;
+                    assert_eq!(delta.validity, capsule.capture);
+                    counts[0] += 1;
+                    continue;
+                }
+                "file_import" => 1,
+                "file_import_manifest" => 2,
+                "local_root_reachability" => 3,
+                "acquisition_transition" => 4,
+                other => return Err(format!("unexpected delta family {other}").into()),
+            };
+            assert_eq!(delta.validity, enclosure, "{} for {pts:?}", delta.family);
+            counts[index] += 1;
+        }
+        assert_eq!(counts, [pts.len(), 2, 1, 1, 5]);
+        let again = FileIngestAdapter::ingest(plan.clone(), &cx, &mut deployment)?;
+        assert_eq!(again.outcome, FileIngestOutcome::IdempotentExisting);
+        assert_eq!(again.import_root, receipt.import_root);
+        assert_eq!(again.capsules, receipt.capsules);
+        plan.capture_hint = Some(CaptureHint::new(TimestampNs(start + 1), 3, 123.0)?);
+        assert!(matches!(
+            FileIngestAdapter::ingest(plan, &cx, &mut deployment),
+            Err(FileIngestError::ImportPlanConflict { .. })
+        ));
+        let retained = RetainedFileImport::open(
+            &deployment,
+            receipt.import_identity,
+            RetainedReadLimits::default(),
+            &cx,
+        )?;
+        assert_eq!(
+            retained.verify_source(&deployment, RetainedReadLimits::default(), &cx)?,
+            ContentDigest::sha256(&bytes)
+        );
+        assert_eq!(snapshot(&root)?, before);
     }
     Ok(())
 }
