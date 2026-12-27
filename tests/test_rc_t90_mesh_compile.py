@@ -12,8 +12,7 @@ import tempfile
 import time
 import unittest
 
-from jsonschema import Draft202012Validator
-
+from scripts.json_instance_validate import InstanceValidator
 from scripts.twin_interchange import encode_twin
 from tests.test_rc_t174_world_forecast import digest, encode, strip_inputs, unique
 
@@ -58,14 +57,19 @@ def oracle(source, up, role=True):
         triangles=[[0, 1, 2, "ground" if role else "mesh"], [0, 2, 3, "ground" if role else "mesh"]])
 
 
-class MeshCompile(unittest.TestCase):
+class InstalledMesh(unittest.TestCase):
+    """Run every case using the repository's standard-library-only offline reader."""
+
     @classmethod
     def setUpClass(cls):
         cls.binary = Path(os.environ["FSS_BIN"]).absolute()
         cls.pin = digest(cls.binary.read_bytes())
-        schema = json.loads((ROOT / "schemas/twin_compile.v1.json").read_bytes(), object_pairs_hook=unique)
-        Draft202012Validator.check_schema(schema)
-        cls.validate = Draft202012Validator(schema)
+        cls.schema_name = "twin_compile.v1.json"
+        cls.schema = json.loads((ROOT / "schemas" / cls.schema_name).read_bytes(), object_pairs_hook=unique)
+        cls.reader = InstanceValidator(ROOT / "schemas")
+
+    def check_report(self, reply):
+        self.reader.validate(self.schema, reply, self.schema_name)
 
     def invoke(self, folder, args, expected=0):
         start = time.monotonic_ns()
@@ -104,7 +108,7 @@ class MeshCompile(unittest.TestCase):
             else:
                 package = oracle(raw, up, role)
                 files[OUTPUT] = package
-                self.validate.validate(reply)
+                self.check_report(reply)
                 self.assertEqual(reply["source_sha256"], digest(raw))
                 self.assertEqual(reply["twin_sha256"], digest(package))
                 self.assertEqual((reply["vertices"], reply["triangles"]), (4, 2))
@@ -178,3 +182,17 @@ class MeshCompile(unittest.TestCase):
         missing = self.forecast(self.compile(role=False)[1], 2.25)
         self.assertEqual([r["disposition"] for r in missing["track_receipts"]], ["support_unavailable"] * 2)
         self.assertIsNone(missing["handoff_forecast"])
+
+
+class MeshCompile(InstalledMesh):
+    """Repeat the same installed cases with an independent Draft 2020-12 reader."""
+
+    @classmethod
+    def setUpClass(cls):
+        from jsonschema import Draft202012Validator
+        super().setUpClass()
+        Draft202012Validator.check_schema(cls.schema)
+        cls.external = Draft202012Validator(cls.schema)
+
+    def check_report(self, reply):
+        self.external.validate(reply)

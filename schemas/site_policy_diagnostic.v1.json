@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://franken-surveillance-system.dev/schemas/site_policy_diagnostic.v1.json",
+  "title": "FSS site rights and retrieval check refusal v1",
+  "description": "Only structured policy identifiers and a bounded reason are exposed. A check cannot grant a capture, retrieval or retry.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "phase", "binary", "command", "error_id", "exit_id", "exit_code",
+    "reason", "cited_constraints", "source_index", "device_contacted",
+    "credentials_read", "effect_started", "partial_plan"
+  ],
+  "properties": {
+    "schema": { "const": "fss.site_policy_diagnostic.v1" },
+    "phase": { "const": "execution" },
+    "binary": { "const": "fss" },
+    "command": { "enum": ["site check-rights", "site check-retrieval"] },
+    "error_id": { "type": "string", "pattern": "^ERR-(SITE|RECORDER)-[A-Z0-9-]+$", "maxLength": 128 },
+    "exit_id": { "const": "EXIT-CLI-MALFORMED-VALUE-002" },
+    "exit_code": { "const": 2 },
+    "reason": { "type": "string", "minLength": 1, "maxLength": 4096 },
+    "cited_constraints": {
+      "type": "array", "maxItems": 16, "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$" }
+    },
+    "source_index": { "type": ["integer", "null"], "minimum": 0, "maximum": 63 },
+    "device_contacted": { "const": false },
+    "credentials_read": { "const": false },
+    "effect_started": { "const": false },
+    "partial_plan": { "const": false }
+  },
+  "if": { "properties": { "command": { "const": "site check-rights" } } },
+  "then": { "properties": { "error_id": { "pattern": "^ERR-SITE-" } } }
+}

@@ -47,6 +47,7 @@ use crate::token::ArgToken;
 
 /// Schema of the bounded, non-disclosing manifest validation summary.
 pub const SITE_VALIDATION_SCHEMA: &str = "fss.site_validation.v1";
+const SITE_VALIDATION_V2_SCHEMA: &str = "fss.site_validation.v2";
 /// Schema of the bounded, non-disclosing payment-zone floor admission summary (`VIT-011`).
 pub const SITE_PAYMENT_ADMISSION_SCHEMA: &str = "fss.site_payment_admission.v1";
 /// Schema of the bounded, non-disclosing FLDT rights verdict lease admission summary (`VIT-010`).
@@ -787,6 +788,7 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
                 Ok(bytes) => bytes,
                 Err(code) => {
                     return rights_refusal(
+                        "site check-rights",
                         code,
                         "rights verifying keyring input could not be read within its bounds",
                         &[],
@@ -798,6 +800,7 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
                 Ok(parsed) => parsed,
                 Err(error) => {
                     return rights_refusal(
+                        "site check-rights",
                         error.code(),
                         &error.to_string(),
                         &error.cited_constraints(),
@@ -809,6 +812,7 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
                 Ok(bytes) => bytes,
                 Err(code) => {
                     return rights_refusal(
+                        "site check-rights",
                         code,
                         "rights verdict lease input could not be read within its bounds",
                         &[],
@@ -820,6 +824,7 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
                 Ok(parsed) => parsed,
                 Err(error) => {
                     return rights_refusal(
+                        "site check-rights",
                         error.code(),
                         &error.to_string(),
                         &error.cited_constraints(),
@@ -839,6 +844,7 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
                 Ok(report) => render_rights_admission(&report),
                 Err((idx, error)) => {
                     return rights_refusal(
+                        "site check-rights",
                         error.code(),
                         &error.to_string(),
                         &error.cited_constraints(),
@@ -909,6 +915,7 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
                 Ok(bytes) => bytes,
                 Err(code) => {
                     return rights_refusal(
+                        "site check-retrieval",
                         code,
                         "recorder retrieval request input could not be read within its bounds",
                         &[],
@@ -920,6 +927,7 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
                 Ok(parsed) => parsed,
                 Err(error) => {
                     return rights_refusal(
+                        "site check-retrieval",
                         error.code(),
                         &error.to_string(),
                         &error.cited_constraints(),
@@ -931,6 +939,7 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
                 Ok(bytes) => bytes,
                 Err(code) => {
                     return rights_refusal(
+                        "site check-retrieval",
                         code,
                         "rights verifying keyring input could not be read within its bounds",
                         &[],
@@ -942,6 +951,7 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
                 Ok(parsed) => parsed,
                 Err(error) => {
                     return rights_refusal(
+                        "site check-retrieval",
                         error.code(),
                         &error.to_string(),
                         &error.cited_constraints(),
@@ -953,6 +963,7 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
                 Ok(bytes) => bytes,
                 Err(code) => {
                     return rights_refusal(
+                        "site check-retrieval",
                         code,
                         "rights verdict lease input could not be read within its bounds",
                         &[],
@@ -964,6 +975,7 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
                 Ok(parsed) => parsed,
                 Err(error) => {
                     return rights_refusal(
+                        "site check-retrieval",
                         error.code(),
                         &error.to_string(),
                         &error.cited_constraints(),
@@ -976,6 +988,7 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
                     Ok(bytes) => bytes,
                     Err(code) => {
                         return rights_refusal(
+                            "site check-retrieval",
                             code,
                             "payment attestation input could not be read within its bounds",
                             &[],
@@ -986,7 +999,13 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
                 match parse_payment_zone_attestations(&att_bytes) {
                     Ok(parsed) => parsed,
                     Err(error) => {
-                        return rights_refusal(error.code(), &error.to_string(), &[], None);
+                        return rights_refusal(
+                            "site check-retrieval",
+                            error.code(),
+                            &error.to_string(),
+                            &[],
+                            None,
+                        );
                     }
                 }
             } else {
@@ -1003,6 +1022,7 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
                 Ok(admitted) => render_retrieval_admission(&admitted),
                 Err(error) => {
                     return rights_refusal(
+                        "site check-retrieval",
                         error.code(),
                         &error.to_string(),
                         &error.cited_constraints(),
@@ -1110,7 +1130,9 @@ fn try_validate_v2_manifest(bytes: &[u8]) -> Option<(String, ExitIdentity)> {
     let raw_text = std::str::from_utf8(bytes).ok()?;
     let value = fss_core::json_input::parse(raw_text).ok()?;
     let fields = value.object()?;
-    if fields.get("schema").and_then(fss_core::json_input::Value::text)
+    if fields
+        .get("schema")
+        .and_then(fss_core::json_input::Value::text)
         != Some(SITE_MANIFEST_V2_SCHEMA)
     {
         return None;
@@ -1122,7 +1144,7 @@ fn try_validate_v2_manifest(bytes: &[u8]) -> Option<(String, ExitIdentity)> {
         };
         let daemon = match DaemonSiteManifest::parse_json(raw_text) {
             Ok(m) => m,
-            Err(error) => return Some(refusal(error.error_id(), &error.to_string(), None)),
+            Err(error) => return Some(daemon_error_response(&error, DaemonStage::Validate, true)),
         };
         let output = match render_validation_with_daemon(&onboarding, Some(daemon.digest())) {
             Ok(out) => out,
@@ -1167,7 +1189,7 @@ fn try_validate_v2_manifest(bytes: &[u8]) -> Option<(String, ExitIdentity)> {
         }
         let daemon = match DaemonSiteManifest::parse_json(raw_text) {
             Ok(m) => m,
-            Err(error) => return Some(refusal(error.error_id(), &error.to_string(), None)),
+            Err(error) => return Some(daemon_error_response(&error, DaemonStage::Validate, true)),
         };
         let daemon_digest = daemon.digest().to_text();
         let sources: Vec<_> = daemon
@@ -1177,12 +1199,12 @@ fn try_validate_v2_manifest(bytes: &[u8]) -> Option<(String, ExitIdentity)> {
                 object(&[
                     ("source_id", string(cam.sensor_id.as_str())),
                     ("kind", string(cam.adapter.as_str())),
-                    ("stream_role", string("main")),
+                    ("stream_role", string("not_declared")),
                 ])
             })
             .collect();
         let output = object(&[
-            ("schema", string(SITE_VALIDATION_SCHEMA)),
+            ("schema", string(SITE_VALIDATION_V2_SCHEMA)),
             ("status", string("validated")),
             ("site_id", string(&daemon.site_id)),
             ("generation", generation.to_string()),
@@ -1229,8 +1251,13 @@ fn render_validation_with_daemon(
         })
         .collect();
     let onboarding_digest = manifest.digest()?.to_text();
+    let schema = if daemon_digest.is_some() {
+        SITE_VALIDATION_V2_SCHEMA
+    } else {
+        SITE_VALIDATION_SCHEMA
+    };
     let mut entries = vec![
-        ("schema", string(SITE_VALIDATION_SCHEMA)),
+        ("schema", string(schema)),
         ("status", string("validated")),
         ("site_id", string(&manifest.site_id)),
         ("generation", manifest.generation.to_string()),
@@ -1239,6 +1266,7 @@ fn render_validation_with_daemon(
     if let Some(dd) = daemon_digest {
         entries.push(("onboarding_manifest_digest", string(&onboarding_digest)));
         entries.push(("daemon_manifest_digest", string(&dd.to_text())));
+        entries.push(("daemon_only_cameras", "false".to_owned()));
     }
     entries.extend([
         ("source_count", manifest.sources.len().to_string()),
@@ -1638,6 +1666,7 @@ fn render_retrieval_admission(admitted: &AdmittedRecorderRetrieval) -> String {
 }
 
 fn rights_refusal(
+    command: &'static str,
     code: &str,
     reason: &str,
     cited_constraints: &[String],
@@ -1647,10 +1676,10 @@ fn rights_refusal(
     let constraints: Vec<_> = cited_constraints.iter().map(|c| string(c)).collect();
     (
         object(&[
-            ("schema", string("fss.site_diagnostic.v1")),
+            ("schema", string("fss.site_policy_diagnostic.v1")),
             ("phase", string("execution")),
             ("binary", string("fss")),
-            ("command", string("site")),
+            ("command", string(command)),
             ("error_id", string(code)),
             ("exit_id", string(exit.identifier)),
             ("exit_code", exit.code.to_string()),
@@ -1850,7 +1879,11 @@ fn parse_site_root_args(
     command: &str,
     tokens: &[ArgToken],
 ) -> Result<(PathBuf, Option<String>, Option<String>, bool), CliError> {
-    let flags: &[&str] = if command == "site status" { &["--root", "--site-id", "--camera"] } else { &["--root", "--site-id"] };
+    let flags: &[&str] = if command == "site status" {
+        &["--root", "--site-id", "--camera"]
+    } else {
+        &["--root", "--site-id"]
+    };
     let (mut opts, json) = parse_daemon_flags(command, tokens, flags)?;
     let root = opts
         .remove("--root")
@@ -1860,7 +1893,12 @@ fn parse_site_root_args(
             command: Some(command.to_owned()),
             expected: "deployment root".to_owned(),
         })?;
-    Ok((root, opts.remove("--site-id").map(|(v, _)| v), opts.remove("--camera").map(|(v, _)| v), json))
+    Ok((
+        root,
+        opts.remove("--site-id").map(|(v, _)| v),
+        opts.remove("--camera").map(|(v, _)| v),
+        json,
+    ))
 }
 
 fn parse_u64_flag(
@@ -1890,7 +1928,7 @@ fn parse_u64_flag(
 fn execute_site_run(args: &SiteRunArgs) -> (String, ExitIdentity) {
     let manifest = match DaemonSiteManifest::from_file(&args.manifest) {
         Ok(m) => m,
-        Err(e) => return daemon_error_response(&e, "site run", args.json),
+        Err(e) => return daemon_error_response(&e, DaemonStage::Manifest, args.json),
     };
     let effective_root = args
         .root
@@ -1904,7 +1942,7 @@ fn execute_site_run(args: &SiteRunArgs) -> (String, ExitIdentity) {
     cfg.sensor_health_policy = args.sensor_health_policy;
     let sup = match DaemonSupervisor::start(cfg) {
         Ok(s) => s,
-        Err(e) => return daemon_error_response(&e, "site run", args.json),
+        Err(e) => return daemon_error_response(&e, DaemonStage::Start, args.json),
     };
     let r = match sup.run_until_stopped_with_standing_alerts(
         args.once_ticks,
@@ -1914,7 +1952,7 @@ fn execute_site_run(args: &SiteRunArgs) -> (String, ExitIdentity) {
         args.passphrase_file.as_deref(),
     ) {
         Ok(r) => r,
-        Err(e) => return daemon_error_response(&e, "site run", args.json),
+        Err(e) => return daemon_error_response(&e, DaemonStage::Run, args.json),
     };
     let out = if args.json {
         r.to_json()
@@ -1932,18 +1970,22 @@ fn execute_site_run(args: &SiteRunArgs) -> (String, ExitIdentity) {
 }
 
 fn execute_site_status(args: &SiteStatusArgs) -> (String, ExitIdentity) {
-    let Ok(p) = PrincipalId::parse("principal:local-operator") else {
-        return refusal("ERR-DAEMON-IPC-001", "invalid operator principal", None);
+    let p = match PrincipalId::parse("principal:local-operator") {
+        Ok(principal) => principal,
+        Err(err) => return daemon_error_response(&err.into(), DaemonStage::Status, args.json),
     };
     if let Some(camera) = &args.camera {
         return match query_camera_health(&args.root, args.site_id.as_deref(), p, camera) {
-            Ok((d, s)) => (render_camera_health(&d, &s, args.json), ExitIdentity::SUCCESS),
-            Err(e) => daemon_error_response(&e, "site status", args.json),
+            Ok((d, s)) => (
+                render_camera_health(&d, &s, args.json),
+                ExitIdentity::SUCCESS,
+            ),
+            Err(e) => daemon_error_response(&e, DaemonStage::Status, args.json),
         };
     }
     let (d, s) = match query_live_daemon_status(&args.root, args.site_id.as_deref(), p) {
         Ok(v) => v,
-        Err(e) => return daemon_error_response(&e, "site status", args.json),
+        Err(e) => return daemon_error_response(&e, DaemonStage::Status, args.json),
     };
     let out = if args.json {
         render_live_status_json(&d, &s)
@@ -1954,12 +1996,13 @@ fn execute_site_status(args: &SiteStatusArgs) -> (String, ExitIdentity) {
 }
 
 fn execute_site_stop(args: &SiteStopArgs) -> (String, ExitIdentity) {
-    let Ok(p) = PrincipalId::parse("principal:local-operator") else {
-        return refusal("ERR-DAEMON-IPC-001", "invalid operator principal", None);
+    let p = match PrincipalId::parse("principal:local-operator") {
+        Ok(principal) => principal,
+        Err(err) => return daemon_error_response(&err.into(), DaemonStage::Stop, args.json),
     };
     let (d, op, st) = match request_live_daemon_stop(&args.root, args.site_id.as_deref(), p) {
         Ok(v) => v,
-        Err(e) => return daemon_error_response(&e, "site stop", args.json),
+        Err(e) => return daemon_error_response(&e, DaemonStage::Stop, args.json),
     };
     let out = if args.json {
         render_stop_accepted_json(&d, &op, st)
@@ -1973,27 +2016,216 @@ fn execute_site_stop(args: &SiteStopArgs) -> (String, ExitIdentity) {
     (out, ExitIdentity::SUCCESS)
 }
 
-fn daemon_error_response(err: &DaemonError, command: &str, json: bool) -> (String, ExitIdentity) {
+#[derive(Clone, Copy)]
+enum DaemonStage {
+    Validate,
+    Manifest,
+    Start,
+    Run,
+    Status,
+    Stop,
+}
+
+// Supervision can fail independently of cleanup. Project the original typed
+// control evidence before redacting either error's private context. The
+// supervisor owns the queue bounds and the disposition receipt encoding.
+fn control_evidence(err: &DaemonError) -> String {
+    let mut evidence = Vec::new();
+    let (primary, cleanup) = match err {
+        DaemonError::RunWithControlDisposition { run, shutdown } => {
+            evidence.push((
+                "verified_disposition",
+                shutdown.control_disposition.to_json(),
+            ));
+            (run.as_ref(), None)
+        }
+        DaemonError::RunAndShutdown { run, shutdown } => (run.as_ref(), Some(shutdown.as_ref())),
+        DaemonError::ShutdownWithControlDisposition { .. } => (err, Some(err)),
+        _ => (err, None),
+    };
+    if let DaemonError::ControlExecutionIndeterminate {
+        operation_id,
+        cause,
+    } = primary
+    {
+        evidence.push(("indeterminate_operation", string(operation_id.as_str())));
+        evidence.push(("cause_id", string(cause.error_id())));
+    }
+    if let Some(failure) = cleanup {
+        evidence.push(("shutdown_error_id", string(failure.error_id())));
+        if let DaemonError::ShutdownWithControlDisposition {
+            cancelled_before_execution,
+            indeterminate,
+            ..
+        } = failure
+        {
+            evidence.push((
+                "unverified_disposition",
+                object(&[
+                    ("durable", "false".to_owned()),
+                    (
+                        "cancelled_before_execution",
+                        crate::json_output::strings(
+                            cancelled_before_execution
+                                .iter()
+                                .map(fss_core::OperationId::as_str),
+                        ),
+                    ),
+                    (
+                        "indeterminate",
+                        crate::json_output::strings(
+                            indeterminate.iter().map(fss_core::OperationId::as_str),
+                        ),
+                    ),
+                ]),
+            ));
+        }
+    }
+    object(&evidence)
+}
+
+fn daemon_error_response(
+    err: &DaemonError,
+    stage: DaemonStage,
+    json: bool,
+) -> (String, ExitIdentity) {
     let exit = match err {
         DaemonError::SecretInManifest { .. }
         | DaemonError::InvalidManifest { .. }
         | DaemonError::InvalidConfig { .. } => ExitIdentity::MALFORMED_VALUE,
         _ => ExitIdentity::RUNTIME_FAILURE,
     };
+    // A failed reply after startup or a stop request is insufficient evidence
+    // that the operation had no effect. Never copy a private I/O path, route or
+    // user-supplied manifest value out of the nested error's Display text.
+    let (command, stage, effect_status, reason) = match stage {
+        DaemonStage::Validate | DaemonStage::Manifest => (
+            if matches!(stage, DaemonStage::Validate) {
+                "site validate"
+            } else {
+                "site run"
+            },
+            "manifest",
+            "not_attempted",
+            match err {
+                DaemonError::SecretInManifest { .. } => {
+                    "Remove inline credentials and use a scoped vault reference."
+                }
+                DaemonError::InvalidManifest { .. } => {
+                    "Check the manifest schema, routes and source permissions. Recording requires retain_originals for every source."
+                }
+                _ => "Check the named manifest and its read permissions before starting.",
+            },
+        ),
+        DaemonStage::Start => (
+            "site run",
+            "start",
+            "indeterminate",
+            "Startup failed. Check the deployment and reconcile any published state before restarting.",
+        ),
+        DaemonStage::Run => (
+            "site run",
+            "supervision",
+            "indeterminate",
+            "Supervision failed. Reconcile retained evidence, effects and shutdown before restarting.",
+        ),
+        DaemonStage::Status => (
+            "site status",
+            "status",
+            "not_attempted",
+            "Status is unavailable. Check the selected site, camera and local daemon.",
+        ),
+        DaemonStage::Stop => (
+            "site stop",
+            "stop",
+            "indeterminate",
+            "Stop was not confirmed. Check the site and its shutdown record before retrying.",
+        ),
+    };
+    let evidence = control_evidence(err);
     if !json {
-        return (format!("{}: {err}", err.error_id()), exit);
+        let mut message = format!("{}: {reason}", err.error_id());
+        if evidence != "{}" {
+            message.push('\n');
+            message.push_str(&evidence);
+        }
+        return (message, exit);
     }
     (
         object(&[
-            ("schema", string("fss.site_diagnostic.v1")),
+            ("schema", string("fss.site_daemon_diagnostic.v1")),
             ("phase", string("execution")),
             ("binary", string("fss")),
             ("command", string(command)),
+            ("stage", string(stage)),
+            ("effect_status", string(effect_status)),
+            ("control_evidence", evidence),
             ("error_id", string(err.error_id())),
             ("exit_id", string(exit.identifier)),
             ("exit_code", exit.code.to_string()),
-            ("reason", string(&err.to_string())),
+            ("reason", string(reason)),
         ]),
         exit,
     )
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+    use fss_core::OperationId;
+    use fss_core::json_input::{Value, parse};
+
+    #[test]
+    fn failure_and_failed_cleanup_keep_separate_control_evidence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let attempted = OperationId::parse("op:uncertain")?;
+        let error = DaemonError::RunAndShutdown {
+            run: Box::new(DaemonError::ControlExecutionIndeterminate {
+                operation_id: attempted.clone(),
+                cause: Box::new(DaemonError::Io {
+                    operation: "write",
+                    detail: "/private/target".into(),
+                }),
+            }),
+            shutdown: Box::new(DaemonError::ShutdownWithControlDisposition {
+                cause: Box::new(DaemonError::ShutdownViolation {
+                    detail: "/private/socket".into(),
+                }),
+                cancelled_before_execution: vec![OperationId::parse("op:pending")?],
+                indeterminate: vec![attempted],
+            }),
+        };
+        let (wire, exit) = daemon_error_response(&error, DaemonStage::Run, true);
+        assert_eq!(exit, ExitIdentity::RUNTIME_FAILURE);
+        assert!(!wire.contains("/private"));
+        let reply = parse(&wire)?;
+        let fields = reply.object().ok_or("no diagnostic")?;
+        assert_eq!(
+            fields.get("error_id").and_then(Value::text),
+            Some("ERR-EFFECT-INDETERMINATE-001")
+        );
+        assert_eq!(
+            fields.get("effect_status").and_then(Value::text),
+            Some("indeterminate")
+        );
+        let expected = parse(
+            r#"{
+            "indeterminate_operation":"op:uncertain",
+            "cause_id":"ERR-DAEMON-IO-001",
+            "shutdown_error_id":"ERR-DAEMON-SHUTDOWN-001",
+            "unverified_disposition":{
+                "durable":false, "indeterminate":["op:uncertain"],
+                "cancelled_before_execution":["op:pending"]
+            }
+        }"#,
+        )?;
+        assert_eq!(fields.get("control_evidence"), Some(&expected));
+        let (human, _) = daemon_error_response(&error, DaemonStage::Run, false);
+        assert!(!human.contains("/private"));
+        assert_eq!(
+            parse(human.lines().nth(1).ok_or("missing control evidence")?)?,
+            expected
+        );
+        Ok(())
+    }
 }

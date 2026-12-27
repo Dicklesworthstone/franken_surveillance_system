@@ -14,8 +14,9 @@ site compilation from VIT-001, VIT-002 and VIT-004 in
 control documents; it does not contact devices, read credentials, create archives,
 verify signed rights leases or start recording. An independently approved
 [`site probe`](SITE_PROBING.md) can produce an AVC/HEVC/JPEG receipt from one native
-RTSP/NVR session or a protected AVC/HEVC receipt from a selected UniFi export.
-No `site run` or site-wide approval executor is available. The reference implementation remains
+RTSP/NVR session or a protected AVC/HEVC receipt from a selected UniFi export or
+ONVIF handoff. The separate `site run` supervisor reads a manifest. It cannot
+execute a capture plan or consume its site approval. The reference implementation remains
 unqualified, with no real-camera measurement implied by a successful plan.
 
 ## Try the complete synthetic example
@@ -148,7 +149,7 @@ Each source declares the following scope:
 | Field | Meaning |
 | --- | --- |
 | `source_id`, `generation` | Stable source name and positive configuration generation. |
-| `kind` | `rtsp`, `nvr_channel`, `onvif`, or `unifi_protect`. The compiler accepts RTSP/NVR directly and UniFi/ONVIF with their exact protected bindings. Live site probing supports RTSP/NVR and UniFi. |
+| `kind` | `rtsp`, `nvr_channel`, `onvif`, or `unifi_protect`. The compiler and live probe accept RTSP/NVR directly and UniFi/ONVIF with their exact protected bindings. |
 | `peer` | Canonically spelled literal IP and nonzero port, including bracketed IPv6 when needed. No DNS lookup. |
 | `authority` | Exact RTSP authority label. An explicit port or literal address must agree with `peer`. |
 | `presentation`, `control_root` | Required RTSP/NVR path and allowed control subtree. No embedded credentials, traversal, redirect or credential-bearing query fields. |
@@ -239,7 +240,7 @@ DESCRIBE responses and RTPdump samples, use
 [`fss site probe-file`](SITE_PROBE_MEASUREMENT.md). It measures native AVC/HEVC
 picture syntax or whole-frame JPEG reconstruction and constant cadence under
 exact input pins. The separately approved `site probe` supports live RTSP/NVR
-measurements and protected UniFi AVC/HEVC observations with the bindings below.
+measurements and protected UniFi or ONVIF AVC/HEVC observations with the bindings below.
 Authenticated/fresh receipt handling remains separate work; the UniFi compiler
 validates supplied receipts against the exact selected private route.
 
@@ -507,25 +508,72 @@ of a physical clock or proofs of authorization. The SDP and parameter-set hashes
 remain bound receipt claims; this planning command does not compare them against
 a future live negotiation. Native capture retains its existing protocol checks.
 
-The site approval is reviewable today, but there is no executor that consumes it.
+No executor consumes the site approval.
 An operator who elects to execute an emitted native command must review that
 individual plan and use the existing native approval flow. That performs one
 bounded capture, not site recording, retention scheduling or an always-on service.
 
+## When an inventory can start a recorder
+
+Validation, preview and supervision have distinct admission rules.
+
+| Input | What `site validate` proves | Effect of a source declining original retention |
+| --- | --- | --- |
+| `fss.site_camera_manifest.v1` | The bounded inventory and its digest, using [validation v1](../schemas/site_validation.v1.json). | Validation can succeed. A plan may exclude the source. Starting the entire inventory refuses. |
+| `fss.site_manifest.v2` with `sources` | Both the onboarding and daemon projections must succeed. [Validation v2](../schemas/site_validation.v2.json) includes both digests. The primary digest is the onboarding digest. | A subset plan may exclude the source. Validation cannot supply both projections and refuses. Starting the inventory also refuses. |
+| `fss.site_manifest.v2` with `cameras` | The daemon projection only. Validation v2 sets `daemon_only_cameras` to true and uses the daemon digest as the primary digest. | This form has no onboarding declaration. Its onboarding digest is null and its stream role is `not_declared`. It cannot substitute for a declined source. |
+
+Supervision selects every source, up to the runtime limit of 32. The recorder
+cannot project a source with `retain_originals: false` into an observation-only
+session. It refuses the entire inventory before opening a deployment, including
+when a later source declines. The same rule applies to `fss-daemon run`.
+An affirmative declaration still requires independent rights and authority.
+Payment masks, ineligible zones, file-based credentials and unsupported
+transport projections keep their existing refusals.
+
+For an inventory that includes a non-recording camera, retain the declaration.
+Use explicit `site plan --source` selection to review only eligible sources.
+Starting a different recorder inventory requires a separately authorized
+manifest and fresh observations and approvals for its changed digest. If you
+roll back to a build that drops the declaration, keep the recorder stopped.
+Do not change the declaration to clear the error. No validation run settles
+the VIT-D7 owner decision or qualifies continuous recording.
+
 ## Refusal and disclosure boundaries
 
-Both commands require `--json`. Validation emits
-[`fss.site_validation.v1`](../schemas/site_validation.v1.json), with the canonical
-manifest digest and a small source inventory. Successful planning includes the
+Both validation and planning require `--json`. A successful validation emits
+the corresponding version above. Successful planning includes the
 private routing and path references needed to review the native command; handle
 that report as deployment configuration. No credential file contents are read.
 
-Runtime input or plan refusal emits
+An inventory input or planning refusal emits
 [`fss.site_diagnostic.v1`](../schemas/site_diagnostic.v1.json) and exit code 2.
 Diagnostics contain a stable error ID, a static reason and, when available, a
 zero-based manifest source index. They do not echo input payloads, camera URIs,
 credential references or input filenames. CLI grammar errors use the existing
 typed CLI diagnostic contract.
+
+For unified manifests, failure to project the daemon configuration uses
+[`fss.site_daemon_diagnostic.v1`](../schemas/site_daemon_diagnostic.v1.json).
+Its `manifest` stage and a read-only `status` failure report `not_attempted`
+for the requested effect. A failure during `start`, `supervision` or `stop`
+reports `indeterminate`. Check the retained state before any retry. If a
+control command was pending, inspect `control_evidence` for the operation,
+its cause, the independent shutdown error and any verified or unverified
+disposition. A verified shutdown receipt binds the process-local lists of
+cancelled and indeterminate operations. It does not prove durable settlement.
+Malformed inputs exit 2 and runtime failures exit 1.
+
+Rights and recorder retrieval check failures after inventory admission use
+[`fss.site_policy_diagnostic.v1`](../schemas/site_policy_diagnostic.v1.json).
+They preserve the exact check and up to 16 cited policy IDs with no started
+effect. The planning refusal remains unchanged for a common input failure.
+
+Update consumers to select the exact schema before upgrading the CLI.
+Older builds used the closed v1 planning labels for extended replies that
+failed those schemas. Treat such replies as unverified and reconcile possible
+effects. A read can be repeated after refreshing the executable and its
+schema bundle. Never repeat a run or stop merely to obtain a newer reply.
 
 Only explicitly named control files may be read. Reads are bounded, refuse
 nonregular files and final-component symlinks, and check file identity and
@@ -564,6 +612,7 @@ The usual integrated test commands are:
 cargo test --locked -p fss-reference --lib site::
 cargo test --locked -p fss-cli --test native_capture_plan_api
 cargo test --locked -p fss-cli --test site_cli_contract
+FSS_BIN=/absolute/path/to/fss python3 -B -m unittest tests.test_rc_t177_site_diagnostics
 ```
 
 Consult the dated [implementation status](../IMPLEMENTATION_STATUS.md) for the

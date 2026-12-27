@@ -618,6 +618,130 @@ fn one_bad_receipt_refuses_the_entire_multi_source_plan() -> Test {
 }
 
 #[test]
+fn daemon_respects_source_retention_without_disabling_inventory_or_subset_planning() -> Test {
+    use fss_daemon::{DaemonError, SiteManifest};
+
+    for schema in ["fss.site_camera_manifest.v1", "fss.site_manifest.v2"] {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let peer = listener.local_addr()?.to_string();
+        let mut fixture = Fixture::new("retention", &peer)?;
+        set(&mut fixture.manifest, "schema", Value::Text(schema.into()))?;
+        set(
+            source_mut(&mut fixture.manifest, 1)?,
+            "authentication",
+            Value::Null,
+        )?;
+        let permitted = render(&fixture.manifest);
+        assert_eq!(SiteManifest::parse_json(&permitted)?.cameras.len(), 2);
+        let original = parse_manifest(permitted.as_bytes())?.digest()?;
+        for source in 0..2 {
+            let mut inventory = fixture.manifest.clone();
+            let entry = source_mut(&mut inventory, source)?;
+            set(entry, "retain_originals", Value::Null)?;
+            assert!(SiteManifest::parse_json(&render(&inventory)).is_err());
+            object_mut(source_mut(&mut inventory, source)?)?.remove("retain_originals");
+            assert!(SiteManifest::parse_json(&render(&inventory)).is_err());
+            set(
+                source_mut(&mut inventory, source)?,
+                "retain_originals",
+                Value::Bool(false),
+            )?;
+            let declined = render(&inventory);
+            assert_ne!(parse_manifest(declined.as_bytes())?.digest()?, original);
+            assert!(
+                matches!(SiteManifest::parse_json(&declined),
+                    Err(DaemonError::InvalidManifest { detail }) if detail.contains("retain_originals")
+                ),
+                "daemon conversion lost source {source} retention choice for {schema}"
+            );
+        }
+
+        // A later declined source cannot authorize even the first camera.
+        set(
+            source_mut(&mut fixture.manifest, 1)?,
+            "retain_originals",
+            Value::Bool(false),
+        )?;
+        fixture.rebind_manifest()?;
+        fixture.write()?;
+        let manifest = fixture.directory.0.join("manifest.json");
+        let validation = run(false, &validate_args(&manifest))?;
+        if schema == "fss.site_camera_manifest.v1" {
+            assert!(!boolean(&good(validation)?, "capture_authorized")?);
+        } else {
+            // Unified success binds both projections. A false retention
+            // declaration still permits a separate subset plan below.
+            assert_eq!(validation.status.code(), Some(2));
+            let refusal = json_input::parse(&String::from_utf8(validation.stdout)?)?;
+            assert_eq!(text(&refusal, "schema")?, "fss.site_daemon_diagnostic.v1");
+            assert_eq!(text(&refusal, "command")?, "site validate");
+            assert_eq!(text(&refusal, "effect_status")?, "not_attempted");
+        }
+        refused(run(false, &fixture.args())?, Some("ERR-SITE-PLAN-001"), &[])?;
+        fixture.probes = Value::Array(vec![fixture.probe_mut(0)?.clone()]);
+        fixture.write()?;
+        let mut selected = fixture.args();
+        selected.extend(["--source".into(), "source:front".into()]);
+        let preview = good(run(false, &selected)?)?;
+        assert_eq!(
+            items(&preview, "unselected_source_ids")?,
+            &[Value::Text("source:back".into())]
+        );
+        let root = fixture.directory.0.join("must-stay-absent");
+        let result = run(
+            false,
+            &[
+                "site".into(),
+                "run".into(),
+                "--manifest".into(),
+                manifest.into_os_string(),
+                "--root".into(),
+                root.clone().into_os_string(),
+                "--once-ticks".into(),
+                "1".into(),
+                "--json".into(),
+            ],
+        )?;
+        assert!(!root.try_exists()?);
+        fixture.untouched();
+        assert_eq!(
+            listener.accept().err().map(|e| e.kind()),
+            Some(io::ErrorKind::WouldBlock)
+        );
+        assert_eq!(
+            result.status.code(),
+            Some(i32::from(fss_cli::ExitIdentity::MALFORMED_VALUE.code))
+        );
+        assert!(result.stderr.is_empty());
+        let raw = String::from_utf8(result.stdout)?;
+        for private in [
+            peer.as_str(),
+            "source:front",
+            "source:back",
+            "/camera/",
+            "manifest.json",
+            "must-stay-absent",
+        ] {
+            assert!(!raw.contains(private));
+        }
+        let diagnostic = json_input::parse(&raw)?;
+        assert_eq!(
+            text(&diagnostic, "schema")?,
+            "fss.site_daemon_diagnostic.v1"
+        );
+        assert_eq!(text(&diagnostic, "stage")?, "manifest");
+        assert_eq!(text(&diagnostic, "effect_status")?, "not_attempted");
+        assert_eq!(
+            text(&diagnostic, "error_id")?,
+            "ERR-DAEMON-MANIFEST-INVALID-001"
+        );
+        assert!(text(&diagnostic, "reason")?.contains("retain_originals"));
+    }
+    Ok(())
+}
+
+#[test]
 fn source_permissions_and_payment_masks_cannot_fall_through_to_capture() -> Test {
     let mut fixture = Fixture::new("source-refusals", "127.0.0.1:8554")?;
     let baseline = fixture.manifest.clone();
@@ -1483,14 +1607,12 @@ fn site_daemon_subcommands_grammar_is_total() -> Test {
 fn site_run_refuses_plaintext_secret_in_manifest() -> Test {
     use fss_cli::{ExitIdentity, execute_fss_with_exit, parse_fss_args};
 
-    let root_base = PathBuf::from("/tmp").join(format!("fssc-sec-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root_base);
-    fs::create_dir_all(&root_base)?;
-    let secret = "TopSecretCliPassword77";
-    let manifest_path = root_base.join("secret-site.json");
-    let deploy_root = root_base.join("deploy");
+    let fixture = Directory::new("declined-userinfo")?;
+    let canary = format!("synthetic-marker-{}", std::process::id());
+    let manifest_path = fixture.0.join("secret-site.json");
+    let deploy_root = fixture.0.join("deploy");
     let raw = format!(
-        r#"{{"schema":"fss.site_manifest.v1","site_id":"site-sec","cameras":[{{"sensor_id":"sensor:wyze-51","adapter":"rtsp","endpoint":"rtsp://admin:{secret}@192.168.1.51/stream1"}}]}}"#
+        r#"{{"schema":"fss.site_manifest.v1","site_id":"site-sec","cameras":[{{"sensor_id":"sensor:wyze-51","adapter":"rtsp","endpoint":"rtsp://fixture:{canary}@127.0.0.1:8554/stream1"}}]}}"#
     );
     fs::write(&manifest_path, raw)?;
 
@@ -1506,7 +1628,7 @@ fn site_run_refuses_plaintext_secret_in_manifest() -> Test {
         OsString::from("--json"),
     ])?;
     let (out, exit) = execute_fss_with_exit(cmd);
-    let _ = fs::remove_dir_all(&root_base);
+    assert!(!fixture.0.join("deploy").try_exists()?);
     assert_eq!(exit, ExitIdentity::MALFORMED_VALUE);
     let parsed = json_input::parse(&out)?;
     assert_eq!(
@@ -1514,7 +1636,7 @@ fn site_run_refuses_plaintext_secret_in_manifest() -> Test {
         "ERR-DAEMON-SECRET-IN-MANIFEST-001"
     );
     assert!(
-        !out.contains(secret),
+        !out.contains(&canary),
         "CLI diagnostic must never echo plaintext credentials"
     );
     Ok(())
@@ -1609,9 +1731,13 @@ fn site_run_status_stop_live_uds_roundtrip() -> Test {
     assert_eq!(items(&status_val, "cameras")?.len(), 2);
 
     let health_cmd = parse_fss_args([
-        OsString::from("site"), OsString::from("status"), OsString::from("--camera"),
-        OsString::from("sensor:wyze-51"), OsString::from("--root"),
-        deploy_live.clone().into_os_string(), OsString::from("--json"),
+        OsString::from("site"),
+        OsString::from("status"),
+        OsString::from("--camera"),
+        OsString::from("sensor:wyze-51"),
+        OsString::from("--root"),
+        deploy_live.clone().into_os_string(),
+        OsString::from("--json"),
     ])?;
     let (out, exit) = execute_fss_with_exit(health_cmd);
     assert_eq!(exit, ExitIdentity::SUCCESS, "{out}");

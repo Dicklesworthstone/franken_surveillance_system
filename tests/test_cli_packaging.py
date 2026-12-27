@@ -2,6 +2,7 @@
 """File publication and Cargo selection faults. Product lanes exercise the real programs."""
 import contextlib
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -194,6 +195,16 @@ class CliPackaging(unittest.TestCase):
                 self.assertFalse(self.dest.exists())
 
     @unittest.skipUnless(os.name == "posix", "requires executable shell scripts")
+    def test_changed_installed_identity_during_help_is_refused(self):
+        # This executable and all its hardlinks live in the private fixture.
+        # Change only its length during the first invocation.
+        Path(self.artifacts[0]["executable"]).write_text(
+            '#!/bin/sh\nprintf "\\n" >> "$0"\nexit 0\n')
+        self.package([*self.artifacts, FINISHED], success=True)
+        with self.assertRaisesRegex(ValueError, "changed during probe"):
+            check_installed(self.dest)
+
+    @unittest.skipUnless(os.name == "posix", "requires executable shell scripts")
     def test_generic_help_is_not_dispatch(self):
         Path(self.artifacts[0]["executable"]).write_text(
             "#!/bin/sh\necho " + " ".join(companion_names()) + "\n")
@@ -307,22 +318,23 @@ def check_bases(bases):
 
 def check_schema_bundle(bundle):
     """Verify installed bytes and recompute retrieval aliases from the source registry."""
-    def digest(raw):
-        return "sha256:" + hashlib.sha256(raw).hexdigest()
+    def matches(raw, claimed):
+        expected = "sha256:" + hashlib.sha256(raw).hexdigest()
+        return isinstance(claimed, str) and claimed.isascii() and hmac.compare_digest(expected, claimed)
 
     registry = (ROOT / "registries/SCHEMAS.md").read_bytes()
     names = sorted(re.findall(rb"`schemas/([a-zA-Z0-9_.-]+\.json)`", registry))
     names = [name.decode("ascii") for name in names]
     resources = bundle["resources"]
     if (bundle["format"] != "fss.offline-schema-bundle/1" or not names
-            or bundle["registryDigest"] != digest(registry)
+            or not matches(registry, bundle["registryDigest"])
             or [row["name"] for row in resources] != names):
         raise ValueError("installed schema registry mismatch")
     check_bases(bundle["contractBases"])
     for row in resources:
         name = row["name"]
         raw = (ROOT / "schemas" / name).read_bytes()
-        if row["source"].encode("utf-8") != raw or row["digest"] != digest(raw):
+        if row["source"].encode("utf-8") != raw or not matches(raw, row["digest"]):
             raise ValueError(f"installed schema bytes differ for {name}")
     return Catalog(bundle)
 
@@ -362,12 +374,25 @@ def check_installed(directory):
         raise ValueError("incomplete or unexpected installed command set")
     main = directory / ("fss" + SUFFIX)
     programs = [main, directory / ("fss-mcp" + SUFFIX), directory / ("fss-daemon" + SUFFIX)]
-    if len({fingerprint(p)[:2] for p in programs}) != len(programs):
+    pins = {p: fingerprint(p) for p in programs}
+    if len({pin[:2] for pin in pins.values()}) != len(programs):
         raise ValueError("expected three distinct executable files")
     with tempfile.TemporaryDirectory() as work:
         env = {"PATH": str(directory), "HOME": work, "TMPDIR": work, "LANG": "C"}
         if os.name == "nt":
             env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+
+        def probe(command, context, *args):
+            if command.parent != directory or command.name not in expected or fingerprint(command) != pins[main]:
+                raise ValueError("probe must use the original installed multicall executable")
+            result = subprocess.run(  # ubs:ignore — installed executable pinned above, fixed argv, no shell
+                [command, *args], cwd=work, env=context, timeout=20, check=True,
+                stdin=subprocess.DEVNULL, capture_output=True,
+            )
+            if fingerprint(command) != pins[main]:
+                raise ValueError("installed command changed during probe")
+            return result
+
         seen_help = set()
         for name in names:
             companion = directory / (name + SUFFIX)
@@ -375,8 +400,7 @@ def check_installed(directory):
                 raise ValueError(f"unexpected companion file: {name}")
             outputs = []
             for command, context in [(companion, env), (main, {**env, "FSS_MULTICALL_ARGV0": name})]:
-                result = subprocess.run([command, "--help"], cwd=work, env=context, timeout=20,
-                                        stdin=subprocess.DEVNULL, capture_output=True, check=True)
+                result = probe(command, context, "--help")
                 outputs.append((result.stdout, result.stderr))
             token = rb"(?<![a-z0-9-])" + re.escape(name.encode()) + rb"(?![a-z0-9-])"
             if (outputs[0] != outputs[1] or outputs[0] in seen_help
@@ -386,8 +410,7 @@ def check_installed(directory):
             print(f"{name} --help OK", flush=True)
 
         def export(*args):
-            result = subprocess.run([main, "capabilities", *args], cwd=work, env=env, timeout=20,
-                                    stdin=subprocess.DEVNULL, capture_output=True, check=True)
+            result = probe(main, env, "capabilities", *args)
             if result.stderr:
                 raise ValueError("unexpected schema export diagnostic")
             return result.stdout
@@ -398,6 +421,17 @@ def check_installed(directory):
         catalog = check_schema_bundle(strict_json(raw))
         print(f"{len(catalog.docs)} schemas, {len(catalog.edges)} references, "
               f"3 frozen contract bases, bundle sha256 {hashlib.sha256(raw).hexdigest()}")
+        # Exercise the installed parsers and commands with the same restricted
+        # lookup path as the alias checks. These suites use only the standard
+        # library, authored scene bytes and a local, unserved loopback listener.
+        subprocess.run([
+            sys.executable, "-B", "-S", "-m", "unittest",
+            "tests.test_rc_t90_mesh_compile.InstalledMesh", "tests.test_rc_t174_world_forecast",
+            "tests.test_rc_t175_shared_edge", "tests.test_rc_t177_site_diagnostics",
+        ], cwd=ROOT, env={**env, "FSS_BIN": str(main)}, stdin=subprocess.DEVNULL,
+            timeout=300, check=True)
+        if pins != {p: fingerprint(p) for p in programs}:
+            raise ValueError("installed programs changed during contract checks")
 
 
 if __name__ == "__main__":

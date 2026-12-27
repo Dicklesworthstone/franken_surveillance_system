@@ -113,9 +113,10 @@ class InstalledForecast(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         installed = Path(os.environ["FSS_BIN"]).absolute()
-        if installed.name != "fss":
+        suffix = ".exe" if os.name == "nt" else ""
+        if installed.name != "fss" + suffix:
             raise ValueError("FSS_BIN must name the installed fss")
-        direct = installed.with_name("fss-scene-fuse")
+        direct = installed.with_name("fss-scene-fuse" + suffix)
         cls.commands = [[direct], [installed, "fuse", "scene"]]
         cls.hashes = {cmd[0]: digest(cmd[0].read_bytes()) for cmd in cls.commands}
 

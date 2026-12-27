@@ -320,9 +320,17 @@ site. Its sampling options and test keys apply only to that site.
 and reports its canonical identity. `fss site plan` combines that manifest with supplied
 probe receipts to generate exact native RTSP/NVR AVC/HEVC/JPEG capture plans, including
 deterministic sensor/stream identities, per-source destinations and one enclosing site
-approval digest. Every source must pass; an invalid source produces no partial plan.
+approval digest. Every selected source must pass. An invalid selected source produces no partial plan.
 JPEG uses the existing datagram-capture command and its 256-picture limit; AVC/HEVC
 retain their existing native planning and approval behavior.
+
+Use [the manifest compatibility table](docs/SITE_PLANNING.md#when-an-inventory-can-start-a-recorder)
+to interpret the result. Unified v2 validation checks the daemon projection and
+uses `fss.site_validation.v2`. A source declining original retention can stay
+in an inventory for an explicit subset plan. Starting a recorder over that
+inventory refuses before deployment. The `site run` supervisor reads a manifest
+and cannot execute a site plan. On a failed run or stop, check `effect_status`
+and any `control_evidence` before retrying.
 
 `site plan --unifi-bindings BINDINGS.json` also compiles UniFi Protect AVC/HEVC
 sources through the existing `from-unifi` recorder. Exact private exports, camera
@@ -946,6 +954,11 @@ and links each companion to the installed `fss`. It ignores old executables in t
 build directory and refuses an existing destination. Use a fresh prefix for each
 upgrade. Run `export PATH="$previous_path"` in the same shell to roll back.
 The installation does not start the daemon or grant device access.
+
+The installed check exercises the command aliases, offline schemas, synthetic
+mesh compilation and forecasting, plus site admission and refusal behavior.
+It needs permission to bind an unused local loopback port for the no-contact
+check. The listener never serves a camera stream.
 
 The example selects the optimized profile for local diagnosis. For a clean source check,
 add `--require-clean` to the installation command.

@@ -6,6 +6,13 @@ operation states rather than generic errors.
 
 | ID | Meaning | Retry policy |
 |---|---|---|
+| `ERR-DAEMON-MANIFEST-INVALID-001` | The daemon refused a manifest or configuration, including a source inventory that declines original recording | Check the stage and reconcile any work already attempted. Keep non-recording sources out of recorder admission. Never flip a permission to make admission pass. |
+| `ERR-DAEMON-SECRET-IN-MANIFEST-001` | The daemon refused inline secret material | Remove inline credentials and use an authorized vault reference. Check the reported stage before retry. |
+| `ERR-DAEMON-IO-001` | A bounded daemon I/O operation failed | Inspect local resources and reconcile any indeterminate work before retry. |
+| `ERR-DAEMON-REGION-ERROR-001` | Daemon runtime authority or region work failed | Verify drain and cleanup and reconcile outstanding operations. |
+| `ERR-DAEMON-STORAGE-001` | Daemon storage or ledger work failed | Inspect the last verified root and resolve indeterminate operations before retry. |
+| `ERR-DAEMON-SHUTDOWN-001` | Daemon shutdown or quiescence could not be confirmed | Inspect both shutdown and operation disposition evidence before restarting. |
+| `ERR-RECORDER-REQUEST-001` | A recorder window request is malformed or unsupported | Check the request schema and exact source bindings and repeat the read-only admission check. |
 | `ERR-NOTIFY-JOURNAL-REQUIRED-001` | Real notification dispatch has no explicit durable effect-journal destination | Select exactly one of `--effects-journal` or `--root`, retain that journal across retries, and preview the exact request again if it changed. No credential read or network dispatch occurs. |
 | `ERR-LEDGER-STORAGE-CHECKPOINT-001` | evidence batch committed durably but optional checkpoint maintenance failed; exact commit receipt retained | repair checkpoint storage and retry `force_checkpoint`; do not submit the committed batch as new evidence |
 | `ERR-MPEGTS-IMPORT-REQUEST-001` | Explicit finite MPEG-TS import scope, capture assumption, selection or resource ceiling is invalid | Correct the complete request; no automatic limit widening. |

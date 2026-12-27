@@ -391,7 +391,9 @@ impl SiteManifest {
                     && !matches!(route, "lan" | "vpn")
                 {
                     return Err(DaemonError::InvalidManifest {
-                        detail: format!("unsupported network_route `{route}` (expected `lan` or `vpn`)"),
+                        detail: format!(
+                            "unsupported network_route `{route}` (expected `lan` or `vpn`)"
+                        ),
                     });
                 }
             }
@@ -822,6 +824,15 @@ fn cameras_from_site_onboarding(
                 ),
             });
         }
+        // The recorder has no observation-only projection. Inventory can
+        // describe a declined source, but starting the site selects them all.
+        // An affirmative request still grants no retention authority.
+        if !src.retain_originals {
+            return Err(DaemonError::InvalidManifest {
+                detail: "site recording requires retain_originals: true for every source"
+                    .to_owned(),
+            });
+        }
         if !src.plaintext {
             return Err(DaemonError::InvalidManifest {
                 detail: format!(
@@ -871,7 +882,10 @@ fn cameras_from_site_onboarding(
         let (adapter, endpoint) = match src.kind {
             SourceKind::Rtsp | SourceKind::NvrChannel => {
                 let path = src.presentation.as_deref().unwrap_or("/");
-                (CameraAdapterKind::Rtsp, format!("rtsp://{}{path}", src.peer))
+                (
+                    CameraAdapterKind::Rtsp,
+                    format!("rtsp://{}{path}", src.peer),
+                )
             }
             SourceKind::Onvif => {
                 let path = src.onvif_service_path.as_deref().unwrap_or("/");

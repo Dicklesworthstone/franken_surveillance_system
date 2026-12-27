@@ -1147,9 +1147,39 @@
       "id": "ERR-COVERAGE-UNKNOWN-001"
     },
     {
+      "description": "A bounded daemon I/O operation failed",
+      "guidance": "Inspect local resources and reconcile any indeterminate work before retry.",
+      "id": "ERR-DAEMON-IO-001"
+    },
+    {
+      "description": "The daemon refused a manifest or configuration, including a source inventory that declines original recording",
+      "guidance": "Check the stage and reconcile any work already attempted. Keep non-recording sources out of recorder admission. Never flip a permission to make admission pass.",
+      "id": "ERR-DAEMON-MANIFEST-INVALID-001"
+    },
+    {
       "description": "the requested live daemon service is unavailable",
       "guidance": "check the service and follow the response backoff guidance. Preserve any uncertain submission for reconciliation",
       "id": "ERR-DAEMON-OFFLINE-001"
+    },
+    {
+      "description": "Daemon runtime authority or region work failed",
+      "guidance": "Verify drain and cleanup and reconcile outstanding operations.",
+      "id": "ERR-DAEMON-REGION-ERROR-001"
+    },
+    {
+      "description": "The daemon refused inline secret material",
+      "guidance": "Remove inline credentials and use an authorized vault reference. Check the reported stage before retry.",
+      "id": "ERR-DAEMON-SECRET-IN-MANIFEST-001"
+    },
+    {
+      "description": "Daemon shutdown or quiescence could not be confirmed",
+      "guidance": "Inspect both shutdown and operation disposition evidence before restarting.",
+      "id": "ERR-DAEMON-SHUTDOWN-001"
+    },
+    {
+      "description": "Daemon storage or ledger work failed",
+      "guidance": "Inspect the last verified root and resolve indeterminate operations before retry.",
+      "id": "ERR-DAEMON-STORAGE-001"
     },
     {
       "description": "media decode failed",
@@ -2795,6 +2825,11 @@
       "description": "The exact retained query, explicit image/lens interpretation, twin/atlas binding, bounded geometry work or cancellation boundary refused a complete pose proposal; retained package custody, unsupported partitioned sources or a native replay mismatch also refuse under this identity",
       "guidance": "Correct the explicit source/model/grid binding or supply reviewed supported work limits; current privacy and original custody must still verify. An abstention or failed decode never activates calibration. Existing nested decode and privacy errors retain their own identities.",
       "id": "ERR-RECORDED-LOCALIZATION-REFUSED-001"
+    },
+    {
+      "description": "A recorder window request is malformed or unsupported",
+      "guidance": "Check the request schema and exact source bindings and repeat the read-only admission check.",
+      "id": "ERR-RECORDER-REQUEST-001"
     },
     {
       "description": "semantic decision fingerprint differs from proof",
@@ -6273,6 +6308,13 @@
     },
     {
       "authority": "operator refusal projection",
+      "compatibilityRule": "Site run, status and stop execution failures bind command, stage, exit and effect status. Keep indeterminate controls and any shutdown receipt. A process-local disposition grants no automatic retry or durable settlement.",
+      "file": "schemas/site_daemon_diagnostic.v1.json",
+      "id": "SCHEMA-SITE-DAEMON-DIAGNOSTIC-001",
+      "schema": "fss.site_daemon_diagnostic.v1"
+    },
+    {
+      "authority": "operator refusal projection",
       "compatibilityRule": "Payload-free stable error, static reason and optional source ordinal. Input values, secrets and private routes are never echoed; refused inputs produce no accepted prefix or effect authority.",
       "file": "schemas/site_diagnostic.v1.json",
       "id": "SCHEMA-SITE-DIAGNOSTIC-001",
@@ -6291,6 +6333,13 @@
       "file": "schemas/site_onvif_probe_result.v1.json",
       "id": "SCHEMA-SITE-ONVIF-PROBE-RESULT-001",
       "schema": "fss.site_onvif_probe_result.v1"
+    },
+    {
+      "authority": "operator refusal projection",
+      "compatibilityRule": "Site rights and retrieval refusals bind the specific check, optional source ordinal and at most 16 cited constraint identifiers. A diagnostic grants no rights or retrieval authority.",
+      "file": "schemas/site_policy_diagnostic.v1.json",
+      "id": "SCHEMA-SITE-POLICY-DIAGNOSTIC-001",
+      "schema": "fss.site_policy_diagnostic.v1"
     },
     {
       "authority": "payload-free native probe refusal",
@@ -6354,6 +6403,13 @@
       "file": "schemas/site_validation.v1.json",
       "id": "SCHEMA-SITE-VALIDATION-001",
       "schema": "fss.site_validation.v1"
+    },
+    {
+      "authority": "read-only operator projection",
+      "compatibilityRule": "Unified source validation binds both onboarding and daemon digests. The daemon-only variant carries its own digest, no onboarding digest, and no declared stream role. Both withhold route details and grant no recording authority.",
+      "file": "schemas/site_validation.v2.json",
+      "id": "SCHEMA-SITE-VALIDATION-002",
+      "schema": "fss.site_validation.v2"
     },
     {
       "authority": "agent driver projection",

@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://franken-surveillance-system.dev/schemas/site_daemon_diagnostic.v1.json",
+  "title": "FSS site daemon refusal v1",
+  "description": "Effect status applies to the caller's requested operation. It never promises shutdown, durable settlement or a safe retry.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "phase", "binary", "command", "stage", "effect_status",
+    "control_evidence", "error_id", "exit_id", "exit_code", "reason"
+  ],
+  "properties": {
+    "schema": { "const": "fss.site_daemon_diagnostic.v1" },
+    "phase": { "const": "execution" },
+    "binary": { "const": "fss" },
+    "command": { "enum": ["site validate", "site run", "site status", "site stop"] },
+    "stage": { "enum": ["manifest", "start", "supervision", "status", "stop"] },
+    "effect_status": { "enum": ["not_attempted", "indeterminate"] },
+    "error_id": { "$ref": "#/$defs/error" },
+    "exit_id": { "type": "string" },
+    "exit_code": { "type": "integer" },
+    "reason": { "type": "string", "minLength": 1, "maxLength": 512 },
+    "control_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "indeterminate_operation": { "$ref": "#/$defs/operation" },
+        "cause_id": { "$ref": "#/$defs/error" },
+        "shutdown_error_id": { "$ref": "#/$defs/error" },
+        "verified_disposition": { "$ref": "#/$defs/verified" },
+        "unverified_disposition": { "$ref": "#/$defs/unverified" }
+      },
+      "allOf": [
+        { "if": { "required": ["indeterminate_operation"] }, "then": { "required": ["cause_id"] } },
+        { "if": { "required": ["cause_id"] }, "then": { "required": ["indeterminate_operation"] } },
+        { "if": { "required": ["unverified_disposition"] }, "then": { "required": ["shutdown_error_id"] } }
+      ],
+      "not": { "required": ["verified_disposition", "shutdown_error_id"] }
+    }
+  },
+  "oneOf": [
+    { "properties": {
+      "command": { "enum": ["site validate", "site run"] }, "stage": { "const": "manifest" },
+      "effect_status": { "const": "not_attempted" }, "control_evidence": { "maxProperties": 0 }
+    } },
+    { "properties": {
+      "command": { "const": "site run" }, "stage": { "enum": ["start", "supervision"] },
+      "effect_status": { "const": "indeterminate" }
+    } },
+    { "properties": {
+      "command": { "const": "site status" }, "stage": { "const": "status" },
+      "effect_status": { "const": "not_attempted" }, "control_evidence": { "maxProperties": 0 }
+    } },
+    { "properties": {
+      "command": { "const": "site stop" }, "stage": { "const": "stop" },
+      "effect_status": { "const": "indeterminate" }, "control_evidence": { "maxProperties": 0 }
+    } }
+  ],
+  "if": { "properties": { "exit_code": { "const": 2 } } },
+  "then": { "properties": {
+    "exit_id": { "const": "EXIT-CLI-MALFORMED-VALUE-002" },
+    "error_id": { "enum": ["ERR-DAEMON-MANIFEST-INVALID-001", "ERR-DAEMON-SECRET-IN-MANIFEST-001"] }
+  } },
+  "else": { "properties": {
+    "exit_code": { "const": 1 }, "exit_id": { "const": "EXIT-CLI-RUNTIME-FAILURE-001" }
+  } },
+  "$defs": {
+    "error": { "type": "string", "pattern": "^ERR-[A-Z0-9-]+$", "maxLength": 128 },
+    "operation": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$" },
+    "operations": {
+      "type": "array", "maxItems": 2048, "items": { "$ref": "#/$defs/operation" }
+    },
+    "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "verified": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema", "durable", "shutdown_receipt_digest", "cancellation_reason",
+        "cancelled_before_execution", "indeterminate", "indeterminate_retry", "receipt_digest"
+      ],
+      "properties": {
+        "schema": { "const": "fss.daemon_control_disposition.v1" },
+        "durable": { "const": false },
+        "shutdown_receipt_digest": { "$ref": "#/$defs/digest" },
+        "cancellation_reason": { "const": "shutdown_before_execution" },
+        "cancelled_before_execution": { "$ref": "#/$defs/operations" },
+        "indeterminate": { "$ref": "#/$defs/operations" },
+        "indeterminate_retry": { "const": "reconcile_before_retry" },
+        "receipt_digest": { "$ref": "#/$defs/digest" }
+      }
+    },
+    "unverified": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["durable", "cancelled_before_execution", "indeterminate"],
+      "properties": {
+        "durable": { "const": false },
+        "cancelled_before_execution": { "$ref": "#/$defs/operations" },
+        "indeterminate": { "$ref": "#/$defs/operations" }
+      }
+    }
+  }
+}

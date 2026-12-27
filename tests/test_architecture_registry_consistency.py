@@ -125,8 +125,15 @@ class TestLiveRepoConsistency(unittest.TestCase):
         # RC-158 names eleven existing CLI/MCP payloads. Native H2 v2 already
         # had its own row and must not be counted again.
         # RC-95, RC-104 and RC-97 add review, declaration and authoring receipts.
-        self.assertEqual(summary["schemas_count"], 266)
+        # RC-182/183 split supervision and policy refusals and unified validation.
+        self.assertEqual(summary["schemas_count"], 269)
         rows = parse_markdown_table_rows((ROOT / "registries/SCHEMAS.md").read_text())
+        for registry_id, name in [
+            ("SCHEMA-SITE-DAEMON-DIAGNOSTIC-001", "site_daemon_diagnostic.v1"),
+            ("SCHEMA-SITE-POLICY-DIAGNOSTIC-001", "site_policy_diagnostic.v1"),
+            ("SCHEMA-SITE-VALIDATION-002", "site_validation.v2"),
+        ]:
+            self.assertIn([registry_id, f"fss.{name}", f"schemas/{name}.json"], [row[:3] for row in rows])
         self.assertIn(
             ["SCHEMA-TWIN-COMPILE-001", "fss.twin_compile.v1", "schemas/twin_compile.v1.json"],
             [row[:3] for row in rows],
