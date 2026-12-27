@@ -8,9 +8,9 @@ use crate::route_frontier::{FrontierRouteKind, RouteFrontier, RouteFrontierError
 use crate::stream::{TrackReceipt, TrackSnapshot};
 use crate::{MovementClass, PropertyTwin, RouteOutcome, TwinError};
 use fss_geometry::{
-    BodySamples, CameraHandoffForecast, ForecastBasis, HandoffOptions, MotionForecast, RouteBody,
-    RouteCandidate, RouteEnd, RoutePriors, RouteSurface, WorkBudget, forecast_routes,
-    predict_camera_handoffs,
+    BodySamples, CameraHandoffForecast, ForecastBasis, HandoffOptions, MAX_FORECAST_NS,
+    MAX_HANDOFF_CAMERAS, MAX_MOTION_ROUTES, MotionForecast, RouteBody, RouteCandidate, RouteEnd,
+    RoutePriors, RouteSurface, WorkBudget, forecast_routes, predict_camera_handoffs,
 };
 
 /// Heuristic route-mass table interpolating heading alignment into base masses.
@@ -121,6 +121,19 @@ pub struct FrontierHandoffUnmodeled {
     pub reason: FrontierHandoffUnmodeledReason,
 }
 
+/// Complete motion hypotheses before camera projection. No calibration or
+/// observation authority is implied. Each branch has either a binding or a
+/// specific reason it could not supply a nominal path.
+#[derive(Debug)]
+pub struct FrontierMotionForecast {
+    /// Provenance of every moving and stopping hypothesis.
+    pub bindings: Vec<FrontierMotionBinding>,
+    /// Source branches which lack a usable nominal motion model.
+    pub unmodeled: Vec<FrontierHandoffUnmodeled>,
+    /// Bounded, class-conditioned route hypotheses in binding order.
+    pub motion: MotionForecast,
+}
+
 /// Complete lossless frontier handoff result: every usable pairing plus every
 /// explicit stop branch, with no alternative pruned.
 #[derive(Debug)]
@@ -186,17 +199,8 @@ impl std::fmt::Display for FrontierHandoffError {
 }
 impl std::error::Error for FrontierHandoffError {}
 
-/// Staged route row: `(id, points, speed, surface, base mass, protected, frontier route, end)`.
-type FrontierRouteStorage = (
-    u64,
-    Vec<[f64; 3]>,
-    f64,
-    RouteSurface,
-    u32,
-    bool,
-    u64,
-    RouteEnd,
-);
+/// Staged route row: `(id, points, speed, surface, base mass, protected, end)`.
+type FrontierRouteStorage = (u64, Vec<[f64; 3]>, f64, RouteSurface, u32, bool, RouteEnd);
 
 /// Convert every usable frontier route/motion pairing plus every explicit stop mode into
 /// one bounded motion forecast, then project all retained alternatives through every
@@ -211,31 +215,11 @@ pub fn forecast_frontier_handoffs(
     budget: &mut WorkBudget<'_>,
 ) -> Result<FrontierHandoffForecast, FrontierHandoffError> {
     budget.charge(0)?;
-    frontier
-        .check_source_current(snapshot)
-        .map_err(FrontierHandoffError::Frontier)?;
-    let motion = snapshot.motion().ok_or(FrontierHandoffError::Empty)?;
-    if frontier.twin_digest != twin.digest()
-        || motion.twin_digest() != twin.digest()
-        || motion.geometry() != twin.basis()
-    {
-        return Err(FrontierHandoffError::Basis);
-    }
-    if options.horizon_ns == 0
-        || options.horizon_ns > 3_600_000_000_000
-        || options.motion_generation == 0
-        || options.initial_pause_ns > options.horizon_ns
-        || !options.masses.validate()
-        || cameras.is_empty()
-        || cameras.len() > 64
-    {
+    let reference = motion_reference(twin, snapshot, frontier, options)?;
+    if cameras.is_empty() || cameras.len() > MAX_HANDOFF_CAMERAS {
         return Err(FrontierHandoffError::Options);
     }
     let observation = snapshot.projection().observation();
-    let reference = observation.capture[0] + (observation.capture[1] - observation.capture[0]) / 2;
-    if reference.checked_add(options.horizon_ns).is_none() {
-        return Err(FrontierHandoffError::Options);
-    }
     let mut views = Vec::new();
     views
         .try_reserve_exact(cameras.len())
@@ -247,19 +231,109 @@ pub fn forecast_frontier_handoffs(
             .check_handoff_camera(candidate.view, observation.capture)?;
         views.push(candidate.view);
     }
+    let FrontierMotionForecast {
+        motion,
+        bindings,
+        unmodeled,
+    } = assemble_motion(snapshot, frontier, options, reference, budget)?;
+    let bodies: Vec<_> = bindings
+        .iter()
+        .map(|binding| RouteBody {
+            route: binding.motion_route,
+            body,
+        })
+        .collect();
+    let handoff = predict_camera_handoffs(
+        motion.basis(),
+        &motion,
+        twin.mesh(),
+        &views,
+        &bodies,
+        options.handoff,
+        budget,
+    )?;
+    budget.charge(0)?;
+    Ok(FrontierHandoffForecast {
+        source: snapshot.receipt(),
+        twin_digest: twin.digest(),
+        frontier_source: frontier.source,
+        options,
+        bindings,
+        unmodeled,
+        motion,
+        handoff,
+    })
+}
+
+/// Assemble a whole frontier for offline geometry or monitored cameras.
+/// The geometry limit includes explicit stops. Refuse before forecasting
+/// when preserving every possible pairing would exceed it.
+pub fn forecast_frontier_motion(
+    twin: &PropertyTwin,
+    snapshot: TrackSnapshot<'_>,
+    frontier: &RouteFrontier,
+    options: FrontierHandoffOptions,
+    budget: &mut WorkBudget<'_>,
+) -> Result<FrontierMotionForecast, FrontierHandoffError> {
+    budget.charge(0)?;
+    let reference = motion_reference(twin, snapshot, frontier, options)?;
+    assemble_motion(snapshot, frontier, options, reference, budget)
+}
+
+fn motion_reference(
+    twin: &PropertyTwin,
+    snapshot: TrackSnapshot<'_>,
+    frontier: &RouteFrontier,
+    options: FrontierHandoffOptions,
+) -> Result<u64, FrontierHandoffError> {
+    frontier
+        .check_source_current(snapshot)
+        .map_err(FrontierHandoffError::Frontier)?;
+    let motion = snapshot.motion().ok_or(FrontierHandoffError::Empty)?;
+    if frontier.twin_digest != twin.digest()
+        || motion.twin_digest() != twin.digest()
+        || motion.geometry() != twin.basis()
+    {
+        return Err(FrontierHandoffError::Basis);
+    }
+    if options.horizon_ns == 0
+        || options.horizon_ns > MAX_FORECAST_NS
+        || options.motion_generation == 0
+        || options.initial_pause_ns > options.horizon_ns
+        || !options.masses.validate()
+    {
+        return Err(FrontierHandoffError::Options);
+    }
+    let observation = snapshot.projection().observation();
+    let reference = observation.capture[0] + (observation.capture[1] - observation.capture[0]) / 2;
+    if reference.checked_add(options.horizon_ns).is_none() {
+        return Err(FrontierHandoffError::Options);
+    }
+    Ok(reference)
+}
+
+fn assemble_motion(
+    snapshot: TrackSnapshot<'_>,
+    frontier: &RouteFrontier,
+    options: FrontierHandoffOptions,
+    reference: u64,
+    budget: &mut WorkBudget<'_>,
+) -> Result<FrontierMotionForecast, FrontierHandoffError> {
+    let motion = snapshot.motion().ok_or(FrontierHandoffError::Empty)?;
     let mut route_storage: Vec<FrontierRouteStorage> = Vec::new();
     let mut bindings = Vec::new();
     let mut unmodeled = Vec::new();
     route_storage
-        .try_reserve_exact(64)
+        .try_reserve_exact(MAX_MOTION_ROUTES)
         .map_err(|_| FrontierHandoffError::Limit)?;
     bindings
-        .try_reserve_exact(64)
-        .map_err(|_| FrontierHandoffError::Limit)?;
-    unmodeled
-        .try_reserve_exact(frontier.routes.len() + motion.modes().len())
+        .try_reserve_exact(MAX_MOTION_ROUTES)
         .map_err(|_| FrontierHandoffError::Limit)?;
     for route in &frontier.routes {
+        budget.charge(1)?;
+        unmodeled
+            .try_reserve(1)
+            .map_err(|_| FrontierHandoffError::Limit)?;
         let RouteOutcome::Found(path) = &route.search.outcome else {
             unmodeled.push(FrontierHandoffUnmodeled {
                 frontier_route: Some(route.route),
@@ -277,10 +351,14 @@ pub fn forecast_frontier_handoffs(
             continue;
         }
         for compatibility in &route.motion {
+            budget.charge(1)?;
             let Some(speed) = compatibility
                 .speed
                 .filter(|s| s.is_finite() && (1e-9..=1e12).contains(s))
             else {
+                unmodeled
+                    .try_reserve(1)
+                    .map_err(|_| FrontierHandoffError::Limit)?;
                 unmodeled.push(FrontierHandoffUnmodeled {
                     frontier_route: Some(route.route),
                     source_mode: Some(compatibility.mode),
@@ -288,9 +366,10 @@ pub fn forecast_frontier_handoffs(
                 });
                 continue;
             };
-            if route_storage.len() == 64 {
+            if route_storage.len() == MAX_MOTION_ROUTES {
                 return Err(FrontierHandoffError::Limit);
             }
+            budget.charge(path.points().len() as u64)?;
             let id = route_storage.len() as u64 + 1;
             let surface = if path.all_pedestrian() {
                 RouteSurface::PedestrianPath
@@ -306,8 +385,9 @@ pub fn forecast_frontier_handoffs(
                 speed,
                 surface,
                 base,
-                route.kind == FrontierRouteKind::WithoutPathPreference,
-                route.route,
+                surface == RouteSurface::OffPath
+                    || route.kind == FrontierRouteKind::WithoutPathPreference
+                    || frontier.profile.class() != MovementClass::Person,
                 options.route_end,
             ));
             bindings.push(FrontierMotionBinding {
@@ -322,7 +402,11 @@ pub fn forecast_frontier_handoffs(
     }
     // Preserve stopping as a separate alternative for every observed motion mode.
     for (mode_index, mode) in motion.modes().iter().enumerate() {
+        budget.charge(1)?;
         let Some(position) = mode.nominal_position else {
+            unmodeled
+                .try_reserve(1)
+                .map_err(|_| FrontierHandoffError::Limit)?;
             unmodeled.push(FrontierHandoffUnmodeled {
                 frontier_route: None,
                 source_mode: Some(mode_index),
@@ -330,7 +414,7 @@ pub fn forecast_frontier_handoffs(
             });
             continue;
         };
-        if route_storage.len() == 64 {
+        if route_storage.len() == MAX_MOTION_ROUTES {
             return Err(FrontierHandoffError::Limit);
         }
         let id = route_storage.len() as u64 + 1;
@@ -341,7 +425,6 @@ pub fn forecast_frontier_handoffs(
             RouteSurface::Other,
             options.masses.stopped,
             true,
-            0,
             RouteEnd::Stop,
         ));
         bindings.push(FrontierMotionBinding {
@@ -357,14 +440,10 @@ pub fn forecast_frontier_handoffs(
         return Err(FrontierHandoffError::Empty);
     }
     let mut candidates = Vec::new();
-    let mut bodies = Vec::new();
     candidates
         .try_reserve_exact(route_storage.len())
         .map_err(|_| FrontierHandoffError::Limit)?;
-    bodies
-        .try_reserve_exact(route_storage.len())
-        .map_err(|_| FrontierHandoffError::Limit)?;
-    for (id, points, speed, surface, base, protected, _, end) in &route_storage {
+    for (id, points, speed, surface, base, protected, end) in &route_storage {
         candidates.push(RouteCandidate {
             id: *id,
             points,
@@ -379,11 +458,10 @@ pub fn forecast_frontier_handoffs(
             base_mass: *base,
             protected: *protected,
         });
-        bodies.push(RouteBody { route: *id, body });
     }
     let receipt = snapshot.receipt();
     let basis = ForecastBasis::new(
-        twin.basis(),
+        motion.geometry(),
         receipt.scope.clock,
         receipt.scope.track,
         receipt.revision,
@@ -405,24 +483,10 @@ pub fn forecast_frontier_handoffs(
         &candidates,
         budget,
     )?;
-    let handoff = predict_camera_handoffs(
-        basis,
-        &forecast,
-        twin.mesh(),
-        &views,
-        &bodies,
-        options.handoff,
-        budget,
-    )?;
     budget.charge(0)?;
-    Ok(FrontierHandoffForecast {
-        source: receipt,
-        twin_digest: twin.digest(),
-        frontier_source: frontier.source,
-        options,
+    Ok(FrontierMotionForecast {
         bindings,
         unmodeled,
         motion: forecast,
-        handoff,
     })
 }

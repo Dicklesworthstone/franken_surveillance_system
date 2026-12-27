@@ -21,15 +21,18 @@ use fss_cli::json_input::Value;
 use fss_cli::scene_rig::SceneRig;
 use fss_core::ContentDigest;
 use fss_geometry::{
-    BodySamples, CameraAvailability, CameraHandoffForecast, CaptureSchedule, ForecastBasis,
-    HandoffCamera, HandoffOptions, NanosecondInterval, NextCameraOutcome, RouteBody,
-    RouteCandidate, RouteEnd, RoutePriors, RouteSurface, WorkBudget, forecast_routes,
+    BodySamples, CameraAvailability, CameraHandoffForecast, CaptureSchedule, HandoffCamera,
+    HandoffOptions, NanosecondInterval, NextCameraOutcome, RouteBody, RouteEnd, WorkBudget,
     predict_camera_handoffs,
 };
 use fss_reference::ReplayCx;
-use fss_twin::frontier_handoff::HeadingMassPolicy;
+use fss_twin::frontier_handoff::{
+    FrontierHandoffError, FrontierHandoffOptions, FrontierHandoffUnmodeledReason,
+    HeadingMassPolicy, forecast_frontier_motion,
+};
 use fss_twin::route_frontier::{
-    FrontierRouteKind, RouteFrontier, RouteFrontierOptions, build_route_frontier,
+    FrontierRouteKind, RouteFrontier, RouteFrontierError, RouteFrontierOptions,
+    build_route_frontier,
 };
 use fss_twin::stream::{ContactTrack, TrackDisposition, TrackOptions, TrackReceipt, TrackScope};
 use fss_twin::{
@@ -59,7 +62,10 @@ horizon_ns, movement_class (person|bear|other_animal|unknown), optional person_p
 (forced to 1 for non-person classes), retain_without_preference (default true), sample_period_ns,\n\
 and 1..=32 ordered ground-contact observations. Heuristic route masses are not calibrated\n\
 probabilities; no-observation and indeterminate masses are never renormalized away.\n\
-Exit 0 on completed forecast; 2 on invalid input, I/O, or authority failure.\n";
+At most 64 modeled route and motion pairings fit, including one stop per nominal mode.\n\
+Larger forecasts refuse before publication. The rig describes a nominal geometric scenario.\n\
+It supplies no live calibration, camera health, physical delay measurement or effect authority.\n\
+Exit 0 on completed forecast. Invalid input, capacity, I/O or authority failure exits 2.\n";
 
 #[derive(Clone, Debug)]
 struct Options {
@@ -270,10 +276,12 @@ fn parse_query(doc: &Value, expected_rig: ContentDigest) -> Result<WorldForecast
     } else {
         1
     };
-    let retain_without_preference = top
-        .get("retain_without_preference")
-        .and_then(Value::boolean)
-        .unwrap_or(true);
+    let retain_without_preference = match top.get("retain_without_preference") {
+        None => true,
+        Some(value) => value
+            .boolean()
+            .ok_or_else(|| input_error("retain_without_preference must be boolean"))?,
+    };
     let minimum_up_cosine = opt_f64(top, "minimum_up_cosine", 0.7)?;
     let minimum_portal_width = opt_f64(top, "minimum_portal_width", 0.1)?;
     let sample_period_ns = opt_u64(top, "sample_period_ns", 200_000_000)?;
@@ -471,7 +479,17 @@ fn compute_world_forecast(
         },
         work,
     )
-    .map_err(|e| fail("ERR-SCENE-FUSION-ROUTE-001", format!("route frontier: {e}")))?;
+    .map_err(|error| match error {
+        RouteFrontierError::Limit
+        | RouteFrontierError::Navigation(fss_twin::NavigationError::Limit) => fail(
+            "ERR-SCENE-FUSION-LIMIT-001",
+            "complete route frontier exceeds navigation capacity",
+        ),
+        _ => fail(
+            "ERR-SCENE-FUSION-ROUTE-001",
+            format!("route frontier: {error}"),
+        ),
+    })?;
 
     checkpoint(cx, "world_forecast:handoff")?;
     let handoff = compute_handoff_forecast(twin, rig, query, snapshot, &frontier, work)?;
@@ -498,134 +516,53 @@ fn compute_handoff_forecast(
     frontier: &RouteFrontier,
     work: &mut WorkBudget<'_>,
 ) -> Result<Option<CameraHandoffForecast>> {
-    let Some(motion) = snapshot.motion() else {
-        return Ok(None);
+    let options = FrontierHandoffOptions {
+        horizon_ns: query.horizon_ns,
+        motion_generation: 1,
+        initial_pause_ns: 0,
+        route_end: RouteEnd::Stop,
+        masses: HeadingMassPolicy::default(),
+        handoff: HandoffOptions {
+            max_samples_per_camera: 2048,
+            endpoint_margin: 1e-3,
+        },
     };
-    let masses = HeadingMassPolicy::default();
-    let stop_budget = motion
-        .modes()
-        .iter()
-        .filter(|m| m.nominal_position.is_some())
-        .count()
-        .min(16);
-    let moving_cap = 64 - stop_budget;
-    type RouteStorageEntry = (u64, Vec<[f64; 3]>, f64, RouteSurface, u32, bool, RouteEnd);
-    let mut route_storage: Vec<RouteStorageEntry> = Vec::new();
-    'routes: for route in &frontier.routes {
-        let RouteOutcome::Found(path) = &route.search.outcome else {
-            continue;
-        };
-        for compat in &route.motion {
-            let Some(speed) = compat
-                .speed
-                .filter(|s| s.is_finite() && (1e-9..=1e12).contains(s))
-            else {
-                continue;
-            };
-            if route_storage.len() == moving_cap {
-                break 'routes;
-            }
-            let id = route_storage.len() as u64 + 1;
-            let surface = if path.all_pedestrian() {
-                RouteSurface::PedestrianPath
-            } else {
-                RouteSurface::OffPath
-            };
-            let base = match compat.initial_direction_cosine {
-                None => masses.unknown,
-                Some(c) => {
-                    let t = ((c.clamp(-1.0, 1.0) + 1.0) * 0.5).clamp(0.0, 1.0);
-                    (f64::from(masses.opposite) + f64::from(masses.aligned - masses.opposite) * t)
-                        .round() as u32
-                }
-            };
-            // Always protect off-path, neutral-preference, and non-person hypotheses!
-            let protected = surface == RouteSurface::OffPath
-                || route.kind == FrontierRouteKind::WithoutPathPreference
-                || query.movement_class != MovementClass::Person;
-            route_storage.push((
-                id,
-                path.points().to_vec(),
-                speed,
-                surface,
-                base.max(1),
-                protected,
-                RouteEnd::Stop,
+    let forecast = match forecast_frontier_motion(twin, snapshot, frontier, options, work) {
+        Ok(complete) => complete,
+        Err(FrontierHandoffError::Empty) => return Ok(None),
+        Err(FrontierHandoffError::Limit) => {
+            return Err(fail(
+                "ERR-SCENE-FUSION-LIMIT-001",
+                "complete world forecast exceeds capacity including protected alternatives and stops",
             ));
         }
-    }
-    for mode in motion.modes() {
-        let Some(pos) = mode.nominal_position else {
-            continue;
-        };
-        if route_storage.len() == 64 {
-            break;
+        Err(FrontierHandoffError::Twin(fss_twin::TwinError::Geometry(error))) => {
+            return Err(fail("ERR-SCENE-FUSION-GEOMETRY-001", error.to_string()));
         }
-        let id = route_storage.len() as u64 + 1;
-        route_storage.push((
-            id,
-            vec![pos],
-            1.0,
-            RouteSurface::Other,
-            masses.stopped,
-            true,
-            RouteEnd::Stop,
+        Err(error) => return Err(fail("ERR-SCENE-FUSION-GEOMETRY-001", error.to_string())),
+    };
+    // V1 exposes missing paths, zero compatible modes and absent nominal
+    // positions. It cannot identify a skipped speed among compatible modes.
+    if forecast
+        .unmodeled
+        .iter()
+        .any(|row| row.reason == FrontierHandoffUnmodeledReason::NoUsableSpeed)
+    {
+        return Err(fail(
+            "ERR-SCENE-FUSION-ROUTE-001",
+            "a compatible motion mode lacks a usable speed",
         ));
     }
-    if route_storage.is_empty() {
-        return Ok(None);
-    }
-
     let body = default_body_samples(query.movement_class, work)?;
-    let mut candidates = Vec::with_capacity(route_storage.len());
-    let mut bodies = Vec::with_capacity(route_storage.len());
-    for (id, points, speed, surface, base_mass, protected, end) in &route_storage {
-        candidates.push(RouteCandidate {
-            id: *id,
-            points,
-            speed: *speed,
-            initial_pause_ns: 0,
-            end: *end,
-            surface: *surface,
-            base_mass: *base_mass,
-            protected: *protected,
-        });
-        bodies.push(RouteBody {
-            route: *id,
+    let bodies: Vec<_> = forecast
+        .bindings
+        .iter()
+        .map(|binding| RouteBody {
+            route: binding.motion_route,
             body: &body,
-        });
-    }
-
+        })
+        .collect();
     let obs = snapshot.projection().observation();
-    let reference = obs.capture[0] + (obs.capture[1] - obs.capture[0]) / 2;
-    let receipt = snapshot.receipt();
-    let basis = ForecastBasis::new(
-        twin.basis(),
-        receipt.scope.clock,
-        receipt.scope.track,
-        receipt.revision,
-        1,
-    )
-    .map_err(|e| fail("ERR-SCENE-FUSION-GEOMETRY-001", e.to_string()))?;
-
-    let mut class_weights = [0_u32; 4];
-    class_weights[match query.movement_class {
-        MovementClass::Person => 0,
-        MovementClass::Bear => 1,
-        MovementClass::OtherAnimal => 2,
-        MovementClass::Unknown => 3,
-    }] = 1;
-    let priors = RoutePriors::new(class_weights, 1)
-        .map_err(|e| fail("ERR-SCENE-FUSION-GEOMETRY-001", e.to_string()))?;
-    let motion_forecast = forecast_routes(
-        basis,
-        reference,
-        query.horizon_ns,
-        priors,
-        &candidates,
-        work,
-    )
-    .map_err(|e| fail("ERR-SCENE-FUSION-GEOMETRY-001", e.to_string()))?;
 
     let schedule = CaptureSchedule::new(query.sample_period_ns, 0)
         .map_err(|e| fail("ERR-SCENE-FUSION-GEOMETRY-001", e.to_string()))?;
@@ -658,15 +595,12 @@ fn compute_handoff_forecast(
     }
 
     let handoff = predict_camera_handoffs(
-        basis,
-        &motion_forecast,
+        forecast.motion.basis(),
+        &forecast.motion,
         twin.mesh(),
         &views,
         &bodies,
-        HandoffOptions {
-            max_samples_per_camera: 2048,
-            endpoint_margin: 1e-3,
-        },
+        options.handoff,
         work,
     )
     .map_err(|e| fail("ERR-SCENE-FUSION-GEOMETRY-001", e.to_string()))?;

@@ -150,7 +150,7 @@ fn moving_track_frontier_predicts_monitored_next_camera_without_destination_inpu
     )?;
     let snapshot = track.snapshot(2)?;
     let network = SupportNetwork::compile(&twin, 16, &mut budget)?;
-    let frontier = build_route_frontier(
+    let mut frontier = build_route_frontier(
         &twin,
         &network,
         snapshot,
@@ -234,6 +234,54 @@ fn moving_track_frontier_predicts_monitored_next_camera_without_destination_inpu
             .filter(|b| b.kind == FrontierMotionKind::Route)
             .any(|b| b.heading_cosine.is_some())
     );
+    let build = |frontier: &_, budget: &mut WorkBudget<'_>| {
+        forecast_frontier_motion(&twin, snapshot, frontier, forecast.options, budget)
+    };
+    let mut counted = WorkBudget::new(500_000_000);
+    let nominal = build(&frontier, &mut counted)?;
+    assert_eq!(nominal.bindings, forecast.bindings);
+    assert_eq!(nominal.unmodeled, forecast.unmodeled);
+    assert_eq!(nominal.motion.hypotheses(), forecast.motion.hypotheses());
+    let mut one_short = WorkBudget::new(counted.used() - 1);
+    assert!(matches!(
+        build(&frontier, &mut one_short),
+        Err(FrontierHandoffError::Twin(fss_twin::TwinError::Geometry(
+            fss_geometry::GeometryError::BudgetExhausted
+        )))
+    ));
+    let cancelled = std::sync::atomic::AtomicBool::new(true);
+    let mut cancelled_work = WorkBudget::cancellable(counted.used(), &cancelled);
+    assert!(matches!(
+        build(&frontier, &mut cancelled_work),
+        Err(FrontierHandoffError::Twin(fss_twin::TwinError::Geometry(
+            fss_geometry::GeometryError::Cancelled
+        )))
+    ));
+    assert_eq!(cancelled_work.used(), 0);
+    // Force a nominal speed gap and check the route-to-mode receipt survives.
+    let binding = nominal
+        .bindings
+        .iter()
+        .find(|binding| binding.kind == FrontierMotionKind::Route)
+        .ok_or("expected a moving branch")?;
+    let route = frontier
+        .routes
+        .iter_mut()
+        .find(|row| Some(row.route) == binding.frontier_route)
+        .ok_or("expected the route associated with the binding")?;
+    let compatibility = route
+        .motion
+        .iter_mut()
+        .find(|row| row.mode == binding.source_mode)
+        .ok_or("expected the source mode associated with the binding")?;
+    compatibility.speed = None;
+    let partial = build(&frontier, &mut budget)?;
+    assert!(partial.unmodeled.contains(&FrontierHandoffUnmodeled {
+        frontier_route: binding.frontier_route,
+        source_mode: Some(binding.source_mode),
+        reason: FrontierHandoffUnmodeledReason::NoUsableSpeed,
+    }));
+    assert_eq!(partial.bindings.len() + 1, nominal.bindings.len());
     Ok(())
 }
 

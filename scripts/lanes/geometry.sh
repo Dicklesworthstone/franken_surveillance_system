@@ -187,10 +187,14 @@ declare_step "geo-07-ns5-shuttle-and-mask-reprojection" "shuttle_mask_and_cli_e2
     --test fss_092_privacy_mask_reprojection_contract
 
 declare_step "geo-08-geometry-cli-e2e" "shuttle_mask_and_cli_e2e" \
-  "${CARGO_CMD[@]}" test --locked -p fss-cli \
+  run_multi_cargo \
+    test --locked -p fss-cli --bin fss -- legacy_bins::fss_scene_fuse::world_forecast:: \
+    :: \
+    test --locked -p fss-cli \
     --test corroborate_stream_geometry_cli \
     --test coverage_geometry_gap_cli_contract \
     --test ns_5_manual_drone_calibration_cli_e2e_contract \
+    --test scene_fusion_cli \
     -- --test-threads=2
 
 visit_steps() {
