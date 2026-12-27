@@ -532,16 +532,36 @@ class TestScaleEvidence(unittest.TestCase):
             speedup_v2_mvcc_vs_v1=100, speedup_v2_cold_vs_v1=5, speedup_decoupled_vs_v1=2,
         ))
         targets = [1000, 10000, 25000, 50000, 100000] if fast else [1000, 10000, 100000, 500000, 1000000]
-        def latency(samples):
-            return dict(samples=samples, p50_us=5, p95_us=8, p99_us=9, max_us=10)
+        def latency():
+            return dict(samples=200, p50_us=5, p95_us=8, p99_us=9, max_us=10)
+        def cold(value):
+            return dict(samples=5, p50_us=value, p95_us=value, p99_us=value, max_us=value)
+        hot = [5000] * 100 + [8000] * 90 + [9000] * 8 + [10000] * 2
         series = [dict(
-            schema="fss.scale_timeseries.v1", commits=n, waves=n // 5000 + 1,
-            orient=latency(200), query=latency(200), cold_open_mvcc=latency(5),
-            cold_open_merkle=latency(5), total_roots_published=(n // 5000 + 1) * (500 if fast else 520),
+            schema="fss.scale_timeseries.v2", commits=n, waves=n // 5000 + 1,
+            orient_work="snapshot_latest_orient_summary_counters",
+            orient=latency(), query=latency(), orient_ns=hot, query_ns=hot,
+            cold_open_mvcc=cold(7), cold_open_merkle=cold(5), cold_open_total=cold(12),
+            total_roots_published=(n // 5000 + 1) * (500 if fast else 520),
             total_events_created=n // (100 if fast else 200),
         ) for n in targets]
+        restarts = ""
+        for row in series:
+            n = row["commits"]
+            head = dict(sequence=row["waves"], epoch_id=(row["waves"] - 1) // 25, epoch_offset=n,
+                        checkpoint_bytes=n * 2, snapshot_bytes=n * 3, authority_root=sha(f"ledger-{n}"),
+                        history_root=sha(f"history-{n}"), head_batch=sha(f"batch-{n}"),
+                        state_digest=sha(f"state-{n}"))
+            batch = [dict(schema="fss.scale_restart.v1", commits=n, ordinal=i+1,
+                          head=head, recovery="loaded_current", tail_batches=0, wal_frames=0,
+                          catch_up=0, quarantines=0, merkle_ns=5000, mvcc_ns=7000, total_ns=12010)
+                     for i in range(5)]
+            bind(batch, "scale")
+            block = "".join(json.dumps(s) + "\n" for s in batch)
+            row["restarts"] = dict(head=head, samples_digest=sha(block))
+            restarts += block
         scale = dict(
-            schema="fss.scale_million_report.v1", mode="fast" if fast else "full", cameras=100,
+            schema="fss.scale_million_report.v2", mode="fast" if fast else "full", cameras=100,
             total_commits=targets[-1], total_waves=series[-1]["waves"], commits_per_wave=5000,
             total_roots_published=series[-1]["total_roots_published"],
             total_events_created=series[-1]["total_events_created"], real_time_factor_10hz_per_cam=0.2,
@@ -558,6 +578,7 @@ class TestScaleEvidence(unittest.TestCase):
         bind([scale, *series], "scale")
         return {
             "scale_million_report.json": json.dumps(scale),
+            "scale_restarts.jsonl": restarts,
             "scale_timeseries.jsonl": "".join(json.dumps(r) + "\n" for r in series),
             "sigkill_campaign.jsonl": "".join(json.dumps(r) + "\n" for r in storage),
             "sigkill_campaign_attempts.jsonl": attempts(storage, migration=False),
@@ -684,6 +705,75 @@ class TestScaleEvidence(unittest.TestCase):
         for fast in (False, True):
             with self.subTest(fast=fast):
                 self.run_reader(self.inputs(fast), fast=fast, success=True)
+
+    @staticmethod
+    def replace_restarts(base, rows, update=None):
+        lines = [json.dumps(row) + "\n" for row in rows]
+        report = json.loads(base["scale_million_report.json"])
+        series = report["milestones"]
+        for i, milestone in enumerate(series):
+            block = "".join(lines[i*5:i*5+5])
+            milestone["restarts"]["samples_digest"] = "sha256:" + hashlib.sha256(block.encode()).hexdigest()
+        if update:
+            update(series[-1], report["slo_gates"])
+        report["final_milestone"] = series[-1]
+        return {**base, "scale_restarts.jsonl": "".join(lines),
+                "scale_million_report.json": json.dumps(report),
+                "scale_timeseries.jsonl": "".join(json.dumps(m) + "\n" for m in series)}
+
+    def test_all_restart_observations_are_required_even_if_resealed(self):
+        base = self.inputs()
+        name = "scale_restarts.jsonl"
+        self.run_reader({k: v for k, v in base.items() if k != name})
+        original = [json.loads(s) for s in base[name].splitlines()]
+        for altered in (original[1:], original + original[:1], original[:4] + original[3:4] + original[5:],
+                        original[:10] + original[15:20] + original[10:15] + original[20:]):
+            self.run_reader(self.replace_restarts(base, altered))
+        for key, value in (
+            ("merkle_ns", 0), ("mvcc_ns", True), ("total_ns", 11999),
+            ("recovery", "rebuilt"), ("tail_batches", 1), ("wal_frames", 1),
+            ("catch_up", 1), ("quarantines", 1), ("producer_digest", "sha256:" + "c"*64),
+            ("ordinal", 1.0), ("run_id", "run.reused12"),
+        ):
+            with self.subTest(key=key):
+                rows = [{**original[0], key: value}, *original[1:]]
+                self.run_reader(self.replace_restarts(base, rows))
+        for key in original[0]["head"]:
+            with self.subTest(key=key):
+                head = original[0]["head"]
+                changed = "sha256:" + "a" * 64 if isinstance(head[key], str) else head[key] + 1
+                data = [{**row, "head": {**head, key: changed}} for row in original[:5]]
+                self.run_reader(self.replace_restarts(base, data + original[5:]))
+
+    def test_fifth_restart_never_disappears_from_p95(self):
+        base = self.inputs()
+        for field in ("merkle", "mvcc"):
+            for fifth in (14_999_999, 15_000_000, 15_000_001):
+                with self.subTest(field=field, fifth=fifth):
+                    rows = [json.loads(s) for s in base["scale_restarts.jsonl"].splitlines()]
+                    changed, other = ("merkle_ns", "mvcc_ns") if field == "merkle" else ("mvcc_ns", "merkle_ns")
+                    total = rows[-1][other] + fifth + 1
+                    rows[-1].update({changed: fifth, "total_ns": total})
+                    gate = f"cold_open_{field}_lt_15ms"
+
+                    def update(last, gates):
+                        for name, elapsed in ((field, fifth), ("total", total)):
+                            us = elapsed // 1000
+                            last["cold_open_" + name].update(p95_us=us, p99_us=us, max_us=us)
+                        gates[gate] = fifth < 15_000_000
+
+                    data = self.replace_restarts(base, rows, update)
+                    if fifth < 15_000_000:
+                        self.run_reader(data, success=True)
+                    else:
+                        self.run_reader(data, failed_gates={gate})
+
+                    def conceal(last, gates):
+                        update(last, gates)
+                        last[f"cold_open_{field}"].update(p95_us=7, p99_us=7)
+                        gates[gate] = True
+
+                    self.run_reader(self.replace_restarts(base, rows, conceal))
 
     def test_real_progress_must_precede_the_reopen_and_match_the_terminal_row(self):
         base = self.inputs()
@@ -835,6 +925,9 @@ class TestScaleEvidence(unittest.TestCase):
         base["scale_timeseries.jsonl"] = "".join(json.dumps(r) + "\n" for r in report["milestones"])
         self.run_reader({**base, name: json.dumps(report)})
         report["slo_gates"]["orient_p99_lt_10ms"] = False
+        self.run_reader({**base, name: json.dumps(report)})
+        report["final_milestone"]["orient_ns"][-3:] = [10_000_000] * 3
+        base["scale_timeseries.jsonl"] = "".join(json.dumps(r) + "\n" for r in report["milestones"])
         self.run_reader({**base, name: json.dumps(report)}, failed_gates={"orient_p99_lt_10ms"})
 
     def test_scale_invocations_keep_separate_inputs_under_the_selected_bundle(self):

@@ -92,6 +92,7 @@ from pathlib import Path
 
 from scripts.json_instance_validate import JsonInstanceValidationError, parse_strict_json
 from scripts.scale_orientation import verify_orientation
+from scripts.scale_restarts import verify_restarts
 
 log_dir = Path(sys.argv[1])
 fast_mode = sys.argv[2] == "1"
@@ -114,6 +115,7 @@ MIGRATION = (
 )
 input_sha256 = {}
 line_digests = {}
+restart_lines = []
 workers = {}
 run_id = os.environ.get("FSS_SCALE_RUN_ID", log_dir.name)
 SHA = r"sha256:[0-9a-f]{64}"
@@ -132,6 +134,9 @@ def load(name):
     if name.endswith(".jsonl"):
         require(text.endswith("\n"), name)
         lines = text.splitlines()
+        if name == "scale_restarts.jsonl":
+            require(len(lines) == 25, name)
+            restart_lines.extend(raw.splitlines(keepends=True))
         line_digests[name] = [sha(s) for s in lines]
         rows = [parse_strict_json(s) for s in lines]
     else:
@@ -294,20 +299,15 @@ def migration_evidence(rows):
 def scale_evidence(report, series):
     milestones = ([1000, 10000, 25000, 50000, 100000] if fast_mode
                   else [1000, 10000, 100000, 500000, 1000000])
-    fields(report, "workload", schema="fss.scale_million_report.v1",
+    fields(report, "workload", schema="fss.scale_million_report.v2",
            mode="fast" if fast_mode else "full", cameras=100,
            total_commits=milestones[-1], total_waves=milestones[-1] // 5000 + 1,
            commits_per_wave=5000, full_scrub_verdict="clean")
     count(report, "full_scrub_passes", 1)
     require(len(series) == len(milestones), "milestone count")
     for row, commits in zip(series, milestones):
-        fields(row, "milestone", schema="fss.scale_timeseries.v1",
+        fields(row, "milestone", schema="fss.scale_timeseries.v2",
                commits=commits, waves=commits // 5000 + 1)
-        for key in ("orient", "query", "cold_open_merkle", "cold_open_mvcc"):
-            timings = row[key]
-            fields(timings, key, samples=5 if key.startswith("cold_open") else 200)
-            times = [count(timings, k) for k in ("p50_us", "p95_us", "p99_us", "max_us")]
-            require(times == sorted(times), key)
     last = series[-1]
     def canonical(value):
         return json.dumps(value, sort_keys=True, allow_nan=False)
@@ -317,10 +317,7 @@ def scale_evidence(report, series):
     events = count(report, "total_events_created")
     fields(last, "final totals", total_roots_published=roots, total_events_created=events)
     gates = {
-        "orient_p99_lt_10ms": last["orient"]["p99_us"] < 10000,
-        "query_p99_lt_5ms": last["query"]["p99_us"] < 5000,
-        "cold_open_mvcc_lt_15ms": last["cold_open_mvcc"]["p95_us"] < 15000,
-        "cold_open_merkle_lt_15ms": last["cold_open_merkle"]["p95_us"] < 15000,
+        **verify_restarts(series, load("scale_restarts.jsonl"), restart_lines),
         "realtime_factor_lt_0_3x": number(report, "real_time_factor_10hz_per_cam") < 0.30,
         "peak_rss_lt_512_mib": number(report, "peak_rss_mib") < 512,
         "roots_target_met": roots >= (10000 if fast_mode else 100000),

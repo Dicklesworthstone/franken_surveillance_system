@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
-//! Real 100-camera / 1,000,000-commit scale benchmark (`QL-SCALE-001`) driving
+//! Synthetic 100-camera / 1,000,000-logical-change scale benchmark (`QL-SCALE-001`) driving
 //! `MerkleEpochLedger` + `PackStore` + `VirtualRootCatalog` + `MvccProjectionStore`
 //! + `CommitCombiner` + `BackgroundScrubber` + hold-safe ring compaction end-to-end.
 //!
 //! All temporary packfile, ledger, and projection directories live under `std::env::temp_dir()`
 //! and are unconditionally removed on drop to prevent disk exhaustion, while compact structured
-//! proof artifacts (`scale_timeseries.jsonl` and `scale_million_report.json`) are retained under
+//! proof artifacts (`scale_restarts.jsonl`, `scale_timeseries.jsonl` and `scale_million_report.json`) are retained under
 //! `target/test-logs/scale-benchmark/`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -37,12 +37,14 @@ use fss_projection_store::{
     FAMILY_SENSOR_LIVENESS, FootageAdapterKind, FootageImportPayload, FootageQueryFilter,
     HistoryChainMode, LedgerPackProjectionSink, MvccProjectionStore, ObligationPayload,
     OwnedPackObject, PackStorePayloadResolver, PrivacyMaskPayload, ProjectionRecordPayload,
-    ProjectionRecoveryMode, ProjectionStore, ProjectionStoreConfig, SensorLivenessPayload,
-    SensorLivenessStatus, WalSyncPolicy,
+    ProjectionStore, ProjectionStoreConfig, SensorLivenessPayload, SensorLivenessStatus,
+    WalSyncPolicy,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+#[path = "support/restarts.rs"]
+mod restarts;
 #[path = "support/scale_run.rs"]
 mod scale_run;
 
@@ -146,6 +148,10 @@ struct LatencyStatsUs {
 }
 
 impl LatencyStatsUs {
+    fn from_ns(raw: &[u64]) -> Self {
+        Self::from_samples(&raw.iter().map(|n| n / 1000).collect::<Vec<_>>())
+    }
+
     fn from_samples(raw: &[u64]) -> Self {
         if raw.is_empty() {
             return Self::default();
@@ -154,7 +160,7 @@ impl LatencyStatsUs {
         sorted.sort_unstable();
         let len = sorted.len();
         let at = |num: usize, den: usize| -> u64 {
-            let idx = (len.saturating_sub(1) * num) / den;
+            let idx = (len * num).div_ceil(den) - 1;
             sorted[idx]
         };
         Self {
@@ -174,6 +180,13 @@ impl LatencyStatsUs {
     }
 }
 
+#[test]
+fn fifth_open_at_the_deadline_cannot_hide_behind_the_fourth() {
+    let s = LatencyStatsUs::from_ns(&[1, 7, 15_000_000, 14_999_999, 8]);
+    assert_eq!((s.samples, s.p95_us, s.p99_us), (5, 15_000, 15_000));
+    assert_eq!(LatencyStatsUs::from_ns(&[14_999_999; 5]).p95_us, 14_999);
+}
+
 struct MilestoneRecord {
     commits: u64,
     waves: u64,
@@ -181,6 +194,9 @@ struct MilestoneRecord {
     amortized_commit: LatencyStatsUs,
     orient: LatencyStatsUs,
     query: LatencyStatsUs,
+    orient_ns: Vec<u64>,
+    query_ns: Vec<u64>,
+    restarts: String,
     follow: LatencyStatsUs,
     cold_open_merkle: LatencyStatsUs,
     cold_open_mvcc: LatencyStatsUs,
@@ -203,8 +219,10 @@ impl MilestoneRecord {
     fn to_json(&self) -> String {
         format!(
             concat!(
-                "{{\"schema\":\"fss.scale_timeseries.v1\",",
+                "{{\"schema\":\"fss.scale_timeseries.v2\",",
                 "\"commits\":{},\"waves\":{},",
+                "\"orient_work\":\"snapshot_latest_orient_summary_counters\",",
+                "\"orient_ns\":{:?},\"query_ns\":{:?},\"restarts\":{},",
                 "\"group_commit\":{},\"amortized_commit\":{},",
                 "\"orient\":{},\"query\":{},\"follow\":{},",
                 "\"cold_open_merkle\":{},\"cold_open_mvcc\":{},\"cold_open_total\":{},",
@@ -216,6 +234,9 @@ impl MilestoneRecord {
             ),
             self.commits,
             self.waves,
+            self.orient_ns,
+            self.query_ns,
+            self.restarts,
             self.group_commit.to_json(),
             self.amortized_commit.to_json(),
             self.orient.to_json(),
@@ -465,6 +486,7 @@ fn run_100_camera_combiner_burst(root: &Path) -> TestResult<(u64, u64, u64)> {
 
 #[allow(clippy::too_many_arguments)]
 fn measure_milestone(
+    restart_log: &mut restarts::Log,
     commits: u64,
     waves: u64,
     wave_latencies_us: &[u64],
@@ -499,11 +521,11 @@ fn measure_milestone(
     for _ in 0..READ_SAMPLES {
         let t0 = Instant::now();
         let snap = proj.snapshot_latest();
-        let sum = snap.orient_summary();
+        let sum = std::hint::black_box(snap.orient_summary());
         assert_eq!(sum.anchor.commit_sequence, waves);
-        orient_samples.push(t0.elapsed().as_micros() as u64);
+        orient_samples.push(u64::try_from(t0.elapsed().as_nanos())?);
     }
-    let orient = LatencyStatsUs::from_samples(&orient_samples);
+    let orient = LatencyStatsUs::from_ns(&orient_samples);
 
     // 2. Query latency histogram (events + footage + coverage across 200 samples).
     let mut query_samples = Vec::with_capacity(READ_SAMPLES);
@@ -524,12 +546,16 @@ fn measure_milestone(
 
         let t0 = Instant::now();
         let snap = proj.snapshot_latest();
-        let _ep = proj.query_events(&snap, &ev_filter, 32);
-        let _fp = proj.query_footage(&snap, &foot_filter, 32);
-        let _cp = proj.query_coverage(&snap, Some(cov_sensor), Some(cov_zone));
-        query_samples.push(t0.elapsed().as_micros() as u64);
+        let ep = std::hint::black_box(proj.query_events(&snap, &ev_filter, 32));
+        let fp = std::hint::black_box(proj.query_footage(&snap, &foot_filter, 32));
+        let _cp =
+            std::hint::black_box(proj.query_coverage(&snap, Some(cov_sensor), Some(cov_zone)));
+        query_samples.push(u64::try_from(t0.elapsed().as_nanos())?);
+        assert_eq!(ep.anchor, snap.anchor());
+        assert_eq!(fp.anchor, snap.anchor());
+        assert!(ep.entries.len() <= 32 && fp.entries.len() <= 32);
     }
-    let query = LatencyStatsUs::from_samples(&query_samples);
+    let query = LatencyStatsUs::from_ns(&query_samples);
 
     // 3. Follow latency histogram (O(delta) follow_since across 200 samples).
     let mut follow_samples = Vec::with_capacity(READ_SAMPLES);
@@ -544,9 +570,14 @@ fn measure_milestone(
     let follow = LatencyStatsUs::from_samples(&follow_samples);
 
     // 4. Cold-open latency histogram from verified Merkle FSSC checkpoint + MVCC snapshot.
-    let _cp = ledger.force_checkpoint()?;
-    let _snap_bytes = proj.compact_snapshot()?;
-    let expected_state_digest = proj.snapshot_latest().state_digest();
+    let expected = restarts::Expected {
+        commits,
+        checkpoint: ledger.force_checkpoint()?,
+        snapshot_bytes: proj.compact_snapshot()?,
+        anchor: proj.head_anchor(),
+        state: proj.snapshot_latest().state_digest(),
+    };
+    let mut rows = Vec::new();
     let expected_merkle_root = ledger.state_root();
     let expected_history = ledger.history_root();
     let expected_batch = ledger.head_batch_digest();
@@ -556,7 +587,7 @@ fn measure_milestone(
     let mut merkle_open_us = Vec::with_capacity(OPEN_SAMPLES);
     let mut mvcc_open_us = Vec::with_capacity(OPEN_SAMPLES);
     let mut total_open_us = Vec::with_capacity(OPEN_SAMPLES);
-    for _ in 0..OPEN_SAMPLES {
+    for ordinal in 1..=OPEN_SAMPLES {
         // Release the WAL and exclusive ledger writer before timing recovery.
         // Continue ingest with the last pair that actually passed verification.
         drop(proj);
@@ -569,7 +600,7 @@ fn measure_milestone(
             ledger_cfg,
             IncompleteTailPolicy::Reject,
         )?;
-        let m_us = t_m.elapsed().as_micros() as u64;
+        let m_ns = u64::try_from(t_m.elapsed().as_nanos())?;
         assert_eq!(ledger.commit_sequence(), waves);
         assert_eq!(ledger.state_root(), expected_merkle_root);
         assert_eq!(ledger.history_root(), expected_history);
@@ -580,17 +611,13 @@ fn measure_milestone(
         proj = MvccProjectionStore::open_or_rebuild_with_config(
             proj_dir, &ledger, &resolver, proj_cfg,
         )?;
-        let p_us = t_p.elapsed().as_micros() as u64;
-        let tot_us = t_all.elapsed().as_micros() as u64;
-
-        assert_eq!(
-            proj.recovery_report().mode,
-            ProjectionRecoveryMode::LoadedCurrent
-        );
-        assert_eq!(proj.snapshot_latest().state_digest(), expected_state_digest);
-        merkle_open_us.push(m_us);
-        mvcc_open_us.push(p_us);
-        total_open_us.push(tot_us);
+        let p_ns = u64::try_from(t_p.elapsed().as_nanos())?;
+        let total_ns = u64::try_from(t_all.elapsed().as_nanos())?;
+        let row = expected.verify(ordinal, &ledger, &proj, [m_ns, p_ns, total_ns])?;
+        restart_log.record(&row, &mut rows)?;
+        merkle_open_us.push(m_ns / 1000);
+        mvcc_open_us.push(p_ns / 1000);
+        total_open_us.push(total_ns / 1000);
     }
     let cold_open_merkle = LatencyStatsUs::from_samples(&merkle_open_us);
     let cold_open_mvcc = LatencyStatsUs::from_samples(&mvcc_open_us);
@@ -635,6 +662,9 @@ fn measure_milestone(
     let record = MilestoneRecord {
         commits,
         waves,
+        restarts: expected.commitment(&rows),
+        orient_ns: orient_samples,
+        query_ns: query_samples,
         group_commit,
         amortized_commit,
         orient,
@@ -704,6 +734,8 @@ fn verify_pack_tip(root: &Path, config: PackConfig, commits: u64) -> TestResult 
 #[test]
 fn scale_100_camera_million_commit_benchmark() -> TestResult {
     let profile = ScaleProfile::from_env();
+    let producer = scale_run::Producer::new(log_output_dir())?;
+    let mut restart_log = restarts::Log::open(&producer)?;
     let ws = TempScaleWorkspace::new(if profile.fast_mode { "fast" } else { "full" })?;
 
     let ledger_dir = ws.root.join("ledger");
@@ -1385,6 +1417,7 @@ fn scale_100_camera_million_commit_benchmark() -> TestResult {
         if is_milestone {
             let rec;
             (rec, ledger, proj) = measure_milestone(
+                &mut restart_log,
                 commits_done,
                 wave,
                 &wave_latencies_since_milestone,
@@ -1504,7 +1537,6 @@ fn scale_100_camera_million_commit_benchmark() -> TestResult {
     let slo_events_pass = created_events >= profile.target_events_total;
 
     // Persist compact structured proof artifacts under target/test-logs/scale-benchmark/.
-    let producer = scale_run::Producer::new(log_output_dir())?;
     let out_dir = &producer.directory;
 
     let ts_path = out_dir.join("scale_timeseries.jsonl");
@@ -1523,7 +1555,7 @@ fn scale_100_camera_million_commit_benchmark() -> TestResult {
     let report_json = format!(
         concat!(
             "{{\n",
-            "  \"schema\": \"fss.scale_million_report.v1\",\n",
+            "  \"schema\": \"fss.scale_million_report.v2\",\n",
             "  \"mode\": \"{}\",\n",
             "  \"cameras\": {},\n",
             "  \"total_commits\": {},\n",
