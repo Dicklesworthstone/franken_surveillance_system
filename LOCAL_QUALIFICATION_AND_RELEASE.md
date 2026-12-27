@@ -64,6 +64,15 @@ before publication. These checks assume trusted local builds, stable inputs and
 a private build directory. They cannot freeze concurrent writers or replace native
 release evidence.
 
+The release build producer requires a Git checkout at the source root and
+reads the commit from that checkout. A missing, failed or ambiguous layered
+manifest audit prevents receipt creation. In a Git-free snapshot,
+`schema_release_build_receipt_v1_bridge_contract` requires that refusal and
+the absence of `build.json`. It exercises the four custody schemas using the
+same measured inputs and a separate test vector. The sample revision belongs
+only to that vector and provides no release evidence. In Git the test checks
+the producer's output against the actual commit.
+
 ### `REL-INV-003` — exact sibling closure
 
 Every Asupersync/Franken path dependency is copied into the release snapshot from an exact clean

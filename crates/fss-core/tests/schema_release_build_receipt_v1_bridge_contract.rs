@@ -19,6 +19,8 @@
 //!        - `SourceManifestV1` (`SCHEMA-SOURCE-MANIFEST-001`)
 //!        - `ReleaseStageVerificationV1` (`SCHEMA-RELEASE-STAGE-001`, verifying staged
 //!          `MANIFEST.sha256` & `MANIFEST.delta.sha256` digests!).
+//! A Git-free snapshot must refuse real publication. It exercises the same
+//! measured fields and all four readers using a separate schema fixture.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -43,7 +45,9 @@ impl Drop for TempDirGuard {
 }
 
 fn workspace_root() -> TestResult<PathBuf> {
-    Ok(Path::new(env!("CARGO_MANIFEST_DIR"))
+    // A shared target can reuse a binary compiled from another snapshot.
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR").ok_or("Cargo test manifest directory")?;
+    Ok(Path::new(&manifest)
         .parent()
         .and_then(Path::parent)
         .ok_or("workspace root")?
@@ -119,14 +123,16 @@ fn real_release_qualify_build_receipt_bridges_all_four_release_custody_schemas()
     let target = "aarch64-apple-darwin";
     let toolchain = "nightly-2026-08-31";
     let epoch: u64 = 1_700_000_000;
-    let build_json_path = receipts_dir.join("build.json");
+    let published = receipts_dir.join("build.json");
+    let checkout = root.join(".git").try_exists()?;
 
     // 1. Run the EXACT Python snippet extracted from live `scripts/release_qualify.sh`!
-    let generate = || {
+    let execute = |program: &str| {
         Command::new("python3")
+            .arg("-B")
             .arg("-c")
-            .arg(&py_snippet)
-            .arg(&build_json_path)
+            .arg(program)
+            .arg(&published)
             .current_dir(&root)
             .env("VERSION", version)
             .env("TARGET", target)
@@ -145,31 +151,93 @@ fn real_release_qualify_build_receipt_bridges_all_four_release_custody_schemas()
         r#"{"schema":"other","status":"reference_implementation_unqualified"}"#,
     ] {
         std::fs::write(&capabilities_path, invalid)?;
-        assert!(!generate()?.status.success());
-        assert!(!build_json_path.exists());
+        let result = execute(&py_snippet)?;
+        assert!(!result.status.success());
+        let reason = String::from_utf8(result.stderr)?;
+        assert!(
+            reason.contains("unsupported capabilities schema or release readiness claim")
+                || reason.contains("duplicate JSON key"),
+            "unexpected capabilities refusal: {reason}"
+        );
+        assert!(!published.try_exists()?);
     }
+    // Prove a failed or ambiguous manifest audit cannot become a build receipt.
+    let audit_path = receipts_dir.join("repository-manifest-audit.txt");
+    std::fs::write(&capabilities_path, capabilities_bytes)?;
+    for invalid in [
+        audit_txt.replace("status=passed", "status=failed"),
+        format!("{audit_txt}effectiveRoot=sha256:{effective_root_hex}\n"),
+        audit_txt.replace(&effective_root_hex, "abc"),
+        audit_txt.replace(&effective_root_hex, &"0".repeat(64)),
+    ] {
+        std::fs::write(&audit_path, invalid)?;
+        let result = execute(&py_snippet)?;
+        assert!(!result.status.success());
+        assert!(String::from_utf8(result.stderr)?.contains("repository manifest"));
+        assert!(!published.try_exists()?);
+    }
+    std::fs::write(&audit_path, &audit_txt)?;
+    let schema_fixture = work_dir.join("schema-fixture.json");
+    let build_json_path = if checkout {
+        &published
+    } else {
+        &schema_fixture
+    };
+    let generate = || -> TestResult {
+        let result = execute(&py_snippet)?;
+        let reason = String::from_utf8(result.stderr)?;
+        if checkout {
+            assert!(
+                result.status.success(),
+                "Git release producer failed: {reason}"
+            );
+            assert!(published.is_file());
+        } else {
+            assert!(!result.status.success());
+            assert_eq!(
+                reason.trim(),
+                "REL-INV-005 release build receipt requires a Git checkout"
+            );
+            assert!(!published.try_exists()?);
+            // The schema sample ID is confined to the test vector. Neither the
+            // producer nor a release bundle ever receives it as a Git identity.
+            let sample = execute(
+                r#"
+import json, os, sys
+sys.path.insert(0, "scripts")
+from release_artifacts import observed_build_fields
+fields = observed_build_fields(os.environ)
+assert "sourceCommit" not in fields and "schema" not in fields
+print(json.dumps(dict(fields, schema="fss.release_build_receipt.v1",
+                      sourceCommit="0bbf4a00c00112233445566778899aabbccddeef"), sort_keys=True))
+"#,
+            )?;
+            assert!(
+                sample.status.success(),
+                "{}",
+                String::from_utf8_lossy(&sample.stderr)
+            );
+            std::fs::write(&schema_fixture, sample.stdout)?;
+            assert!(!published.try_exists()?);
+        }
+        Ok(())
+    };
     // Older v1 captures omitted the status. They may only claim the lowest level.
     std::fs::write(&capabilities_path, br#"{"schema":"fss.capabilities.v1"}"#)?;
-    assert!(generate()?.status.success());
-    let legacy = ReleaseBuildReceiptV1::from_json(&std::fs::read_to_string(&build_json_path)?)?;
+    generate()?;
+    let legacy = ReleaseBuildReceiptV1::from_json(&std::fs::read_to_string(build_json_path)?)?;
     assert_eq!(
         legacy.claim_boundary,
         fss_core::ReleaseClaimBoundaryV1::DesignSkeleton
     );
     std::fs::write(&capabilities_path, capabilities_bytes)?;
-    let py_out = generate()?;
-    assert!(
-        py_out.status.success(),
-        "live release_qualify.sh build.json generator failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&py_out.stdout),
-        String::from_utf8_lossy(&py_out.stderr)
-    );
+    generate()?;
 
-    // 2. Validate REAL generated `build.json` against Draft 2020-12 `schemas/release_build_receipt.v1.json`!
+    // 2. Validate the correct artifact for the current source mode.
     let val_out = Command::new("python3")
         .arg(&validator)
         .arg(&schema)
-        .arg(&build_json_path)
+        .arg(build_json_path)
         .output()?;
     assert!(
         val_out.status.success(),
@@ -180,8 +248,23 @@ fn real_release_qualify_build_receipt_bridges_all_four_release_custody_schemas()
 
     // 3. Parse with pure-Rust `ReleaseBuildReceiptV1`, verify wire round-trip, and sans-IO hash
     //    real `Cargo.lock`, `MANIFEST.sha256`, `MANIFEST.delta.sha256`, and smoke outputs!
-    let build_json_text = std::fs::read_to_string(&build_json_path)?;
+    let build_json_text = std::fs::read_to_string(build_json_path)?;
     let parsed = ReleaseBuildReceiptV1::from_json(&build_json_text)?;
+    assert_eq!(legacy.source_commit, parsed.source_commit);
+    if checkout {
+        let head = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&root)
+            .output()?;
+        assert!(head.status.success());
+        assert_eq!(parsed.source_commit, String::from_utf8(head.stdout)?.trim());
+    } else {
+        assert_eq!(
+            parsed.source_commit,
+            "0bbf4a00c00112233445566778899aabbccddeef"
+        );
+        assert!(!published.try_exists()?);
+    }
     assert_ne!(parsed.capabilities_sha256, legacy.capabilities_sha256);
     assert_eq!(
         parsed.claim_boundary,

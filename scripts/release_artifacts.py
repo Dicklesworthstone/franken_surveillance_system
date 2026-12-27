@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import hmac
 import json
 import lzma
 import os
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import zipfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import zip_longest
 from pathlib import Path
@@ -124,6 +126,46 @@ def write_single_checksum(path: Path) -> Path:
 
 class NativeReceiptError(ValueError):
     """REL-INV-005 rejected a build receipt before artifact generation."""
+
+
+def observed_build_fields(env: Mapping[str, str]) -> dict[str, Any]:
+    """Measure build inputs. Only the release producer may add a schema and Git identity."""
+    directory = Path(env["RECEIPT_DIR"])
+    audit = read_bundle_bytes(directory, Path("repository-manifest-audit.txt")).decode("utf-8")
+    lines = audit.splitlines()
+    for key, expected in (
+        ("schema", "fss.repository_manifest_audit.v1"), ("status", "passed"),
+    ):
+        if [line for line in lines if line.startswith(key + "=")] != [f"{key}={expected}"]:
+            raise NativeReceiptError("invalid repository manifest audit")
+    roots = [line.split("=", 1)[1] for line in lines if line.startswith("effectiveRoot=")]
+    if len(roots) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", roots[0]) or not roots[0][7:].strip("0"):
+        raise NativeReceiptError("invalid effective repository manifest root")
+
+    # A legacy smoke capture without a status retains the lowest claim boundary.
+    capabilities = read_bundle_bytes(directory, Path("capabilities.json"))
+    doc = parse_strict_json(capabilities.decode("utf-8"))
+    if (not isinstance(doc, dict) or doc.get("schema") != "fss.capabilities.v1"
+            or doc.get("status", "design_skeleton") not in (
+                "design_skeleton", "reference_implementation_unqualified")
+            or doc.get("qualified", []) != []):
+        raise NativeReceiptError("unsupported capabilities schema or release readiness claim")
+    return {
+        "version": env["VERSION"],
+        "target": env["TARGET"],
+        "hostTarget": env["HOST_TARGET"],
+        "toolchain": env["TOOLCHAIN"],
+        "sourceDateEpoch": int(env["SOURCE_DATE_EPOCH"]),
+        "cargoLockSha256": sha256(ROOT / "Cargo.lock"),
+        "repositoryManifestSha256": roots[0][7:],
+        "repositoryManifestBaseSha256": sha256(ROOT / "MANIFEST.sha256"),
+        "repositoryManifestDeltaSha256": sha256(ROOT / "MANIFEST.delta.sha256"),
+        "repositoryManifestEffectiveRoot": roots[0],
+        "cargoMetadataSha256": sha256(directory / "cargo-metadata.json"),
+        "smokeHelpSha256": sha256(directory / "smoke-help.txt"),
+        "capabilitiesSha256": hashlib.sha256(capabilities).hexdigest(),
+        "claimBoundary": "design_skeleton",
+    }
 
 
 def native_build_receipt(ctx: Context, source_commit: str | None = None) -> bytes:
@@ -367,7 +409,8 @@ def verify_source_archive(path: Path, manifest: dict[str, Any]) -> None:
                     raise SourceArchiveMismatch(f"source archive mismatch: {label} (inventory)")
                 with archive.extractfile(member) as content:
                     actual = hashlib.file_digest(content, "sha256").hexdigest()
-                if actual != row["sha256"]:
+                expected = row["sha256"]
+                if not (isinstance(expected, str) and expected.isascii() and hmac.compare_digest(actual, expected)):
                     raise SourceArchiveMismatch(f"source archive mismatch: {label} (content)")
     except (OSError, EOFError, tarfile.TarError, lzma.LZMAError) as exc:
         raise SourceArchiveMismatch("source archive mismatch: unreadable archive") from exc
