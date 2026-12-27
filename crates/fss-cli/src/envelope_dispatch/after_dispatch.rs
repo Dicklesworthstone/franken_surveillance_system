@@ -77,6 +77,19 @@ pub(super) fn preflight(
             "Use a non-sensitive, stable identifier beginning with a letter or digit.".to_owned(),
         ));
     }
+    if let FssCommand::Query(args) = command
+        && let Some(OpsDispatch::CommitIntent(intent)) = &args.ops
+        && let Some(approval) = intent.approval_digest
+        && intent
+            .intent
+            .approved_key(approval)
+            .map(|key| key.to_text())
+            != req.idempotency_key
+    {
+        return Some(diagnostic(req,super::ERR_IDEMPOTENCY_CONFLICT,
+            "The envelope key differs from the approved operational request.".to_owned(),
+            "Inspect the original preview and retain its exact key. Do not issue a replacement key.".to_owned()));
+    }
     if !potential_write(req.operation, &req.effective_basis) {
         return None;
     }

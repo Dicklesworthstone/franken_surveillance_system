@@ -159,6 +159,7 @@ fn observed_cancellation_stays_closed_across_files_journals_and_lock_table() {
     let spool = CancellableSpool {
         inner: &fs,
         admission: &admission,
+        budget: None,
     };
     let journal = CancellableJournal {
         inner: &files,
@@ -202,6 +203,7 @@ fn read_only_admission_cannot_forward_mutations_even_while_live() {
     let spool = CancellableSpool {
         inner: &fs,
         admission: &admission,
+        budget: None,
     };
     let path = Path::new("must-not-be-created");
     assert!(spool.create_dir_all(path).is_err());

@@ -34,6 +34,9 @@ use crate::reference_deployment::FAMILY_PRIVACY_MASK_POLICY;
 use crate::retained_source::RetainedSource;
 use crate::{ReferenceDeployment, ReferenceError, ReplayCx};
 
+mod retained;
+pub use retained::{RetainedMaskQuote, quote_retained_mask};
+
 /// Maximum rectangles in one policy.
 pub const MAX_MASK_REGIONS: usize = 32;
 /// Maximum canonical policy bytes.
@@ -822,15 +825,23 @@ pub fn preview_mask(
     policy: &PrivacyMaskPolicy,
 ) -> Result<MaskDeclaration, PrivacyMaskError> {
     let generations = retained_generations(deployment, policy.sensor_id())?;
-    let digest = policy.digest();
     let current = generations.last().map(|(g, d, _)| (*g, *d));
-    let already = current.is_some_and(|(_, d)| d == digest);
     // Compare with the actual retained policy after verifying its custody.
     let previous = current
         .map(|(generation, digest)| read_policy(deployment, policy.sensor_id(), generation, digest))
         .transpose()?;
-    let impact = impact::MaskImpact::between(previous.as_ref().map(|r| &r.policy), policy);
-    Ok(MaskDeclaration {
+    Ok(declaration_over(policy, previous.as_ref()))
+}
+
+fn declaration_over(
+    policy: &PrivacyMaskPolicy,
+    previous: Option<&RetainedMaskPolicy>,
+) -> MaskDeclaration {
+    let digest = policy.digest();
+    let current = previous.map(|r| (r.generation, r.digest));
+    let already = current.is_some_and(|(_, d)| d == digest);
+    let impact = impact::MaskImpact::between(previous.map(|r| &r.policy), policy);
+    MaskDeclaration {
         policy: policy.clone(),
         policy_digest: digest,
         approval: approval_digest(digest, current),
@@ -842,7 +853,7 @@ pub fn preview_mask(
         generation: current.map(|(g, _)| g),
         replaces: current.map(|(_, d)| d).filter(|d| *d != digest),
         impact,
-    })
+    }
 }
 
 /// Retains `policy` as the sensor's next generation when `approval` is its exact approval over

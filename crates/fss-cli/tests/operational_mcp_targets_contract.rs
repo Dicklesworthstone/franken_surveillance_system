@@ -59,6 +59,8 @@ type Test<T = ()> = Result<T, Box<dyn Error>>;
 mod dispatch_boundary;
 #[path = "operational_mcp_targets_contract/masks.rs"]
 mod masks;
+#[path = "operational_mcp_targets_contract/preview.rs"]
+mod preview;
 #[path = "operational_mcp_targets_contract/profile.rs"]
 mod profile;
 

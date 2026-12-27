@@ -18,6 +18,7 @@ pub mod capture_operation;
 pub mod client;
 /// Durable subscription intent, exact responses and restart discovery under fresh authority.
 pub mod control;
+mod custody;
 pub mod http;
 /// Immutable owner-attributed vendor-event imports and independent retained-source verification.
 pub mod metadata;

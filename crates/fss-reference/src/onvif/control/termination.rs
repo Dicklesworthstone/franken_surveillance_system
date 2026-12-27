@@ -28,12 +28,14 @@ use super::{
     created_manifest, finish_read, intent_manifest, publish, read_record, slot, verify_manifest,
 };
 use crate::adapter_replay::ReplayAdmission;
+use crate::onvif::custody;
 use crate::onvif::http::HttpRoute;
-use crate::onvif::metadata::{self, MAX_SOURCE_BYTES, MetadataError};
+use crate::onvif::metadata::{MAX_SOURCE_BYTES, MetadataError};
 use crate::onvif::pullpoint::MAX_SESSION_NS;
 use crate::onvif::wire::{
     parse_unsubscribe_response, require_relates_to, unsubscribe_pull_point_request,
 };
+use crate::retained_source::RetainedSite;
 use crate::{ReferenceDeployment, ReplayCx};
 
 /// Frozen canonical terminal-response format.
@@ -141,23 +143,33 @@ impl RetainedUnsubscribe {
         expected_root: Option<ContentDigest>,
         cx: &ReplayCx<G>,
     ) -> Result<Self, MetadataError> {
+        Self::open_at(
+            RetainedSite::Writer(deployment),
+            identity,
+            expected_root,
+            cx,
+        )
+    }
+
+    pub(super) fn open_at<G: ReplayAdmission>(
+        deployment: RetainedSite<'_, '_>,
+        identity: ContentDigest,
+        expected_root: Option<ContentDigest>,
+        cx: &ReplayCx<G>,
+    ) -> Result<Self, MetadataError> {
         let (encoded, visible_root) = read_record(deployment, identity, false, expected_root, cx)?;
         let record = decode(&encoded)?;
-        let subscription = RetainedSubscription::open(deployment, record.subscription, None, cx)?;
+        let subscription =
+            RetainedSubscription::open_at(deployment, record.subscription, None, cx)?;
         record.binding.validate(&subscription)?;
         let manifest = manifest(identity, &record, &subscription)?;
         verify_manifest(deployment, identity, false, &manifest, visible_root, cx)?;
-        let source = metadata::read(deployment, record.source, record.source_bytes, cx)?;
+        let source = custody::read(deployment, record.source, record.source_bytes, cx)?;
         validate_source(&record, &source)?;
         let mut binding = subscription.binding().source.clone();
         binding.receive_interval = record.binding.receive_interval;
-        let anchor = metadata::check_publication(
-            deployment,
-            &slot(identity, false)?,
-            &manifest,
-            &binding,
-            cx,
-        )?;
+        let anchor =
+            custody::publication(deployment, &slot(identity, false)?, &manifest, &binding, cx)?;
         finish_read(deployment, &slot(identity, false)?, cx)?;
         Ok(Self {
             identity,

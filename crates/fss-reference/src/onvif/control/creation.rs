@@ -15,10 +15,12 @@ use super::{
     admit_write, codec, finish_read, intent_manifest, publish, read_record, retain_created, slot,
     verify_manifest,
 };
-use crate::onvif::metadata::{self, MAX_SOURCE_BYTES, MetadataError};
+use crate::onvif::custody;
+use crate::onvif::metadata::{MAX_SOURCE_BYTES, MetadataError};
 use crate::onvif::wire::{
     PullPointSubscription, parse_pull_point_subscription, require_relates_to,
 };
+use crate::retained_source::RetainedSite;
 use crate::{ReferenceDeployment, ReplayAdmission, ReplayCx};
 
 /// Additive canonical raw Create-response format. Existing successful response bytes are frozen.
@@ -70,22 +72,31 @@ impl RetainedCreateOutcome {
         expected_root: Option<ContentDigest>,
         cx: &ReplayCx<G>,
     ) -> Result<Self, MetadataError> {
+        Self::open_at(
+            RetainedSite::Writer(deployment),
+            identity,
+            expected_root,
+            cx,
+        )
+    }
+
+    pub(super) fn open_at<G: ReplayAdmission>(
+        deployment: RetainedSite<'_, '_>,
+        identity: ContentDigest,
+        expected_root: Option<ContentDigest>,
+        cx: &ReplayCx<G>,
+    ) -> Result<Self, MetadataError> {
         let (encoded, root) = read_record(deployment, identity, false, expected_root, cx)?;
         let record = decode(&encoded)?;
-        let intent = RetainedCreateIntent::open(deployment, record.intent, None, cx)?;
+        let intent = RetainedCreateIntent::open_at(deployment, record.intent, None, cx)?;
         let manifest = manifest(identity, &record, &intent)?;
         verify_manifest(deployment, identity, false, &manifest, root, cx)?;
-        let source = metadata::read(deployment, record.source, record.source_bytes, cx)?;
+        let source = custody::read(deployment, record.source, record.source_bytes, cx)?;
         let receive_interval = validate(&intent, &record, &source)?;
         let mut binding = intent.binding().source.clone();
         binding.receive_interval = receive_interval;
-        let anchor = metadata::check_publication(
-            deployment,
-            &slot(identity, false)?,
-            &manifest,
-            &binding,
-            cx,
-        )?;
+        let anchor =
+            custody::publication(deployment, &slot(identity, false)?, &manifest, &binding, cx)?;
         finish_read(deployment, &slot(identity, false)?, cx)?;
         let subscription = scoped_subscription(&intent, &record, &source);
         Ok(Self {

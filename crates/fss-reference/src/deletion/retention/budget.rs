@@ -13,8 +13,8 @@ use fss_core::{CanonicalDecoder, CanonicalEncoder, ContentDigest, DigestAlgorith
 
 use super::{
     DeletionError, DeletionPlan, DeletionScope, MAX_BLOCKER_TEXT_BYTES, MAX_RETENTION_BLOCKERS,
-    ReferenceDeployment, ReplayCx, RetentionAssessment, RetentionCandidate, RetentionDisposition,
-    RetentionPlan, RetentionSelection, SelectionVersion, cohort_checkpoint,
+    ReplayCx, RetentionAssessment, RetentionCandidate, RetentionDisposition, RetentionPlan,
+    RetentionSelection, SelectionVersion, cohort_checkpoint,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -250,7 +250,7 @@ pub(super) fn without_closure(
 }
 
 pub(super) fn plan(
-    deployment: &ReferenceDeployment,
+    deployment: super::super::inspection::Preparation<'_, '_>,
     mut assessment: RetentionAssessment,
     holds: &super::super::holds::HoldIndex,
     universe: &super::super::walk::Universe,
@@ -278,15 +278,15 @@ pub(super) fn plan(
     }
 
     cohort_checkpoint(cx)?;
-    let protection = holds.protection(universe, deployment, cx)?;
+    let protection = holds.protection_at(universe, deployment, cx)?;
     assessment.held_closures = protection.len();
     let mut evaluate = |selection: &RetentionSelection| -> Result<DeletionPlan, DeletionError> {
         cohort_checkpoint(cx)?;
         assessment.closure_evaluations += 1;
-        let plan = universe.plan(deployment, &DeletionScope::Retention(selection.clone()))?;
+        let plan = universe.plan_at(deployment, &DeletionScope::Retention(selection.clone()))?;
         assessment.closure_scanned_objects = plan.scanned_objects;
         assessment.closure_scanned_bytes = plan.scanned_bytes;
-        super::super::commit::admit_plan(deployment, protection.protect(plan, cx)?, cx)
+        super::super::commit::admit_plan_at(deployment, protection.protect(plan, cx)?, cx)
     };
     let mut selected = BTreeSet::new();
     let mut total_blockers = 0;

@@ -55,7 +55,10 @@ use crate::reference_deployment::{
 };
 use crate::{ReferenceDeployment, ReplayCx};
 
+mod inventory;
 mod observer;
+use super::inspection::Preparation;
+use inventory::Inventory;
 pub(super) use observer::revalidate_journal;
 
 /// Families whose batches are authority history: kept, never deleted, never a source of keys.
@@ -320,7 +323,7 @@ enum UnheldAudit {
 }
 
 fn unheld_audit_record(
-    deployment: &ReferenceDeployment,
+    deployment: &dyn crate::RetainedSource,
     index: &DeletionIndex,
     bytes: &[u8],
     digest: ContentDigest,
@@ -369,9 +372,16 @@ impl Universe {
         index: &DeletionIndex,
         cx: &ReplayCx,
     ) -> Result<Self, DeletionError> {
+        Self::scan_at(Preparation::Writer(deployment), index, cx)
+    }
+
+    pub(super) fn scan_at(
+        owner: Preparation<'_, '_>,
+        index: &DeletionIndex,
+        cx: &ReplayCx,
+    ) -> Result<Self, DeletionError> {
+        let deployment = owner.source();
         let ledger = deployment.ledger();
-        let publisher = deployment.publisher();
-        let spool = publisher.spool();
         let batches: &[EvidenceDeltaBatch] = ledger.batches();
 
         let mut units: Vec<Unit> = Vec::new();
@@ -445,24 +455,17 @@ impl Universe {
                 slot: None,
             });
         }
-        let mut broken_slots: Vec<String> = publisher
-            .broken_slots()
-            .map(|slot| slot.as_str().to_owned())
-            .collect();
+        checkpoint(cx, STAGE_DELETION_SCAN)?;
+        let mut inventory = Inventory::open(owner)?;
+        let observed = inventory.take_observation();
+        let mut broken_slots = inventory.broken;
         broken_slots.sort();
-        let mut visible: Vec<(SlotName, ContentDigest)> = publisher
-            .visible_roots()
-            .map(|root| (root.slot.clone(), root.root))
-            .collect();
+        let mut visible = inventory.visible;
         visible.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
-        for (slot, root) in visible {
+        for (slot, root, mut direct) in visible {
             if index.unit_deleted(&format!("slot:{}", slot.as_str())) {
                 continue;
             }
-            let mut direct: BTreeSet<ContentDigest> = publisher
-                .root_children(&slot)
-                .map(|children| children.iter().copied().collect())
-                .unwrap_or_default();
             direct.insert(root);
             units.push(Unit {
                 id: format!("slot:{}", slot.as_str()),
@@ -506,7 +509,7 @@ impl Universe {
             if imports.contains_key(&identity) {
                 return Err(DeletionError::RecordMismatch);
             }
-            let admitted = super::rtp::inspect(deployment, identity, cx)?;
+            let admitted = super::rtp::inspect(owner, identity, cx)?;
             let seeds = units
                 .iter()
                 .enumerate()
@@ -532,7 +535,7 @@ impl Universe {
             if imports.contains_key(&identity) {
                 return Err(DeletionError::RecordMismatch);
             }
-            let admitted = super::onvif::inspect(deployment, identity, cx)?;
+            let admitted = super::onvif::inspect(owner, identity, cx)?;
             let seeds: Vec<_> = units
                 .iter()
                 .enumerate()
@@ -546,7 +549,7 @@ impl Universe {
         }
 
         // Candidate universe of embedded references.
-        let spool_digests: Vec<ContentDigest> = spool.digests().collect();
+        let spool_digests = inventory.objects;
         let mut universe: HashSet<[u8; 32]> = HashSet::new();
         for digest in spool_digests
             .iter()
@@ -603,7 +606,7 @@ impl Universe {
             // Unreadable bytes have unknown references, not an empty reference set. Even an
             // apparently unrelated object may hold the only edge into this closure. Refuse the
             // scan with its custody error rather than authorize a smaller, incomplete deletion.
-            let bytes = spool.read(*digest)?;
+            let bytes = owner.read(*digest)?;
             if let Some((unit, batch, delta)) = declarations.remove(digest) {
                 let event =
                     crate::observer_cognition::retained::RetainedObserverEvent::verified_payload(
@@ -702,7 +705,7 @@ impl Universe {
                     })?;
             }
             checkpoint(cx, STAGE_DELETION_SCAN)?;
-            let bytes = spool.read_bounded(digest, super::MAX_DELETION_RECORD_BYTES)?;
+            let bytes = owner.bounded(digest, super::MAX_DELETION_RECORD_BYTES)?;
             match unheld_audit_record(deployment, index, &bytes, digest)? {
                 UnheldAudit::Plan(plan) => {
                     proposed_plans.insert(digest, *plan);
@@ -748,11 +751,8 @@ impl Universe {
             .filter(|digest| !holders.contains_key(digest) && !records.contains(digest))
             .copied()
             .collect();
-        let staging = spool
-            .orphaned_staging()
-            .fold((0_u64, 0_u64), |(n, b), orphan| {
-                (n.saturating_add(1), b.saturating_add(orphan.bytes))
-            });
+        Inventory::verify(owner, observed.as_deref())?;
+        let staging = inventory.staging;
         let current = ledger
             .current()
             .objects
@@ -773,7 +773,7 @@ impl Universe {
         Ok(Self {
             site_lineage: deployment.site_lineage().to_owned(),
             anchor: ledger.current().anchor.clone(),
-            effect_journal_root: deployment.effects().last_root(),
+            effect_journal_root: inventory.journal,
             units,
             observers,
             observer_journal: observer::Journal::read(deployment, cx)?,
@@ -800,8 +800,8 @@ impl Universe {
             current,
             events,
             batch_digests: batches.iter().map(|batch| batch.batch_digest).collect(),
-            operations: deployment.effects().operations().cloned().collect(),
-            batch_entries_max: deployment.limits().batch_entries_max,
+            operations: inventory.operations,
+            batch_entries_max: inventory.batch_limit,
             sensors: OnceCell::new(),
             event_reach: OnceCell::new(),
         })
@@ -880,7 +880,7 @@ impl Universe {
             .map(|import| DeletionScope::Import(*import))
             .collect();
         scopes.extend(
-            self.sensor_members(deployment)
+            self.sensor_members(Preparation::Writer(deployment))
                 .0
                 .keys()
                 .map(|sensor| DeletionScope::Sensor(sensor.clone())),
@@ -894,7 +894,7 @@ impl Universe {
         scopes
     }
 
-    fn sensor_members(&self, deployment: &ReferenceDeployment) -> &SensorMembers {
+    fn sensor_members(&self, owner: Preparation<'_, '_>) -> &SensorMembers {
         self.sensors.get_or_init(|| {
             let mut sensors: BTreeMap<SensorId, BTreeSet<ContentDigest>> = BTreeMap::new();
             let mut unresolved = Vec::new();
@@ -908,7 +908,7 @@ impl Universe {
                             .get(import)
                             .map(|metadata| BTreeSet::from([metadata.sensor.clone()]))
                     })
-                    .or_else(|| import_sensors(deployment, *import));
+                    .or_else(|| import_sensors(owner, *import));
                 match named {
                     Some(named) => {
                         for sensor in named {
@@ -943,7 +943,7 @@ impl Universe {
     /// Member imports of `scope` (strictly ascending) and the membership blockers.
     fn members(
         &self,
-        deployment: &ReferenceDeployment,
+        owner: Preparation<'_, '_>,
         scope: &DeletionScope,
     ) -> Result<(Vec<ContentDigest>, Vec<Finding>), DeletionError> {
         let empty = || DeletionError::ScopeEmpty(scope.text());
@@ -955,7 +955,7 @@ impl Universe {
                 Ok((vec![*import], Vec::new()))
             }
             DeletionScope::Sensor(sensor) => {
-                let (sensors, unresolved) = self.sensor_members(deployment);
+                let (sensors, unresolved) = self.sensor_members(owner);
                 let members: Vec<ContentDigest> = sensors
                     .get(sensor)
                     .map(|set| set.iter().copied().collect())
@@ -1141,7 +1141,16 @@ impl Universe {
         deployment: &ReferenceDeployment,
         scope: &DeletionScope,
     ) -> Result<DeletionPlan, DeletionError> {
-        let (imports, membership_blockers) = self.members(deployment, scope)?;
+        self.plan_at(Preparation::Writer(deployment), scope)
+    }
+
+    pub(super) fn plan_at(
+        &self,
+        owner: Preparation<'_, '_>,
+        scope: &DeletionScope,
+    ) -> Result<DeletionPlan, DeletionError> {
+        let deployment = owner.source();
+        let (imports, membership_blockers) = self.members(owner, scope)?;
         let Closure { via, keys } = match scope {
             DeletionScope::ReviewExpiry(selection) => self.review_closure(selection)?,
             _ => self.closure(&imports),
@@ -1476,7 +1485,7 @@ impl Universe {
                 .get(&revision.object_id)
                 .map_or(0, |(generation, _, _, _, _)| *generation);
             events.insert(revision.object_id.clone(), latest);
-            let Some(hypothesis) = read_event(deployment, revision.root) else {
+            let Some(hypothesis) = read_event(owner, revision.root) else {
                 continue;
             };
             for operation in &self.operations {
@@ -1631,14 +1640,11 @@ impl Universe {
 
 /// Sensors named by the capsules of `import` (its `file_import` batches), or `None` when a
 /// capsule cannot be read or does not hash to its identity.
-fn import_sensors(
-    deployment: &ReferenceDeployment,
-    import: ContentDigest,
-) -> Option<BTreeSet<SensorId>> {
+fn import_sensors(owner: Preparation<'_, '_>, import: ContentDigest) -> Option<BTreeSet<SensorId>> {
     let prefix = format!("{IMPORT_BATCH_PREFIX}{}:", hex(import));
-    let spool = deployment.publisher().spool();
     let mut sensors = BTreeSet::new();
-    for batch in deployment
+    for batch in owner
+        .source()
         .ledger()
         .batches()
         .iter()
@@ -1649,7 +1655,7 @@ fn import_sensors(
             .iter()
             .filter(|delta| delta.family == FAMILY_SENSOR_CAPSULE)
         {
-            let bytes = spool.read(delta.payload_digest).ok()?;
+            let bytes = owner.read(delta.payload_digest).ok()?;
             if ContentDigest::sha256(&bytes) != delta.payload_digest {
                 return None;
             }
@@ -1660,11 +1666,10 @@ fn import_sensors(
 }
 
 /// The retained event revision behind `root` (a manifest whose metadata is the event bytes).
-fn read_event(deployment: &ReferenceDeployment, root: ContentDigest) -> Option<EventHypothesis> {
-    let spool = deployment.publisher().spool();
-    let manifest = ObjectManifest::from_canonical_bytes(&spool.read(root).ok()?).ok()?;
+fn read_event(owner: Preparation<'_, '_>, root: ContentDigest) -> Option<EventHypothesis> {
+    let manifest = ObjectManifest::from_canonical_bytes(&owner.read(root).ok()?).ok()?;
     let payload = manifest
         .metadata_digest()
         .or_else(|| manifest.children().first().copied())?;
-    EventHypothesis::from_canonical_bytes(&spool.read(payload).ok()?).ok()
+    EventHypothesis::from_canonical_bytes(&owner.read(payload).ok()?).ok()
 }

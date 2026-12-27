@@ -20,6 +20,7 @@ use super::{
 use crate::adapter_replay::ReplayAdmission;
 use crate::deletion::DeletionIndex;
 use crate::onvif::metadata::{self, MAX_HISTORY_BATCHES, MetadataError};
+use crate::retained_source::RetainedSite;
 use crate::{ReferenceDeployment, ReplayCx};
 
 /// Maximum number of verified control records returned by one complete scan.
@@ -187,7 +188,13 @@ pub(super) fn list_cleanup_control<G: ReplayAdmission>(
             continue;
         }
         metadata::checkpoint(cx, "onvif_control:cleanup_catalog_record")?;
-        let (encoded, _) = match read_record(deployment, identity, false, Some(root), cx) {
+        let (encoded, _) = match read_record(
+            RetainedSite::Writer(deployment),
+            identity,
+            false,
+            Some(root),
+            cx,
+        ) {
             Ok(value) => value,
             Err(MetadataError::EvidenceDeleted { .. }) => continue,
             Err(error) => return Err(error),
@@ -209,11 +216,12 @@ pub(super) fn list_cleanup_control<G: ReplayAdmission>(
                     return Err(MetadataError::Custody);
                 }
                 let intent = d.digest()?;
-                let (parent, _) = match read_record(deployment, intent, false, None, cx) {
-                    Ok(value) => value,
-                    Err(MetadataError::EvidenceDeleted { .. }) => continue,
-                    Err(error) => return Err(error),
-                };
+                let (parent, _) =
+                    match read_record(RetainedSite::Writer(deployment), intent, false, None, cx) {
+                        Ok(value) => value,
+                        Err(MetadataError::EvidenceDeleted { .. }) => continue,
+                        Err(error) => return Err(error),
+                    };
                 let mut p = CanonicalDecoder::new(&parent);
                 if p.text()? != UNSUBSCRIBE_INTENT_DOMAIN || p.text()? != PARSER_GENERATION {
                     return Err(MetadataError::Custody);
@@ -260,7 +268,13 @@ fn describe<G: ReplayAdmission>(
             authority_sequence: intent.authority_anchor().commit_sequence,
         }
     } else {
-        let (encoded, _) = read_record(deployment, identity, false, Some(root), cx)?;
+        let (encoded, _) = read_record(
+            RetainedSite::Writer(deployment),
+            identity,
+            false,
+            Some(root),
+            cx,
+        )?;
         let mut decoder = CanonicalDecoder::new(&encoded);
         match decoder.text()? {
             CREATE_OUTCOME_DOMAIN => {

@@ -106,21 +106,49 @@ pub(super) fn build(
     digest: ContentDigest,
     cx: &ReplayCx,
 ) -> Result<Vec<PlannedBatch>, DeletionError> {
+    build_at(
+        super::super::inspection::Preparation::Writer(deployment),
+        plan,
+        digest,
+        cx,
+    )
+}
+
+pub(super) fn build_at(
+    owner: super::super::inspection::Preparation<'_, '_>,
+    plan: &DeletionPlan,
+    digest: ContentDigest,
+    cx: &ReplayCx,
+) -> Result<Vec<PlannedBatch>, DeletionError> {
+    use super::super::inspection::Preparation;
     checkpoint(cx, PREFLIGHT)?;
     let bytes = plan.canonical_bytes()?;
     if ContentDigest::sha256(&bytes) != digest {
         return Err(DeletionError::RecordMismatch);
     }
-    let limits = deployment.limits();
+    // The reader admits only a standard V1 layout, checked by exact digest
+    // before the dependency walk. A custom writer retains its own limits.
+    let defaults;
+    let (limits, object_max) = match owner {
+        Preparation::Writer(site) => (
+            site.limits(),
+            site.publisher().spool().limits().max_object_bytes,
+        ),
+        Preparation::Retained(_) => {
+            defaults = crate::reference_deployment::DeploymentLimits::standard();
+            (
+                &defaults,
+                defaults.to_publication_limits().spool.max_object_bytes,
+            )
+        }
+    };
     let entries = limits.batch_entries_max;
     // Completion is one delta but carries both the plan and the completion object.
     if entries < 2 {
         return Err(bound("batch_entries_max"));
     }
     let record_max = limits.journal_record_max_bytes as usize;
-    let object_max = limits
-        .spool_object_max_bytes
-        .min(deployment.publisher().spool().limits().max_object_bytes as u64);
+    let object_max = limits.spool_object_max_bytes.min(object_max as u64);
     let completion_bytes = DeletionCompletion::of(plan)?.canonical_bytes()?;
     if bytes.len() as u64 > object_max || completion_bytes.len() as u64 > object_max {
         return Err(bound("spool_object_max_bytes"));

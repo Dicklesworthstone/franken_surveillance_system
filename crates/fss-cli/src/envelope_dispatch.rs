@@ -283,9 +283,20 @@ impl RequestEnvelopeSpec {
     ) -> Self {
         let view = AgentView::from_id(operation.default_view()).unwrap_or(AgentView::Brief);
         let payload_json = payload_json.into();
+        let mut idempotency_key = operation
+            .effectful()
+            .then(|| format!("idem:{}:default", operation.name()));
         let selected = operations::schemas(operation).and_then(|_| {
             let value = fss_core::json_input::parse(&payload_json).ok()?;
-            operations::requested_grants(operation, value.object()?)
+            let payload = value.object()?;
+            let grants = operations::requested_grants(operation, payload)?;
+            if operation == AgentOperation::Commit {
+                idempotency_key = parse_ops_intent_json(payload, true)
+                    .ok()
+                    .and_then(|(intent, approval)| intent.approved_key(approval?))
+                    .map(|digest| digest.to_text());
+            }
+            Some(grants)
         });
         let (contract_basis, requested_capabilities) = match selected {
             Some(grants) => (operational_contract_basis(), grants),
@@ -323,9 +334,7 @@ impl RequestEnvelopeSpec {
                 allowed_domains: vec!["metadata".to_owned()],
                 redacted_domains: vec!["media-payloads".to_owned()],
             },
-            idempotency_key: operation
-                .effectful()
-                .then(|| format!("idem:{}:default", operation.name())),
+            idempotency_key,
             continuation: None,
             expected_decision_fingerprint: None,
             max_hydration_level: HydrationLevel::H1,

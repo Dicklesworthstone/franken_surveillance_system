@@ -10,11 +10,13 @@ use super::{
     },
     replay::{ReplayedNal, RtpReplayConfig},
 };
+use crate::ingest::FileIngestError;
 use crate::ingest::rtp_continuity::{
     RtpContinuityError, RtpContinuityPolicy, RtpContinuityReport, RtpContinuityScope,
     judge_recording,
 };
-use crate::{ReferenceDeployment, ReplayCx};
+use crate::retained_source::RetainedSite;
+use crate::{ReferenceDeployment, ReplayCx, RetainedSource};
 use fss_core::{
     BatchId, CanonicalDecoder, CanonicalEncode, CaptureInterval, ContentDigest, DigestAlgorithm,
     EvidenceDelta, LedgerAnchor, ObjectId, Plane, SensorId, StreamId, TimestampNs,
@@ -188,7 +190,25 @@ pub fn inspect_rtp_import(
     cx: &ReplayCx,
     deployment: &ReferenceDeployment,
 ) -> Result<RecoveredRtpImport> {
-    Ok(inspect_with_nals(root, ingress, policy, cx, deployment)?.0)
+    inspect_at(root, ingress, policy, cx, RetainedSite::Writer(deployment))
+}
+
+pub(crate) fn inspect_at(
+    root: ContentDigest,
+    ingress: u128,
+    policy: RtpRecoveryPolicy,
+    cx: &ReplayCx,
+    site: RetainedSite<'_, '_>,
+) -> Result<RecoveredRtpImport> {
+    Ok(inspect_with_nals(root, ingress, policy, cx, site)?.0)
+}
+
+fn retained_error(error: FileIngestError) -> RtpImportError {
+    match error {
+        FileIngestError::CancellationRequested { .. } => RtpImportError::Cancelled,
+        FileIngestError::RetainedReadLimit => RtpImportError::Limit,
+        _ => RtpImportError::Binding,
+    }
 }
 
 fn inspect_with_nals(
@@ -196,42 +216,67 @@ fn inspect_with_nals(
     ingress: u128,
     policy: RtpRecoveryPolicy,
     cx: &ReplayCx,
-    deployment: &ReferenceDeployment,
+    site: RetainedSite<'_, '_>,
 ) -> Result<(RecoveredRtpImport, Vec<ReplayedNal>)> {
     checkpoint(cx)?;
     policy.validate()?;
     if ingress == 0 || root.algorithm() != DigestAlgorithm::Sha256 {
         return Err(RtpImportError::Binding);
     }
-    let p = deployment.publisher();
-    if p.is_poisoned() {
-        return Err(RtpImportError::Binding);
-    }
-    let reservation = p.spool().limits().max_object_bytes;
+    let deployment = site.source();
+    let reservation = match site {
+        RetainedSite::Writer(writer) => {
+            let p = writer.publisher();
+            if p.is_poisoned() {
+                return Err(RtpImportError::Binding);
+            }
+            p.spool().limits().max_object_bytes
+        }
+        // The same immutable owner meters each read and final revalidation.
+        RetainedSite::Retained(_) => policy.max_object_bytes,
+    };
     if reservation > policy.max_object_bytes {
         return Err(RtpImportError::Limit);
     }
     let mut remaining = policy.max_read_bytes;
     let mut read = |digest: ContentDigest| -> Result<Vec<u8>> {
         checkpoint(cx)?;
-        if digest.algorithm() != DigestAlgorithm::Sha256 || p.tombstones().any(|d| *d == digest) {
+        if digest.algorithm() != DigestAlgorithm::Sha256 {
             return Err(RtpImportError::Binding);
         }
         if remaining < reservation as u64 {
             return Err(RtpImportError::Limit);
         }
-        let bytes = p.spool().read(digest)?;
+        let bytes = match site {
+            RetainedSite::Writer(writer) => {
+                let p = writer.publisher();
+                if p.is_tombstoned(digest) {
+                    return Err(RtpImportError::Binding);
+                }
+                p.spool().read(digest)?
+            }
+            RetainedSite::Retained(view) => view
+                .read_object_bounded(digest, reservation)
+                .map_err(retained_error)?,
+        };
         remaining = remaining
             .checked_sub(bytes.len() as u64)
             .ok_or(RtpImportError::Limit)?;
         Ok(bytes)
     };
-    let deletions = super::lifecycle::read_index_with(deployment, &mut read)?;
+    let deletions = match site {
+        RetainedSite::Writer(writer) => {
+            std::borrow::Cow::Owned(super::lifecycle::read_index_with(writer, &mut read)?)
+        }
+        RetainedSite::Retained(view) => std::borrow::Cow::Borrowed(&view.snapshot().deletions),
+    };
     super::lifecycle::refuse_deleted(&deletions, root, root)?;
     let slot = root_slot(root)?;
-    if !p
-        .root(&slot)
-        .is_some_and(|r| r.root == root && r.state == LocalPublicationState::Durable)
+    if let RetainedSite::Writer(writer) = site
+        && !writer
+            .publisher()
+            .root(&slot)
+            .is_some_and(|r| r.root == root && r.state == LocalPublicationState::Durable)
     {
         return Err(RtpImportError::Binding);
     }
@@ -245,6 +290,9 @@ fn inspect_with_nals(
     if manifest.root() != root || manifest.kind() != MANIFEST_KIND {
         return Err(RtpImportError::Binding);
     }
+    deployment
+        .check_publication(&slot, root, manifest.children().len())
+        .map_err(retained_error)?;
     let metadata = manifest.metadata_digest().ok_or(RtpImportError::Binding)?;
     let report_bytes = checked_read(metadata)?;
     let recipe = decode_recipe(&report_bytes, ingress, policy)?;
@@ -325,8 +373,14 @@ pub fn inspect_rtp_continuity(
 ) -> std::result::Result<(RecoveredRtpImport, RtpContinuityReport), RtpContinuityError> {
     use fss_core::{DeviceId, SourceId};
 
-    let (retained, nals) = inspect_with_nals(root, 1, recovery_policy, cx, deployment)
-        .map_err(|err| RtpContinuityError::Custody(Box::new(err)))?;
+    let (retained, nals) = inspect_with_nals(
+        root,
+        1,
+        recovery_policy,
+        cx,
+        RetainedSite::Writer(deployment),
+    )
+    .map_err(|err| RtpContinuityError::Custody(Box::new(err)))?;
     let RtpRecoveryState::Complete { anchor } = retained.state() else {
         return Err(RtpContinuityError::IncompleteImport);
     };
@@ -554,7 +608,7 @@ fn ledger_state(
     metadata: ContentDigest,
     report: &RtpImportReport,
     scope: &RtpImportScope,
-    dep: &ReferenceDeployment,
+    dep: &dyn RetainedSource,
 ) -> Result<RtpRecoveryState> {
     let hex = root_hex(root);
     let validity = CaptureInterval::new(TimestampNs(0), scope.receive_time)?;
@@ -566,6 +620,8 @@ fn ledger_state(
             pending = true;
             continue;
         };
+        dep.check_recorded_completion(batch.new_anchor.commit_sequence)
+            .map_err(retained_error)?;
         let mut deltas = Vec::new();
         let mut children = Vec::new();
         for nal in group {
@@ -594,6 +650,8 @@ fn ledger_state(
     }
     let id = BatchId::parse(format!("batch:rtp:{hex}"))?;
     if let Some(batch) = dep.ledger().batches().iter().find(|b| b.batch_id == id) {
+        dep.check_recorded_completion(batch.new_anchor.commit_sequence)
+            .map_err(retained_error)?;
         let expected = EvidenceDelta {
             delta_id: format!("delta:rtp:{hex}"),
             family: "rtpdump_import".into(),

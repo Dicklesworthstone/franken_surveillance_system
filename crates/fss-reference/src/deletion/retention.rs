@@ -700,15 +700,34 @@ fn assess_age_retention_with_metadata_limit(
     cx: &ReplayCx,
     maximum_metadata_bytes: u64,
 ) -> Result<RetentionAssessment, DeletionError> {
+    assess_source_age(
+        super::inspection::Preparation::Writer(deployment),
+        request,
+        cx,
+        maximum_metadata_bytes,
+    )
+}
+
+fn assess_source_age(
+    owner: super::inspection::Preparation<'_, '_>,
+    request: &RetentionRequest,
+    cx: &ReplayCx,
+    maximum_metadata_bytes: u64,
+) -> Result<RetentionAssessment, DeletionError> {
+    use super::inspection::Preparation;
+    let deployment = owner.source();
     let maximum_metadata_bytes = maximum_metadata_bytes.min(MAX_RETENTION_METADATA_BYTES);
     checkpoint(cx)?;
     if cx.root_dir() != deployment.root() {
         return Err(DeletionError::RecordMismatch);
     }
     if request.policy.is_some() {
-        policy::validate_current_request(deployment, request, cx)?;
+        let Preparation::Writer(writer) = owner else {
+            return Err(DeletionError::RecordMismatch);
+        };
+        policy::validate_current_request(writer, request, cx)?;
     }
-    let deletions = DeletionIndex::read(deployment)?;
+    let deletions = owner.deletions()?;
     let mut usage = Usage::default();
     let mut inventory: BTreeMap<ContentDigest, Vec<usize>> = BTreeMap::new();
     let mut complete = BTreeSet::new();
@@ -813,23 +832,38 @@ fn assess_age_retention_with_metadata_limit(
                     maximum_metadata_bytes,
                     MAX_RETENTION_CAPSULE_BYTES,
                 )?;
-                let bytes = deployment
-                    .publisher()
-                    .spool()
-                    .read_bounded(delta.payload_digest, capsule_allowance)
-                    .map_err(|error| {
-                        if exceeds_metadata_allowance(
-                            &error,
-                            capsule_allowance,
-                            MAX_RETENTION_CAPSULE_BYTES,
-                        ) {
-                            DeletionError::Bound {
-                                limit: "retention_metadata_bytes",
+                let bytes = match owner {
+                    Preparation::Writer(deployment) => deployment
+                        .publisher()
+                        .spool()
+                        .read_bounded(delta.payload_digest, capsule_allowance)
+                        .map_err(|error| {
+                            if exceeds_metadata_allowance(
+                                &error,
+                                capsule_allowance,
+                                MAX_RETENTION_CAPSULE_BYTES,
+                            ) {
+                                DeletionError::Bound {
+                                    limit: "retention_metadata_bytes",
+                                }
+                            } else {
+                                DeletionError::from(error)
                             }
-                        } else {
-                            DeletionError::from(error)
-                        }
-                    })?;
+                        })?,
+                    Preparation::Retained(_) => deployment
+                        .read_object_bounded(delta.payload_digest, capsule_allowance)
+                        .map_err(|err| match err {
+                            FileIngestError::RetainedReadLimit => DeletionError::Bound {
+                                limit: "retention_metadata_bytes",
+                            },
+                            FileIngestError::CancellationRequested { .. } => {
+                                DeletionError::Cancelled {
+                                    stage: STAGE_RETENTION_READ,
+                                }
+                            }
+                            _ => DeletionError::RecordMismatch,
+                        })?,
+                };
                 charge(
                     &mut usage.bytes,
                     bytes.len() as u64,
@@ -1002,7 +1036,15 @@ pub fn plan_retention(
         &mut universe,
         cx,
         |_, plan| matches!(&plan.scope, DeletionScope::Retention(selection) if selection.request() == request),
-        |universe| plan_scanned(deployment, assessment.clone(), &holds, universe, cx),
+        |universe| {
+            plan_scanned(
+                super::inspection::Preparation::Writer(deployment),
+                assessment.clone(),
+                &holds,
+                universe,
+                cx,
+            )
+        },
     )
 }
 
@@ -1026,7 +1068,7 @@ fn without_closure(
 /// The exact selector and admission rules over one already scanned, provisional universe.
 /// Metadata inventory and hold records are read once by the owning request, not once per retry.
 fn plan_scanned(
-    deployment: &ReferenceDeployment,
+    deployment: super::inspection::Preparation<'_, '_>,
     mut assessment: RetentionAssessment,
     holds: &super::holds::HoldIndex,
     universe: &super::walk::Universe,
@@ -1036,16 +1078,16 @@ fn plan_scanned(
         return budget::plan(deployment, assessment, holds, universe, cx);
     }
     let request = assessment.selection.request.clone();
-    let protection = holds.protection(universe, deployment, cx)?;
+    let protection = holds.protection_at(universe, deployment, cx)?;
     assessment.held_closures = protection.len();
     let mut evaluate = |selection: &RetentionSelection| -> Result<DeletionPlan, DeletionError> {
         cohort_checkpoint(cx)?;
         assessment.closure_evaluations += 1;
-        let plan = universe.plan(deployment, &DeletionScope::Retention(selection.clone()))?;
+        let plan = universe.plan_at(deployment, &DeletionScope::Retention(selection.clone()))?;
         assessment.closure_scanned_objects = plan.scanned_objects;
         assessment.closure_scanned_bytes = plan.scanned_bytes;
         let plan = protection.protect(plan, cx)?;
-        super::commit::admit_plan(deployment, plan, cx)
+        super::commit::admit_plan_at(deployment, plan, cx)
     };
     let whole = evaluate(&assessment.selection)?;
     if whole.blockers.is_empty() {

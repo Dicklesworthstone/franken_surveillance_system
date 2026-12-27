@@ -34,7 +34,7 @@ struct Outcome {
 
 impl Journal {
     pub(super) fn read(
-        deployment: &ReferenceDeployment,
+        deployment: &dyn crate::RetainedSource,
         cx: &ReplayCx,
     ) -> Result<Self, DeletionError> {
         let check = || checkpoint(cx, STAGE_DELETION_OBSERVER);

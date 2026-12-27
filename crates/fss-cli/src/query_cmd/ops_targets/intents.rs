@@ -29,16 +29,13 @@ use fss_ipc::{
     IpcResponse, RetainedControlProgress, deployment_root_digest,
 };
 use fss_reference::agent_orient::{OrientLimits, read_deployment_cancellable};
-use fss_reference::deletion::holds::{
-    HoldError, HoldOutcome, HoldRequest, HoldState, commit_hold, preview_hold,
-};
-use fss_reference::deletion::retention::policy::{
-    PolicyChangeRequest, PolicyError, PolicyOutcome, commit_policy_change, preview_policy_change,
-};
+use fss_reference::deletion::holds::{HoldError, HoldOutcome, HoldRequest, HoldState};
+use fss_reference::deletion::inspection::{RetentionIntent, RetentionRequestOwner};
+use fss_reference::deletion::retention::policy::{PolicyChangeRequest, PolicyError, PolicyOutcome};
 use fss_reference::ingest::privacy_mask::{
-    MaskDeclarationStatus, PrivacyMaskError, PrivacyMaskPolicy, declare_mask, preview_mask,
+    MaskDeclarationStatus, PrivacyMaskError, PrivacyMaskPolicy, quote_retained_mask,
 };
-use fss_reference::{ADP_REPLAY_ROW_ID, ReferenceDeployment, ReplayCx};
+use fss_reference::{ADP_REPLAY_ROW_ID, ReplayCx, RetainedSource};
 
 use super::{
     CAP_AGENT_PLAN_COMMIT, CAP_AGENT_PLAN_PREPARE, CAP_OBSERVE_STATUS, CAP_RETENTION_COMMIT,
@@ -682,7 +679,7 @@ fn run_intent<'a>(
             sensor,
             resolution,
             rectangles,
-        } => run_privacy_mask(&ctx, sensor, *resolution, rectangles)?,
+        } => run_privacy_mask(&ctx, sensor, *resolution, rectangles, cancelled)?,
         OpsIntentKind::EvidenceHold {
             action,
             hold_id,
@@ -698,6 +695,7 @@ fn run_intent<'a>(
             reason,
             *until_ns,
             *attested_now_ns,
+            cancelled,
         )?,
         OpsIntentKind::RetentionPolicy {
             sensor,
@@ -716,6 +714,7 @@ fn run_intent<'a>(
             *expected_policy,
             *attested_now_ns,
             reason,
+            cancelled,
         )?,
         OpsIntentKind::CameraSupervision {
             op,
@@ -777,6 +776,22 @@ fn run_intent<'a>(
 }
 
 impl OpsIntentKind {
+    /// The same operation identity used in the preview and commit
+    /// receipts. Derivation grants no authority to submit the request.
+    pub(crate) fn approved_key(&self, approval: ContentDigest) -> Option<ContentDigest> {
+        let (domain, subject) = match self {
+            Self::PrivacyMask { sensor, .. } => (INTENT_PRIVACY_MASK_DOMAIN, sensor.as_str()),
+            Self::EvidenceHold { hold_id, .. } => (INTENT_EVIDENCE_HOLD_DOMAIN, hold_id.as_str()),
+            Self::RetentionPolicy { sensor, .. } => {
+                (INTENT_RETENTION_POLICY_DOMAIN, sensor.as_str())
+            }
+            Self::CameraSupervision {
+                idempotency_key, ..
+            } => return *idempotency_key,
+        };
+        Some(idempotency_digest(domain, approval, subject))
+    }
+
     /// Returns the canonical `PlanIntentId` corresponding to this operational intent variant.
     #[must_use]
     pub const fn plan_intent_id(&self) -> PlanIntentId {
@@ -839,10 +854,13 @@ fn build_write_context(
         generation: 1,
     })
     .map_err(|_| OpsError::OperationFailed("failed to construct write authority".into()))?;
-    let cx =
-        ReplayCx::from_context_authority(&authority, ctx.root.to_path_buf()).map_err(|_| {
-            OpsError::OperationFailed("failed to construct write replay context".into())
-        })?;
+    let cx = ReplayCx::from_context_authority_existing(
+        &authority,
+        ctx.root
+            .canonicalize()
+            .map_err(|_| OpsError::OperationFailed("cannot resolve existing intent root".into()))?,
+    )
+    .map_err(|_| OpsError::OperationFailed("failed to construct write replay context".into()))?;
     Ok((authority, cx))
 }
 
@@ -860,26 +878,50 @@ fn run_privacy_mask(
     sensor: &SensorId,
     resolution: [u32; 2],
     rectangles: &[[u32; 4]],
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<IntentOutcome, OpsError> {
     let policy = PrivacyMaskPolicy::new(sensor.clone(), resolution, rectangles)
         .map_err(|err| OpsError::InvalidRequest(format!("invalid privacy mask policy: {err}")))?;
-    let (_, cx) = build_write_context(ctx, &[])?;
-    let mut deployment = ReferenceDeployment::open(ctx.root, ctx.site_lineage, &cx)
-        .map_err(|err| OpsError::OperationFailed(format!("failed to open deployment: {err}")))?;
-    let decl = match ctx.approval {
-        None => preview_mask(&deployment, &policy).map_err(|err| {
-            OpsError::OperationFailed(format!("privacy mask preview failed: {err}"))
-        })?,
-        Some(digest) => {
-            declare_mask(&mut deployment, &policy, digest, &cx).map_err(|err| match err {
-                PrivacyMaskError::StaleApproval(_) => OpsError::ApprovalMismatch(err.to_string()),
-                PrivacyMaskError::InvalidPolicy(_) => OpsError::InvalidRequest(err.to_string()),
-                other => OpsError::OperationFailed(format!("privacy mask commit failed: {other}")),
-            })?
-        }
+    let grant = if ctx.approval.is_some() {
+        CAP_AGENT_PLAN_COMMIT
+    } else {
+        CAP_AGENT_PLAN_PREPARE
     };
-    let anchor = deployment.current_anchor().clone();
+    let (_, cx) =
+        super::build_readonly_context(ctx.root, ctx.site_lineage, ctx.principal, &[grant])?;
+    let handle_error = |err: PrivacyMaskError| match err {
+        PrivacyMaskError::StaleApproval(_) => OpsError::ApprovalMismatch(err.to_string()),
+        PrivacyMaskError::InvalidPolicy(_) => OpsError::InvalidRequest(err.to_string()),
+        PrivacyMaskError::Cancelled => OpsError::Cancelled,
+        other => OpsError::OperationFailed(format!("privacy mask declaration failed: {other}")),
+    };
+    let result = (|| {
+        let source = super::open_readonly_source(ctx.root, &cx, cancelled)?;
+        if source.current_anchor() != ctx.anchor {
+            return Err(OpsError::OperationFailed(
+                "deployment changed during privacy mask admission".into(),
+            ));
+        }
+        let quote =
+            quote_retained_mask(&source, &policy, ctx.approval, cancelled).map_err(handle_error)?;
+        if ctx.approval.is_none() {
+            return Ok((quote.into_preview(), ctx.anchor.clone()));
+        }
+        if source.recorded_publication_refusal().is_some() {
+            return Err(OpsError::OperationFailed(
+                "Use the native privacy mask writer for this storage format. The reference writer is unavailable.".into()
+            ));
+        }
+        if cancelled() {
+            return Err(OpsError::Cancelled);
+        }
+        let (authority, writer) = build_write_context(ctx, &[CAP_AGENT_PLAN_COMMIT])?;
+        let result = quote.commit(&authority, &writer).map_err(handle_error);
+        writer.drain_and_finalize();
+        result
+    })();
     cx.drain_and_finalize();
+    let (decl, anchor) = result?;
     let idem = idempotency_digest(INTENT_PRIVACY_MASK_DOMAIN, decl.approval, sensor.as_str());
     let payload_json = object(&[
         ("intent", string("privacy-mask")),
@@ -940,6 +982,47 @@ fn run_privacy_mask(
     })
 }
 
+fn with_retention_owner<T>(
+    ctx: &IntentCtx<'_>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    evaluate: impl FnOnce(RetentionRequestOwner<'_, '_>) -> Result<T, OpsError>,
+) -> Result<T, OpsError> {
+    let (intent, caps) = match ctx.approval {
+        None => (
+            RetentionIntent::Preview,
+            [CAP_AGENT_PLAN_PREPARE, CAP_RETENTION_PREPARE],
+        ),
+        Some(digest) => (
+            RetentionIntent::Commit(digest),
+            [CAP_AGENT_PLAN_COMMIT, CAP_RETENTION_COMMIT],
+        ),
+    };
+    let (authority, cx) =
+        super::build_readonly_context(ctx.root, ctx.site_lineage, ctx.principal, &caps)?;
+    let result = (|| {
+        let source = super::open_readonly_source(ctx.root, &cx, cancelled)?;
+        if source.current_anchor() != ctx.anchor {
+            return Err(OpsError::OperationFailed(
+                "deployment changed during retention admission".into(),
+            ));
+        }
+        if ctx.approval.is_some() && source.recorded_publication_refusal().is_some() {
+            return Err(OpsError::OperationFailed(
+                "The reference retention writer is unavailable on this storage format.".into(),
+            ));
+        }
+        evaluate(RetentionRequestOwner {
+            source: &source,
+            authority: &authority,
+            cx: &cx,
+            intent,
+        })
+    })();
+    cx.drain_and_finalize();
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_evidence_hold(
     ctx: &IntentCtx<'_>,
     action: &str,
@@ -948,6 +1031,7 @@ fn run_evidence_hold(
     reason: &str,
     until_ns: Option<i128>,
     attested_now_ns: Option<(i128, i128)>,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<IntentOutcome, OpsError> {
     let state = match action {
         "place" => HoldState::Held,
@@ -988,31 +1072,17 @@ fn run_evidence_hold(
     request
         .validate()
         .map_err(|err| OpsError::InvalidRequest(format!("invalid hold request: {err}")))?;
-    let caps: &[&str] = if ctx.approval.is_some() {
-        &[CAP_RETENTION_PREPARE, CAP_RETENTION_COMMIT]
-    } else {
-        &[CAP_RETENTION_PREPARE]
-    };
-    let (authority, cx) = build_write_context(ctx, caps)?;
-    let mut deployment = ReferenceDeployment::open(ctx.root, ctx.site_lineage, &cx)
-        .map_err(|err| OpsError::OperationFailed(format!("failed to open deployment: {err}")))?;
-    let receipt = match ctx.approval {
-        None => preview_hold(&deployment, &request, &authority, &cx).map_err(|err| {
-            OpsError::OperationFailed(format!("evidence hold preview failed: {err}"))
-        })?,
-        Some(digest) => commit_hold(&mut deployment, &request, digest, &authority, &cx).map_err(
-            |err| match err {
-                HoldError::StaleApproval => {
-                    OpsError::ApprovalMismatch("evidence hold approval digest mismatch".into())
-                }
-                HoldError::Unauthorized => OpsError::CapabilityDenied(err.to_string()),
-                HoldError::InvalidRequest(_) => OpsError::InvalidRequest(err.to_string()),
-                other => OpsError::OperationFailed(format!("evidence hold commit failed: {other}")),
-            },
-        )?,
-    };
-    let anchor = deployment.current_anchor().clone();
-    cx.drain_and_finalize();
+    let (receipt, anchor) = with_retention_owner(ctx, cancelled, |owner| {
+        owner.hold(&request).map_err(|error| match error {
+            HoldError::StaleApproval => {
+                OpsError::ApprovalMismatch("hold approval digest mismatch".into())
+            }
+            HoldError::Unauthorized => OpsError::CapabilityDenied(error.to_string()),
+            HoldError::InvalidRequest(_) => OpsError::InvalidRequest(error.to_string()),
+            HoldError::Cancelled => OpsError::Cancelled,
+            other => OpsError::OperationFailed(format!("hold request failed: {other}")),
+        })
+    })?;
     let approval_out = receipt.record.approval();
     let idem = idempotency_digest(INTENT_EVIDENCE_HOLD_DOMAIN, approval_out, hold_id);
     let payload_json = object(&[
@@ -1079,6 +1149,7 @@ fn run_retention_policy(
     expected_policy: Option<ContentDigest>,
     attested_now_ns: (i128, i128),
     reason: &str,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<IntentOutcome, OpsError> {
     let attested_now = CaptureInterval::new(
         TimestampNs(attested_now_ns.0),
@@ -1097,32 +1168,17 @@ fn run_retention_policy(
     request
         .validate()
         .map_err(|err| OpsError::InvalidRequest(format!("invalid retention policy: {err}")))?;
-    let caps: &[&str] = if ctx.approval.is_some() {
-        &[CAP_RETENTION_PREPARE, CAP_RETENTION_COMMIT]
-    } else {
-        &[CAP_RETENTION_PREPARE]
-    };
-    let (authority, cx) = build_write_context(ctx, caps)?;
-    let mut deployment = ReferenceDeployment::open(ctx.root, ctx.site_lineage, &cx)
-        .map_err(|err| OpsError::OperationFailed(format!("failed to open deployment: {err}")))?;
-    let receipt = match ctx.approval {
-        None => preview_policy_change(&deployment, &request, &authority, &cx).map_err(|err| {
-            OpsError::OperationFailed(format!("retention policy preview failed: {err}"))
-        })?,
-        Some(digest) => commit_policy_change(&mut deployment, &request, digest, &authority, &cx)
-            .map_err(|err| match err {
-                PolicyError::StaleApproval => {
-                    OpsError::ApprovalMismatch("retention policy approval digest mismatch".into())
-                }
-                PolicyError::Unauthorized => OpsError::CapabilityDenied(err.to_string()),
-                PolicyError::InvalidRequest => OpsError::InvalidRequest(err.to_string()),
-                other => {
-                    OpsError::OperationFailed(format!("retention policy commit failed: {other}"))
-                }
-            })?,
-    };
-    let anchor = deployment.current_anchor().clone();
-    cx.drain_and_finalize();
+    let (receipt, anchor) = with_retention_owner(ctx, cancelled, |owner| {
+        owner.policy(&request).map_err(|error| match error {
+            PolicyError::StaleApproval => {
+                OpsError::ApprovalMismatch("policy approval digest mismatch".into())
+            }
+            PolicyError::Unauthorized => OpsError::CapabilityDenied(error.to_string()),
+            PolicyError::InvalidRequest => OpsError::InvalidRequest(error.to_string()),
+            PolicyError::Cancelled => OpsError::Cancelled,
+            other => OpsError::OperationFailed(format!("policy request failed: {other}")),
+        })
+    })?;
     let approval_out = receipt.record.approval();
     let idem = idempotency_digest(
         INTENT_RETENTION_POLICY_DOMAIN,

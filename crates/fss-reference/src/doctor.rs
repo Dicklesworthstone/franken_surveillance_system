@@ -52,6 +52,7 @@ use crate::reference_deployment::{
 use crate::situation_guard::EFFECT_RECONCILE_AFFORDANCE;
 
 mod cancellation;
+pub(crate) use cancellation::inspect_publication;
 mod v2;
 pub(crate) use cancellation::inspect_cancellable_with_epochs;
 pub use cancellation::{inspect_deployment_cancellable, inspect_deployment_with_cancellation};

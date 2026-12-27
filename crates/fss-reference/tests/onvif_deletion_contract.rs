@@ -2,6 +2,8 @@
 //! Verified ONVIF metadata uses the existing hold, deletion and crash-recovery lifecycle.
 //! Local fixtures prove custody behavior only, never live-device or physical-truth qualification.
 
+#[path = "support/retained_hold.rs"]
+mod retained_hold;
 #[path = "cascade_support/mod.rs"]
 mod support;
 
@@ -50,6 +52,7 @@ impl Fixture {
             principal: PRINCIPAL.into(),
             capabilities: vec![
                 "ADP-REPLAY-001".into(),
+                fss_reference::agent_orient::CAPABILITY_PLAN_PREPARE.into(),
                 CAP_HOLD_PREPARE.into(),
                 CAP_HOLD_COMMIT.into(),
             ],
@@ -90,6 +93,7 @@ impl Fixture {
 
     fn apply_hold(&mut self, request: &HoldRequest) -> TestResult<ContentDigest> {
         let preview = preview_hold(&self.dep, request, &self.authority, &self.cx)?;
+        retained_hold::agrees(&self.dep, request, &self.authority, &self.cx, &preview)?;
         Ok(commit_hold(
             &mut self.dep,
             request,

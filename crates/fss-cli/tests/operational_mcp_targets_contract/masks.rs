@@ -10,7 +10,9 @@ use fss_reference::ingest::privacy_mask::{binding_digest, current_mask, supersed
 use fss_reference::migration::{MigrationRequest, migrate_v1_to_v2};
 use fss_reference::retained_source::{ImmutableRetainedReadLimits, ImmutableRetainedSource};
 
-fn inventory_bytes(root: &Path) -> Test<std::collections::BTreeMap<PathBuf, ContentDigest>> {
+pub(super) fn inventory_bytes(
+    root: &Path,
+) -> Test<std::collections::BTreeMap<PathBuf, ContentDigest>> {
     let mut inventory = std::collections::BTreeMap::new();
     let mut dirs = vec![root.to_path_buf()];
     while let Some(dir) = dirs.pop() {
@@ -28,7 +30,7 @@ fn inventory_bytes(root: &Path) -> Test<std::collections::BTreeMap<PathBuf, Cont
     Ok(inventory)
 }
 
-fn publish(root: &Path, policy: &PrivacyMaskPolicy) -> Test<u64> {
+pub(super) fn publish(root: &Path, policy: &PrivacyMaskPolicy) -> Test<u64> {
     let manifest = SiteManifest::parse_json(&format!(
         r#"{{"schema":"fss.site_manifest.v1","site_id":"{SITE}",
         "deployment_root":"{}","ring_cap_bytes":67108864,"pack_target_bytes":65536,

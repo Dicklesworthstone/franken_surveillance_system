@@ -26,8 +26,9 @@ use fss_core::{
     LedgerSnapshot, ObjectId, Plane, PrincipalId, TimestampNs,
 };
 
+use super::inspection::Preparation;
 use super::walk::Universe;
-use super::{DeletionError, DeletionIndex, DeletionPlan, Finding};
+use super::{DeletionError, DeletionPlan, Finding};
 use crate::ingest::{FileIngestError, RetainedFileImport, RetainedReadLimits};
 use crate::migration::VerifiedMigrationBasis;
 use crate::reference_deployment::FAMILY_EVIDENCE_HOLD;
@@ -489,8 +490,15 @@ pub(crate) fn retained_hold_records(
     source: &ImmutableRetainedSource<'_>,
     cx: &ReplayCx,
 ) -> Result<Vec<HoldRecord>, HoldError> {
+    Ok(retained_index(source, cx)?.current.into_values().collect())
+}
+
+pub(super) fn retained_index(
+    source: &ImmutableRetainedSource<'_>,
+    cx: &ReplayCx,
+) -> Result<HoldIndex, HoldError> {
     let ledger = source.ledger();
-    Ok(HoldIndex::from_history(
+    HoldIndex::from_history(
         ledger.current(),
         ledger.batches(),
         source.migration_basis(),
@@ -500,10 +508,7 @@ pub(crate) fn retained_hold_records(
                 .read_object_bounded(digest, MAX_HOLD_RECORD_BYTES)
                 .map_err(HoldError::from)
         },
-    )?
-    .current
-    .into_values()
-    .collect())
+    )
 }
 
 impl HoldIndex {
@@ -611,6 +616,15 @@ impl HoldIndex {
         deployment: &ReferenceDeployment,
         cx: &ReplayCx,
     ) -> Result<HoldProtection, DeletionError> {
+        self.protection_at(universe, Preparation::Writer(deployment), cx)
+    }
+
+    pub(super) fn protection_at(
+        &self,
+        universe: &Universe,
+        owner: Preparation<'_, '_>,
+        cx: &ReplayCx,
+    ) -> Result<HoldProtection, DeletionError> {
         let mut closures: BTreeMap<ContentDigest, ProtectedClosure> = BTreeMap::new();
         for hold in self
             .current
@@ -620,7 +634,7 @@ impl HoldIndex {
             checkpoint(cx, STAGE_HOLD_READ)?;
             let held_import = hold.request.import_identity;
             if let std::collections::btree_map::Entry::Vacant(entry) = closures.entry(held_import) {
-                let held = universe.plan(deployment, &super::DeletionScope::Import(held_import))?;
+                let held = universe.plan_at(owner, &super::DeletionScope::Import(held_import))?;
                 entry.insert(ProtectedClosure {
                     objects: held
                         .deletable
@@ -729,9 +743,22 @@ pub fn preview_hold(
     cx: &ReplayCx,
 ) -> Result<HoldReceipt, HoldError> {
     authorize(deployment, authority, cx, CAP_HOLD_PREPARE)?;
+    prepare_hold(Preparation::Writer(deployment), request, authority, cx)
+}
+
+pub(super) fn prepare_hold(
+    owner: Preparation<'_, '_>,
+    request: &HoldRequest,
+    authority: &ContextAuthority,
+    cx: &ReplayCx,
+) -> Result<HoldReceipt, HoldError> {
     request.validate()?;
     checkpoint(cx, STAGE_HOLD_READ)?;
-    let index = HoldIndex::read(deployment, cx)?;
+    let deployment = owner.source();
+    let index = match owner {
+        Preparation::Writer(writer) => HoldIndex::read(writer, cx)?,
+        Preparation::Retained(source) => retained_index(source, cx)?,
+    };
     let prior = index.current.get(&request.hold_id);
     if let Some(record) = prior {
         if record.request.import_identity != request.import_identity {
@@ -760,7 +787,7 @@ pub fn preview_hold(
             None
         }
     };
-    let deletions = DeletionIndex::read(deployment)?;
+    let deletions = owner.deletions()?;
     if deletions.entries().iter().any(|entry| !entry.is_complete()) {
         return Err(HoldError::DeletionInProgress);
     }
@@ -793,9 +820,9 @@ pub fn preview_hold(
             return Err(HoldError::InvalidRecord);
         }
         if rtp {
-            super::rtp::inspect(deployment, request.import_identity, cx)?;
+            super::rtp::inspect(owner, request.import_identity, cx)?;
         } else {
-            super::onvif::inspect(deployment, request.import_identity, cx)?;
+            super::onvif::inspect(owner, request.import_identity, cx)?;
         }
     } else {
         RetainedFileImport::open(
@@ -831,7 +858,20 @@ pub fn commit_hold(
     cx: &ReplayCx,
 ) -> Result<HoldReceipt, HoldError> {
     authorize(deployment, authority, cx, CAP_HOLD_COMMIT)?;
-    let mut receipt = preview_hold(deployment, request, authority, cx)?;
+    authorize(deployment, authority, cx, CAP_HOLD_PREPARE)?;
+    commit_checked_hold(deployment, request, approval, authority, cx)
+}
+
+// A commit can rederive its exact quote internally, but cannot return
+// an unapproved preview. Keep the public direct API's dual capability check.
+pub(super) fn commit_checked_hold(
+    deployment: &mut ReferenceDeployment,
+    request: &HoldRequest,
+    approval: ContentDigest,
+    authority: &ContextAuthority,
+    cx: &ReplayCx,
+) -> Result<HoldReceipt, HoldError> {
+    let mut receipt = prepare_hold(Preparation::Writer(deployment), request, authority, cx)?;
     if approval != receipt.record.approval() {
         return Err(HoldError::StaleApproval);
     }

@@ -6,10 +6,11 @@
 use fss_core::{ContentDigest, SensorId};
 
 use super::DeletionError;
+use crate::ReplayCx;
 use crate::adapter_replay::ReplayAdmission;
 use crate::onvif::metadata::MetadataError;
 use crate::onvif::{control, metadata};
-use crate::{ReferenceDeployment, ReplayCx};
+use crate::retained_source::RetainedSite;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum OnvifKind {
@@ -64,7 +65,7 @@ pub(super) fn identity(batch: &str) -> Option<(OnvifKind, ContentDigest)> {
     Some((kind, ContentDigest::parse(format!("sha256:{hex}")).ok()?))
 }
 
-pub(super) fn has_terminal(deployment: &ReferenceDeployment, import: ContentDigest) -> bool {
+pub(super) fn has_terminal(deployment: &dyn crate::RetainedSource, import: ContentDigest) -> bool {
     deployment
         .ledger()
         .batches()
@@ -77,11 +78,12 @@ pub(super) fn slot_unit(kind: OnvifKind, import: ContentDigest) -> String {
 }
 
 pub(super) fn inspect(
-    deployment: &ReferenceDeployment,
+    deployment: RetainedSite<'_, '_>,
     import: ContentDigest,
     cx: &ReplayCx<impl ReplayAdmission>,
 ) -> Result<OnvifImport, DeletionError> {
     let mut matches = deployment
+        .source()
         .ledger()
         .batches()
         .iter()

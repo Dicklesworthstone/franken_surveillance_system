@@ -160,6 +160,14 @@ pub(super) fn admit_plan(
     plan: DeletionPlan,
     cx: &ReplayCx,
 ) -> Result<DeletionPlan, DeletionError> {
+    admit_plan_at(super::inspection::Preparation::Writer(deployment), plan, cx)
+}
+
+pub(super) fn admit_plan_at(
+    owner: super::inspection::Preparation<'_, '_>,
+    plan: DeletionPlan,
+    cx: &ReplayCx,
+) -> Result<DeletionPlan, DeletionError> {
     if !plan
         .blockers
         .iter()
@@ -172,7 +180,7 @@ pub(super) fn admit_plan(
         .blockers
         .retain(|finding| finding.kind != "tombstone_batch_bound");
     let digest = candidate.digest()?;
-    match batches::build(deployment, &candidate, digest, cx) {
+    match batches::build_at(owner, &candidate, digest, cx) {
         Ok(_) => Ok(candidate),
         // Keep the conservative, original diagnostic when even partitioning cannot fit.
         Err(DeletionError::Bound { .. }) => Ok(plan),

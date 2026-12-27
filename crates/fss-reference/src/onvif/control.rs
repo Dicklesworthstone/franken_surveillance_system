@@ -50,6 +50,8 @@ use super::wire::{
     require_relates_to,
 };
 use crate::adapter_replay::ReplayAdmission;
+use crate::onvif::custody;
+use crate::retained_source::RetainedSite;
 use crate::{ReferenceDeployment, ReplayCx};
 
 /// Frozen canonical intent format, distinct from event/analytics imports.
@@ -167,14 +169,28 @@ impl RetainedCreateIntent {
         expected_root: Option<ContentDigest>,
         cx: &ReplayCx<G>,
     ) -> Result<Self, MetadataError> {
+        Self::open_at(
+            RetainedSite::Writer(deployment),
+            identity,
+            expected_root,
+            cx,
+        )
+    }
+
+    fn open_at<G: ReplayAdmission>(
+        deployment: RetainedSite<'_, '_>,
+        identity: ContentDigest,
+        expected_root: Option<ContentDigest>,
+        cx: &ReplayCx<G>,
+    ) -> Result<Self, MetadataError> {
         let (encoded, visible_root) = read_record(deployment, identity, true, expected_root, cx)?;
         let record = codec::decode_intent(&encoded)?;
-        if record.site != deployment.site_lineage() {
+        if record.site != deployment.source().site_lineage() {
             return Err(MetadataError::Custody);
         }
         let manifest = intent_manifest(identity)?;
         verify_manifest(deployment, identity, true, &manifest, visible_root, cx)?;
-        let anchor = metadata::check_publication(
+        let anchor = custody::publication(
             deployment,
             &slot(identity, true)?,
             &manifest,
@@ -247,12 +263,26 @@ impl RetainedSubscription {
         expected_root: Option<ContentDigest>,
         cx: &ReplayCx<G>,
     ) -> Result<Self, MetadataError> {
+        Self::open_at(
+            RetainedSite::Writer(deployment),
+            identity,
+            expected_root,
+            cx,
+        )
+    }
+
+    fn open_at<G: ReplayAdmission>(
+        deployment: RetainedSite<'_, '_>,
+        identity: ContentDigest,
+        expected_root: Option<ContentDigest>,
+        cx: &ReplayCx<G>,
+    ) -> Result<Self, MetadataError> {
         let (encoded, visible_root) = read_record(deployment, identity, false, expected_root, cx)?;
         let record = codec::decode_created(&encoded)?;
-        let intent = RetainedCreateIntent::open(deployment, record.intent, None, cx)?;
+        let intent = RetainedCreateIntent::open_at(deployment, record.intent, None, cx)?;
         let manifest = created_manifest(identity, &record, &intent)?;
         verify_manifest(deployment, identity, false, &manifest, visible_root, cx)?;
-        let source = metadata::read(deployment, record.source, record.source_bytes, cx)?;
+        let source = custody::read(deployment, record.source, record.source_bytes, cx)?;
         if source.len() != record.source_bytes {
             return Err(MetadataError::Custody);
         }
@@ -260,7 +290,7 @@ impl RetainedSubscription {
             validate_created(intent.binding(), &record, &source)?;
         let mut source_binding = intent.binding().source.clone();
         source_binding.receive_interval = receive_interval;
-        let anchor = metadata::check_publication(
+        let anchor = custody::publication(
             deployment,
             &slot(identity, false)?,
             &manifest,
@@ -518,7 +548,7 @@ fn publish<G: ReplayAdmission>(
     let slot = slot(identity, is_intent)?;
     let manifest_bytes = manifest.canonical_bytes();
     lifecycle::check_available(
-        deployment,
+        RetainedSite::Writer(deployment),
         identity,
         is_intent,
         std::iter::once(manifest.root()).chain(manifest.children().iter().copied()),
@@ -569,45 +599,26 @@ fn publish<G: ReplayAdmission>(
 }
 
 fn read_record<G: ReplayAdmission>(
-    deployment: &ReferenceDeployment,
+    deployment: RetainedSite<'_, '_>,
     identity: ContentDigest,
     is_intent: bool,
     expected_root: Option<ContentDigest>,
     cx: &ReplayCx<G>,
 ) -> Result<(Vec<u8>, ContentDigest), MetadataError> {
-    metadata::admit(deployment, cx, "onvif_control:open")?;
-    deployment
-        .ledger()
-        .verify_durable_head()
-        .map_err(|_| MetadataError::Custody)?;
+    custody::admit(deployment, cx, "onvif_control:open")?;
     if identity.algorithm() != DigestAlgorithm::Sha256 {
         return Err(MetadataError::InvalidBinding);
     }
     lifecycle::check_available(deployment, identity, is_intent, [identity], cx)?;
     let slot = slot(identity, is_intent)?;
-    if deployment.publisher().is_broken_slot(&slot) {
-        return Err(MetadataError::Custody);
-    }
-    let visible = deployment
-        .publisher()
-        .root(&slot)
-        .ok_or(MetadataError::Unavailable)?;
-    if visible.state != LocalPublicationState::Durable
-        || expected_root.is_some_and(|root| root != visible.root)
-    {
-        return Err(MetadataError::Custody);
-    }
-    lifecycle::check_available(deployment, identity, is_intent, [visible.root], cx)?;
-    deployment
-        .publisher()
-        .require_durable_record(&slot)
-        .map_err(|_| MetadataError::Custody)?;
-    let encoded = metadata::read(deployment, identity, MAX_CONTROL_RECORD_BYTES, cx)?;
-    Ok((encoded, visible.root))
+    let visible = custody::visible(deployment, &slot, expected_root, cx)?;
+    lifecycle::check_available(deployment, identity, is_intent, [visible], cx)?;
+    let encoded = custody::read(deployment, identity, MAX_CONTROL_RECORD_BYTES, cx)?;
+    Ok((encoded, visible))
 }
 
 fn verify_manifest<G: ReplayAdmission>(
-    deployment: &ReferenceDeployment,
+    deployment: RetainedSite<'_, '_>,
     identity: ContentDigest,
     is_intent: bool,
     manifest: &ObjectManifest,
@@ -622,7 +633,7 @@ fn verify_manifest<G: ReplayAdmission>(
         cx,
     )?;
     if manifest.root() != visible_root
-        || metadata::read(deployment, visible_root, MAX_CONTROL_RECORD_BYTES, cx)?
+        || custody::read(deployment, visible_root, MAX_CONTROL_RECORD_BYTES, cx)?
             != manifest.canonical_bytes()
     {
         return Err(MetadataError::Custody);
@@ -631,18 +642,11 @@ fn verify_manifest<G: ReplayAdmission>(
 }
 
 fn finish_read<G: ReplayAdmission>(
-    deployment: &ReferenceDeployment,
+    deployment: RetainedSite<'_, '_>,
     slot: &SlotName,
     cx: &ReplayCx<G>,
 ) -> Result<(), MetadataError> {
-    deployment
-        .publisher()
-        .require_durable_record(slot)
-        .map_err(|_| MetadataError::Custody)?;
-    deployment
-        .ledger()
-        .verify_durable_head()
-        .map_err(|_| MetadataError::Custody)?;
+    custody::finish(deployment, slot)?;
     metadata::checkpoint(cx, "onvif_control:verified")
 }
 

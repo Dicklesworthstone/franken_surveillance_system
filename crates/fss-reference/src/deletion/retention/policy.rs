@@ -17,9 +17,8 @@ use fss_core::{
 
 use super::{RetentionPlan, RetentionRequest};
 use crate::deletion::holds::{CAP_HOLD_COMMIT, CAP_HOLD_PREPARE};
-use crate::deletion::{
-    DeletionError, DeletionIndex, DeletionPlan, DeletionScope, MAX_DELETION_RECORD_BYTES,
-};
+use crate::deletion::inspection::Preparation;
+use crate::deletion::{DeletionError, DeletionPlan, DeletionScope, MAX_DELETION_RECORD_BYTES};
 use crate::migration::VerifiedMigrationBasis;
 use crate::reference_deployment::FAMILY_RETENTION_POLICY;
 use crate::retained_source::{ImmutableRetainedSource, RetainedSource};
@@ -595,13 +594,13 @@ impl PolicyIndex {
 
 /// Reuses the policy owner's exact history and impact checks without opening a publisher.
 /// The inspection owner performs authority admission and final custody/head revalidation.
-pub(crate) fn retained_policy_records(
+fn retained_index(
     source: &ImmutableRetainedSource<'_>,
     cx: &ReplayCx,
-) -> Result<Vec<RetentionPolicyRecord>, PolicyError> {
+) -> Result<PolicyIndex, PolicyError> {
     checkpoint(cx, STAGE_POLICY_READ)?;
     let ledger = source.ledger();
-    let index = PolicyIndex::from_history(
+    PolicyIndex::from_history(
         ledger.current(),
         ledger.batches(),
         source.migration_basis(),
@@ -611,7 +610,15 @@ pub(crate) fn retained_policy_records(
                 .read_object_bounded(digest, limit)
                 .map_err(PolicyError::from)
         },
-    )?;
+    )
+}
+
+/// Inspect the current policy for every sensor at the selected anchor.
+pub(crate) fn retained_policy_records(
+    source: &ImmutableRetainedSource<'_>,
+    cx: &ReplayCx,
+) -> Result<Vec<RetentionPolicyRecord>, PolicyError> {
+    let index = retained_index(source, cx)?;
     index
         .current
         .values()
@@ -688,7 +695,20 @@ pub fn preview_policy_change(
 ) -> Result<PolicyReceipt, PolicyError> {
     request.validate()?;
     authorize(deployment, authority, cx, CAP_HOLD_PREPARE)?;
-    let index = PolicyIndex::read(deployment, cx)?;
+    prepare_policy(Preparation::Writer(deployment), request, authority, cx)
+}
+
+pub(in crate::deletion) fn prepare_policy(
+    owner: Preparation<'_, '_>,
+    request: &PolicyChangeRequest,
+    authority: &ContextAuthority,
+    cx: &ReplayCx,
+) -> Result<PolicyReceipt, PolicyError> {
+    request.validate()?;
+    let index = match owner {
+        Preparation::Writer(writer) => PolicyIndex::read(writer, cx)?,
+        Preparation::Retained(view) => retained_index(view, cx)?,
+    };
     let current = index.current.get(&request.sensor).copied();
     if let Some(digest) = current {
         let record = index
@@ -711,7 +731,8 @@ pub fn preview_policy_change(
     {
         return Err(PolicyError::Limit);
     }
-    if DeletionIndex::read(deployment)?
+    if owner
+        .deletions()?
         .entries()
         .iter()
         .any(|entry| !entry.is_complete())
@@ -728,7 +749,7 @@ pub fn preview_policy_change(
             .ok_or(PolicyError::Limit)?,
         None => 1,
     };
-    let receipt = preview_affected(deployment, request, authority, generation, cx)?;
+    let receipt = preview_affected(owner, request, authority, generation, cx)?;
     let record = &receipt.record;
     let affected = receipt
         .affected
@@ -758,14 +779,16 @@ pub fn preview_policy_change(
 /// A staged policy and its staged impact may be omitted only as a verified pair. The standalone
 /// impact cut is handled separately. Every unrelated proposal remains in every trial universe.
 fn preview_affected(
-    deployment: &ReferenceDeployment,
+    owner: Preparation<'_, '_>,
     request: &PolicyChangeRequest,
     authority: &ContextAuthority,
     generation: u64,
     cx: &ReplayCx,
 ) -> Result<PolicyReceipt, PolicyError> {
     let inline = request.inline_request()?;
-    let assessment = super::assess_age_retention(deployment, &inline, cx)?;
+    let deployment = owner.source();
+    let assessment =
+        super::assess_source_age(owner, &inline, cx, super::MAX_RETENTION_METADATA_BYTES)?;
     let make_receipt = |affected: RetentionPlan| -> Result<PolicyReceipt, PolicyError> {
         let record = RetentionPolicyRecord {
             request: request.clone(),
@@ -789,10 +812,13 @@ fn preview_affected(
     if let Some(affected) = super::without_closure(&assessment)? {
         return make_receipt(affected);
     }
-    let deletions = DeletionIndex::read(deployment)?;
-    let holds =
-        crate::deletion::holds::HoldIndex::read(deployment, cx).map_err(DeletionError::from)?;
-    let mut universe = crate::deletion::walk::Universe::scan(deployment, &deletions, cx)?;
+    let deletions = owner.deletions()?;
+    let holds = match owner {
+        Preparation::Writer(writer) => crate::deletion::holds::HoldIndex::read(writer, cx),
+        Preparation::Retained(view) => crate::deletion::holds::retained_index(view, cx),
+    }
+    .map_err(DeletionError::from)?;
+    let mut universe = crate::deletion::walk::Universe::scan_at(owner, &deletions, cx)?;
     let matches = |plan: &DeletionPlan| matches!(&plan.scope, DeletionScope::Retention(selection) if selection.request() == &inline);
     let plans: BTreeMap<_, _> = universe
         .proposed_plans()
@@ -825,7 +851,7 @@ fn preview_affected(
     }
     let evaluate = |universe: &crate::deletion::walk::Universe| {
         make_receipt(super::plan_scanned(
-            deployment,
+            owner,
             assessment.clone(),
             &holds,
             universe,
@@ -867,7 +893,19 @@ pub fn commit_policy_change(
     cx: &ReplayCx,
 ) -> Result<PolicyReceipt, PolicyError> {
     authorize(deployment, authority, cx, CAP_HOLD_COMMIT)?;
-    let mut receipt = preview_policy_change(deployment, request, authority, cx)?;
+    request.validate()?;
+    authorize(deployment, authority, cx, CAP_HOLD_PREPARE)?;
+    commit_checked_policy(deployment, request, approval, authority, cx)
+}
+
+pub(in crate::deletion) fn commit_checked_policy(
+    deployment: &mut ReferenceDeployment,
+    request: &PolicyChangeRequest,
+    approval: ContentDigest,
+    authority: &ContextAuthority,
+    cx: &ReplayCx,
+) -> Result<PolicyReceipt, PolicyError> {
+    let mut receipt = prepare_policy(Preparation::Writer(deployment), request, authority, cx)?;
     if receipt.record.approval() != approval {
         return Err(PolicyError::StaleApproval);
     }

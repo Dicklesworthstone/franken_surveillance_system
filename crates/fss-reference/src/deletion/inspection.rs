@@ -13,11 +13,15 @@ use fss_core::{ContentDigest, LedgerAnchor};
 use super::holds::{CAP_HOLD_PREPARE, HoldError, HoldRecord, retained_hold_records};
 use super::retention::policy::{PolicyError, RetentionPolicyRecord, retained_policy_records};
 use crate::ReplayCx;
+
+mod intents;
 use crate::agent_orient::OrientLimits;
 use crate::ingest::FileIngestError;
 use crate::retained_source::{
     ImmutableRetainedReadLimits, ImmutableRetainedSource, RetainedReadUsage, RetainedSource,
 };
+pub(super) use intents::Preparation;
+pub use intents::{RetentionIntent, RetentionRequestOwner};
 
 #[cfg(test)]
 #[path = "inspection/tests.rs"]

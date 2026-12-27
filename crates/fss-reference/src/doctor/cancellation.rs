@@ -58,6 +58,7 @@ pub(crate) fn inspect_cancellable_with_epochs(
     let fs = CancellableSpool {
         inner: io.fs,
         admission: &admission,
+        budget: None,
     };
     let files = CancellableJournal {
         inner: io.files,
@@ -123,6 +124,39 @@ fn mutation_refused() -> io::Error {
 struct CancellableSpool<'a> {
     inner: &'a dyn SpoolIo,
     admission: &'a ReadAdmission<'a>,
+    budget: Option<&'a crate::agent_orient::MetadataReadBudget>,
+}
+
+/// Use the same read-only classifier as doctor for a metered inventory.
+/// Only successful classification is evidence. A cancelled or failed
+/// read cannot be reinterpreted as an empty or smaller closure.
+pub(crate) fn inspect_publication(
+    root: &Path,
+    limits: fss_publication::LocalPublicationLimits,
+    budget: &crate::agent_orient::MetadataReadBudget,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Option<fss_publication::LocalInspection> {
+    let admission = ReadAdmission {
+        cancelled,
+        observed: AtomicBool::new(false),
+    };
+    admission.check().ok()?;
+    let io = CancellableSpool {
+        inner: &fss_object::HostSpoolIo,
+        admission: &admission,
+        budget: Some(budget),
+    };
+    let inventory = fss_publication::inspect_with_io(
+        &io,
+        root,
+        limits,
+        None,
+        fss_publication::WriterDetectionOptions::default(),
+    )
+    .ok()?;
+    admission.check().ok()?;
+    budget.ensure_valid().ok()?;
+    Some(inventory)
 }
 
 impl SpoolIo for CancellableSpool<'_> {
@@ -205,7 +239,32 @@ impl SpoolIo for CancellableSpool<'_> {
     }
 
     fn read_bounded(&self, file: &mut File, limit: u64) -> io::Result<Vec<u8>> {
-        self.admission.call(|| self.inner.read_bounded(file, limit))
+        use std::io::Seek;
+        let Some(budget) = self.budget else {
+            return self.admission.call(|| self.inner.read_bounded(file, limit));
+        };
+        let available = self.admission.call(|| {
+            Ok(file
+                .metadata()?
+                .len()
+                .saturating_sub(file.stream_position()?)
+                .min(limit))
+        })?;
+        let total = usize::try_from(available).map_err(|_| io::Error::other("inspection size"))?;
+        budget.reserve_read(total)?;
+        let mut result = Vec::new();
+        while result.len() < total {
+            let chunk = (total - result.len()).min(64 * 1024);
+            let bytes = self
+                .admission
+                .call(|| self.inner.read_bounded(file, chunk as u64))?;
+            if bytes.len() != chunk {
+                budget.fail();
+                return Err(io::Error::other("short inspection read"));
+            }
+            result.extend_from_slice(&bytes);
+        }
+        Ok(result)
     }
 
     fn rename(&self, _: &Path, _: &Path) -> io::Result<()> {

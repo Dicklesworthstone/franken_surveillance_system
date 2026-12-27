@@ -5,9 +5,10 @@
 use std::collections::BTreeSet;
 
 use super::DeletionError;
+use crate::ReplayCx;
 use crate::ingest::rtpdump::import::{RtpImportError, RtpImportLimits};
-use crate::ingest::rtpdump::recovery::{RtpRecoveryPolicy, RtpRecoveryState, inspect_rtp_import};
-use crate::{ReferenceDeployment, ReplayCx};
+use crate::ingest::rtpdump::recovery::{RtpRecoveryPolicy, RtpRecoveryState, inspect_at};
+use crate::retained_source::RetainedSite;
 use fss_core::{ContentDigest, SensorId};
 
 #[derive(Debug)]
@@ -23,7 +24,7 @@ impl RtpImport {
 }
 
 /// Recognize the exact completion namespace, never a chunk batch or a root-only publication.
-pub(super) fn has_terminal(deployment: &ReferenceDeployment, root: ContentDigest) -> bool {
+pub(super) fn has_terminal(deployment: &dyn crate::RetainedSource, root: ContentDigest) -> bool {
     let id = format!("batch:rtp:{}", hex(root));
     deployment
         .ledger()
@@ -40,11 +41,11 @@ fn hex(root: ContentDigest) -> String {
 }
 
 pub(super) fn inspect(
-    deployment: &ReferenceDeployment,
+    site: RetainedSite<'_, '_>,
     root: ContentDigest,
     cx: &ReplayCx,
 ) -> Result<RtpImport, DeletionError> {
-    if !has_terminal(deployment, root) {
+    if !has_terminal(site.source(), root) {
         return Err(DeletionError::UnknownImport(root));
     }
     // Admit every bounded v2 publication profile, without borrowing permission from stored
@@ -63,19 +64,18 @@ pub(super) fn inspect(
             max_payload_bytes: 256 * 1024 * 1024,
         },
     };
-    let retained =
-        inspect_rtp_import(root, 1, policy, cx, deployment).map_err(|error| match error {
-            RtpImportError::Cancelled => DeletionError::Cancelled {
-                stage: super::STAGE_DELETION_SCAN,
-            },
-            RtpImportError::Limit => DeletionError::Bound {
-                limit: "rtp_import_verification",
-            },
-            RtpImportError::EvidenceDeleted { root, plan } => {
-                DeletionError::EvidenceDeleted { import: root, plan }
-            }
-            _ => DeletionError::RecordMismatch,
-        })?;
+    let retained = inspect_at(root, 1, policy, cx, site).map_err(|error| match error {
+        RtpImportError::Cancelled => DeletionError::Cancelled {
+            stage: super::STAGE_DELETION_SCAN,
+        },
+        RtpImportError::Limit => DeletionError::Bound {
+            limit: "rtp_import_verification",
+        },
+        RtpImportError::EvidenceDeleted { root, plan } => {
+            DeletionError::EvidenceDeleted { import: root, plan }
+        }
+        _ => DeletionError::RecordMismatch,
+    })?;
     if !matches!(retained.state(), RtpRecoveryState::Complete { .. }) {
         return Err(DeletionError::UnknownImport(root));
     }

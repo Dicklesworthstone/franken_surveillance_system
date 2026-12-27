@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 //! One preservation owner for completed RTP and ordinary file imports.
+#[path = "support/retained_hold.rs"]
+mod retained_hold;
 mod rtpdump_support;
 
 use fss_core::{
@@ -61,6 +63,7 @@ impl Fixture {
             capabilities: vec![
                 "ADP-REPLAY-001".into(),
                 "ADP-FILE-001".into(),
+                fss_reference::agent_orient::CAPABILITY_PLAN_PREPARE.into(),
                 CAP_HOLD_PREPARE.into(),
                 CAP_HOLD_COMMIT.into(),
             ],
@@ -130,6 +133,7 @@ fn rtp_hold_survives_restart_blocks_deletion_and_releases_with_existing_approval
     let request = f.request(root, HoldState::Held);
     let before = f.dep.current_anchor().clone();
     let preview = preview_hold(&f.dep, &request, &f.authority, &f.cx)?;
+    retained_hold::agrees(&f.dep, &request, &f.authority, &f.cx, &preview)?;
     assert_eq!(f.dep.current_anchor(), &before);
     let approval = preview.record.approval();
     let held = f.apply(&request)?;

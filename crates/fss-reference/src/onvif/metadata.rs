@@ -37,6 +37,8 @@ use fss_publication::{LocalPublicationState, SlotName};
 
 use super::wire::{EventDocument, WireError, parse_event_document, parse_metadata_document};
 use crate::deletion::DeletionIndex;
+use crate::onvif::custody;
+use crate::retained_source::RetainedSite;
 use crate::{ReferenceDeployment, ReplayAdmission, ReplayCx};
 
 /// Original event-only recipe compatibility domain; never reinterpreted as analytics.
@@ -231,11 +233,11 @@ impl From<fss_object::SpoolError> for MetadataError {
 /// into lifecycle effects. The returned sensor is the retained owner's binding, never a camera
 /// claim. It establishes scope membership only; existing lifecycle approval still gates effects.
 pub(crate) fn lifecycle_sensor(
-    deployment: &ReferenceDeployment,
+    deployment: RetainedSite<'_, '_>,
     identity: ContentDigest,
     cx: &ReplayCx<impl ReplayAdmission>,
 ) -> Result<SensorId, MetadataError> {
-    Ok(RetainedMetadata::open(deployment, identity, None, cx)?
+    Ok(RetainedMetadata::open_at(deployment, identity, None, cx)?
         .binding()
         .sensor_id
         .clone())
@@ -275,38 +277,33 @@ impl RetainedMetadata {
         expected_root: Option<ContentDigest>,
         cx: &ReplayCx<impl ReplayAdmission>,
     ) -> Result<Self, MetadataError> {
-        admit(deployment, cx, "onvif_metadata:open")?;
-        deployment
-            .ledger()
-            .verify_durable_head()
-            .map_err(|_| MetadataError::Custody)?;
+        Self::open_at(
+            RetainedSite::Writer(deployment),
+            identity,
+            expected_root,
+            cx,
+        )
+    }
+
+    fn open_at(
+        site: RetainedSite<'_, '_>,
+        identity: ContentDigest,
+        expected_root: Option<ContentDigest>,
+        cx: &ReplayCx<impl ReplayAdmission>,
+    ) -> Result<Self, MetadataError> {
+        custody::admit(site, cx, "onvif_metadata:open")?;
         if identity.algorithm() != DigestAlgorithm::Sha256 {
             return Err(MetadataError::InvalidBinding);
         }
-        let deletions = DeletionIndex::read(deployment).map_err(|_| MetadataError::Custody)?;
+        let deletions = site.deletions().map_err(|_| MetadataError::Custody)?;
         check_deleted(&deletions, identity, [identity])?;
         let slot = slot(identity)?;
-        if deployment.publisher().is_broken_slot(&slot) {
-            return Err(MetadataError::Custody);
-        }
-        let visible = deployment
-            .publisher()
-            .root(&slot)
-            .ok_or(MetadataError::Unavailable)?;
-        if visible.state != LocalPublicationState::Durable
-            || expected_root.is_some_and(|expected| expected != visible.root)
-        {
-            return Err(MetadataError::Custody);
-        }
-        check_deleted(&deletions, identity, [visible.root])?;
-        deployment
-            .publisher()
-            .require_durable_record(&slot)
-            .map_err(|_| MetadataError::Custody)?;
+        let visible = custody::visible(site, &slot, expected_root, cx)?;
+        check_deleted(&deletions, identity, [visible])?;
         let reconstructed = reconstruct_xml(
             identity,
-            deployment.site_lineage(),
-            |digest, maximum| read(deployment, digest, maximum, cx),
+            site.source().site_lineage(),
+            |digest, maximum| custody::read(site, digest, maximum, cx),
             |stage| checkpoint(cx, stage),
             |manifest| {
                 check_deleted(
@@ -314,8 +311,8 @@ impl RetainedMetadata {
                     identity,
                     std::iter::once(manifest.root()).chain(manifest.children().iter().copied()),
                 )?;
-                if visible.root != manifest.root()
-                    || read(deployment, manifest.root(), MAX_RECIPE_BYTES, cx)?
+                if visible != manifest.root()
+                    || custody::read(site, manifest.root(), MAX_RECIPE_BYTES, cx)?
                         != manifest.canonical_bytes()
                 {
                     return Err(MetadataError::Custody);
@@ -323,21 +320,14 @@ impl RetainedMetadata {
                 Ok(())
             },
         )?;
-        let anchor = check_publication(
-            deployment,
+        let anchor = custody::publication(
+            site,
             &slot,
             reconstructed.manifest(),
             reconstructed.binding(),
             cx,
         )?;
-        deployment
-            .publisher()
-            .require_durable_record(&slot)
-            .map_err(|_| MetadataError::Custody)?;
-        deployment
-            .ledger()
-            .verify_durable_head()
-            .map_err(|_| MetadataError::Custody)?;
+        custody::finish(site, &slot)?;
         checkpoint(cx, "onvif_metadata:verified")?;
         Ok(reconstructed.finish(anchor).0)
     }

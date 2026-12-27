@@ -22,7 +22,9 @@ use fss_publication::{LocalPublicationState, SlotName};
 
 use super::{MetadataError, SourceBinding};
 use crate::deletion::DeletionIndex;
+use crate::onvif::custody;
 use crate::onvif::wire::EventDocument;
+use crate::retained_source::RetainedSite;
 use crate::rtsp::metadata_source::NativeMetadataSource;
 use crate::{ReferenceDeployment, ReplayAdmission, ReplayCx};
 
@@ -396,38 +398,33 @@ impl RetainedRtpMetadata {
         expected_root: Option<ContentDigest>,
         cx: &ReplayCx<impl ReplayAdmission>,
     ) -> Result<Self, MetadataError> {
-        super::admit(deployment, cx, "onvif_rtp_metadata:open")?;
-        deployment
-            .ledger()
-            .verify_durable_head()
-            .map_err(|_| MetadataError::Custody)?;
+        Self::open_at(
+            RetainedSite::Writer(deployment),
+            identity,
+            expected_root,
+            cx,
+        )
+    }
+
+    fn open_at(
+        site: RetainedSite<'_, '_>,
+        identity: ContentDigest,
+        expected_root: Option<ContentDigest>,
+        cx: &ReplayCx<impl ReplayAdmission>,
+    ) -> Result<Self, MetadataError> {
+        custody::admit(site, cx, "onvif_rtp_metadata:open")?;
         if identity.algorithm() != DigestAlgorithm::Sha256 {
             return Err(MetadataError::InvalidBinding);
         }
-        let deletions = DeletionIndex::read(deployment).map_err(|_| MetadataError::Custody)?;
+        let deletions = site.deletions().map_err(|_| MetadataError::Custody)?;
         let slot = slot(identity)?;
         check_deleted(&deletions, identity, [identity])?;
-        if deployment.publisher().is_broken_slot(&slot) {
-            return Err(MetadataError::Custody);
-        }
-        let visible = deployment
-            .publisher()
-            .root(&slot)
-            .ok_or(MetadataError::Unavailable)?;
-        if visible.state != LocalPublicationState::Durable
-            || expected_root.is_some_and(|expected| expected != visible.root)
-        {
-            return Err(MetadataError::Custody);
-        }
-        check_deleted(&deletions, identity, [visible.root])?;
-        deployment
-            .publisher()
-            .require_durable_record(&slot)
-            .map_err(|_| MetadataError::Custody)?;
+        let visible = custody::visible(site, &slot, expected_root, cx)?;
+        check_deleted(&deletions, identity, [visible])?;
         let reconstructed = reconstruct_rtp(
             identity,
-            deployment.site_lineage(),
-            |digest, maximum| super::read(deployment, digest, maximum, cx),
+            site.source().site_lineage(),
+            |digest, maximum| custody::read(site, digest, maximum, cx),
             |stage| super::checkpoint(cx, stage),
             |digests| check_deleted(&deletions, identity, digests.iter().copied()),
             |manifest| {
@@ -436,8 +433,8 @@ impl RetainedRtpMetadata {
                     identity,
                     std::iter::once(manifest.root()).chain(manifest.children().iter().copied()),
                 )?;
-                if manifest.root() != visible.root
-                    || super::read(deployment, manifest.root(), MAX_MANIFEST_BYTES, cx)?
+                if manifest.root() != visible
+                    || custody::read(site, manifest.root(), MAX_MANIFEST_BYTES, cx)?
                         != manifest.canonical_bytes()
                 {
                     return Err(MetadataError::Custody);
@@ -445,21 +442,14 @@ impl RetainedRtpMetadata {
                 Ok(())
             },
         )?;
-        let anchor = super::check_publication(
-            deployment,
+        let anchor = custody::publication(
+            site,
             &slot,
             reconstructed.manifest(),
             reconstructed.binding(),
             cx,
         )?;
-        deployment
-            .publisher()
-            .require_durable_record(&slot)
-            .map_err(|_| MetadataError::Custody)?;
-        deployment
-            .ledger()
-            .verify_durable_head()
-            .map_err(|_| MetadataError::Custody)?;
+        custody::finish(site, &slot)?;
         super::checkpoint(cx, "onvif_rtp_metadata:verified")?;
         Ok(reconstructed.finish(anchor))
     }
@@ -782,14 +772,16 @@ fn validate_native_binding(
 
 /// Lifecycle admission performs the same complete cold replay before exposing owner scope.
 pub(crate) fn lifecycle_sensor(
-    deployment: &ReferenceDeployment,
+    deployment: RetainedSite<'_, '_>,
     identity: ContentDigest,
     cx: &ReplayCx<impl ReplayAdmission>,
 ) -> Result<SensorId, MetadataError> {
-    Ok(RetainedRtpMetadata::open(deployment, identity, None, cx)?
-        .binding()
-        .sensor_id
-        .clone())
+    Ok(
+        RetainedRtpMetadata::open_at(deployment, identity, None, cx)?
+            .binding()
+            .sensor_id
+            .clone(),
+    )
 }
 
 pub(super) fn slot(identity: ContentDigest) -> Result<SlotName, MetadataError> {

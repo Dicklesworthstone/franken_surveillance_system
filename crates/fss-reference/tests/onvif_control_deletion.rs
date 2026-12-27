@@ -2,6 +2,9 @@
 //! Native hold/deletion ownership for durable ONVIF subscription-control evidence.
 //! Synthetic sources prove local custody and recovery, never live-device behavior.
 
+#[path = "support/retained_hold.rs"]
+mod retained_hold;
+
 use std::fs;
 use std::path::PathBuf;
 
@@ -74,6 +77,7 @@ impl Fixture {
             principal: PRINCIPAL.into(),
             capabilities: vec![
                 fss_reference::ADP_REPLAY_ROW_ID.into(),
+                fss_reference::agent_orient::CAPABILITY_PLAN_PREPARE.into(),
                 CAP_HOLD_PREPARE.into(),
                 CAP_HOLD_COMMIT.into(),
             ],
@@ -311,6 +315,7 @@ fn every_control_kind_uses_existing_holds_and_cold_deletion_approval() -> Test {
         let held = [intent.identity(), created.identity(), ended.identity()][held_kind];
         let request = hold(held, HoldState::Held);
         let preview = preview_hold(&f.dep, &request, &f.authority, &f.cx)?;
+        retained_hold::agrees(&f.dep, &request, &f.authority, &f.cx, &preview)?;
         let placed = commit_hold(
             &mut f.dep,
             &request,

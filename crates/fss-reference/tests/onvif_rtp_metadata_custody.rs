@@ -2,6 +2,9 @@
 //! Actual recorded-packet custody, cold source reconstruction and the existing hold/deletion owner.
 //! Finite local fixtures establish no live device, clock, scene or Profile M qualification.
 
+#[path = "support/retained_hold.rs"]
+mod retained_hold;
+
 use std::{collections::BTreeSet, fs, path::PathBuf};
 
 use fss_core::{
@@ -49,6 +52,7 @@ impl Directory {
             principal: PRINCIPAL.into(),
             capabilities: vec![
                 "ADP-REPLAY-001".into(),
+                fss_reference::agent_orient::CAPABILITY_PLAN_PREPARE.into(),
                 CAP_HOLD_PREPARE.into(),
                 CAP_HOLD_COMMIT.into(),
             ],
@@ -550,6 +554,7 @@ fn verified_batch_membership_holds_and_source_deleted_rebinding_use_existing_lif
         reason: "Owner evidence review".into(),
     };
     let preview = preview_hold(&dep, &request, &authority, &cx)?;
+    retained_hold::agrees(&dep, &request, &authority, &cx, &preview)?;
     commit_hold(
         &mut dep,
         &request,

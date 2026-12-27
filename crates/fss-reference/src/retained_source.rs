@@ -29,6 +29,35 @@ use crate::{ReferenceDeployment, ReplayCx};
 /// Immutable daemon GOP custody and privacy-screened native keyframe decoding.
 pub mod native;
 
+/// Existing custody borrowed for read-only reconstruction. Lifecycle
+/// previews use the immutable owner even if a writer happens to be open.
+#[derive(Clone, Copy)]
+pub(crate) enum RetainedSite<'a, 'io> {
+    Writer(&'a ReferenceDeployment),
+    Retained(&'a ImmutableRetainedSource<'io>),
+}
+
+impl<'a> RetainedSite<'a, '_> {
+    pub(crate) fn source(self) -> &'a dyn RetainedSource {
+        match self {
+            Self::Writer(site) => site,
+            Self::Retained(view) => view,
+        }
+    }
+
+    pub(crate) fn deletions(
+        self,
+    ) -> Result<std::borrow::Cow<'a, crate::deletion::DeletionIndex>, crate::deletion::DeletionError>
+    {
+        use crate::deletion::DeletionIndex;
+        use std::borrow::Cow;
+        match self {
+            Self::Writer(site) => DeletionIndex::read(site).map(Cow::Owned),
+            Self::Retained(view) => Ok(Cow::Borrowed(&view.snapshot().deletions)),
+        }
+    }
+}
+
 pub(crate) const STAGE: &str = "retained_source:read";
 static NEVER_CANCEL: fn() -> bool = || false;
 
@@ -566,6 +595,37 @@ impl<'a> ImmutableRetainedSource<'a> {
 
     pub(crate) fn principal(&self) -> &str {
         self.cx.io_authority().principal()
+    }
+
+    /// Inspect the existing V1 spool, including staged objects, without
+    /// opening its publisher. An incompatible layout has no such view.
+    pub(crate) fn inspect_v1_publication(
+        &self,
+    ) -> Result<fss_publication::LocalInspection, FileIngestError> {
+        self.admit()?;
+        let limits = crate::reference_deployment::DeploymentLimits::standard();
+        let layout = crate::reference_deployment::DeploymentLayout::new(
+            self.site_lineage(),
+            limits
+                .canonical_digest()
+                .map_err(|_| corrupt("invalid publication limits"))?,
+        );
+        if self.history.has_native_packs()
+            || self.history.metadata_layout_digest()
+                != ContentDigest::sha256(layout.to_canonical_text().as_bytes())
+        {
+            return Err(corrupt(
+                "publication layout has no exact retained inventory",
+            ));
+        }
+        let observed = crate::doctor::inspect_publication(
+            self.history.replay_objects_root(),
+            limits.to_publication_limits(),
+            &self.budget,
+            self.cancelled,
+        );
+        self.admit()?;
+        observed.ok_or_else(|| corrupt("publication inventory refused"))
     }
 
     pub(crate) fn admission_cancelled(&self) -> bool {
