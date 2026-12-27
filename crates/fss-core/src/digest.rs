@@ -16,7 +16,8 @@ const SHA256_INITIAL: [u32; 8] = [
     0x5be0_cd19,
 ];
 
-const SHA256_ROUND: [u32; 64] = [
+// Indexed inside the loop. Keep a single immutable copy even without optimizations.
+static SHA256_ROUND: [u32; 64] = [
     0x428a_2f98,
     0x7137_4491,
     0xb5c0_fbcf,
@@ -446,10 +447,15 @@ pub fn sha256(input: &[u8]) -> [u8; 32] {
 fn process_block(state: &mut [u32; 8], block: &[u8; 64]) {
     let mut schedule = [0_u32; 64];
     let (words, _) = block.as_chunks::<4>();
-    for (word, chunk) in schedule.iter_mut().take(16).zip(words) {
-        *word = u32::from_be_bytes(*chunk);
+    // A fixed-size block has exactly 16 input words. Carry the same
+    // position into expansion without building a chain of iterators
+    // for every block in unoptimized builds.
+    let mut index = 0;
+    while index < words.len() {
+        schedule[index] = u32::from_be_bytes(words[index]);
+        index += 1;
     }
-    for index in 16..64 {
+    while index < schedule.len() {
         let s0 = schedule[index - 15].rotate_right(7)
             ^ schedule[index - 15].rotate_right(18)
             ^ (schedule[index - 15] >> 3);
@@ -460,6 +466,7 @@ fn process_block(state: &mut [u32; 8], block: &[u8; 64]) {
             .wrapping_add(s0)
             .wrapping_add(schedule[index - 7])
             .wrapping_add(s1);
+        index += 1;
     }
 
     let mut a = state[0];
@@ -471,7 +478,8 @@ fn process_block(state: &mut [u32; 8], block: &[u8; 64]) {
     let mut g = state[6];
     let mut h = state[7];
 
-    for index in 0..64 {
+    let mut index = 0;
+    while index < schedule.len() {
         let sum1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
         let choice = (e & f) ^ ((!e) & g);
         let temporary1 = h
@@ -491,6 +499,7 @@ fn process_block(state: &mut [u32; 8], block: &[u8; 64]) {
         c = b;
         b = a;
         a = temporary1.wrapping_add(temporary2);
+        index += 1;
     }
 
     state[0] = state[0].wrapping_add(a);

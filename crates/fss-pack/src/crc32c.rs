@@ -8,8 +8,9 @@
 /// Reflected Castagnoli polynomial (`x^32 + x^28 + x^27 + x^26 + x^25 + x^23 + ... + 1`).
 const CRC32C_POLY_REFLECTED: u32 = 0x82F6_3B78;
 
-/// Precomputed slicing-by-4 lookup tables generated at compile time.
-const TABLES: [[u32; 256]; 4] = build_tables();
+/// One immutable, compile-time allocation. Indexing a by-value constant
+/// can materialize a fresh 4 KiB copy for every lookup in debug builds.
+static TABLES: [[u32; 256]; 4] = build_tables();
 
 const fn build_tables() -> [[u32; 256]; 4] {
     let mut tables = [[0_u32; 256]; 4];
@@ -121,6 +122,39 @@ mod tests {
             *slot = (31 - idx) as u8;
         }
         assert_eq!(crc32c(&descending), 0x113F_DB5C);
+    }
+
+    #[test]
+    fn every_alignment_and_split_matches_bitwise_castagnoli() {
+        // Deliberately independent of the four lookup tables, including
+        // their row order and the little-endian word path.
+        fn reference(bytes: &[u8]) -> u32 {
+            let mut state = u32::MAX;
+            for &byte in bytes {
+                state ^= u32::from(byte);
+                for _ in 0..8 {
+                    let polynomial = if state & 1 == 1 { 0x82f6_3b78 } else { 0 };
+                    state = (state >> 1) ^ polynomial;
+                }
+            }
+            !state
+        }
+
+        let input: Vec<_> = (0..=u8::MAX).map(|i| i.wrapping_mul(173)).collect();
+        for start in 0..4 {
+            for len in (0..=33).chain([63, 64, 65, 127, 128, 129, input.len() - start]) {
+                let bytes = &input[start..start + len];
+                let expected = reference(bytes);
+                assert_eq!(crc32c(bytes), expected);
+                for split in 0..=len {
+                    let mut hasher = Crc32cHasher::new();
+                    hasher.update(&bytes[..split]);
+                    hasher.update(&[]);
+                    hasher.update(&bytes[split..]);
+                    assert_eq!(hasher.finalize(), expected, "{start} {len} {split}");
+                }
+            }
+        }
     }
 
     #[test]
