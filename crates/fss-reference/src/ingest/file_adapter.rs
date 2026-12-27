@@ -24,6 +24,9 @@
 //!   would silently rewrite an operator-supplied fact (owner decision, fss-roeq0). An interval
 //!   ending exactly at `receive_time` is admitted. Both refusals carry
 //!   `ERR-INGEST-CAPTURE-HINT-AFTER-RECEIVE-001`.
+//! - If an offset or either endpoint cannot be represented in signed 128-bit nanoseconds,
+//!   the hint is invalid (`ERR-INGEST-CAPTURE-HINT-INVALID-001`). Saturation would turn
+//!   an impossible upper bound into apparent equality at the last representable instant.
 //! - Ingest arrival time comes strictly from [`VirtualClock`] or explicit [`ReplayCx`] time, never
 //!   the host system wall clock.
 //! - File import never emits [`ContinuityWitness`] or [`CoverageWitness`] certifying absence;
@@ -294,6 +297,12 @@ pub struct CaptureHint {
 }
 
 impl CaptureHint {
+    fn out_of_range(index: usize) -> FileIngestError {
+        FileIngestError::InvalidCaptureHint {
+            detail: format!("segment {index} capture interval exceeds signed nanosecond range"),
+        }
+    }
+
     /// Constructs and validates a new capture hint.
     pub fn new(
         start_ns: TimestampNs,
@@ -831,7 +840,7 @@ pub enum FileIngestError {
         /// Detected unsupported format.
         format: DetectedFileFormat,
     },
-    /// Capture hint interval starts after ingest arrival time.
+    /// The declared hint start itself is after ingest arrival time.
     CaptureHintAfterReceive {
         /// Declared capture hint start time.
         hint_start: TimestampNs,
@@ -1146,6 +1155,7 @@ impl FileIngestError {
             Self::CaptureHintAfterReceive { .. } | Self::CaptureHintLatestAfterReceive { .. } => {
                 Some("ERR-INGEST-CAPTURE-HINT-AFTER-RECEIVE-001")
             }
+            Self::InvalidCaptureHint { .. } => Some("ERR-INGEST-CAPTURE-HINT-INVALID-001"),
             Self::RtspTranscript(e) => e.stable_id(),
             _ => None,
         }
@@ -2426,25 +2436,6 @@ impl FileIngestAdapter {
         };
 
         if let Some(hint) = &request.capture_hint {
-            if hint.start_ns < TimestampNs(0) {
-                return Err(FileIngestError::InvalidCaptureHint {
-                    detail: format!(
-                        "capture hint start_ns must be non-negative, got {}",
-                        hint.start_ns.0
-                    ),
-                });
-            }
-            if hint.start_ns > receive_time {
-                return Err(FileIngestError::CaptureHintAfterReceive {
-                    hint_start: hint.start_ns,
-                    receive_time,
-                });
-            }
-            if hint.assumed_fps <= 0.0 || !hint.assumed_fps.is_finite() {
-                return Err(FileIngestError::InvalidCaptureHint {
-                    detail: "assumed_fps must be finite and strictly positive".to_string(),
-                });
-            }
             // Segment 0's interval ends at `start + uncertainty`; refuse it before the adapter
             // accepts. Later segments are checked as their intervals are computed, still before
             // anything is staged (fss-roeq0).
@@ -3245,6 +3236,9 @@ impl FileIngestAdapter {
             .min()
             .unwrap_or(0);
         let (numerator, denominator) = video.tick_ns;
+        if numerator <= 0 || denominator <= 0 {
+            return Err(refuse(DemuxError::Timeline));
+        }
         let mut segment_spans = Vec::with_capacity(video.samples.len());
         let mut capsules = Vec::with_capacity(video.samples.len());
         for (idx, source, time) in &video.samples {
@@ -3257,9 +3251,11 @@ impl FileIngestAdapter {
                     })?;
             let capsule_id =
                 CapsuleId::parse(format!("capsule:{}:{:06}", import_identity_hex, idx))?;
-            let offset_ns = (time - earliest)
-                .checked_mul(numerator)
-                .map(|scaled| (scaled + denominator / 2) / denominator)
+            let offset_ns = time
+                .checked_sub(earliest)
+                .and_then(|ticks| ticks.checked_mul(numerator))
+                .and_then(|scaled| scaled.checked_add(denominator / 2))
+                .map(|rounded| rounded / denominator)
                 .ok_or_else(|| refuse(DemuxError::Timeline))?;
             let capture = Self::capture_interval_at(
                 idx,
@@ -3303,9 +3299,36 @@ impl FileIngestAdapter {
         hint: Option<&CaptureHint>,
         receive_time: TimestampNs,
     ) -> Result<CaptureInterval, FileIngestError> {
-        let offset_ns = hint.map_or(0, |h| {
-            ((index as f64) * 1_000_000_000.0 / h.assumed_fps).round() as i128
-        });
+        let offset_ns = if let Some(h) = hint {
+            if h.start_ns < TimestampNs(0) {
+                return Err(FileIngestError::InvalidCaptureHint {
+                    detail: format!(
+                        "capture hint start_ns must be non-negative, got {}",
+                        h.start_ns.0
+                    ),
+                });
+            }
+            if h.start_ns > receive_time {
+                return Err(FileIngestError::CaptureHintAfterReceive {
+                    hint_start: h.start_ns,
+                    receive_time,
+                });
+            }
+            if h.assumed_fps <= 0.0 || !h.assumed_fps.is_finite() {
+                return Err(FileIngestError::InvalidCaptureHint {
+                    detail: "assumed_fps must be finite and strictly positive".to_string(),
+                });
+            }
+            // Keep the historical rounding of representable offsets. i128::MAX as f64
+            // rounds up to 2^127, so that boundary is exclusive. A bare cast saturates.
+            let rounded = ((index as f64) * 1_000_000_000.0 / h.assumed_fps).round();
+            if !rounded.is_finite() || rounded >= i128::MAX as f64 {
+                return Err(CaptureHint::out_of_range(index));
+            }
+            rounded as i128
+        } else {
+            0
+        };
         Self::capture_interval_at(index, offset_ns, hint, receive_time)
     }
 
@@ -3319,15 +3342,11 @@ impl FileIngestAdapter {
     ) -> Result<CaptureInterval, FileIngestError> {
         match hint {
             Some(h) => {
-                let center = h.start_ns.0.saturating_add(offset_ns);
-                let earliest = TimestampNs(center.saturating_sub(h.uncertainty_ns as i128));
-                let latest = TimestampNs(center.saturating_add(h.uncertainty_ns as i128));
-                if earliest > receive_time {
-                    return Err(FileIngestError::CaptureHintAfterReceive {
-                        hint_start: h.start_ns,
-                        receive_time,
-                    });
-                }
+                let overflow = || CaptureHint::out_of_range(index);
+                let center = h.start_ns.0.checked_add(offset_ns).ok_or_else(overflow)?;
+                let radius = i128::from(h.uncertainty_ns);
+                let earliest = TimestampNs(center.checked_sub(radius).ok_or_else(overflow)?);
+                let latest = TimestampNs(center.checked_add(radius).ok_or_else(overflow)?);
                 // Receive time bounds capture: refuse, never clamp (fss-roeq0).
                 if latest > receive_time {
                     return Err(FileIngestError::CaptureHintLatestAfterReceive {

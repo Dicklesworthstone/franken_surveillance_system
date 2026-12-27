@@ -475,6 +475,139 @@ fn test_07c_capture_hint_latest_equal_to_receive_is_admitted() -> Result<(), Box
 }
 
 #[test]
+fn test_07d_first_entirely_late_sample_reports_its_index() -> Result<(), Box<dyn Error>> {
+    let start = TimestampNs(5_000_000_000);
+    for index in 1..5 {
+        let latest = start.0 + 40_000_000 * index as i128;
+        let receive = TimestampNs(latest - 1);
+        let (outcome, untouched) = ingest_clean_h264_with_hint(
+            &format!("t191-late-{index}"),
+            receive,
+            CaptureHint::new(start, 0, 25.0)?,
+        )?;
+        assert!(untouched);
+        match outcome {
+            Err(FileIngestError::CaptureHintLatestAfterReceive {
+                segment_index,
+                capture_latest,
+                hint_start,
+                receive_time,
+            }) => {
+                assert_eq!(
+                    (segment_index, capture_latest),
+                    (index, TimestampNs(latest))
+                );
+                assert_eq!((hint_start, receive_time), (start, receive));
+            }
+            _ => return Err("a late access unit must identify that unit".into()),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_07e_unrepresentable_timing_never_stages_or_commits() -> Result<(), Box<dyn Error>> {
+    // At the last representable receive time, clamping any of these would
+    // silently turn a late capture into an admissible one.
+    let max = i128::MAX;
+    for (label, start, width, rate, index) in [
+        ("start", max, 1, 25.0, 0),
+        ("center", max - 159_999_999, 0, 25.0, 4),
+        ("radius", max - 160_000_000, 1, 25.0, 4),
+        ("limit", 0, 0, 1_000_000_000.0 / 2.0_f64.powi(127), 1),
+        ("range", 0, 0, 1.0e-200, 1),
+        ("infinite", 0, 0, f64::MIN_POSITIVE, 1),
+    ] {
+        let hint = CaptureHint::new(TimestampNs(start), width, rate)?;
+        let (outcome, untouched) =
+            ingest_clean_h264_with_hint(&format!("t191-{label}"), TimestampNs(max), hint)?;
+        assert!(untouched, "{label} staged source or appended a batch");
+        let Err(error) = outcome else {
+            return Err(format!("accepted {label}").into());
+        };
+        assert_eq!(
+            error.stable_id(),
+            Some("ERR-INGEST-CAPTURE-HINT-INVALID-001")
+        );
+        assert!(
+            matches!(error, FileIngestError::InvalidCaptureHint { ref detail }
+            if detail.contains(&format!("segment {index}")))
+        );
+    }
+
+    // Direct callers may have filled in the public struct without using new().
+    for (index, rate) in [0.0, -1.0, f64::NAN, f64::INFINITY].into_iter().enumerate() {
+        let hint = CaptureHint {
+            start_ns: TimestampNs(0),
+            uncertainty_ns: 1,
+            assumed_fps: rate,
+        };
+        let (outcome, untouched) =
+            ingest_clean_h264_with_hint(&format!("t191-invalid-{index}"), TimestampNs(max), hint)?;
+        assert!(matches!(
+            outcome,
+            Err(FileIngestError::InvalidCaptureHint { .. })
+        ));
+        assert!(untouched);
+    }
+    Ok(())
+}
+
+#[test]
+fn test_07f_media_clock_controls_reordered_samples_and_survives_reopen()
+-> Result<(), Box<dyn Error>> {
+    // The pinned testsrc2 MP4 has ten 5 Hz samples. Its stts + ctts tables
+    // give these presentation ordinals in file order at 10,240 ticks/s.
+    let ordinals = [0_i128, 3, 1, 2, 4, 5, 6, 8, 7, 9];
+    let movie = repo_root()?.join("crates/fss-container/tests/fixtures/interleaved_av.mp4");
+    let raw = fs::read(&movie)?;
+    let root = temp_deployment_dir("t191-container")?;
+    let cx = test_cx("t191-container")?;
+    let site = "site:deploy:t191-container";
+    let mut dep = ReferenceDeployment::open(&root, site, &cx)?;
+    let start = i128::MAX - 1_800_000_000 - 7;
+    let request = |start| -> Result<FileIngestRequest, Box<dyn Error>> {
+        Ok(FileIngestRequest::new(
+            movie.clone(),
+            SensorId::parse("sensor:sample")?,
+            StreamId::parse("stream:sample")?,
+        )
+        .with_format_hint(FileFormatHint::Mp4Avc)
+        .with_receive_time(TimestampNs(i128::MAX))
+        // A finite frame rate unusable on raw elementary streams. MP4
+        // supplies exact timestamps and must not use this rate.
+        .with_capture_hint(CaptureHint::new(TimestampNs(start), 7, 1.0e-200)?))
+    };
+    let count = dep.publisher().spool().object_count();
+    let batches = dep.ledger().batches().len();
+    let err = FileIngestAdapter::ingest(request(start + 1)?, &cx, &mut dep);
+    assert!(
+        matches!(err, Err(FileIngestError::InvalidCaptureHint { ref detail })
+        if detail.contains("segment 9"))
+    );
+    assert_eq!(dep.publisher().spool().object_count(), count);
+    assert_eq!(dep.ledger().batches().len(), batches);
+
+    let receipt = FileIngestAdapter::ingest(request(start)?, &cx, &mut dep)?;
+    drop(dep);
+    let reopened = ReferenceDeployment::open(&root, site, &cx)?;
+    assert_eq!(receipt.capsules.len(), ordinals.len());
+    for (i, (capsule, ordinal)) in receipt.capsules.iter().zip(ordinals).enumerate() {
+        let at = start + ordinal * 200_000_000;
+        assert_eq!(capsule.capture.earliest, TimestampNs(at - 7));
+        assert_eq!(capsule.capture.latest, TimestampNs(at + 7));
+        assert_eq!(capsule.clock_basis, fss_core::ClockBasis::Estimated);
+        let span = &receipt.manifest.segment_spans[i];
+        let retained = fetch_segment_bytes(&receipt.manifest, &reopened, i)?;
+        assert_eq!(
+            retained.as_slice(),
+            &raw[span.offset as usize..(span.offset + span.len) as usize]
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn test_08_chunking_and_fetch_segment_bytes() -> Result<(), Box<dyn Error>> {
     let root = repo_root()?;
     let h264_path = root.join("tests/fixtures/media/h264/clean.264");

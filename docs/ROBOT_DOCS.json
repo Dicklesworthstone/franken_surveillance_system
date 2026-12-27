@@ -1832,6 +1832,11 @@
       "id": "ERR-INGEST-CAPTURE-HINT-AFTER-RECEIVE-001"
     },
     {
+      "description": "The capture origin is negative, the assumed frame rate is invalid, or a segment offset or endpoint cannot be represented in signed 128-bit nanoseconds. The adapter refuses the import before staging source bytes.",
+      "guidance": "Check clock units, the origin, the finite positive frame rate and the declared uncertainty against the recording. Retry only with supported timing or omit all timing assumptions.",
+      "id": "ERR-INGEST-CAPTURE-HINT-INVALID-001"
+    },
+    {
       "description": "the complete standard AVC FLV file was refused: malformed framing or previous-tag size, filtered/vendor/non-AVC video, missing or changed configuration, contradictory keyframe assertion, invalid NAL framing, duplicate/reversing/wrapped decoding timestamps, video after end-of-sequence, a torn tag or an exhausted parse bound; no partial import is published",
       "guidance": "preserve the original; repair or remux a separate copy to the admitted standard AVC profile; do not infer a timestamp epoch, drop tags or retry unchanged",
       "id": "ERR-INGEST-FLV-REFUSED-001"

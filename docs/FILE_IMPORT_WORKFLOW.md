@@ -20,6 +20,25 @@ synthetic one-second reference timeline, not a real capture timestamp. Without a
 `unknown`. A supplied tuple is explicitly an `operator_assumption`, never hardware clock proof.
 The import's output reports `absence_certifiable=false` in either case.
 
+For raw MJPEG and Annex B, segment `i` starts at the declared origin plus
+`round(i × 1,000,000,000 / assumed_fps)` nanoseconds. A container with a media
+clock uses the presentation time relative to its earliest video sample instead.
+The importer checks both ends of the declared uncertainty interval for each
+segment before staging media. The latest possible capture may equal the receive
+time. A later endpoint refuses the entire import and identifies the first
+offending segment in file order, starting at zero. A future origin fails the
+CLI argument check before opening the site.
+
+The nominal offset, center and both endpoints must fit in signed 128-bit
+nanoseconds. A finite positive rate can still imply an offset outside that
+range. `ERR-INGEST-CAPTURE-HINT-INVALID-001` means the supplied timing cannot
+be used. Check the origin, uncertainty and units against the source before
+retrying. This check leaves existing receipts and evidence bytes untouched.
+Earlier imports that saturated a timestamp can still be inspected. A new
+import or retry with unrepresentable timing fails even if the source already
+exists. A successful `verify` checks retained bytes and does not validate the
+operator's clock.
+
 Each ordinary `import` drives the core acquisition lifecycle, and a completed import retains it in its
 completing ledger batch. `import`, `inspect` and `verify` print it after replaying it through the
 core session: `acquisition_history=requested,authenticated,adapter_accepted,degraded,cancelled`,
