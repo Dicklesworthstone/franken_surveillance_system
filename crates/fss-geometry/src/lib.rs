@@ -11,6 +11,10 @@
 //! projections are an explicit exception: they evaluate the bundle's declared
 //! radial model and label their output in that raw image domain.
 
+// Independent of fss-core. Track the same admission input in rustc dep-info
+// so backdated exports cannot reuse this crate from another snapshot.
+const _: Option<&str> = option_env!("FSS_BUILD_ADMISSION_DIGEST");
+
 mod bundle;
 mod camera;
 mod handoff;

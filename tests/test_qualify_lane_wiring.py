@@ -209,12 +209,15 @@ run probe "$@"
 
     def test_rust_compiler_binding_uses_a_recorded_content_check(self) -> None:
         source = QUALIFY_SH.read_text(encoding="utf-8")
-        lane = source.split("rust_lane() {", 1)[1].split("\n}", 1)[0]
+        lane = source.split("bind_rust_source() {", 1)[1].split("\n}", 1)[0]
         self.assertNotIn("--skip-content-hash", source)
         self.assertIn('run rust-source-binding python3 "$ROOT/scripts/tree_admission_check.py"', lane)
         self.assertIn('--require-clean --emit-env', lane)
         self.assertIn('done < "$RECEIPT_DIR/rust-source-binding.log"', lane)
-        self.assertLess(lane.index("run rust-source-binding"), lane.index("run metadata"))
+        rust = source.split("rust_lane() {", 1)[1].split("\n}", 1)[0]
+        self.assertLess(rust.index("bind_rust_source rust"), rust.index("run metadata"))
+        claim = source.split("claim_lane() {", 1)[1].split("\n}", 1)[0]
+        self.assertLess(claim.index("bind_rust_source claim"), claim.index('run "$LANE"'))
         self.assertIn("unset FSS_BUILD_GIT_COMMIT FSS_BUILD_GIT_TREE", lane)
 
     def test_shell_syntax_qualify_and_wired_lanes(self) -> None:
@@ -412,13 +415,25 @@ class TestScaleEvidence(unittest.TestCase):
                     p99_ns=ordered[(99 * len(ns) + 99) // 100 - 1])
 
     @staticmethod
-    def inputs(fast=False):
+    def inputs(fast=False, *, git=False):
         def sha(text):
             return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
+        report = dict(
+            schema="fss.tree_admission_check.v1", source_kind="git_checkout" if git else "archive_snapshot",
+            git_commit_sha="a"*40 if git else None, git_tree_sha256="b"*40 if git else None,
+            manifest_root_sha256=sha("fixture"), manifest_entry_count=1, binary_provenance_sha256=None,
+            clean_tree=True, disposition="qualified_clean", error_ids=[], errors=[],
+            staged_change_count=0, unstaged_change_count=0, untracked_file_count=0,
+            staged_changes=[], unstaged_changes=[], untracked_files=[], unreadable_paths=[],
+            git_porcelain=[], missing_indexed_paths=[], manifest_missing=[], manifest_mismatched=[],
+            root_junk_files=[], symlink_escapes=[],
+        )
+        admission = sha(json.dumps(report, sort_keys=True, separators=(",", ":")))
+
         def bind(rows, producer):
             for row in rows:
-                row.update(run_id="run.test1234", producer_digest=sha(producer))
+                row.update(run_id="run.test1234", producer_digest=sha(producer), admission_digest=admission)
 
         def attempts(rows, *, migration):
             events = []
@@ -482,6 +497,7 @@ class TestScaleEvidence(unittest.TestCase):
                 for elapsed, event in enumerate(history):
                     events.append(dict(schema="fss.scale_cut_attempt.v1", cut_index=i+1,
                                        phase=phase, elapsed_us=elapsed*20000,
+                                       admission_digest=admission,
                                        producer_digest=row["producer_digest"], run_id=row["run_id"], **event))
             return "".join(json.dumps(r) + "\n" for r in events)
 
@@ -602,6 +618,8 @@ class TestScaleEvidence(unittest.TestCase):
         bind(migration, "migration")
         bind([scale, *series], "scale")
         return {
+            "source_before.json": json.dumps(dict(report, elapsed_us=31)),
+            "source_after.json": json.dumps(dict(report, elapsed_us=75)),
             "scale_million_report.json": json.dumps(scale),
             "scale_restarts.jsonl": restarts,
             "scale_timeseries.jsonl": "".join(json.dumps(r) + "\n" for r in series),
@@ -624,6 +642,9 @@ class TestScaleEvidence(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 result = json.loads(report.read_bytes())
                 self.assertEqual(result["status"], "PASS")
+                self.assertEqual(result["schema"], "fss.scale_benchmark_report.v3")
+                self.assertEqual(result["admission_digest"],
+                                 json.loads(inputs["scale_million_report.json"])["admission_digest"])
                 self.assertEqual(result["input_sha256"], {
                     name: hashlib.sha256(payload.encode()).hexdigest() for name, payload in inputs.items()
                 })
@@ -647,6 +668,26 @@ class TestScaleEvidence(unittest.TestCase):
                 self.assertEqual(result["status"], "FAIL")
                 self.assertEqual(result["producer_exit"], producer_exit)
                 self.assertEqual({k for k, v in result["slo_gates"].items() if not v}, failed_gates)
+
+    def test_every_worker_must_match_both_complete_source_observations(self):
+        archive = self.inputs()
+        git = self.inputs(git=True)
+        self.run_reader(git, success=True, producer_exit=0)
+        for key in archive:
+            with self.subTest(key=key):
+                self.run_reader({**archive, key: git[key]})
+        for key in ("source_before.json", "source_after.json"):
+            self.run_reader({k: v for k, v in archive.items() if k != key})
+        for changes in (dict(clean_tree=1), dict(errors=["unreadable"]), dict(manifest_entry_count=False),
+                        dict(disposition="diagnostic_only"), dict(git_commit_sha="a"*40),
+                        dict(unreadable_paths=["file"]), dict(manifest_root_sha256="sha256:"+"a"*64)):
+            with self.subTest(changes=changes):
+                observation = json.dumps({**json.loads(archive["source_before.json"]), **changes})
+                self.run_reader({**archive, "source_before.json": observation, "source_after.json": observation})
+        # Even a complete, internally consistent old run cannot be relabelled
+        # with a different, equally clean tree by replacing both reports.
+        self.run_reader({**archive, "source_before.json": git["source_before.json"],
+                         "source_after.json": git["source_after.json"]})
 
     def test_complete_data_cannot_hide_a_failed_cargo_step(self):
         inputs = self.inputs()

@@ -38,6 +38,30 @@ FSS_SCALE_LOG_DIR="$(mktemp -d "$scale_root/run.XXXXXXXX")"
 export FSS_SCALE_LOG_DIR
 export FSS_SCALE_RUN_ID="${FSS_SCALE_LOG_DIR##*/}"
 
+# Cargo may see older mtimes when one target is reused across two exports.
+# Use the same checked input as the installed CLI. Unset inherited Git values
+# before applying the smaller set of fields produced for a Git-free archive.
+unset FSS_BUILD_SOURCE_MODE FSS_BUILD_CLEAN_TREE FSS_BUILD_ADMISSION_DIGEST
+unset FSS_BUILD_MANIFEST_ROOT FSS_BUILD_GIT_COMMIT FSS_BUILD_GIT_TREE
+python3 -B scripts/tree_admission_check.py --root "$ROOT" --json > "$FSS_SCALE_LOG_DIR/source_before.json"
+binding="$(python3 -B - "$FSS_SCALE_LOG_DIR/source_before.json" <<'BINDING'
+import json
+from pathlib import Path
+import sys
+from scripts.tree_admission_check import build_env_vars
+
+for key, value in build_env_vars(json.loads(Path(sys.argv[1]).read_bytes())).items():
+    print(f"{key}={value}")
+BINDING
+)"
+while IFS='=' read -r key value; do
+  case "$key" in
+    FSS_BUILD_GIT_COMMIT|FSS_BUILD_GIT_TREE|FSS_BUILD_SOURCE_MODE|FSS_BUILD_MANIFEST_ROOT|FSS_BUILD_CLEAN_TREE|FSS_BUILD_ADMISSION_DIGEST)
+      export "$key=$value" ;;
+    *) printf 'unexpected scale source binding\n' >&2; exit 1 ;;
+  esac
+done <<< "$binding"
+
 if [[ "$FAST_MODE" -eq 1 ]]; then
   export FSS_SCALE_FAST=1
   commits=100000
@@ -79,6 +103,7 @@ echo "[QL-SCALE-001] Step 3/3: v1->v2 migration SIGKILL recovery & orient speedu
   --test scale_migration_sigkill_e2e -- --nocapture || record_failure migration "$?"
 
 echo "[QL-SCALE-001] Aggregating consolidated proof bundle..."
+python3 -B scripts/tree_admission_check.py --root "$ROOT" --json > "$FSS_SCALE_LOG_DIR/source_after.json"
 if python3 -B - "$FSS_SCALE_LOG_DIR" "$FAST_MODE" "$CMD1" "$CMD2" "$CMD3" "$producer_status" <<'PYEOF'
 import hashlib
 import json
@@ -93,6 +118,7 @@ from pathlib import Path
 from scripts.json_instance_validate import JsonInstanceValidationError, parse_strict_json
 from scripts.scale_orientation import verify_orientation
 from scripts.scale_restarts import verify_restarts
+from scripts.tree_admission_check import build_env_vars
 
 log_dir = Path(sys.argv[1])
 fast_mode = sys.argv[2] == "1"
@@ -124,12 +150,40 @@ def require(condition, label):
     if not condition:
         sys.exit(f"[QL-SCALE-001] Invalid evidence at {label}")
 
-def load(name):
+def read_input(name):
     path = log_dir / name
     require(path.is_file() and not path.is_symlink(), name)
     require(0 < path.stat().st_size <= 64 * 1024 * 1024, name)
     raw = path.read_bytes()
     input_sha256[name] = hashlib.sha256(raw).hexdigest()
+    return raw
+
+def source_admission():
+    before = parse_strict_json(read_input("source_before.json").decode("utf-8"))
+    after = parse_strict_json(read_input("source_after.json").decode("utf-8"))
+    for observation in (before, after):
+        fields(observation, "scale source", schema="fss.tree_admission_check.v1",
+               clean_tree=True, disposition="qualified_clean", errors=[], error_ids=[],
+               staged_change_count=0, unstaged_change_count=0, untracked_file_count=0)
+        for key in ("missing_indexed_paths", "manifest_missing", "manifest_mismatched", "root_junk_files",
+                    "symlink_escapes", "unreadable_paths", "staged_changes", "unstaged_changes",
+                    "untracked_files", "git_porcelain"):
+            fields(observation, "clean scale source", **{key: []})
+        count(observation, "manifest_entry_count", 1)
+        count(observation, "elapsed_us")
+        require(re.fullmatch(SHA, observation["manifest_root_sha256"]), "source manifest")
+        if observation["source_kind"] == "archive_snapshot":
+            fields(observation, "archive identity", git_commit_sha=None, git_tree_sha256=None)
+        else:
+            fields(observation, "Git identity", source_kind="git_checkout")
+            require(all(re.fullmatch(r"[0-9a-f]{40}", observation[k])
+                        for k in ("git_commit_sha", "git_tree_sha256")), "Git identity")
+    expected = build_env_vars(before)
+    require(expected == build_env_vars(after), "source changed during scale campaign")
+    return expected["FSS_BUILD_ADMISSION_DIGEST"]
+
+def load(name):
+    raw = read_input(name)
     text = raw.decode("utf-8")
     if name.endswith(".jsonl"):
         require(text.endswith("\n"), name)
@@ -143,7 +197,7 @@ def load(name):
         rows = [parse_strict_json(text)]
     owner = name.split("_", 1)[0]
     for row in rows:
-        fields(row, name, run_id=run_id)
+        fields(row, name, run_id=run_id, admission_digest=admission_digest)
         worker = row["producer_digest"]
         require(type(worker) is str and re.fullmatch(SHA, worker), "producer")
         require(worker == workers.setdefault(owner, worker), "mixed producer")
@@ -411,6 +465,7 @@ def scale_evidence(report, series):
 try:
     require(re.fullmatch(r"run\.[a-zA-Z0-9]{8}", run_id) and log_dir.name == run_id,
             "campaign directory")
+    admission_digest = source_admission()
     sigkill_summary, by_category, scrub_count, stages = storage_evidence(load("sigkill_campaign.jsonl"))
     mig_summary, orientation_gates = migration_evidence(load("migration_speedup.jsonl"))
     scale_report = load("scale_million_report.json")
@@ -443,7 +498,8 @@ platform_info = {
 }
 
 consolidated = {
-    "schema": "fss.scale_benchmark_report.v2",
+    "schema": "fss.scale_benchmark_report.v3",
+    "admission_digest": admission_digest,
     "producer_exit": producer_exit,
     "evidence_scope": "producer_and_reader" if producer_exit is not None else "reader_only",
     "lane_id": "QL-SCALE-001",
@@ -473,6 +529,8 @@ consolidated = {
     "slo_gates": slo_gates,
     "artifacts": {
         "consolidated_report": str(log_dir / "scale_benchmark_report.json"),
+        "source_before": str(log_dir / "source_before.json"),
+        "source_after": str(log_dir / "source_after.json"),
         "scale_million_report": str(log_dir / "scale_million_report.json"),
         "scale_timeseries_jsonl": str(log_dir / "scale_timeseries.jsonl"),
         "sigkill_campaign_jsonl": str(log_dir / "sigkill_campaign.jsonl"),

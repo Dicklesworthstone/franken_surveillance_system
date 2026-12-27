@@ -6,6 +6,10 @@
 //! sender, and does not turn packet acceptance into continuity or capture truth.
 //! The owning adapter retains the original datagram and its stream generation.
 
+// Independent of fss-core. Track the same admission input in rustc dep-info
+// so backdated exports cannot reuse this crate from another snapshot.
+const _: Option<&str> = option_env!("FSS_BUILD_ADMISSION_DIGEST");
+
 /// Explicit fixed-cadence presentation reordering, independent of capture-time truth.
 /// Bounded H.264 access-unit/SPS/PPS parser (FSS-113).
 pub mod access_unit;

@@ -622,14 +622,19 @@ docs_lane() {
   run docs-robot-docs-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_robot_docs.py
 }
 
-rust_lane() {
-  local toolchain k v
-  toolchain="$(pinned_toolchain)"
+bind_rust_source() {
+  local k v
   # Record and drain the complete admission before exporting any build identity.
   # A Git-free snapshot must never inherit a caller's revision or tree.
   unset FSS_BUILD_GIT_COMMIT FSS_BUILD_GIT_TREE FSS_BUILD_SOURCE_MODE
   unset FSS_BUILD_MANIFEST_ROOT FSS_BUILD_CLEAN_TREE FSS_BUILD_ADMISSION_DIGEST
-  run rust-source-binding python3 "$ROOT/scripts/tree_admission_check.py" --root "$ROOT" --require-clean --emit-env
+  if [[ "$1" == claim && "$entry_source" == "$unbound_source" ]]; then
+    # Diagnostic-only claim lanes may still build from a dirty checkout.
+    # Even there explicitly replace any inherited clean source identity.
+    run rust-source-binding python3 "$ROOT/scripts/tree_admission_check.py" --root "$ROOT" --emit-env
+  else
+    run rust-source-binding python3 "$ROOT/scripts/tree_admission_check.py" --root "$ROOT" --require-clean --emit-env
+  fi
   while IFS='=' read -r k v; do
     case "$k" in
       FSS_BUILD_GIT_COMMIT|FSS_BUILD_GIT_TREE|FSS_BUILD_SOURCE_MODE|FSS_BUILD_MANIFEST_ROOT|FSS_BUILD_CLEAN_TREE|FSS_BUILD_ADMISSION_DIGEST)
@@ -637,12 +642,22 @@ rust_lane() {
       *) printf 'unexpected output in Rust source binding\n' >&2; return 1 ;;
     esac
   done < "$RECEIPT_DIR/rust-source-binding.log"
+  if [[ "$1" == claim && "$entry_source" == "$unbound_source" && "$FSS_BUILD_CLEAN_TREE" == false ]]; then
+    [[ -n "$FSS_BUILD_ADMISSION_DIGEST" ]] || return 1
+    return 0
+  fi
   [[ "${FSS_BUILD_CLEAN_TREE:-}" == true && -n "${FSS_BUILD_MANIFEST_ROOT:-}" && -n "${FSS_BUILD_ADMISSION_DIGEST:-}" ]] || return 1
   case "${FSS_BUILD_SOURCE_MODE:-}" in
     git_checkout) [[ -n "${FSS_BUILD_GIT_COMMIT:-}" && -n "${FSS_BUILD_GIT_TREE:-}" ]] || return 1 ;;
     archive_snapshot) [[ -z "${FSS_BUILD_GIT_COMMIT:-}" && -z "${FSS_BUILD_GIT_TREE:-}" ]] || return 1 ;;
     *) return 1 ;;
   esac
+}
+
+rust_lane() {
+  local toolchain
+  toolchain="$(pinned_toolchain)"
+  bind_rust_source rust
   local -a target_flag=(--target-dir "$QUALIFY_TARGET_DIR")
   run rustup-present bash -c 'command -v rustup >/dev/null 2>&1'
   run rustc-version rustup run "$toolchain" rustc -Vv
@@ -668,6 +683,7 @@ claim_lane() {
     final_status="failed"
     return 2
   fi
+  bind_rust_source claim
   local lane_bundle_dir="$RECEIPT_DIR/lane-bundle-${script_stem}"
   mkdir -p "$lane_bundle_dir"
   local env_var="FSS_${script_stem^^}_BUNDLE_DIR"

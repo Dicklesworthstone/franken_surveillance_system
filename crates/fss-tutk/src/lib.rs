@@ -23,6 +23,10 @@
 //!   * post-discovery sessions move to the discovery response's source port;
 //!   * `0x1202` is a post-discovery session keepalive, not a DTLS frame.
 
+// Independent of fss-core. Track the same admission input in rustc dep-info
+// so backdated exports cannot reuse this crate from another snapshot.
+const _: Option<&str> = option_env!("FSS_BUILD_ADMISSION_DIGEST");
+
 pub mod av;
 pub mod av_stream;
 pub mod chacha;
