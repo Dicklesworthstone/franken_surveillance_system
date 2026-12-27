@@ -174,7 +174,7 @@ def mcp_gap(bins, root, state, standing_obligation=None):
     state["mcp_sequence"] = anchor["capsuleSequence"]
 
 
-def pending_cost(page, state, operation, proof, budget):
+def pending_cost(page, state, operation, proof, budget, principal="principal:commission"):
     """Independent reader for RC-T104. Price UTF-8 fields once across the whole pack."""
     p = page["payload"]
     frame, pack, receipt = p["situationFrame"], p["contextPack"], p["compressionReceipt"]
@@ -191,7 +191,7 @@ def pending_cost(page, state, operation, proof, budget):
                 "context:epistemic:" + effect}
     items = {i["itemId"]: i for i in pack["items"]}
     require(len(items) == len(pack["items"]) and set(items) == required, "wrong mandatory set")
-    require(page["outcome"] == "ok" and page["principalId"] == "principal:commission"
+    require(page["outcome"] == "ok" and page["principalId"] == principal
             and page["effectiveViewId"] == receipt["viewId"] == pack["viewId"] == "AVIEW-001"
             and anchor == page["inputAnchor"] == pack["anchor"] == frame["anchor"]
             == receipt["sourceAnchor"] and anchor["capsuleSequence"] == state["sequence"]

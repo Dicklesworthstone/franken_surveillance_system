@@ -219,6 +219,14 @@ def check_commissioning(args, transcript, required, result):
                   for phase, history, tokens, cost, encoded, size, files, pack, receipt,
                   full_pack, full_receipt in samples}
         rc_site.verify_pulse_evidence(site, floors, verified)
+        if os.environ.get("FSS_RC_T73_WIDTHS") == "1":
+            # Load the read-only verifier from the selected archive, just as
+            # the commissioning test does for its two private reader peers.
+            sys.path.insert(0, str(src / "scripts/e2e"))
+            import rc_pulse_report
+            rows = rc_pulse_report.extract(transcript)
+            result.update(pulse_widths=rc_pulse_report.widths(rows, site, floors, verified),
+                          pulse_width_rows=rows)
         result.update(site=site, event_sequence=int(sequence), permit_digest=permit,
                       request_digest=request, verified_receipt=verified,
                       pulse_limits=floors,
@@ -542,6 +550,12 @@ with tempfile.TemporaryDirectory(prefix=f"fss-{suite}-") as tmp:
             same_site_alert_chain=False,
         )
         names = ["fss", "fss-daemon", "fss-mcp"]
+        if "FSS_RC_T73_WIDTHS" in os.environ:
+            require(os.environ["FSS_RC_T73_WIDTHS"] == "1", "invalid extended commissioning option")
+            basis["pulse_width_inputs"] = {p: digest(pathlib.Path(p).read_bytes()) for p in (
+                "scripts/e2e/rc_pulse_widths.py", "scripts/e2e/rc_pulse_report.py",
+                "scripts/verify_agent_reply.py", "crates/fss-cli/tests/commissioning_alert_contract/widths.rs",
+            )}
         stage("build", build)
         stage("relative-commissioning-root", lambda: rc_site.commissioned_directory(
             bins, root / "cwd",

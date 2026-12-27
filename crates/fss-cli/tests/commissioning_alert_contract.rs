@@ -4,6 +4,8 @@
 
 #[path = "../../fss-reference/tests/yolox_support/person.rs"]
 mod person;
+#[path = "commissioning_alert_contract/widths.rs"]
+mod widths;
 
 use std::fs;
 use std::io::Read;
@@ -467,6 +469,14 @@ fn commissioning_inputs(repo: &Path) -> TestResult {
             "scripts/e2e/rc_site.py",
             include_bytes!("../../../scripts/e2e/rc_site.py").as_slice(),
         ),
+        (
+            "scripts/e2e/rc_pulse_widths.py",
+            include_bytes!("../../../scripts/e2e/rc_pulse_widths.py").as_slice(),
+        ),
+        (
+            "scripts/verify_agent_reply.py",
+            include_bytes!("../../../scripts/verify_agent_reply.py").as_slice(),
+        ),
     ] {
         check_fixture(
             &repo.join(path),
@@ -600,7 +610,7 @@ fn authenticated_one_camera_receipt_survives_restart_and_reconciles() -> TestRes
     assert_eq!(person::PERSON_SCENE_DIMENSIONS, [360, 640]);
     fs::write(temp.0.join("scene.rgb"), rgb.repeat(5))?;
     let receiver = Command::new("python3")
-        .current_dir(repo)
+        .current_dir(&repo)
         .args(["-B", "scripts/e2e/rc_standing.py"])
         .arg(bins)
         .arg(&temp.0)
@@ -723,6 +733,11 @@ fn authenticated_one_camera_receipt_survives_restart_and_reconciles() -> TestRes
         &pending,
         Some(&pending.open_obligations()[0].obligation_id),
     )?;
+    let widths = widths::Probe::requested(&repo, bins, &temp.0, &parsed)?;
+    let original_quotes = widths
+        .as_ref()
+        .map(|probe| probe.observe("pending", &pending, &[]))
+        .transpose()?;
     // Branch a synthetic compiler input only. A second pending obligation
     // cannot borrow the one-to-one encoding or silently displace the first.
     let mut multiple = pending.clone();
@@ -808,6 +823,14 @@ fn authenticated_one_camera_receipt_survives_restart_and_reconciles() -> TestRes
     assert_ne!(pending.effect_journal_root, reconciled.effect_journal_root);
     verify_dashboard(&root, &reconciled)?;
     verify_pulse_floors(&root, &reconciled, None)?;
+    if let Some(probe) = widths {
+        probe.observe(
+            "verified",
+            &reconciled,
+            &original_quotes.ok_or("lost pending quotes")?,
+        )?;
+        probe.disconnected()?;
+    }
     let reread = inspect_deployment_status(&root, &StatusLimits::default())?;
     assert!(reread.snapshot.operations.is_empty());
     assert_eq!(reread.snapshot.position, head);

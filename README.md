@@ -316,6 +316,20 @@ decodes the stream and runs the pinned detector. The test binds both peers to
 loopback and verifies one signed, explicitly uncorroborated receipt on a fresh
 site. Its sampling options and test keys apply only to that site.
 
+To check the wire budget on that same evidence, install the Python
+`jsonschema` and `referencing` libraries and run the extended check.
+
+```sh
+FSS_RC_T73_WIDTHS=1 scripts/e2e/rc_t22_contract.sh HEAD > pulse-results.jsonl
+python3 -B scripts/e2e/rc_pulse_report.py pulse-results.jsonl
+```
+
+The two readers check caller IDs from 11 to 128 bytes after restart, after
+verification and on a separately restarted disconnected camera. They compare
+the actual CLI and MCP documents, one-byte-short and exact grants, and stale
+quotes. The report counts refusals separately. A Pulse can fit the 300-token
+context limit and still need a paid full read to recover its evidence.
+
 `fss site validate --manifest SITE.json --json` validates a bounded camera inventory
 and reports its canonical identity. `fss site plan` combines that manifest with supplied
 probe receipts to generate exact native RTSP/NVR AVC/HEVC/JPEG capture plans, including
