@@ -1,4 +1,4 @@
-# Native alert control through MCP
+# Native alert and operational control through MCP
 
 The local stdio MCP adapter exposes the existing AOP-007 `plan`,
 AOP-008 `commit`, and AOP-010 `cancel` control grammar. The existing
@@ -6,7 +6,7 @@ AOP-009 `wait` tool continues to inspect durable progress. Each call returns
 the native `fss/1 AgentResponseEnvelope` unchanged, including its payload digest,
 execution boundary, uncertainty, proof pointers, obligations and safe-retry guidance.
 
-The implementation delegates to the same typed `EffectCommand` and native
+Alert control delegates to the same typed `EffectCommand` and native
 effect owner as `fss plan`, `fss commit`, `fss cancel` and
 `fss-event alert`. MCP introduces no effect journal, operation identity,
 approval algorithm, network sender, background worker, automatic retry or document reader.
@@ -27,7 +27,43 @@ SQL, generic HTTP request, free-form effect or path-loaded attestation is admitt
 The operator must inspect and authorize those concrete plans. An MCP description, returned
 affordance, agent recommendation, request ID or discovered digest is not permission to act.
 
-## Tool families
+## Operational previews and approvals
+
+The same `plan` and `commit` tools also route four
+[operational intents](MCP_READ_ONLY_REFERENCE.md#operational-selectors).
+Choose the matching intent and principal, then inspect the proposed scope,
+input anchor, `approvalDigest` and `idempotencyKey`. A quote grants no authority.
+Obtain the operator's approval for that exact change before a separate commit.
+
+* A privacy mask, evidence hold or retention policy preview reads the existing
+  records without acquiring a deployment writer or reconciling unrelated effects.
+  The reference writer revalidates the approval on the current V1 site.
+  Some migrated and native V2 records support a quote while that writer is
+  unavailable. Leave those changes pending. A hold release or policy adoption
+  never authorizes deletion.
+* A camera preview does not submit a control command. Manifest reload needs a
+  live read of the active and candidate digests. Preserve both the approved
+  digest and the key for the exact named command. If the reply is lost, look
+  up the original key and receipt. Issuing a replacement key can cause a second
+  submission.
+
+Include the original `approval_digest` on commit. For camera commands supply
+the exact `idempotency_key` too. In a universal request the outer key must
+match the approved request. The local Rust dispatcher checks the complete
+reply allowance before admitting a possible write. Reserve 256 KiB for these
+operational requests and 4 MiB for the general state-changing path. A withheld
+answer after dispatch can mean that a change occurred. Keep the request and
+inspect the owner's journal. Never infer nonexecution from a transport error.
+
+For a Rust caller, `DispatchOutcome::response_json` holds the full local
+diagnostic even if the requested limit cannot fit a refusal. Transmit only
+`outbound_json()`. When it returns `None`, keep the receipt locally. Sending
+a prefix would discard the recovery instructions or execution boundary.
+If a request was cancelled before decoding, exceeded the launcher's input
+limit, or supplied no readable byte limit, the full refusal stays local.
+An explicit zero in a valid budget selects the bounded server default.
+
+## Alert tool families
 
 | Tool and intent | Required arguments | Optional arguments | Native behavior |
 |---|---|---|---|

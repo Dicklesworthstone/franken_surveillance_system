@@ -505,12 +505,38 @@ impl DispatchReceipt {
 /// Complete result of dispatching one universal `AgentRequestEnvelope`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DispatchOutcome {
-    /// Canonical UTF-8 JSON response (`fss.agent_response_envelope.v1`).
+    /// Complete local response, including diagnostics. For transmission,
+    /// use [`Self::outbound_json`] so even a refusal respects the byte limit.
     pub response_json: String,
     /// Stable CLI/control-plane exit identity (`SUCCESS`, `AGENT_REFUSED`, etc.).
     pub exit_identity: ExitIdentity,
     /// Deterministic cryptographic dispatch receipt (`grants_effect_authority == false`).
     pub receipt: DispatchReceipt,
+    outbound_limit: usize,
+}
+
+impl DispatchOutcome {
+    /// The complete response admitted for transmission. A very small
+    /// allowance can exclude even a payload-free refusal. In that case
+    /// emit no envelope and retain the local outcome and receipt. The
+    /// lack of a deliverable response never grants a retry.
+    #[must_use]
+    pub fn outbound_json(&self) -> Option<&str> {
+        (self.response_json.len() <= self.outbound_limit).then_some(self.response_json.as_str())
+    }
+
+    /// Effective UTF-8 byte ceiling after launcher and request limits.
+    #[must_use]
+    pub fn outbound_limit(&self) -> usize {
+        self.outbound_limit
+    }
+
+    // Cancellation and size checks can preclude parsing the request.
+    // A launcher ceiling cannot stand in for an unknown caller ceiling.
+    fn local_only(mut self) -> Self {
+        self.outbound_limit = 0;
+        self
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -934,7 +960,8 @@ pub fn dispatch_envelope_json_with_control(
                 request_digest: raw_digest,
                 tainted: false,
             },
-        );
+        )
+        .local_only();
     }
 
     if raw_request_json.is_empty() || raw_request_json.len() > authority.max_request_bytes {
@@ -962,14 +989,39 @@ pub fn dispatch_envelope_json_with_control(
                 request_digest: raw_digest,
                 tainted: false,
             },
-        );
+        )
+        .local_only();
     }
 
-    let validated = match parse_and_validate_request(authority, raw_request_json, raw_digest) {
-        Ok(req) => req,
-        Err(refusal) => return build_refusal_outcome(authority, *refusal),
+    // Parse once. A valid byte ceiling also applies to protocol and
+    // inbound-size failures encountered before full request admission.
+    let document = parse_mcp_reply(raw_request_json.trim());
+    let declared = document
+        .as_ref()
+        .ok()
+        .and_then(Value::object)
+        .and_then(|root| root.get("budget")?.object()?.get("bytes"))
+        .and_then(|value| match value {
+            Value::Number(raw) => parse_u64_strict(raw, "bytes").ok(),
+            _ => None,
+        });
+    // Explicit zero selects the server default. Missing, malformed or
+    // ambiguous budget data admits no transmission at all.
+    let limit = declared.map_or(0, |bytes| after_dispatch::response_limit(authority, bytes));
+    let mut outcome = match validate_document(authority, raw_request_json, raw_digest, document) {
+        Ok(request) => dispatch_validated(authority, request, control, limit),
+        Err(refusal) => build_refusal_outcome(authority, *refusal),
     };
+    outcome.outbound_limit = limit;
+    outcome
+}
 
+fn dispatch_validated(
+    authority: &DispatchAuthority,
+    validated: ValidatedRequest,
+    control: &RequestControl<'_>,
+    limit: usize,
+) -> DispatchOutcome {
     if control.is_cancelled() {
         return build_refusal_outcome(
             authority,
@@ -1071,7 +1123,6 @@ pub fn dispatch_envelope_json_with_control(
         Err(refusal) => return build_refusal_outcome(authority, *refusal),
     };
 
-    let limit = after_dispatch::response_limit(authority, &validated);
     if let Some(refusal) = after_dispatch::preflight(&validated, &command, limit) {
         return build_refusal_outcome(authority, refusal);
     }
@@ -1168,6 +1219,7 @@ fn finish_dispatch(
                 response_json: raw_response,
                 exit_identity,
                 receipt,
+                outbound_limit: limit,
             }
         }
         Err(_) => withhold(ERR_AGENT_TRANSPORT_DIVERGED),
@@ -1618,10 +1670,25 @@ fn validate_response_envelope_for_target(
     })
 }
 
+#[cfg(test)]
 fn parse_and_validate_request(
     authority: &DispatchAuthority,
     raw_request_json: &str,
     raw_digest: ContentDigest,
+) -> Result<ValidatedRequest, Box<RefusalSpec>> {
+    validate_document(
+        authority,
+        raw_request_json,
+        raw_digest,
+        parse_mcp_reply(raw_request_json.trim()),
+    )
+}
+
+fn validate_document(
+    authority: &DispatchAuthority,
+    raw_request_json: &str,
+    raw_digest: ContentDigest,
+    document: Result<Value, fss_core::json_input::JsonError>,
 ) -> Result<ValidatedRequest, Box<RefusalSpec>> {
     let proto_err = |op: AgentOperation,
                      req_id: String,
@@ -1648,7 +1715,7 @@ fn parse_and_validate_request(
         })
     };
 
-    let parsed = parse_mcp_reply(raw_request_json.trim()).map_err(|err| {
+    let parsed = document.map_err(|err| {
         proto_err(
             AgentOperation::Doctor,
             "request:invalid-json".to_owned(),
@@ -4517,6 +4584,9 @@ fn build_dispatch_issue(
     );
     DispatchOutcome {
         response_json,
+        outbound_limit: observed
+            .as_ref()
+            .map_or_else(|| after_dispatch::response_limit(authority, 0), |o| o.limit),
         exit_identity: if indeterminate {
             ExitIdentity::RUNTIME_FAILURE
         } else {

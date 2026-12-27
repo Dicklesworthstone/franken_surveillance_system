@@ -17,8 +17,8 @@ tool arguments cannot override it or the launcher's principal. The principal is
 the native CLI's audit label, not remote authentication. The launching OS account
 provides local access. Session lifecycle calls, investigation revisions, work claims,
 findings, feedback proposals and explicit durable follow subscriptions write under `agent/`.
-Session-bound orientation, learning inspection and live privacy mask queries also persist
-host-clock admission or expiry in the session journal. Ordinary deployment orientation and
+Live session-bound orientation, learning inspection, operational reads, probes and previews
+can persist host-clock admission or expiry in the session journal. Ordinary deployment orientation and
 event-only explanation remain immutable. Each tool call samples fresh Unix nanoseconds.
 Clients cannot supply the authoritative time.
 [Session persistence](reference_session_persistence.md#live-admission-time-and-deterministic-replay)
@@ -79,7 +79,7 @@ required fields, limits and defaults. For example, retained source and localizat
 inventories default to 1,024 entries in the complete index, and the reports index
 defaults to 4,096.
 
-**Known discovery limit (RC-156).** The published
+**Known discovery limit (RC-203).** The published
 [`evidence-hydration` selector](../schemas/agent_event_hydration_query.v1.json)
 describes H0, H1 and the native-event form of H2. It does not describe the
 session-bound H2 or H3 requests exercised by the
@@ -96,8 +96,8 @@ launcher and `--allow-visual-hydration`.
 Unknown fields are refused before execution. Discovery annotations describe the
 tools; enforcement comes from explicit argument allowlists, the canonical CLI
 parser, pure native intent decoders and an exact typed command allowlist. The
-implemented control family is the native bounded alert workflow: plan, prepare,
-dispatch, inspect, cancel, reconcile and close. It preserves existing operation
+native alert workflow covers planning, preparation, dispatch, inspection,
+cancellation, reconciliation and closure. It preserves existing operation
 identities, approval digests, receipts and uncertainty about delivery.
 
 Work claims and immutable findings share the existing `investigate` operation.
@@ -105,6 +105,54 @@ See [MCP work claims and immutable findings](MCP_COORDINATION_REFERENCE.md) for
 exclusive work acquisition, dependencies, progress, lease transfer/reclaim,
 disagreement, supersession, withdrawal and verified recovery after a lost response.
 These actions write the native mission board and grant no effect authority.
+
+## Operational selectors
+
+For an existing local site, launch the reader with the exact grant you intend to use.
+For example, this process can inspect the mask inventory.
+
+```sh
+fss-mcp --root /absolute/path/to/deployment --principal principal:local-operator \
+  --grant-capability CAP-AGENT-QUERY-001
+```
+
+Call `query` with `{"target":"privacy-masks"}`. Read the sensor bindings and
+coverage limits. A missing sensor is unknown. A mask never establishes absence
+or grants access to the original image. Check the entire response, including
+`outcome`, before using the payload. Repeat `--grant-capability` only for the
+other operations the launcher intends to allow.
+
+| Tool | Selector | Launcher grants |
+|---|---|---|
+| `query` | `target` of `graph`, `fusion` or `privacy-masks` | `CAP-AGENT-QUERY-001` |
+| `query` | `cameras` or `holds` | Query grant plus `CAP-OBSERVE-STATUS-001` for cameras or `CAP-RETENTION-PREPARE-001` for holds |
+| `investigate` | `transition` of `probe-detect` or `probe-corroborate` | `CAP-AGENT-INVESTIGATE-001` and a current session with that grant |
+| `plan` | `intent` of `privacy-mask`, `evidence-hold`, `retention-policy` or `camera-supervision` | `CAP-AGENT-PLAN-PREPARE-001` plus the applicable grant below |
+| `commit` | Same four intents with exact approval | `CAP-AGENT-PLAN-COMMIT-001` plus the applicable grant below |
+
+Holds and retention policies add `CAP-RETENTION-PREPARE-001` for a quote or
+`CAP-RETENTION-COMMIT-001` for a commit. Camera supervision adds
+`CAP-OBSERVE-STATUS-001` for both. A supplied session constrains the operation
+through the final check. [Session admission](reference_session_persistence.md#live-admission-time-and-deterministic-replay)
+explains the clock and workspace checks. Do not discard a session to retry a refusal.
+
+The [operational profile](../architecture/agent_operational_profile.v1.json)
+pins the [inputs](../schemas/agent_operational_request.v1.json),
+[result shapes](../schemas/agent_operational_payload.v1.json), recovery choices,
+disclosed domains and proof requirements for these selectors. It adds a
+separate `gen:fss1:operational-v1` basis. Previously recorded reference,
+hydration and probe receipts keep their original bases. A client that only
+understands older bases must report an unsupported profile. A dispatcher
+refusal before the selected owner runs can carry the reference basis and a
+null payload. Inspect the execution boundary before interpreting it.
+
+The operational owner limits the response to 256 KiB. The cost vector
+prices the canonical payload bytes, with one estimated token per four
+bytes rounded up. It excludes capture, model execution, storage replay and
+physical effects. On success the proof pointers refer to the input state and relevant
+records or approval and key. Inventory results can be read back independently
+after restart. [Operational approvals](MCP_CONTROL_REFERENCE.md#operational-previews-and-approvals)
+describes when the native owner can accept a change.
 
 ## Open, hand off and resume a mission
 
@@ -519,6 +567,7 @@ under comprehensive-plan sections 20.6.1, 20.15 and 20.17.
 
 ```sh
 cargo test --locked -p fss-cli --bin fss-mcp
+cargo test --locked -p fss-cli --test operational_mcp_targets_contract
 cargo test --locked -p fss-cli --test mcp_cli_contract
 cargo test --locked -p fss-cli --test follow_cli_contract mcp_cancellation
 cargo test --locked -p fss-cli --test qsr_query_cli_contract native_cancellation

@@ -45,13 +45,25 @@ retained opening, including retries after case or claim progress. A different re
 duration remains a conflict. New live feedback uses its admitted runtime creation time;
 an exact retained feedback retry preserves that original time and its review-case deadline.
 
-Live session-bound orientation, selected-learning and privacy mask reads may append a clock checkpoint and
+Live session-bound orientation, selected-learning, operational reads, probes and
+intent previews may append a clock checkpoint and
 replace its ROOT pin. They do not rebase a workspace, renew grants, spend tokens or change the
 authority ledger, effect journal or retained evidence. A capability refusal after admission
 still retains the admitted watermark. The read owner verifies the complete prefix, admits a
 verified extension of an older pin, and checks fresh time again before releasing a projection.
 Unknown or foreign session refusals do not create replacement session state. Stateless reads
 and explicit deterministic path reads keep their existing immutable behavior.
+
+The [operational selectors](MCP_READ_ONLY_REFERENCE.md#operational-selectors)
+use the existing session lock and pinned journal whenever a session is supplied.
+The current session must belong to the launcher principal and contain the
+operation's agent grant. A probe always requires its session. A missing journal,
+closed session, stale anchor or failed workspace precondition withholds the
+result. A changed workspace revision or decision at admission invalidates the
+request before clock settlement. Each live read rechecks the session, source
+and expiry before releasing a projection. The launcher separately supplies all
+additional capabilities. Current sessions do not include a plan commit grant.
+An operator approval cannot add that grant to the session.
 
 For `query --target privacy-masks --session ID`, the CLI and stdio MCP launcher must grant
 `CAP-AGENT-QUERY-001` independently of the existing session. The local `privacy list` alias

@@ -60,6 +60,48 @@ fn preflight(out: &DispatchOutcome, op: Op) -> Test {
 }
 
 #[test]
+fn an_unread_byte_limit_does_not_authorize_a_refusal_on_the_wire() -> Test {
+    use fss_cli::RequestControl;
+    use fss_cli::envelope_dispatch::dispatch_envelope_json_with_control;
+    let site = OpsFixture::build("no-wire")?;
+    let mut auth = owner(&site)?;
+    let mut req = RequestEnvelopeSpec::for_operation(
+        Op::Query,
+        "req:noreply",
+        auth.principal.clone(),
+        r#"{"target":"privacy-masks"}"#,
+    );
+    req.budget = BudgetVector::builder().bytes(256).build()?;
+    let raw = req.to_json();
+    assert!(raw.len() > 256);
+    let cancelled =
+        dispatch_envelope_json_with_control(&auth, &raw, &RequestControl::new(&|| true));
+    assert_eq!(cancelled.receipt.outcome, "cancelled");
+    let malformed = dispatch_envelope_json(&auth, &raw[..raw.len() - 1]);
+    let mixed = raw.replacen(r#""bytes":256"#, r#""bytes":"256""#, 1);
+    assert_ne!(mixed, raw);
+    let invalid_budget = dispatch_envelope_json(&auth, &mixed);
+    auth.max_request_bytes = raw.len() - 1;
+    let oversized = dispatch_envelope_json(&auth, &raw);
+    assert_eq!(
+        oversized.receipt.error_id.as_deref(),
+        Some(ERR_BUDGET_EXHAUSTED)
+    );
+    for out in [cancelled, oversized, malformed, invalid_budget] {
+        assert!(!out.receipt.grants_effect_authority);
+        assert!(out.receipt.error_id.is_some());
+        checked_response(
+            &out.response_json,
+            ResponseStatus::Identity(out.exit_identity),
+        )?;
+        assert_eq!(out.outbound_limit(), 0);
+        assert!(out.outbound_json().is_none());
+    }
+    assert_eq!(session_count(&site.root)?, 0);
+    Ok(())
+}
+
+#[test]
 fn reply_admission_precedes_journal_creation() -> Test {
     let site = OpsFixture::build("budget")?;
     let mut auth = owner(&site)?;
@@ -83,6 +125,17 @@ fn reply_admission_precedes_journal_creation() -> Test {
         assert!((257..4096).contains(&wire.len()));
         let out = dispatch_envelope_json(&auth, &wire);
         preflight(&out, Op::SessionOpen)?;
+        let limit = if budget == 0 {
+            ceiling
+        } else {
+            ceiling.min(usize::try_from(budget)?)
+        };
+        assert_eq!(out.outbound_limit(), limit);
+        assert_eq!(out.outbound_json().is_some(), budget != 256);
+        if let Some(json) = out.outbound_json() {
+            assert_eq!(json, out.response_json);
+            assert!(json.len() <= limit);
+        }
         assert!(
             !journal.try_exists()?,
             "mutated journal at budget={budget}, limit={ceiling}"
@@ -94,6 +147,10 @@ fn reply_admission_precedes_journal_creation() -> Test {
         .build()?;
     let success = dispatch_envelope_json(&auth, &req.to_json());
     assert_eq!(success.receipt.outcome, "ok");
+    assert_eq!(
+        success.outbound_json(),
+        Some(success.response_json.as_str())
+    );
     assert!(success.response_json.len() > 4096);
     assert_eq!(session_count(&site.root)?, 1);
     Ok(())
@@ -196,6 +253,19 @@ fn a_read_after_owner_dispatch_preserves_the_original_scope_and_cannot_offer_rep
     );
     let control = dispatch_envelope_json(&auth, &req.to_json());
     assert_eq!(control.receipt.outcome, "ok");
+    let full = control.response_json.len();
+    auth.max_response_bytes = full;
+    let exact = dispatch_envelope_json(&auth, &req.to_json());
+    assert_eq!(exact.receipt.outcome, "ok");
+    assert_eq!(exact.outbound_json(), Some(control.response_json.as_str()));
+    auth.max_response_bytes = full - 1;
+    let short = dispatch_envelope_json(&auth, &req.to_json());
+    assert_eq!(
+        short.receipt.error_id.as_deref(),
+        Some(ERR_BUDGET_EXHAUSTED)
+    );
+    assert_eq!(short.outbound_limit(), full - 1);
+    assert!(short.outbound_json().is_none_or(|json| json.len() < full));
     for (limit, error) in [
         (1024, ERR_BUDGET_EXHAUSTED),
         (MAX_RESPONSE_ENVELOPE_BYTES, ERR_AGENT_SESSION_STALE),
@@ -207,6 +277,11 @@ fn a_read_after_owner_dispatch_preserves_the_original_scope_and_cannot_offer_rep
         let wire = req.to_json();
         let out = dispatch_envelope_json(&auth, &wire);
         let status = Some(ResponseStatus::Identity(out.exit_identity));
+        assert_eq!(out.outbound_limit(), limit);
+        assert_eq!(
+            out.outbound_json().is_some(),
+            limit == MAX_RESPONSE_ENVELOPE_BYTES
+        );
         let answer = checked_response(
             &out.response_json,
             ResponseStatus::Identity(out.exit_identity),

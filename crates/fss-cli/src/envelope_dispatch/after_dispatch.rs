@@ -20,14 +20,14 @@ pub(crate) fn notice(session: Option<&str>) -> &'static str {
 }
 pub(crate) const RECONCILE: &str = "Do not replay. Inspect the journal or receipt for this request and reconcile any pending work with its owner.";
 
-pub(super) fn response_limit(authority: &DispatchAuthority, req: &ValidatedRequest) -> usize {
+pub(super) fn response_limit(authority: &DispatchAuthority, declared: u64) -> usize {
     let ceiling = authority
         .max_response_bytes
         .min(MAX_RESPONSE_ENVELOPE_BYTES);
-    if req.budget.bytes == 0 {
+    if declared == 0 {
         ceiling
     } else {
-        ceiling.min(usize::try_from(req.budget.bytes).unwrap_or(usize::MAX))
+        ceiling.min(usize::try_from(declared).unwrap_or(usize::MAX))
     }
 }
 
@@ -139,7 +139,7 @@ pub(super) struct Observation {
     request: ContentDigest,
     withheld: ContentDigest,
     bytes: usize,
-    limit: usize,
+    pub(super) limit: usize,
     requested: BudgetVector,
 }
 
@@ -327,6 +327,11 @@ mod tests {
                 limit,
             );
             assert_eq!(out.exit_identity, ExitIdentity::RUNTIME_FAILURE);
+            assert_eq!(out.outbound_limit(), limit);
+            assert_eq!(
+                out.outbound_json().is_some(),
+                limit == MAX_RESPONSE_ENVELOPE_BYTES
+            );
             assert_eq!(out.receipt.outcome, ResponseOutcome::Indeterminate.as_str());
             assert_eq!(out.receipt.error_id.as_deref(), Some(error));
             assert_eq!(out.receipt.request_digest, valid.request_digest);
