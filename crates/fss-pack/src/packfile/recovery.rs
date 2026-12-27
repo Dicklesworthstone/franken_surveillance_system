@@ -542,11 +542,31 @@ fn verify_complete_prefix(
     limit_offset: u64,
     max_object_bytes: u64,
 ) -> Result<(Sha256Hasher, Vec<PackFooterEntry>, u64), PackError> {
-    let mut offset = 0_u64;
+    let mut bytes_read = 0;
+    let (hasher, entries) = verify_records(
+        file,
+        pack_id,
+        0..limit_offset,
+        max_object_bytes,
+        None,
+        &mut bytes_read,
+    )?;
+    Ok((hasher, entries, bytes_read))
+}
+
+fn verify_records(
+    file: &File,
+    pack_id: PackId,
+    range: std::ops::Range<u64>,
+    max_object_bytes: u64,
+    mut whole: Option<&mut Sha256Hasher>,
+    bytes_read: &mut u64,
+) -> Result<(Sha256Hasher, Vec<PackFooterEntry>), PackError> {
+    let mut offset = range.start;
+    let limit_offset = range.end;
     let mut hasher = Sha256Hasher::new();
     let mut entries = Vec::new();
     let mut header_buf = [0_u8; PACK_RECORD_HEADER_LEN];
-    let mut bytes_read = 0_u64;
 
     while offset < limit_offset {
         let remaining = limit_offset - offset;
@@ -554,12 +574,11 @@ fn verify_complete_prefix(
             return Err(PackError::CorruptPack {
                 pack_id,
                 offset,
-                detail: "verified prefix ends mid-header before durable boundary committed_offset"
-                    .to_owned(),
+                detail: "verified range ends mid-header".to_owned(),
             });
         }
         read_exact_at_bounded(file, offset, &mut header_buf)?;
-        bytes_read = bytes_read.saturating_add(PACK_RECORD_HEADER_LEN as u64);
+        *bytes_read = bytes_read.saturating_add(PACK_RECORD_HEADER_LEN as u64);
         let header = decode_record_header(pack_id, offset, &header_buf)?;
         if header.payload_len > max_object_bytes {
             return Err(PackError::ObjectTooLarge {
@@ -575,16 +594,18 @@ fn verify_complete_prefix(
             return Err(PackError::CorruptPack {
                 pack_id,
                 offset,
-                detail: "record within durable boundary prefix extends past committed_offset"
-                    .to_owned(),
+                detail: "record extends beyond the verified range".to_owned(),
             });
         }
         let rec_len = usize::try_from(rec_len_u64).map_err(|_| PackError::ArithmeticOverflow)?;
         let mut raw_record = vec![0_u8; rec_len];
         read_exact_at_bounded(file, offset, &mut raw_record)?;
-        bytes_read = bytes_read.saturating_add(rec_len_u64);
+        *bytes_read = bytes_read.saturating_add(rec_len_u64);
         verify_record_slice(pack_id, offset, &raw_record, None)?;
         hasher.update(&raw_record);
+        if let Some(prefix) = whole.as_deref_mut() {
+            prefix.update(&raw_record);
+        }
         entries.push(PackFooterEntry {
             sha256: header.content_sha256,
             offset,
@@ -597,7 +618,64 @@ fn verify_complete_prefix(
             .ok_or(PackError::ArithmeticOverflow)?;
     }
 
-    Ok((hasher, entries, bytes_read))
+    Ok((hasher, entries))
+}
+
+/// Inspect and recover the same extent. Short writes leave only the committed
+/// prefix. Full writes must prove every framed record and the intended bytes.
+fn verify_active_intent(
+    file: &File,
+    file_len: u64,
+    b: &PackBoundaryRecord,
+    max_object_bytes: u64,
+    bytes_read: &mut u64,
+) -> Result<(Sha256Hasher, Vec<PackFooterEntry>), PackError> {
+    let corrupt = |detail: &str| PackError::CorruptPack {
+        pack_id: b.pack_id,
+        offset: b.committed_offset,
+        detail: detail.to_owned(),
+    };
+    if !(b.committed_offset..=b.intended_end_offset).contains(&file_len) {
+        return Err(corrupt(
+            "active pack length outside the admitted write interval",
+        ));
+    }
+    let (mut prefix, mut entries) = verify_records(
+        file,
+        b.pack_id,
+        0..b.committed_offset,
+        max_object_bytes,
+        None,
+        bytes_read,
+    )?;
+    if entries.len() as u64 != b.committed_entry_count
+        || prefix.clone().finalize()? != b.committed_prefix_sha256
+    {
+        return Err(corrupt(
+            "verified pack prefix disagrees with durable boundary digest or entry count",
+        ));
+    }
+    if file_len == b.intended_end_offset {
+        if b.seal_planned() {
+            // A valid complete seal took the sealed-footer path instead.
+            return Err(corrupt("full in-flight seal has no valid footer"));
+        }
+        let (batch, extra) = verify_records(
+            file,
+            b.pack_id,
+            b.committed_offset..file_len,
+            max_object_bytes,
+            Some(&mut prefix),
+            bytes_read,
+        )?;
+        if batch.finalize()? != b.intended_batch_sha256 {
+            return Err(corrupt(
+                "full in-flight append disagrees with the intended batch digest",
+            ));
+        }
+        entries.extend(extra);
+    }
+    Ok((prefix, entries))
 }
 
 fn hash_file_slice(file: &File, start: u64, end: u64) -> Result<[u8; 32], PackError> {
@@ -728,103 +806,10 @@ fn recover_active_pack_tail(
                 }
             }
             PackBoundaryState::IntentInFlight => {
-                if file_len < b.committed_offset {
-                    return Err(PackError::CorruptPack {
-                        pack_id,
-                        offset: file_len,
-                        detail:
-                            "active pack length is shorter than durable boundary committed_offset"
-                                .to_owned(),
-                    });
-                }
-                if file_len > b.intended_end_offset {
-                    return Err(PackError::CorruptPack {
-                        pack_id,
-                        offset: b.intended_end_offset,
-                        detail: "active pack length exceeds durable boundary intended_end_offset; stale or mismatched boundary cannot authorize repair"
-                            .to_owned(),
-                    });
-                }
-                let (mut hasher, mut entries, _) = verify_complete_prefix(
-                    &file,
-                    pack_id,
-                    b.committed_offset,
-                    config.max_object_bytes,
-                )?;
-                if entries.len() as u64 != b.committed_entry_count
-                    || hasher.clone().finalize()? != b.committed_prefix_sha256
-                {
-                    return Err(PackError::CorruptPack {
-                        pack_id,
-                        offset: b.committed_offset,
-                        detail: "verified pack prefix disagrees with durable boundary digest or entry count"
-                            .to_owned(),
-                    });
-                }
-
-                // Case A: Exact full write landed intact (`file_len == intended_end_offset` and
-                // `!seal_planned`). Verify exact `intended_batch_sha256` and every record before
-                // rolling forward; refuse tampered full-length bytes fail-closed.
-                if file_len == b.intended_end_offset && !b.seal_planned() {
-                    let observed_batch_sha =
-                        hash_file_slice(&file, b.committed_offset, b.intended_end_offset)?;
-                    if observed_batch_sha != b.intended_batch_sha256 {
-                        return Err(PackError::CorruptPack {
-                            pack_id,
-                            offset: b.committed_offset,
-                            detail: "in-flight append reached intended_end_offset with mismatched batch digest"
-                                .to_owned(),
-                        });
-                    }
-                    // Verify every newly landed FSSP record in [committed_offset .. intended_end_offset).
-                    let mut pos = b.committed_offset;
-                    let mut hdr_buf = [0_u8; PACK_RECORD_HEADER_LEN];
-                    while pos < b.intended_end_offset {
-                        let rem = b.intended_end_offset - pos;
-                        if rem < PACK_RECORD_HEADER_LEN as u64 {
-                            return Err(PackError::CorruptPack {
-                                pack_id,
-                                offset: pos,
-                                detail: "in-flight batch ends mid-header".to_owned(),
-                            });
-                        }
-                        read_exact_at_bounded(&file, pos, &mut hdr_buf)?;
-                        let header = decode_record_header(pack_id, pos, &hdr_buf)?;
-                        if header.payload_len > config.max_object_bytes {
-                            return Err(PackError::ObjectTooLarge {
-                                length: header.payload_len,
-                                maximum: config.max_object_bytes,
-                            });
-                        }
-                        let rec_len_u64 = header
-                            .payload_len
-                            .checked_add(PACK_RECORD_OVERHEAD_LEN as u64)
-                            .ok_or(PackError::ArithmeticOverflow)?;
-                        if rec_len_u64 > rem {
-                            return Err(PackError::CorruptPack {
-                                pack_id,
-                                offset: pos,
-                                detail: "in-flight batch record exceeds intended_end_offset"
-                                    .to_owned(),
-                            });
-                        }
-                        let rec_len = usize::try_from(rec_len_u64)
-                            .map_err(|_| PackError::ArithmeticOverflow)?;
-                        let mut raw_rec = vec![0_u8; rec_len];
-                        read_exact_at_bounded(&file, pos, &mut raw_rec)?;
-                        verify_record_slice(pack_id, pos, &raw_rec, None)?;
-                        hasher.update(&raw_rec);
-                        entries.push(PackFooterEntry {
-                            sha256: header.content_sha256,
-                            offset: pos,
-                            len: header.payload_len,
-                            kind: header.object_kind,
-                            flags: header.flags,
-                        });
-                        pos = pos
-                            .checked_add(rec_len_u64)
-                            .ok_or(PackError::ArithmeticOverflow)?;
-                    }
+                let (hasher, entries) =
+                    verify_active_intent(&file, file_len, b, config.max_object_bytes, &mut 0)?;
+                if file_len == b.intended_end_offset {
+                    let pos = file_len;
                     config.durability.sync_file(&file)?;
                     let generation = *next_boundary_generation;
                     *next_boundary_generation = next_boundary_generation
@@ -855,21 +840,11 @@ fn recover_active_pack_tail(
                     });
                 }
 
-                // Case B: Interrupted in-flight append (`committed_offset <= file_len < intended_end_offset`,
-                // or `seal_planned` reached `intended_end_offset` without a valid sealed footer).
                 if !allow_incomplete_tail && file_len > b.committed_offset {
                     return Err(PackError::CorruptPack {
                         pack_id,
                         offset: b.committed_offset,
                         detail: "unexpected in-flight tail bytes under loaded snapshot".to_owned(),
-                    });
-                }
-                if file_len == b.intended_end_offset && b.seal_planned() {
-                    return Err(PackError::CorruptPack {
-                        pack_id,
-                        offset: b.committed_offset,
-                        detail: "in-flight sealed pack reached intended_end_offset but sealed footer failed verification"
-                            .to_owned(),
                     });
                 }
                 let truncated_bytes = file_len.saturating_sub(b.committed_offset);
@@ -1247,46 +1222,14 @@ pub(crate) fn inspect_packs_read_only(
             && b.pack_id == pack_id
             && b.state == PackBoundaryState::IntentInFlight
         {
-            if file_len < b.committed_offset || file_len > b.intended_end_offset {
-                return Ok(PackInspectionReport {
-                    health_state: PackHealthState::AmbiguousOrCorrupt,
-                    sealed_pack_count,
-                    active_pack_id: Some(pack_id),
-                    verified_prefix_offset: 0,
-                    recoverable_tail_bytes: 0,
-                    boundary_record: Some(b),
-                    bytes_inspected,
-                    diagnosis: format!(
-                        "active pack {pack_id} length {file_len} outside in-flight boundary [{}..={}]",
-                        b.committed_offset, b.intended_end_offset
-                    ),
-                });
-            }
-            match verify_complete_prefix(
+            match verify_active_intent(
                 &file,
-                pack_id,
-                b.committed_offset,
+                file_len,
+                &b,
                 config.max_object_bytes,
+                &mut bytes_inspected,
             ) {
-                Ok((hasher, entries, read_n)) => {
-                    bytes_inspected = bytes_inspected.saturating_add(read_n);
-                    if entries.len() as u64 != b.committed_entry_count
-                        || hasher.finalize()? != b.committed_prefix_sha256
-                    {
-                        return Ok(PackInspectionReport {
-                            health_state: PackHealthState::AmbiguousOrCorrupt,
-                            sealed_pack_count,
-                            active_pack_id: Some(pack_id),
-                            verified_prefix_offset: 0,
-                            recoverable_tail_bytes: 0,
-                            boundary_record: Some(b),
-                            bytes_inspected,
-                            diagnosis: format!(
-                                "active pack {pack_id} prefix [0..{}) disagrees with durable boundary digest",
-                                b.committed_offset
-                            ),
-                        });
-                    }
+                Ok(_) => {
                     verified_prefix_offset = b.committed_offset;
                     recoverable_tail_bytes = file_len.saturating_sub(b.committed_offset);
                     return Ok(PackInspectionReport {
@@ -1297,9 +1240,15 @@ pub(crate) fn inspect_packs_read_only(
                         recoverable_tail_bytes,
                         boundary_record: Some(b),
                         bytes_inspected,
-                        diagnosis: format!(
-                            "authenticated in-flight boundary permits recovering {recoverable_tail_bytes} trailing bytes back to offset {verified_prefix_offset}"
-                        ),
+                        diagnosis: if file_len == b.intended_end_offset {
+                            format!(
+                                "verified complete append can advance the durable boundary from {verified_prefix_offset} to {file_len}"
+                            )
+                        } else {
+                            format!(
+                                "verified write intent permits reverting {recoverable_tail_bytes} trailing bytes to offset {verified_prefix_offset}"
+                            )
+                        },
                     });
                 }
                 Err(err) => {
@@ -1311,7 +1260,7 @@ pub(crate) fn inspect_packs_read_only(
                         recoverable_tail_bytes: 0,
                         boundary_record: Some(b),
                         bytes_inspected,
-                        diagnosis: format!("prefix verification failed on {pack_id}: {err}"),
+                        diagnosis: format!("intent verification failed on {pack_id}: {err}"),
                     });
                 }
             }

@@ -154,6 +154,56 @@ fn sweep(target: u64, seal: bool) -> TestResult {
 }
 
 #[test]
+fn damaged_full_intent_is_not_a_recoverable_prefix() -> TestResult {
+    for durability in [DurabilityMode::Fsync, DurabilityMode::FullSync] {
+        for (target, seal) in [(1024 * 1024, false), (4204, true)] {
+            let c = cfg(target, durability);
+            let fx = build_fixture_ab(target, durability, seal)?;
+            for (bad_record, matched_digest) in [(false, false), (true, false), (true, true)] {
+                let dir = TempDir::new("damaged-full")?;
+                let path = prepare_acknowledged_a_store(&dir.path, &fx, c)?;
+                let mut bytes = fx.pack_bytes_ab.clone();
+                let prefix = fx.pack_bytes_a.len();
+                if bad_record {
+                    bytes[prefix + PACK_RECORD_HEADER_LEN] ^= 1;
+                }
+                let digest = if matched_digest {
+                    sha256(&bytes[prefix..])
+                } else {
+                    sha256(b"a different write")
+                };
+                let intent = PackBoundaryRecord::intent_in_flight(
+                    fx.pack_id,
+                    10,
+                    prefix as u64,
+                    sha256(&fx.pack_bytes_a),
+                    1,
+                    bytes.len() as u64,
+                    digest,
+                    seal,
+                );
+                intent.save_atomic(&dir.path.join("objects/index"), durability)?;
+                fs::write(&path, &bytes)?;
+                let before = snapshot_tree(&dir.path)?;
+                let report = PackStore::inspect_read_only(&dir.path, c)?;
+                assert_eq!(before, snapshot_tree(&dir.path)?);
+                assert_eq!(
+                    report.health_state,
+                    PackHealthState::AmbiguousOrCorrupt,
+                    "{durability:?} seal={seal} bad_record={bad_record} matched_digest={matched_digest}"
+                );
+                assert_eq!(report.recoverable_tail_bytes, 0);
+                for _ in 0..2 {
+                    assert!(PackStore::open(&dir.path, c).is_err());
+                    assert_eq!(before, snapshot_tree(&dir.path)?);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn every_record_prefix() -> TestResult {
     sweep(1024 * 1024, false)
 }
