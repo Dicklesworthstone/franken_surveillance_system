@@ -321,7 +321,7 @@ fn action_guidance(verb: &VerbSpec) -> &'static str {
             "Runs analysis directly and writes the requested report. Check the output path first."
         }
         ("infer", "package-detect") => {
-            "By default detection reads existing media. --retain yes saves the report directly. --report-out can also write a file."
+            "By default detection reads existing media. --retain yes saves the report directly. --report-out can also write a file. The three review options enable an unretained YOLOX and SqueezeNet preview. Both models share a source and abstain from corroboration."
         }
         ("event", "alert") => {
             "Review the relay and --plaintext-approval. --approve prepares a durable intent. Sending also requires the separate --dispatch digest. Relay acceptance alone leaves delivery unverified."

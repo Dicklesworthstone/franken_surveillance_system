@@ -39,7 +39,12 @@ impl ReadDeadline {
     }
 
     pub(crate) fn stopped(&self) -> bool {
-        self.stop_at(self.started.elapsed())
+        self.stop_at(self.elapsed())
+    }
+
+    /// Use the same invocation start for deadline checks and timing diagnostics.
+    pub(crate) fn elapsed(&self) -> Duration {
+        self.started.elapsed()
     }
 
     fn stop_at(&self, elapsed: Duration) -> bool {

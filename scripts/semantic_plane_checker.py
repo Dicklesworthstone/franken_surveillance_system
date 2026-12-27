@@ -607,6 +607,9 @@ MODEL_OUTPUT_TYPES: set[str] = {
     "PerceptionOutput",
     "ModelFinding",
     "CorroboratedModelFinding",
+    "RgbInference",
+    "SqueezeNetPrediction",
+    "ProposalReview",
     "MockModelResult",
     "MockDetection",
 }
@@ -1303,13 +1306,14 @@ def extract_rust_functions(
     brace_depth = 0
     impl_stack: list[tuple[int, str, str]] = []
     pending_impl: tuple[str, str] | None = None
+    # Python's Unicode word characters are alphanumerics and underscore,
+    # exactly the boundary used for both Rust keywords here.
+    declaration = re.compile(r"\b(?:impl|fn)\b")
     i = 0
     while i < n:
-        if (
-            (i == 0 or not (masked[i - 1].isalnum() or masked[i - 1] == "_"))
-            and masked[i : i + 4] == "impl"
-            and (i + 4 == n or not (masked[i + 4].isalnum() or masked[i + 4] == "_"))
-        ):
+        char = masked[i]
+        keyword = declaration.match(masked, i) if char in "if" else None
+        if keyword and keyword[0] == "impl":
             open_brace = masked.find("{", i + 4)
             if open_brace != -1:
                 header = masked[i + 4 : open_brace]
@@ -1324,7 +1328,6 @@ def extract_rust_functions(
             i += 4
             continue
 
-        char = masked[i]
         if char == "{":
             brace_depth += 1
             if pending_impl:
@@ -1339,11 +1342,7 @@ def extract_rust_functions(
             i += 1
             continue
 
-        if (
-            (i == 0 or not (masked[i - 1].isalnum() or masked[i - 1] == "_"))
-            and masked[i : i + 2] == "fn"
-            and (i + 2 == n or not (masked[i + 2].isalnum() or masked[i + 2] == "_"))
-        ):
+        if keyword and keyword[0] == "fn":
             start_pos = i
             line_start = masked.rfind("\n", 0, i)
             line_start = 0 if line_start == -1 else line_start + 1

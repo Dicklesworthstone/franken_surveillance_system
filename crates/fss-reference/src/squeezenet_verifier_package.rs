@@ -38,7 +38,9 @@ use fss_object::{
 use fss_tensor::{Tensor, TensorError};
 
 use crate::ingest::model_import::{ImportError, ImportLimits, read_f32_tensors};
-use crate::ingest::rgb_package::{GRAPH_ARTIFACT, LICENSE_ARTIFACT, NOTICE_ARTIFACT, WEIGHTS_ARTIFACT};
+use crate::ingest::rgb_package::{
+    GRAPH_ARTIFACT, LICENSE_ARTIFACT, NOTICE_ARTIFACT, WEIGHTS_ARTIFACT,
+};
 use crate::{
     ExecBudget, ExecError, ExecThreads, OptimizedGraph, OptimizedQuantGraph, QuantExecMode,
     QuantScratchArena, ScalarExecCx, ScalarExecutor,
@@ -64,8 +66,7 @@ pub const SQUEEZENET11_INPUT_SCHEMA: &str = "fss.rgb_nchw_f32.1x3x224x224.imagen
 /// Output schema: 1,000-class ImageNet-1k uncalibrated logits `[1, 1000]`.
 pub const SQUEEZENET11_OUTPUT_SCHEMA: &str = "fss.imagenet1k_logits_f32.1x1000.uncalibrated";
 /// Upstream pinned ONNX source identity recorded in the manifest license record.
-pub const SQUEEZENET11_SOURCE_IDENTITY: &str =
-    "https://github.com/onnx/models/blob/main/Computer_Vision/squeezenet1_1_Opset17_torch_hub/squeezenet1_1_Opset17.onnx";
+pub const SQUEEZENET11_SOURCE_IDENTITY: &str = "https://github.com/onnx/models/blob/main/Computer_Vision/squeezenet1_1_Opset17_torch_hub/squeezenet1_1_Opset17.onnx";
 /// Exact pinned SHA-256 hex digest of upstream `squeezenet1_1_Opset17.onnx`.
 pub const SQUEEZENET11_UPSTREAM_ONNX_SHA256_HEX: &str =
     "fbb553444cab298bcac72cf623694e277dfe11d78662108f91ff46b6acb2cc5f";
@@ -437,6 +438,24 @@ impl VerifiedSqueezeNet11Package {
         self.graph_digest
     }
 
+    /// Prepare the admitted weights and their kernel receipt together. A
+    /// caller cannot substitute another prepared graph for this generation.
+    pub(crate) fn review_plan(
+        &self,
+        policy: crate::kernel_dispatch::KernelDispatchPolicy,
+        cx: &ScalarExecCx,
+    ) -> Result<
+        crate::kernel_dispatch::StaticDispatchPlan,
+        crate::kernel_dispatch::KernelDispatchError,
+    > {
+        crate::kernel_dispatch::StaticKernelDispatcher::compile(
+            &self.graph,
+            &self.parameters,
+            policy,
+            cx,
+        )
+    }
+
     /// Number of trained F32 parameter tensors loaded from Safetensors.
     #[must_use]
     pub fn parameter_count(&self) -> usize {
@@ -554,9 +573,7 @@ impl VerifiedSqueezeNet11Package {
 }
 
 /// Converts a raw `[224, 224, 3]` RGB u8 crop into an ImageNet-normalized NCHW `[1, 3, 224, 224]` F32 tensor.
-pub fn preprocess_rgb_u8_to_squeezenet_tensor(
-    rgb_hwc: &[u8],
-) -> Result<Tensor, TensorError> {
+pub fn preprocess_rgb_u8_to_squeezenet_tensor(rgb_hwc: &[u8]) -> Result<Tensor, TensorError> {
     let expected = SQUEEZENET11_INPUT_SIDE * SQUEEZENET11_INPUT_SIDE * 3;
     if rgb_hwc.len() != expected {
         return Err(TensorError::StorageLengthMismatch {
@@ -581,7 +598,9 @@ pub fn preprocess_rgb_u8_to_squeezenet_tensor(
     )
 }
 
-fn decode_squeezenet_prediction(logits: &[f32]) -> Result<SqueezeNetPrediction, ExecError> {
+pub(crate) fn decode_squeezenet_prediction(
+    logits: &[f32],
+) -> Result<SqueezeNetPrediction, ExecError> {
     if logits.len() != SQUEEZENET11_NUM_CLASSES {
         return Err(ExecError::ShapeMismatch {
             node_id: "squeezenet11".to_owned(),
@@ -592,14 +611,8 @@ fn decode_squeezenet_prediction(logits: &[f32]) -> Result<SqueezeNetPrediction, 
             ),
         });
     }
-    let max_logit = logits
-        .iter()
-        .copied()
-        .fold(f32::NEG_INFINITY, f32::max);
-    let exp_sum: f64 = logits
-        .iter()
-        .map(|&x| f64::from(x - max_logit).exp())
-        .sum();
+    let max_logit = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let exp_sum: f64 = logits.iter().map(|&x| f64::from(x - max_logit).exp()).sum();
     let mut ranked: Vec<(usize, f32)> = logits.iter().copied().enumerate().collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 

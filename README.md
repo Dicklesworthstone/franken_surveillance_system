@@ -20,8 +20,9 @@
 > capture RTSP (interleaved TCP) and HTTP MJPEG streams into local archives, decode baseline
 > JPEG/MJPEG, progressive H.264 Baseline/Main/High 4:2:0 and H.265 Main/Main10 4:2:0, and
 > retain event candidates in a local ledger. Use `fss-event watch` for model-free review or
-> `fss-infer package-detect` with the pinned YOLOX-Nano detector. The second trained package,
-> SqueezeNet 1.1, has separate library tests. Its use as a live verifier remains unproven.
+> `fss-infer package-detect` with the pinned YOLOX-Nano detector. For a recording, you can
+> [review selected crops with SqueezeNet 1.1](models/squeezenet11-verifier/README.md#review-a-recorded-import).
+> Both models see the same camera. The review abstains and cannot corroborate an event.
 > The CLI and local stdio MCP server expose 14 registered `fss/1` operations. The capability
 > list also includes library code and laboratory fixtures. Check the
 > [installed paths and limitations](#current-status) before planning a deployment.
@@ -1018,7 +1019,7 @@ that the installed service runs a feature on a given site.
 | Run quickstart, doctor, status, event queries, session handoff and resume. Restore a recorded incident or a fresh V2 quickstart. | A healthy configuration can have zero observed frames. [Recovery after daemon startup](docs/REALITY_CHECK_BRIDGE_PLAN.md#what-changes-after-the-first-daemon-run) remains open. |
 | Run the daemon with a supported manifest and inspect observation and alert state. | The reviewed parser accepts `rtsp`, `rtsp_hevc`, `tutk`, `unifi_protect`, `onvif_http` and `synthetic`. UVC and Tuya are unavailable through that parser. Real Linux V4L2 negotiation is unproven. |
 | Use `fss` or local stdio `fss-mcp` to inspect the same committed evidence. | The remote dispatcher has loopback library tests. The installed MCP program exposes no network listener. Check the response's recovery instructions before requesting a larger view. |
-| Run the pinned detector, use owner-supplied calibration and inspect associations. | Field accuracy, a live second verifier, autonomous next-camera forecasts and full property reconstruction remain unproven. Pose and cross-camera association require supplied evidence. |
+| Run the pinned detector, inspect a bounded second opinion on recorded proposals, use owner-supplied calibration and inspect associations. | Field accuracy, a live second verifier, autonomous next-camera forecasts and full property reconstruction remain unproven. Pose and cross-camera association require supplied evidence. |
 
 The workspace also contains graph joins, incremental search, probe selection, risk and causal
 models, escrow accounting, a frame pool and local parity repair. Their component tests leave

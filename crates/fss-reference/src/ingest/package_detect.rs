@@ -39,6 +39,8 @@ use super::rgb_package::RgbDetectorPackage;
 use super::{FileIngestError, RetainedFileImport, RetainedReadLimits};
 use crate::{ExecBudget, ExecError, ReplayCx, RetainedSource, ScalarExecCx};
 
+/// Explicit two-package review of admitted detections on the same source.
+pub mod review;
 /// Motion-independent, budgeted detector bursts with no tracking across sampling gaps.
 pub mod sentinel;
 
@@ -450,6 +452,14 @@ impl FrameRun<'_> {
         &mut self,
         d: DecodedFrame,
     ) -> Result<PackageDetectFrame, PackageDetectError> {
+        self.infer_with_review(d, None)
+    }
+
+    fn infer_with_review(
+        &mut self,
+        d: DecodedFrame,
+        reviewer: Option<&mut review::Reviewer<'_>>,
+    ) -> Result<PackageDetectFrame, PackageDetectError> {
         self.cx
             .checkpoint("package_detect:frame")
             .map_err(|_| PackageDetectError::Cancelled)?;
@@ -491,6 +501,9 @@ impl FrameRun<'_> {
             self.scalar,
         )
         .map_err(detection_error(d.segment))?;
+        if let Some(reviewer) = reviewer {
+            reviewer.observe(&d, &allowed, &inference, &detections, self.cx, self.scalar)?;
+        }
         Ok(PackageDetectFrame {
             segment: d.segment,
             capsule: d.capsule,
@@ -526,6 +539,7 @@ pub fn run_package_detection(
         cx,
         scalar,
         None,
+        None,
         |contract, import_root, media_format, frames, privacy| {
             finish_report(
                 package,
@@ -551,6 +565,7 @@ fn run_selected_detection<T>(
     cx: &ReplayCx,
     scalar: &ScalarExecCx,
     selection: Option<&BTreeSet<usize>>,
+    mut reviewer: Option<&mut review::Reviewer<'_>>,
     finish: impl FnOnce(
         &RgbDetectionContract,
         ContentDigest,
@@ -618,6 +633,7 @@ fn run_selected_detection<T>(
         scalar,
         cx,
     };
+    let mut infer = |frame| run.infer_with_review(frame, reviewer.as_deref_mut());
     let mut frames = Vec::with_capacity(request.segment_count);
     match media_format.as_str() {
         "mjpeg" | "avimjpeg" => {
@@ -643,7 +659,7 @@ fn run_selected_detection<T>(
                 if capsule.sensor_id != first_capsule.sensor_id {
                     return Err(PackageDetectError::InvalidRequest);
                 }
-                frames.push(run.infer(DecodedFrame::jpeg(
+                frames.push(infer(DecodedFrame::jpeg(
                     segment,
                     capsule,
                     capsule_digest,
@@ -680,7 +696,7 @@ fn run_selected_detection<T>(
                 if !admission.admit(segment)? {
                     continue;
                 }
-                frames.push(run.infer(DecodedFrame::video(VideoPicture {
+                frames.push(infer(DecodedFrame::video(VideoPicture {
                     segment: r.segment_index(),
                     capsule: r.capsule(),
                     capsule_digest: r.capsule_digest(),
@@ -720,7 +736,7 @@ fn run_selected_detection<T>(
                 if !admission.admit(segment)? {
                     continue;
                 }
-                frames.push(run.infer(DecodedFrame::video(VideoPicture {
+                frames.push(infer(DecodedFrame::video(VideoPicture {
                     segment: r.segment_index(),
                     capsule: r.capsule(),
                     capsule_digest: r.capsule_digest(),

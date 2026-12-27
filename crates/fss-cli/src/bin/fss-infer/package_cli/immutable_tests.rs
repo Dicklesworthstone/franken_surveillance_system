@@ -279,6 +279,90 @@ fn all_native_preview_modes_match_writer_reports_while_capture_owns_the_lock() -
 }
 
 #[test]
+fn model_replacement_during_review_withholds_delivery_and_preserves_earlier_reports() -> Test {
+    let mut f = Fixture::new("paired-model-change")?;
+    f.frames = 1;
+    let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models");
+    let detector = fs::read(models.join("yolox-nano/yolox_nano.fmpk"))?;
+    let verifier = fs::read(models.join("squeezenet11-verifier/squeezenet11_verifier_v1.fmpk"))?;
+    let replacement = std::mem::replace(&mut f.package_bytes, detector);
+    let second = f.directory.0.join("verifier.fmpk");
+    fs::write(&f.package, &f.package_bytes)?;
+    fs::write(&second, &verifier)?;
+    let before = snapshot(&f.root)?;
+    let mut args = f.args(Mode::Ordinary);
+    args.extend([
+        "--review-package".into(),
+        second.as_os_str().to_owned(),
+        "--review-package-digest".into(),
+        ContentDigest::sha256(&verifier).to_text().into(),
+        "--max-review-crops".into(),
+        "1".into(),
+        "--threads".into(),
+        "2".into(),
+    ]);
+    let mut options = parse(&args)?.ok_or("expected paired preview")?;
+    let saved = f.directory.0.join("original.json");
+    options.report = Some(saved.clone());
+    let scalar = ScalarExecCx::new();
+    let model = f.model(&scalar)?.with_execution_threads(options.threads);
+    let mut original = Vec::new();
+    run(
+        &options,
+        &model,
+        &f.cx,
+        &scalar,
+        &retained_read::ReadDeadline::start(retained_read::DEADLINE),
+        &|| false,
+        &mut original,
+    )?;
+    assert_eq!(fs::read(&saved)?, original);
+    assert!(!original.is_empty());
+    // Measure the actual source-opening prefix. The next check is after
+    // admission of both packages, before any crop classification.
+    let opening = AtomicUsize::new(0);
+    let count = || {
+        opening.fetch_add(1, Ordering::Relaxed);
+        false
+    };
+    let _source =
+        ImmutableRetainedSource::open_cancellable(&f.root, options.read_limits, &f.cx, &count)?;
+    let after_open = opening.load(Ordering::Relaxed);
+    let withheld = f.directory.0.join("changed.json");
+    options.report = Some(withheld.clone());
+    for (target, admitted) in [(&second, &verifier), (&f.package, &f.package_bytes)] {
+        let calls = AtomicUsize::new(0);
+        let changed = std::sync::OnceLock::new();
+        let replace = || {
+            if calls.fetch_add(1, Ordering::Relaxed) == after_open {
+                changed.get_or_init(|| fs::write(target, &replacement));
+            }
+            false
+        };
+        let mut out = Vec::new();
+        let result = run(
+            &options,
+            &model,
+            &f.cx,
+            &scalar,
+            &retained_read::ReadDeadline::start(retained_read::DEADLINE),
+            &replace,
+            &mut out,
+        );
+        assert!(matches!(changed.get(), Some(Ok(()))));
+        assert_eq!(
+            result.err().ok_or("released replaced package")?.to_string(),
+            "a review package changed during analysis"
+        );
+        assert!(out.is_empty() && !withheld.exists());
+        assert_eq!(fs::read(&saved)?, original);
+        assert_eq!(snapshot(&f.root)?, before);
+        fs::write(target, admitted)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn final_custody_reads_share_exact_byte_and_attempt_limits_without_partial_output() -> Test {
     let f = Fixture::new("budget")?;
     let before = snapshot(&f.root)?;

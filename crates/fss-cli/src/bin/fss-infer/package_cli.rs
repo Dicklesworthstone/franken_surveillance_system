@@ -10,6 +10,9 @@ use std::process::ExitCode;
 use fss_codec_mjpeg::color::RgbDecodeLimits;
 use fss_core::region::{ContextAuthority, RootAuthoritySpec};
 use fss_core::{BudgetVector, ContentDigest, OperationId, PrincipalId};
+use fss_reference::ingest::package_detect::review::{
+    DETECTOR_ARCHIVE, MAX_REVIEW_CROPS, VERIFIER_ARCHIVE,
+};
 use fss_reference::ingest::package_detect::sentinel::{
     SentinelConfig, SentinelPlan, run_sentinel_detection,
 };
@@ -33,6 +36,7 @@ mod immutable;
 const HELP: &str = "fss-infer package-detect [options]\n\
   --root DIR --site SITE --import-id sha256:HEX --first-segment N --frames N (1..64)\n\
   --package FILE --package-digest sha256:HEX --interpretation gray|ycbcr\n\
+  [--review-package FILE --review-package-digest sha256:HEX --max-review-crops N]\n\
   [--minimum-score-ppm N] [--max-macs N] [--max-tensor-bytes N] [--jpeg-work-units N]\n\
   [--report-out FILE] [--principal ID]\n\
   [--retain yes] [--max-output-bytes N (1..16777216; default 16777216)]\n\
@@ -52,6 +56,12 @@ const HELP: &str = "fss-infer package-detect [options]\n\
   cognition-plane evidence (root-last plus one package_detection_record delta) so `fss-event\n\
   report --package-report sha256:REPORT` can consume it; stdout stays the exact report bytes and\n\
   the retention receipt goes to stderr (package_detection_retained=, status=, root=).\n\
+  To review YOLOX-Nano proposals with SqueezeNet 1.1, supply all three review options.\n\
+  Review runs only on an ordinary immutable preview. It cannot retain or sample bursts.\n\
+  Set a whole-run allowance of 1..64 crops. Order follows frames then detector survivors.\n\
+  fss.package_proposal_review.v1 includes every detector proposal and explicitly counts\n\
+  unreviewed ones. Both models see one source. Class spaces are unmapped, all decisions\n\
+  abstain and neither model is calibrated. No crops, alerts or coverage claims are exported.\n\
   Without --retain yes, all three modes use an immutable reader alongside active capture,\n\
   without a writer lock, initialization, recovery or effect reconciliation. Retained metadata,\n\
   source, privacy and final custody checks share one allowance: 1073741824 bytes and\n\
@@ -96,12 +106,20 @@ const HELP: &str = "fss-infer package-detect [options]\n\
   bit-identical for every N, so the report bytes do not depend on it.\n";
 
 #[derive(Debug)]
+struct ReviewOptions {
+    path: PathBuf,
+    digest: ContentDigest,
+    max_crops: usize,
+}
+
+#[derive(Debug)]
 struct Options {
     root: PathBuf,
     site: String,
     principal: String,
     package: PathBuf,
     package_digest: ContentDigest,
+    review: Option<ReviewOptions>,
     kernels: KernelBackend,
     threads: ExecThreads,
     request: PackageDetectRequest,
@@ -133,6 +151,9 @@ fn parse(args: &[OsString]) -> Result<Option<Options>, String> {
         "--frames",
         "--package",
         "--package-digest",
+        "--review-package",
+        "--review-package-digest",
+        "--max-review-crops",
         "--interpretation",
         "--minimum-score-ppm",
         "--max-macs",
@@ -276,13 +297,44 @@ fn parse(args: &[OsString]) -> Result<Option<Options>, String> {
     {
         return Err("aggregate read allowances require an unretained preview".into());
     }
+    let package_digest = digest(&values, "--package-digest")?;
+    let review = if [
+        "--review-package",
+        "--review-package-digest",
+        "--max-review-crops",
+    ]
+    .iter()
+    .any(|key| values.contains_key(*key))
+    {
+        if retain || sentinel.is_some() || stream_sentinel.is_some() {
+            return Err("proposal review requires an ordinary unretained preview".into());
+        }
+        let max_crops = number(&values, "--max-review-crops", None)?;
+        if !(1..=MAX_REVIEW_CROPS).contains(&max_crops) {
+            return Err(format!("--max-review-crops must be 1..{MAX_REVIEW_CROPS}"));
+        }
+        let verifier = digest(&values, "--review-package-digest")?;
+        if verifier.to_text() != VERIFIER_ARCHIVE || package_digest.to_text() != DETECTOR_ARCHIVE {
+            return Err(
+                "review requires the admitted YOLOX-Nano and SqueezeNet 1.1 package digests".into(),
+            );
+        }
+        Some(ReviewOptions {
+            path: PathBuf::from(value(&values, "--review-package")?),
+            digest: verifier,
+            max_crops,
+        })
+    } else {
+        None
+    };
     let read_limits = retained_read::parse_limits(&values)?;
     Ok(Some(Options {
         root: PathBuf::from(value(&values, "--root")?),
         site,
         principal,
         package: PathBuf::from(value(&values, "--package")?),
-        package_digest: digest(&values, "--package-digest")?,
+        package_digest,
+        review,
         kernels,
         threads,
         sentinel,
@@ -326,17 +378,19 @@ fn parse_sentinel(
     Ok(Some(config))
 }
 
-fn read_package(path: &Path) -> RunResult<Vec<u8>> {
+fn read_package(path: &Path, limit: usize) -> RunResult<Vec<u8>> {
     let metadata = fs::symlink_metadata(path)?;
-    if !metadata.file_type().is_file() || metadata.len() > MAX_RGB_PACKAGE_BYTES as u64 {
+    if !metadata.file_type().is_file() || metadata.len() > limit as u64 {
         return Err(
             io::Error::other("package must be a bounded regular file, not a symlink").into(),
         );
     }
     let file = fs::File::open(path)?;
     let mut bytes = Vec::new();
-    file.take(MAX_RGB_PACKAGE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::Error::other("package exceeded its byte limit during admission").into());
+    }
     Ok(bytes)
 }
 
@@ -388,7 +442,8 @@ fn run(mut options: Options, out: &mut impl Write) -> RunResult<()> {
     let deadline = retained_read::ReadDeadline::start(retained_read::DEADLINE);
     let stopped = || deadline.stopped();
     let result = (|| -> RunResult<()> {
-        let bytes = read_package(&options.package)?;
+        cx.checkpoint("package_detect:package_read")?;
+        let bytes = read_package(&options.package, MAX_RGB_PACKAGE_BYTES)?;
         let package = RgbDetectorPackage::load_with_backend(
             &bytes,
             options.package_digest,

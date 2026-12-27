@@ -2129,6 +2129,9 @@
     "crates/fss-reference/src/ingest/onnx_package.rs": "authority",
     "crates/fss-reference/src/ingest/osd_mask.rs": "support",
     "crates/fss-reference/src/ingest/package_detect.rs": "support",
+    "crates/fss-reference/src/ingest/package_detect/review.rs": "cognition",
+    "crates/fss-reference/src/ingest/package_detect/review/render.rs": "cognition",
+    "crates/fss-reference/src/ingest/package_detect/review/tests.rs": "support",
     "crates/fss-reference/src/ingest/package_detect/sentinel.rs": "support",
     "crates/fss-reference/src/ingest/package_evaluation.rs": "authority",
     "crates/fss-reference/src/ingest/package_evaluation/contract.rs": "authority",
@@ -3455,6 +3458,11 @@
       "plane": "cognition",
       "description": "Explicit existing-subscription AOP006 action under exact session/principal and authority."
     },
+    "ProposalReview": {
+      "file": "crates/fss-reference/src/ingest/package_detect/review.rs",
+      "plane": "cognition",
+      "description": "A bounded, uncalibrated second opinion on detector-selected crops. Shared source and selection prevent independent corroboration."
+    },
     "ProviderFailureReceipt": {
       "file": "crates/fss-core/src/effect.rs",
       "plane": "authority",
@@ -3755,6 +3763,11 @@
       "plane": "authority",
       "description": "Sealed current-reader release candidate with exact bytes, source, grant and authority basis; final revalidation remains required."
     },
+    "RgbInference": {
+      "file": "crates/fss-reference/src/ingest/rgb_inference.rs",
+      "plane": "cognition",
+      "description": "Derived detector output for the supplied pixels and model generation. It carries no dispatch authority."
+    },
     "RootAuthoritySpec": {
       "file": "crates/fss-core/src/region.rs",
       "plane": "authority",
@@ -3829,6 +3842,11 @@
       "file": "crates/fss-object/src/spool/read_budget.rs",
       "plane": "support",
       "description": "Measured admitted stored-object read attempts and envelope reservations; no coverage, custody lease or effect authority"
+    },
+    "SqueezeNetPrediction": {
+      "file": "crates/fss-reference/src/squeezenet_verifier_package.rs",
+      "plane": "cognition",
+      "description": "Classifier scores for a single input in the package label space, without calibration or effect authority."
     },
     "SubscriptionState": {
       "file": "crates/fss-reference/src/onvif/pullpoint.rs",

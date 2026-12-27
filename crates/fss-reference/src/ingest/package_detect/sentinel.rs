@@ -241,6 +241,7 @@ pub fn run_sentinel_detection(
         cx,
         scalar,
         Some(&selected),
+        None,
         |contract, import_root, media_format, frames, privacy| {
             build_report(
                 package,

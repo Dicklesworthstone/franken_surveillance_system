@@ -110,8 +110,14 @@ class TestLiveRepoConsistency(unittest.TestCase):
         self.assertEqual(summary["costs_count"], 41)
         # RC-158 names eleven existing CLI/MCP payloads. Native H2 v2 already
         # had its own row and must not be counted again.
-        self.assertEqual(summary["schemas_count"], 263)
+        # RC-95 adds the immutable proposal review alongside the previous 263.
+        self.assertEqual(summary["schemas_count"], 264)
         rows = parse_markdown_table_rows((ROOT / "registries/SCHEMAS.md").read_text())
+        self.assertIn(
+            ["SCHEMA-PACKAGE-PROPOSAL-REVIEW-001", "fss.package_proposal_review.v1",
+             "schemas/package_proposal_review.v1.json"],
+            [row[:3] for row in rows],
+        )
         crosswalk = json.loads((ROOT / "architecture/operation_crosswalk.json").read_bytes())
         payloads = crosswalk["reference_operational_payloads"]
         self.assertEqual(set(payloads), {"AOP-005", "AOP-006", "AOP-007", "AOP-008"})

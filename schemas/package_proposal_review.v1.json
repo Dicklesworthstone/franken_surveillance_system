@@ -1,0 +1,238 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://franken-surveillance-system.dev/schemas/package_proposal_review.v1.json",
+  "title": "FSS same-source proposal review with pinned YOLOX-Nano and SqueezeNet 1.1",
+  "description": "A read-only, uncalibrated preview. Recompute the embedded detector bytes, frame and row joins, allowed pixels, crops, dispatch and model outputs before relying on a trace. Neither classifier scores nor structural validity confer event or effect authority.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "detector_digest", "import_root", "detector_calibration", "detector_license",
+    "detector_kernel", "detector_family", "verifier", "crop_recipe", "order", "label_mapping",
+    "shared_domains", "decision", "reason", "quality_claim", "corroborated", "absence_certifiable",
+    "effects_authorized", "review_scope", "max_crops", "proposals", "reviewed", "unreviewed",
+    "reviews", "detector"
+  ],
+  "properties": {
+    "schema": {"const": "fss.package_proposal_review.v1"},
+    "detector_digest": {"$ref": "#/$defs/digest"},
+    "import_root": {"$ref": "#/$defs/digest"},
+    "detector_calibration": {"const": "cal:uncalibrated:none"},
+    "detector_license": {"$ref": "#/$defs/digest"},
+    "detector_kernel": {"$ref": "#/$defs/digest"},
+    "detector_family": {"const": "model_family:yolox-nano-cspdarknet:v1"},
+    "verifier": {"$ref": "#/$defs/verifier"},
+    "crop_recipe": {"const": "xyxy256_half_open_center_nearest_rgb224_imagenet_v1"},
+    "order": {"const": "display_then_detector_survivor"},
+    "label_mapping": {"const": "coco80_to_imagenet1k_unadmitted"},
+    "shared_domains": {"const": ["source", "optics", "illumination", "obstruction", "codec", "privacy_mask", "proposal_selection"]},
+    "decision": {"const": "abstain"},
+    "reason": {"const": "uncalibrated_shared_source"},
+    "quality_claim": {"const": "none"},
+    "corroborated": {"const": false},
+    "absence_certifiable": {"const": false},
+    "effects_authorized": {"const": false},
+    "review_scope": {"enum": ["all_proposals_reviewed", "crop_budget_exhausted", "no_proposals"]},
+    "max_crops": {"type": "integer", "minimum": 1, "maximum": 64},
+    "proposals": {"type": "integer", "minimum": 0, "maximum": 16384},
+    "reviewed": {"type": "integer", "minimum": 0, "maximum": 64},
+    "unreviewed": {"type": "integer", "minimum": 0, "maximum": 16383},
+    "reviews": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/review"}},
+    "detector": {"$ref": "#/$defs/detector"}
+  },
+  "oneOf": [
+    {"properties": {"review_scope": {"const": "no_proposals"}, "proposals": {"const": 0}, "reviewed": {"const": 0}, "unreviewed": {"const": 0}, "reviews": {"maxItems": 0}}},
+    {"properties": {"review_scope": {"const": "all_proposals_reviewed"}, "proposals": {"minimum": 1}, "reviewed": {"minimum": 1}, "unreviewed": {"const": 0}, "reviews": {"minItems": 1}}},
+    {"properties": {"review_scope": {"const": "crop_budget_exhausted"}, "proposals": {"minimum": 2}, "reviewed": {"minimum": 1}, "unreviewed": {"minimum": 1}, "reviews": {"minItems": 1}}}
+  ],
+  "$defs": {
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "minLength": 71, "maxLength": 71},
+    "name": {"type": "string", "minLength": 1},
+    "count": {"type": "integer", "minimum": 0},
+    "positive": {"type": "integer", "minimum": 1},
+    "dimensions": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/positive"}},
+    "rectangle": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "integer", "minimum": 0, "maximum": 4294967295}},
+    "row": {"type": "integer", "minimum": 0, "maximum": 3548},
+    "class": {"type": "integer", "minimum": 0, "maximum": 79},
+    "operator": {
+      "type": "object", "additionalProperties": false,
+      "required": ["op", "kernel", "fallback", "steps"],
+      "properties": {
+        "op": {"$ref": "#/$defs/name"},
+        "kernel": {"$ref": "#/$defs/name"},
+        "fallback": {"enum": ["none", "policy_forced_scalar_reference", "operator_uses_scalar_oracle", "dynamic_or_unpacked_weights", "unsupported_geometry_or_attributes"]},
+        "steps": {"$ref": "#/$defs/positive"}
+      }
+    },
+    "verifier": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "model_id", "generation", "archive_digest", "manifest_digest", "graph_digest",
+        "weights_digest", "license_decision", "family", "calibration", "input_schema",
+        "output_schema", "backend", "kernel_generation", "dispatch_digest", "decision_path_digest",
+        "memory_plan_digest", "scratch_plan_digest", "prepared_plan_digest", "policy_digest",
+        "planned_macs", "arena_bytes", "nodes", "fallback_nodes", "dispatch_state", "operators"
+      ],
+      "properties": {
+        "model_id": {"const": "MOD-SQUEEZENET11-001"},
+        "generation": {"const": "model:squeezenet11-verifier:imagenet1k:224:onnx-opset17:fss-ir-v1:f32:g1"},
+        "archive_digest": {"const": "sha256:3ed8f0e807686df4f88895be2c910c0abf4f5ad0438648ac35adb4efc439fe16"},
+        "manifest_digest": {"$ref": "#/$defs/digest"},
+        "graph_digest": {"$ref": "#/$defs/digest"},
+        "weights_digest": {"$ref": "#/$defs/digest"},
+        "license_decision": {"$ref": "#/$defs/digest"},
+        "family": {"const": "model_family:squeezenet11-fire-cnn:v1"},
+        "calibration": {"const": "cal:uncalibrated:none"},
+        "input_schema": {"const": "fss.rgb_nchw_f32.1x3x224x224.imagenet.crop"},
+        "output_schema": {"const": "fss.imagenet1k_logits_f32.1x1000.uncalibrated"},
+        "backend": {"$ref": "#/$defs/name"},
+        "kernel_generation": {"$ref": "#/$defs/digest"},
+        "dispatch_digest": {"$ref": "#/$defs/digest"},
+        "decision_path_digest": {"$ref": "#/$defs/digest"},
+        "memory_plan_digest": {"$ref": "#/$defs/digest"},
+        "scratch_plan_digest": {"$ref": "#/$defs/digest"},
+        "prepared_plan_digest": {"$ref": "#/$defs/digest"},
+        "policy_digest": {"$ref": "#/$defs/digest"},
+        "planned_macs": {"$ref": "#/$defs/positive"},
+        "arena_bytes": {"$ref": "#/$defs/positive"},
+        "nodes": {"$ref": "#/$defs/positive"},
+        "fallback_nodes": {"$ref": "#/$defs/count"},
+        "dispatch_state": {"enum": ["static_optimized_exact", "static_hybrid_with_scalar_fallback", "scalar_reference_only"]},
+        "operators": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/operator"}}
+      }
+    },
+    "review": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "segment", "row", "class_index", "bounds_subpixel", "inference_identity", "masked_rgb_digest",
+        "crop_digest", "input_digest", "output_digest", "imagenet_index", "logit_f32_bits",
+        "executed_macs", "allocated_tensor_bytes", "decision"
+      ],
+      "properties": {
+        "segment": {"$ref": "#/$defs/count"},
+        "row": {"$ref": "#/$defs/row"},
+        "class_index": {"$ref": "#/$defs/class"},
+        "bounds_subpixel": {"$ref": "#/$defs/rectangle"},
+        "inference_identity": {"$ref": "#/$defs/digest"},
+        "masked_rgb_digest": {"$ref": "#/$defs/digest"},
+        "crop_digest": {"$ref": "#/$defs/digest"},
+        "input_digest": {"$ref": "#/$defs/digest"},
+        "output_digest": {"$ref": "#/$defs/digest"},
+        "imagenet_index": {"type": "integer", "minimum": 0, "maximum": 999},
+        "logit_f32_bits": {"type": "string", "pattern": "^[a-f0-9]{8}$", "maxLength": 8},
+        "executed_macs": {"$ref": "#/$defs/positive"},
+        "allocated_tensor_bytes": {"$ref": "#/$defs/positive"},
+        "decision": {"const": "abstain"}
+      }
+    },
+    "mask": {
+      "type": "object", "additionalProperties": false,
+      "required": ["binding", "binding_digest", "applied_redaction_transform", "policy_digest", "policy_generation", "stream_resolution", "masked_rectangles", "fill", "unmasked_access"],
+      "properties": {
+        "binding": {"enum": ["sensor_policy", "no_policy_declared"]},
+        "binding_digest": {"$ref": "#/$defs/digest"},
+        "applied_redaction_transform": {"enum": [null, "transform:bounding_box_redact"]},
+        "policy_digest": {"oneOf": [{"$ref": "#/$defs/digest"}, {"type": "null"}]},
+        "policy_generation": {"oneOf": [{"$ref": "#/$defs/positive"}, {"type": "null"}]},
+        "stream_resolution": {"oneOf": [{"$ref": "#/$defs/dimensions"}, {"type": "null"}]},
+        "masked_rectangles": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/rectangle"}},
+        "fill": {"const": {"luma": 16, "chroma": 128, "rgb": [16, 16, 16]}},
+        "unmasked_access": {"const": "refused"}
+      },
+      "oneOf": [
+        {"properties": {"binding": {"const": "no_policy_declared"}, "applied_redaction_transform": {"type": "null"}, "policy_digest": {"type": "null"}, "policy_generation": {"type": "null"}, "stream_resolution": {"type": "null"}, "masked_rectangles": {"maxItems": 0}}},
+        {"properties": {"binding": {"const": "sensor_policy"}, "applied_redaction_transform": {"type": "string"}, "policy_digest": {"type": "string"}, "policy_generation": {"type": "integer"}, "stream_resolution": {"type": "array"}, "masked_rectangles": {"minItems": 1}}}
+      ]
+    },
+    "detection": {
+      "type": "object", "additionalProperties": false,
+      "required": ["row", "class_index", "label", "score", "bounds_subpixel", "clipped"],
+      "properties": {
+        "row": {"$ref": "#/$defs/row"},
+        "class_index": {"$ref": "#/$defs/class"},
+        "label": {"$ref": "#/$defs/name"},
+        "score": {"type": "number", "minimum": 0, "maximum": 1},
+        "bounds_subpixel": {"$ref": "#/$defs/rectangle"},
+        "clipped": {"type": "boolean"}
+      }
+    },
+    "frame": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "segment", "capsule_id", "capsule_digest", "sensor_id", "sequence", "capture", "color",
+        "dimensions", "letterbox", "inference_identity", "input_digest", "output_digest", "executed_macs",
+        "detection_report_digest", "rows", "candidates", "suppressed", "detections"
+      ],
+      "properties": {
+        "segment": {"$ref": "#/$defs/count"},
+        "capsule_id": {"$ref": "#/$defs/name"},
+        "capsule_digest": {"$ref": "#/$defs/digest"},
+        "sensor_id": {"$ref": "#/$defs/name"},
+        "sequence": {"$ref": "#/$defs/count"},
+        "capture": {
+          "type": "object", "additionalProperties": false,
+          "required": ["earliest_ns", "latest_ns", "clock_basis", "gap_before"],
+          "properties": {
+            "earliest_ns": {"type": "string", "pattern": "^-?[0-9]+$"},
+            "latest_ns": {"type": "string", "pattern": "^-?[0-9]+$"},
+            "clock_basis": {"$ref": "#/$defs/name"},
+            "gap_before": {"type": "boolean"}
+          }
+        },
+        "color": {"enum": ["jpeg_rgb", "ycbcr420_bt601_limited_rgb"]},
+        "dimensions": {"$ref": "#/$defs/dimensions"},
+        "letterbox": {
+          "type": "object", "additionalProperties": false,
+          "required": ["image", "left", "top"],
+          "properties": {
+            "image": {"$ref": "#/$defs/dimensions"},
+            "left": {"$ref": "#/$defs/count"},
+            "top": {"$ref": "#/$defs/count"}
+          }
+        },
+        "inference_identity": {"$ref": "#/$defs/digest"},
+        "input_digest": {"$ref": "#/$defs/digest"},
+        "output_digest": {"$ref": "#/$defs/digest"},
+        "executed_macs": {"$ref": "#/$defs/positive"},
+        "detection_report_digest": {"$ref": "#/$defs/digest"},
+        "rows": {"const": 3549},
+        "candidates": {"$ref": "#/$defs/count"},
+        "suppressed": {"$ref": "#/$defs/count"},
+        "detections": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/detection"}}
+      }
+    },
+    "detector": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "schema", "package_digest", "manifest_digest", "model_id", "generation", "model_digest",
+        "graph_digest", "contract_digest", "source_import", "media_format", "first_segment",
+        "segment_count", "privacy_mask", "minimum_score_ppm", "nms_iou_ppm", "box_subpixels", "labels",
+        "frames", "complete", "model_outputs", "quality_claim", "absence_certifiable", "effects_authorized"
+      ],
+      "properties": {
+        "schema": {"const": "fss.package_detection_report.v1"},
+        "package_digest": {"const": "sha256:5b6568750faa375de3742e5eb310fbd4e22ff26e1ba727f193b79ab984a68c74"},
+        "manifest_digest": {"$ref": "#/$defs/digest"},
+        "model_id": {"const": "MOD-YOLOXNANO-001"},
+        "generation": {"const": "model:yolox-nano:coco80:416:onnx-0.1.1rc0:fss-ir-v1:f32:g1"},
+        "model_digest": {"$ref": "#/$defs/digest"},
+        "graph_digest": {"$ref": "#/$defs/digest"},
+        "contract_digest": {"$ref": "#/$defs/digest"},
+        "source_import": {"$ref": "#/$defs/digest"},
+        "media_format": {"$ref": "#/$defs/name"},
+        "first_segment": {"$ref": "#/$defs/count"},
+        "segment_count": {"type": "integer", "minimum": 1, "maximum": 64},
+        "privacy_mask": {"$ref": "#/$defs/mask"},
+        "minimum_score_ppm": {"type": "integer", "minimum": 0, "maximum": 1000000},
+        "nms_iou_ppm": {"const": 450000},
+        "box_subpixels": {"const": 256},
+        "labels": {"type": "array", "minItems": 80, "maxItems": 80, "uniqueItems": true, "items": {"$ref": "#/$defs/name"}},
+        "frames": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$ref": "#/$defs/frame"}},
+        "complete": {"const": true},
+        "model_outputs": {"const": "uncalibrated"},
+        "quality_claim": {"const": "none"},
+        "absence_certifiable": {"const": false},
+        "effects_authorized": {"const": false}
+      }
+    }
+  }
+}

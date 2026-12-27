@@ -172,6 +172,10 @@ declare_step "mod-08-quality-perception-and-shadow" "quality_perception_and_shad
       --test slo_quality_001_qualification_contract \
       --test test_model_quality_001_proof_family \
     :: \
+    test --locked -p fss-reference --lib -- ingest::package_detect::review::tests:: \
+    :: \
+    test --locked -p fss-cli --bin fss -- legacy_bins::fss_infer::package_cli::immutable::tests:: \
+    :: \
     test --locked -p fss-cli \
       --test rc_t88_second_model_cascade
 

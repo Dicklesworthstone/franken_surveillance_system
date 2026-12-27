@@ -41,6 +41,9 @@ use fss_reference::squeezenet_verifier_package::{
 };
 use fss_reference::{ExecBudget, ExecThreads, QuantExecMode, QuantScratchArena, ScalarExecCx};
 
+#[path = "rc_t88_second_model_cascade/recorded.rs"]
+mod recorded;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn repo_root() -> TestResult<&'static Path> {

@@ -945,6 +945,13 @@ impl ModelOutput {
 pub fn tuple_bridge(input: (ModelOutput, bool)) -> EffectIntent {
     EffectIntent
 }
+
+pub struct ProposalReview;
+pub struct RgbInference;
+pub struct SqueezeNetPrediction;
+pub fn proposal_bridge(review: ProposalReview) -> EffectIntent { EffectIntent }
+pub fn detector_bridge(output: &RgbInference) -> EffectIntent { EffectIntent }
+pub fn classifier_bridge(result: Option<SqueezeNetPrediction>) -> EffectIntent { EffectIntent }
 """, encoding="utf-8")
             reg = tmp_root / "architecture"
             reg.mkdir(parents=True, exist_ok=True)
@@ -965,6 +972,9 @@ pub fn tuple_bridge(input: (ModelOutput, bool)) -> EffectIntent {
             functions_flagged = {f.params.get("function") for f in model_effect_findings}
             self.assertIn("to_effect", functions_flagged)
             self.assertIn("tuple_bridge", functions_flagged)
+            self.assertIn("proposal_bridge", functions_flagged)
+            self.assertIn("detector_bridge", functions_flagged)
+            self.assertIn("classifier_bridge", functions_flagged)
 
     def test_generic_return_with_effect_bounds_fail_closed(self) -> None:
         """Generic return with effect bound (fn bridge<T: Into<EffectIntent>>(m: ModelOutput) -> T) and where-clause forms must fail closed with ERR_MODEL_OUTPUT_REACHES_EFFECT."""

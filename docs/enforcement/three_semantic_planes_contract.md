@@ -32,6 +32,7 @@ attached to the listed item, carries the listed marker, and declares the listed 
 | 4 | `compile_fail,E0308` | `crates/fss-reference/src/alert.rs` | `dispatch_reference_alert` | `adr-0001/inv-4-reference` |
 | 5 | `compile_fail,E0277` | `crates/fss-core/src/event.rs` | `ProbabilityInterval` | `adr-0001/inv-5` |
 | 5 | `compile_fail,E0277` | `crates/fss-reference/src/alert.rs` | `ReferenceAlertPlan` | `adr-0001/inv-5-reference` |
+| 5 | `compile_fail,E0277` | `crates/fss-reference/src/ingest/package_detect/review.rs` | `ProposalReview` | `adr-0001/inv-5-review` |
 | legal-path | `doctest` | `crates/fss-core/src/effect.rs` | `prepare_effect` | `adr-0001/legal-path` |
 
 ## Invariant 1: Cognition output cannot convert to EffectAuthority
@@ -81,13 +82,14 @@ from the authority plane is recorded on the resulting `OperationReceipt`.
 
 Per NEG-003 and AGENTS.md, a frontier VLM or model output is derived cognition and can never
 trigger an effect directly. It must route through situation capsule, affordance frontier, and
-witnessed plan before effect preparation. Two model-output types are proven:
+witnessed plan before effect preparation. Three types have compiler checks.
 
 - `fss_core::ProbabilityInterval`, the model-score form carried by event hypotheses, has no
   conversion into `EffectIntent` (`E0277`).
 - `fss_reference::MockModelOutput` (`use fss_reference::MockModelOutput;`), the reference model
   executor output, has no conversion into `EffectIntent` (`E0277`). This doctest is attached to
-  `ReferenceAlertPlan` in `crates/fss-reference/src/alert.rs` because the model module is owned
-  by concurrent work.
-boundary, compiled against the crate's actual public API. The doctests run in the normal cargo
-test wave (`cargo test --doc -p fss-core` and `cargo test --doc -p fss-reference`). This
+  `ReferenceAlertPlan` in `crates/fss-reference/src/alert.rs`.
+- `fss_reference::ingest::package_detect::review::ProposalReview` cannot become
+  an `EffectIntent` even when the detector and classifier both produced outputs.
+  The static checker also recognizes the individual `RgbInference` and
+  `SqueezeNetPrediction` values before they reach review.

@@ -632,7 +632,7 @@ const INFER_VERBS: &[VerbSpec] = &[
         domain: "infer",
         verb: "package-detect",
         summary: "Run a digest-pinned verified RGB detector package over retained frames",
-        usage: "fss infer package-detect --root <deployment-dir> [--site <site-id>] --import-id <sha256> --first-segment <n> --frames <n> --package <file> --package-digest <sha256> --interpretation gray|ycbcr [--retain yes] [--report-out <file>] [--json] [--help]",
+        usage: "fss infer package-detect --root <deployment-dir> --site <site-id> --import-id <sha256> --first-segment <n> --frames <n> --package <file> --package-digest <sha256> --interpretation gray|ycbcr [--retain yes | --review-package <file> --review-package-digest <sha256> --max-review-crops <n>] [--report-out <file>] [--json] [--help]",
         backend: comp(
             "fss-infer",
             &["package-detect"],
@@ -646,6 +646,24 @@ const INFER_VERBS: &[VerbSpec] = &[
         flags: &[
             F_ROOT,
             F_SITE,
+            flag(
+                "--review-package",
+                Some("<file>"),
+                "Review proposals with the pinned SqueezeNet 1.1 package",
+                false,
+            ),
+            flag(
+                "--review-package-digest",
+                Some("<sha256>"),
+                "Exact SqueezeNet archive digest",
+                false,
+            ),
+            flag(
+                "--max-review-crops",
+                Some("<n>"),
+                "Review 1 to 64 crops at most across the preview",
+                false,
+            ),
             flag(
                 "--retain",
                 Some("yes"),

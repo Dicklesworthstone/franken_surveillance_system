@@ -5754,6 +5754,13 @@
       "schema": "fss.operation_receipt.v1"
     },
     {
+      "authority": "derived read-only proposal review",
+      "compatibilityRule": "`RC-95` binds two exact archive generations, source custody, privacy, kernel dispatch and a bounded prefix of detector proposals to ephemeral verifier inputs and outputs. The immutable preview always abstains. A matching schema alone grants no quality, corroboration, absence, publication or effect authority. SHA-256 covers the complete JSON with final LF, including the embedded detector bytes and their LF. Crop hashes cover row-major RGB8 at 224 by 224. Tensor identities use the tensor content digest. Diagnostics and timings are excluded.",
+      "file": "schemas/package_proposal_review.v1.json",
+      "id": "SCHEMA-PACKAGE-PROPOSAL-REVIEW-001",
+      "schema": "fss.package_proposal_review.v1"
+    },
+    {
       "authority": "derived read-only sampled class observations",
       "compatibilityRule": "Observation kind `sampled_class_occupancy`, generation 1. Reopens an exact retained package-zone report and preserves its model/class/tracking/privacy/clock/health policy. Complete frame-major, zone-minor grid contains confirmed actual inside counts, canonical anonymous support and disjoint exclusions. Masked or health-excluded counts are null even with no tracks; zero never certifies absence. Rendered output is bounded to 4 MiB before final custody/privacy/deletion/principal/head/proof revalidation. No new retention, canonical event, calibrated population, continuous coverage or effect authority. Canonical digest registration (alias `SCHEMA-DOMAIN-PACKAGE-ZONE-OCCUPANCY-001`): Checked canonical encoding binds the immutable interpretation policy, complete retained zone-report digest and provenance root, complete frame/zone row count, each row coordinate/state/tagged count/health, confirmed outside and all exclusion counts, then every canonically ordered supporting track digest. The source report binds original model/class/configuration/privacy/capture evidence. No ranked subset, JSON-derived identity, interpolation, unique-person count or coverage inference.",
       "file": "schemas/package_zone_occupancy.v1.json",
