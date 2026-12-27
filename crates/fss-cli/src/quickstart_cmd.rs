@@ -2797,14 +2797,14 @@ mod tests {
             .collect()
     }
 
-    fn fresh_dir(tag: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    fn fresh_dir(_tag: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "fss-quickstart-{tag}-{}-{nanos}-{seq}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir)?;
+        // Reserve space for /site/run/daemon.sock even when TMPDIR is
+        // an absolute staging directory. A collision must fail closed.
+        let dir =
+            std::env::temp_dir().join(format!("qs-{:x}-{nanos:x}-{seq:x}", std::process::id()));
+        fs::create_dir(&dir)?;
         Ok(dir)
     }
 
