@@ -4,7 +4,35 @@
 checkpoint inspection, epoch recovery, or tail truncation. Ownership lasts until the
 ledger is dropped. A second cooperating writer receives `EpochLedgerError::WriterLocked`
 and cannot rewrite the active writer's tail. Do not unlink or replace the lock file
-while a writer is alive; advisory ownership does not protect against hostile inode replacement.
+while a writer is alive. Advisory ownership depends on all participants opening the same file.
+
+## A writer stopped during publication
+
+Keep the source, the attempted write and the last acknowledged anchor together.
+Read-only inspection leaves the attempt in place. The next exclusive writer
+can preserve the following files on open.
+
+| Attempt | Admission | Retained path relative to the ledger | Diagnostic |
+| --- | --- | --- | --- |
+| `epochs/.<16 digits>.fssj.tmp` | An exact prefix of the 90-byte header for the next epoch, including zero or all 90 bytes | `quarantine/<original name>.interrupted` | `interrupted_epoch_header()` |
+| `checkpoints/.seq-<20 digits>.fssc.tmp` | Canonically named, regular staged file and successful recovery of the associated ledger | `checkpoints/quarantine/<original name>.interrupted` | `interrupted_checkpoints()` |
+
+The writer checks the expected sequence and previous history root against
+recovered history. Only the exact initial header for this lineage can supply
+a prefix before the first epoch. An existing checkpoint or checkpoint stage
+with no epochs requires investigation. The writer refuses to invent a new
+genesis in that case. A stage cannot commit an epoch or advance the head.
+
+Treat competing header stages, unexpected header bytes, an occupied next
+epoch and an unavailable quarantine as recovery failures. Keep the originals.
+The writer rejects links in place of stages and checks for multiple hard
+links on Unix. It syncs the file and the directories involved in moving it.
+An occupied quarantine name gets a numeric suffix. Compare exact paths
+from the open handle, since a later open only reports its own moves.
+Corrupt **published** checkpoints retain separate diagnostics.
+
+Native backup treats the two quarantine locations differently.
+See [V2 recovery files](deployment_backup.md#v2-recovery-files) before planning.
 
 ## Append outcomes
 
@@ -73,16 +101,12 @@ recover that projection before admitting another wave.
 
 ## Verification boundary
 
-Thirteen focused recovery test functions cover exclusive ownership (including a child
-process), append and reconciliation phases, torn-prefix quarantine, altered-candidate
-refusal, rollover, handle loss, authorized adapter recovery, and checkpoint failure after
-commit. They are source-reviewed regression coverage, not retained execution evidence:
-the session's native build was killed in unchanged `fss-core`, and the execution environment
-then became unavailable before the changed ledger tests could run.
-
-Run the focused tests and existing epoch/storage-adapter regressions on the pinned toolchain
-before claiming qualification:
+The writer recovery suite covers exclusion, reconciliation, altered candidates,
+rollover, checkpoint failure after commit and all 91 prefix lengths at both
+initialization and rotation. Run it with the repository's pinned toolchain.
+The prefix sweep tests known disk states. Process termination and power loss
+require their own evidence.
 
 ```sh
-cargo +nightly-2026-08-31 test --locked --offline -p fss-ledger --test merkle_writer_recovery_contract -- --test-threads=1
+cargo test --locked --offline -p fss-ledger --test merkle_writer_recovery_contract
 ```

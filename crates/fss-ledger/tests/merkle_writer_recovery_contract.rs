@@ -89,6 +89,506 @@ fn block_checkpoint(dir: &Path, sequence: u64) -> Result<PathBuf, Box<dyn Error>
     Ok(path)
 }
 
+fn open_single_batch_epochs(dir: &Path) -> Result<MerkleEpochLedger, EpochLedgerError> {
+    let settings = EpochLedgerConfig {
+        max_batches_per_epoch: 1,
+        ..config()
+    };
+    MerkleEpochLedger::open(dir, SITE, settings, IncompleteTailPolicy::Reject)
+}
+
+#[test]
+fn missing_epochs_with_checkpoint_evidence_cannot_reinitialize_as_genesis() -> TestResult {
+    for staged in [false, true] {
+        let dir = fresh_dir(&format!("missing-epoch-with-checkpoint-{staged}"))?;
+        let mut owner = open(&dir)?;
+        let committed = owner.append_batch(prepare(&owner, 1)?)?;
+        let checkpoint = owner.force_checkpoint()?.path;
+        let prior_epoch = epoch_path(&dir, &owner);
+        drop(owner);
+        let checkpoint = if staged {
+            let stage = dir.join("checkpoints/.seq-00000000000000000001.fssc.tmp");
+            fs::rename(checkpoint, &stage)?;
+            stage
+        } else {
+            checkpoint
+        };
+        let before = fs::read(&checkpoint)?;
+        fs::rename(&prior_epoch, dir.join("epoch-aside"))?;
+        let header = dir.join("epochs/.0000000000000000.fssj.tmp");
+        fs::write(&header, [])?;
+        assert!(matches!(
+            open(&dir),
+            Err(EpochLedgerError::MissingEpoch {
+                expected_epoch_id: 0
+            })
+        ));
+        assert!(!prior_epoch.try_exists()?);
+        assert!(header.is_file());
+        assert_eq!(fs::read(&checkpoint)?, before);
+        fs::rename(header, dir.join("header-aside"))?;
+        fs::rename(dir.join("epoch-aside"), &prior_epoch)?;
+        let recovered = open(&dir)?;
+        assert_eq!(recovered.head_anchor(), &committed.anchor);
+        assert_eq!(recovered.verify_full_chain()?.batches_verified, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn rollover_never_replaces_an_occupied_final_epoch_path() -> TestResult {
+    let dir = fresh_dir("occupied-next-epoch")?;
+    let mut owner = open_single_batch_epochs(&dir)?;
+    let first = owner.append_batch(prepare(&owner, 1)?)?;
+    let occupied = epoch_file_path(&dir.join("epochs"), 1);
+    fs::write(&occupied, b"earlier attempt")?;
+    assert!(owner.append_batch(prepare(&owner, 2)?).is_err());
+    assert_eq!(owner.head_anchor(), &first.anchor);
+    assert_eq!(fs::read(&occupied)?, b"earlier attempt");
+    assert!(!dir.join("epochs/.0000000000000001.fssj.tmp").try_exists()?);
+    fs::rename(occupied, dir.join("earlier-attempt"))?;
+    drop(owner);
+    let mut resumed = open_single_batch_epochs(&dir)?;
+    resumed.append_batch(prepare(&resumed, 2)?)?;
+    assert_eq!(resumed.verify_full_chain()?.batches_verified, 2);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn hard_linked_stages_are_never_treated_as_retained_private_files() -> TestResult {
+    for (label, name) in [
+        (
+            "checkpoint",
+            "checkpoints/.seq-00000000000000000000.fssc.tmp",
+        ),
+        ("header", "epochs/.0000000000000001.fssj.tmp"),
+    ] {
+        let dir = fresh_dir(&format!("aliased-{label}"))?;
+        drop(open(&dir)?);
+        let stage = dir.join(name);
+        let alias = dir.join("alias");
+        fs::write(&alias, [])?;
+        fs::hard_link(&alias, &stage)?;
+        inspect_epochs_readonly(&dir, SITE)?;
+        assert!(matches!(open(&dir), Err(EpochLedgerError::Io(_))));
+        assert!(stage.is_file());
+        assert!(alias.is_file());
+        assert!(!dir.join("quarantine").try_exists()?);
+        assert!(!dir.join("checkpoints/quarantine").try_exists()?);
+    }
+    Ok(())
+}
+
+#[test]
+fn every_prefix_of_the_first_and_next_real_epoch_header_is_preserved() -> TestResult {
+    let template = fresh_dir("header-template")?;
+    let mut ledger = open_single_batch_epochs(&template)?;
+    let genesis = fs::read(epoch_path(&template, &ledger))?;
+    let first = ledger.append_batch(prepare(&ledger, 1)?)?;
+    let second = ledger.append_batch(prepare(&ledger, 2)?)?;
+    let epoch = fs::read(epoch_path(&template, &ledger))?;
+    drop(ledger);
+    assert_eq!(genesis.len(), fss_ledger::EPOCH_HEADER_LEN);
+    let next = &epoch[..genesis.len()];
+
+    for (id, header) in [(0, genesis.as_slice()), (1, next)] {
+        for len in 0..=header.len() {
+            let dir = fresh_dir(&format!("header-{id}-{len}"))?;
+            let epochs = dir.join("epochs");
+            fs::create_dir(&epochs)?;
+            let name = format!(".{id:016}.fssj.tmp");
+            let stage = epochs.join(&name);
+            if id == 1 {
+                let mut owner = open_single_batch_epochs(&dir)?;
+                assert_eq!(
+                    owner.append_batch(prepare(&owner, 1)?)?.anchor,
+                    first.anchor
+                );
+                owner.force_checkpoint()?;
+                fs::write(&stage, &header[..len])?;
+                inspect_epochs_readonly(&dir, SITE)?;
+                assert!(matches!(
+                    open_single_batch_epochs(&dir),
+                    Err(EpochLedgerError::WriterLocked)
+                ));
+                assert_eq!(fs::read(&stage)?, &header[..len]);
+            } else {
+                fs::write(&stage, &header[..len])?;
+            }
+            let quarantine = dir.join("quarantine");
+            fs::create_dir(&quarantine)?;
+            let occupied = quarantine.join(format!("{name}.interrupted"));
+            fs::write(&occupied, b"prior")?;
+            let saved = quarantine.join(format!("{name}.interrupted.1"));
+            let mut recovered = open_single_batch_epochs(&dir)?;
+            assert!(!stage.try_exists()?, "staging survived at {id}/{len}");
+            assert_eq!(recovered.interrupted_epoch_header(), Some(saved.as_path()));
+            assert_eq!(fs::read(&occupied)?, b"prior");
+            assert_eq!(fs::read(&saved)?, &header[..len]);
+            assert_eq!(recovered.commit_sequence(), id);
+            assert_eq!(recovered.active_epoch_id(), 0);
+            if id == 0 {
+                assert_eq!(fs::read(epoch_path(&dir, &recovered))?, genesis);
+                recovered.append_batch(prepare(&recovered, 1)?)?;
+            }
+            assert_eq!(recovered.head_anchor(), &first.anchor);
+            assert_eq!(recovered.history_root(), first.history_root);
+            let receipt = recovered.append_batch(prepare(&recovered, 2)?)?;
+            assert_eq!(receipt.anchor, second.anchor);
+            assert_eq!(receipt.history_root, second.history_root);
+            assert_eq!(fs::read(epoch_path(&dir, &recovered))?, epoch);
+            drop(recovered);
+
+            let reopened = open_single_batch_epochs(&dir)?;
+            assert_eq!(reopened.interrupted_epoch_header(), None);
+            assert_eq!(reopened.head_anchor(), &second.anchor);
+            assert_eq!(reopened.verify_full_chain()?.batches_verified, 2);
+            assert_eq!(fs::read(saved)?, &header[..len]);
+            assert_eq!(fs::read_dir(quarantine)?.count(), 2);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unexpected_epoch_header_never_authorizes_recovery_or_rotation() -> TestResult {
+    let dir = fresh_dir("ambiguous-epoch-header")?;
+    let mut owner = open_single_batch_epochs(&dir)?;
+    let first = owner.append_batch(prepare(&owner, 1)?)?;
+    let stage = dir.join("epochs/.0000000000000001.fssj.tmp");
+    fs::write(&stage, b"unclassified bytes")?;
+    assert!(owner.append_batch(prepare(&owner, 2)?).is_err());
+    assert_eq!(owner.head_anchor(), &first.anchor);
+    assert_eq!(fs::read(&stage)?, b"unclassified bytes");
+    drop(owner);
+    assert!(open_single_batch_epochs(&dir).is_err());
+    assert_eq!(fs::read(&stage)?, b"unclassified bytes");
+
+    let future = dir.join("epochs/.0000000000000002.fssj.tmp");
+    fs::rename(&stage, &future)?;
+    fs::write(&future, b"")?;
+    assert!(open_single_batch_epochs(&dir).is_err());
+    assert!(future.is_file());
+    fs::rename(&future, &stage)?;
+    let mut foreign = fss_ledger::EpochHeader {
+        epoch_id: 1,
+        first_commit_seq: 2,
+        prev_history_root: ContentDigest::sha256(b"another history"),
+    };
+    fs::write(&stage, foreign.encode())?;
+    assert!(open_single_batch_epochs(&dir).is_err());
+    assert_eq!(fs::read(&stage)?, foreign.encode());
+    foreign.prev_history_root = first.history_root;
+    let with_data = [foreign.encode().as_slice(), b"FSSR"].concat();
+    fs::write(&stage, &with_data)?;
+    assert!(open_single_batch_epochs(&dir).is_err());
+    assert_eq!(fs::read(&stage)?, with_data);
+
+    fs::write(&stage, foreign.encode())?;
+    let blocked = dir.join("quarantine");
+    fs::write(&blocked, b"unavailable")?;
+    assert!(open_single_batch_epochs(&dir).is_err());
+    assert_eq!(fs::read(&stage)?, foreign.encode());
+    assert_eq!(fs::read(&blocked)?, b"unavailable");
+    fs::rename(blocked, dir.join("aside"))?;
+    let mut resumed = open_single_batch_epochs(&dir)?;
+    assert_eq!(resumed.head_anchor(), &first.anchor);
+    resumed.append_batch(prepare(&resumed, 2)?)?;
+    assert_eq!(resumed.verify_full_chain()?.batches_verified, 2);
+    Ok(())
+}
+
+#[test]
+fn competing_header_stages_or_an_incomplete_tail_need_reconciliation() -> TestResult {
+    let dir = fresh_dir("competing-header-stages")?;
+    let mut owner = open(&dir)?;
+    let first = owner.append_batch(prepare(&owner, 1)?)?;
+    let path = epoch_path(&dir, &owner);
+    drop(owner);
+    let good = fs::read(&path)?;
+    let stage = dir.join("epochs/.0000000000000001.fssj.tmp");
+    let future = dir.join("epochs/.0000000000000002.fssj.tmp");
+    let unrelated = dir.join("epochs/.1.fssj.tmp");
+    fs::write(&stage, b"FSSE")?;
+    fs::write(&future, b"")?;
+    fs::write(&unrelated, b"other")?;
+    assert!(open(&dir).is_err());
+    assert_eq!(fs::read(&stage)?, b"FSSE");
+    assert_eq!(fs::read(&future)?, b"");
+    fs::rename(future, dir.join("future-aside"))?;
+    let torn = [good.as_slice(), b"FSSR"].concat();
+    fs::write(&path, &torn)?;
+    for policy in [IncompleteTailPolicy::Reject, IncompleteTailPolicy::Truncate] {
+        assert!(MerkleEpochLedger::open(&dir, SITE, config(), policy).is_err());
+        assert_eq!(fs::read(&path)?, torn);
+        assert_eq!(fs::read(&stage)?, b"FSSE");
+        assert!(!dir.join("quarantine").try_exists()?);
+    }
+    fs::write(path, good)?;
+    let resumed = open(&dir)?;
+    assert_eq!(resumed.head_anchor(), &first.anchor);
+    assert_eq!(fs::read(unrelated)?, b"other");
+    assert!(!stage.try_exists()?);
+    Ok(())
+}
+
+#[test]
+fn failed_epoch_replay_cannot_consume_a_candidate_header() -> TestResult {
+    let dir = fresh_dir("header-bad-history")?;
+    let mut owner = open(&dir)?;
+    owner.append_batch(prepare(&owner, 1)?)?;
+    let path = epoch_path(&dir, &owner);
+    drop(owner);
+    let original = fs::read(&path)?;
+    let stage = dir.join("epochs/.0000000000000001.fssj.tmp");
+    fs::write(&stage, b"FSSE")?;
+    fs::write(&path, b"truncated")?;
+    assert!(open(&dir).is_err());
+    assert_eq!(fs::read(&stage)?, b"FSSE");
+    fs::write(&path, original)?;
+    assert_eq!(open(&dir)?.verify_full_chain()?.batches_verified, 1);
+    assert!(!stage.try_exists()?);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn epoch_staging_refuses_links_before_any_creation_or_rename() -> TestResult {
+    use std::os::unix::fs::symlink;
+    for id in [0, 1] {
+        let dir = fresh_dir(&format!("header-link-{id}"))?;
+        if id == 1 {
+            drop(open(&dir)?);
+        } else {
+            fs::create_dir(dir.join("epochs"))?;
+        }
+        let external = dir.join("owner");
+        fs::write(&external, b"FSSE")?;
+        let stage = dir.join(format!("epochs/.{id:016}.fssj.tmp"));
+        symlink(&external, &stage)?;
+        assert!(open(&dir).is_err());
+        assert!(stage.is_symlink());
+        assert_eq!(fs::read(&external)?, b"FSSE");
+        fs::rename(&stage, dir.join("link-aside"))?;
+        fs::write(&stage, b"FSSE")?;
+        let other = dir.join("elsewhere");
+        fs::create_dir(&other)?;
+        symlink(&other, dir.join("quarantine"))?;
+        assert!(open(&dir).is_err());
+        assert_eq!(fs::read(&stage)?, b"FSSE");
+        assert_eq!(fs::read_dir(other)?.count(), 0);
+    }
+    let dir = fresh_dir("epochs-directory-link")?;
+    let other = dir.join("elsewhere");
+    fs::create_dir(&other)?;
+    symlink(&other, dir.join("epochs"))?;
+    assert!(open(&dir).is_err());
+    assert_eq!(fs::read_dir(other)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn live_checkpoint_retry_must_preserve_the_existing_attempt() -> TestResult {
+    let dir = fresh_dir("live-checkpoint-stage")?;
+    let mut owner = open(&dir)?;
+    let first = owner.append_batch(prepare(&owner, 1)?)?;
+    let staged = dir.join("checkpoints/.seq-00000000000000000001.fssc.tmp");
+    fs::write(&staged, b"earlier attempt")?;
+    assert!(owner.force_checkpoint().is_err());
+    assert_eq!(fs::read(&staged)?, b"earlier attempt");
+    assert_eq!(owner.head_anchor(), &first.anchor);
+    drop(owner);
+    let mut resumed = open(&dir)?;
+    assert_eq!(resumed.interrupted_checkpoints().len(), 1);
+    assert_eq!(
+        fs::read(&resumed.interrupted_checkpoints()[0])?,
+        b"earlier attempt"
+    );
+    resumed.force_checkpoint()?;
+    assert_eq!(resumed.verify_full_chain()?.batches_verified, 1);
+    Ok(())
+}
+
+#[test]
+fn a_staged_checkpoint_is_preserved_only_by_the_next_exclusive_writer() -> TestResult {
+    let dir = fresh_dir("interrupted-checkpoint")?;
+    let mut owner = open(&dir)?;
+    owner.append_batch(prepare(&owner, 1)?)?;
+    let first = owner.force_checkpoint()?;
+    let committed = owner.append_batch(prepare(&owner, 2)?)?;
+    let second = owner.force_checkpoint()?;
+    let bytes = fs::read(&second.path)?;
+
+    // Model interruption after sync but before the atomic publication.
+    let checkpoints = dir.join("checkpoints");
+    let stage = checkpoints.join(format!(".seq-{:020}.fssc.tmp", 2));
+    fs::rename(&second.path, &stage)?;
+    let quarantine = checkpoints.join("quarantine");
+    fs::create_dir(&quarantine)?;
+    let earlier = quarantine.join(".seq-00000000000000000002.fssc.tmp.interrupted");
+    fs::write(&earlier, b"earlier interruption")?;
+    let other = checkpoints.join(".seq-2.fssc.tmp");
+    fs::write(&other, b"unrelated")?;
+    assert!(inspect_epochs_readonly(&dir, SITE).is_ok());
+    assert!(matches!(open(&dir), Err(EpochLedgerError::WriterLocked)));
+    assert_eq!(fs::read(&stage)?, bytes);
+    drop(owner);
+
+    let mut recovered = open(&dir)?;
+    assert!(!stage.try_exists()?);
+    let retained = quarantine.join(".seq-00000000000000000002.fssc.tmp.interrupted.1");
+    assert_eq!(
+        recovered.interrupted_checkpoints(),
+        std::slice::from_ref(&retained)
+    );
+    assert_eq!(fs::read(&retained)?, bytes);
+    assert_eq!(fs::read(&earlier)?, b"earlier interruption");
+    assert_eq!(fs::read(&other)?, b"unrelated");
+    assert!(
+        recovered
+            .recovery_summary()
+            .quarantined_checkpoints
+            .is_empty()
+    );
+    assert_eq!(recovered.recovery_summary().loaded_checkpoint, Some(first));
+    assert_eq!(recovered.recovery_summary().replayed_tail_batches, 1);
+    assert_eq!(recovered.head_anchor(), &committed.anchor);
+    assert_eq!(recovered.history_root(), committed.history_root);
+    assert_eq!(recovered.verify_full_chain()?.batches_verified, 2);
+    let next = recovered.append_batch(prepare(&recovered, 3)?)?;
+    recovered.force_checkpoint()?;
+    drop(recovered);
+
+    let reopened = open(&dir)?;
+    assert!(reopened.interrupted_checkpoints().is_empty());
+    assert_eq!(reopened.head_anchor(), &next.anchor);
+    assert_eq!(reopened.verify_full_chain()?.batches_verified, 3);
+    assert_eq!(fs::read(retained)?, bytes);
+    assert_eq!(fs::read_dir(quarantine)?.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn checkpoint_staging_survives_a_failed_quarantine_and_can_resume() -> TestResult {
+    let dir = fresh_dir("blocked-checkpoint-quarantine")?;
+    let mut owner = open(&dir)?;
+    let receipt = owner.append_batch(prepare(&owner, 1)?)?;
+    let checkpoint = owner.force_checkpoint()?;
+    let bytes = fs::read(&checkpoint.path)?;
+    drop(owner);
+    let checkpoints = dir.join("checkpoints");
+    let stage = checkpoints.join(".seq-00000000000000000001.fssc.tmp");
+    let quarantine = checkpoints.join("quarantine");
+    fs::write(&stage, &bytes[..bytes.len() / 2])?;
+    fs::write(&quarantine, b"occupied")?;
+    assert!(matches!(open(&dir), Err(EpochLedgerError::Io(_))));
+    assert_eq!(fs::read(&quarantine)?, b"occupied");
+    assert_eq!(fs::read(&stage)?, &bytes[..bytes.len() / 2]);
+    assert_eq!(fs::read(&checkpoint.path)?, bytes);
+
+    fs::rename(&quarantine, dir.join("occupied-aside"))?;
+    let resumed = open(&dir)?;
+    assert_eq!(resumed.head_anchor(), &receipt.anchor);
+    assert_eq!(
+        resumed.recovery_summary().loaded_checkpoint,
+        Some(checkpoint)
+    );
+    assert!(!stage.try_exists()?);
+    let retained = quarantine.join(".seq-00000000000000000001.fssc.tmp.interrupted");
+    assert_eq!(
+        resumed.interrupted_checkpoints(),
+        std::slice::from_ref(&retained)
+    );
+    assert_eq!(fs::read(retained)?, &bytes[..bytes.len() / 2]);
+    Ok(())
+}
+
+#[test]
+fn an_unreplayable_epoch_never_disposes_of_a_staged_checkpoint() -> TestResult {
+    let dir = fresh_dir("unreplayable-with-stage")?;
+    let mut ledger = open(&dir)?;
+    let receipt = ledger.append_batch(prepare(&ledger, 1)?)?;
+    let epoch = epoch_path(&dir, &ledger);
+    drop(ledger);
+    let mut file = OpenOptions::new().append(true).open(&epoch)?;
+    file.write_all(b"FSSR")?;
+    file.sync_all()?;
+    drop(file);
+    let before = fs::read(&epoch)?;
+    let checkpoints = dir.join("checkpoints");
+    let stage = checkpoints.join(".seq-00000000000000000001.fssc.tmp");
+    fs::write(&stage, b"partial checkpoint")?;
+    assert!(matches!(
+        open(&dir),
+        Err(EpochLedgerError::IncompleteTail { .. })
+    ));
+    assert_eq!(fs::read(&epoch)?, before);
+    assert_eq!(fs::read(&stage)?, b"partial checkpoint");
+    assert!(!checkpoints.join("quarantine").try_exists()?);
+
+    let recovered = MerkleEpochLedger::open(&dir, SITE, config(), IncompleteTailPolicy::Truncate)?;
+    assert_eq!(recovered.head_anchor(), &receipt.anchor);
+    assert_eq!(recovered.interrupted_checkpoints().len(), 1);
+    assert_eq!(
+        fs::read(&recovered.interrupted_checkpoints()[0])?,
+        b"partial checkpoint"
+    );
+    assert!(
+        recovered
+            .recovery_summary()
+            .truncated_tail_quarantine
+            .is_some()
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_staging_entries_block_the_entire_staging_sweep() -> TestResult {
+    let dir = fresh_dir("invalid-staging-entry")?;
+    drop(open(&dir)?);
+    let checkpoints = dir.join("checkpoints");
+    let stage = checkpoints.join(".seq-00000000000000000001.fssc.tmp");
+    let blocked = block_checkpoint(&dir, 2)?;
+    fs::write(&stage, b"first")?;
+    assert!(matches!(open(&dir), Err(EpochLedgerError::Io(_))));
+    assert_eq!(fs::read(&stage)?, b"first");
+    assert!(blocked.is_dir());
+    assert!(!checkpoints.join("quarantine").try_exists()?);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn the_writer_never_moves_checkpoint_staging_through_links() -> TestResult {
+    use std::os::unix::fs::symlink;
+    let dir = fresh_dir("linked-checkpoint-staging")?;
+    let other = fresh_dir("other-checkpoint-staging")?;
+    let checkpoints = dir.join("checkpoints");
+    let name = ".seq-00000000000000000001.fssc.tmp";
+    fs::write(other.join(name), b"other")?;
+    symlink(&other, &checkpoints)?;
+    assert!(matches!(open(&dir), Err(EpochLedgerError::Io(_))));
+    assert_eq!(fs::read(other.join(name))?, b"other");
+    fs::rename(&checkpoints, dir.join("checkpoints-link-aside"))?;
+    // Establish a real epoch so neither following check can terminate
+    // early solely because a checkpoint has no source history.
+    drop(open(&dir)?);
+
+    let stage = checkpoints.join(name);
+    symlink(other.join(name), &stage)?;
+    assert!(matches!(open(&dir), Err(EpochLedgerError::Io(_))));
+    assert!(fs::symlink_metadata(&stage)?.is_symlink());
+    fs::rename(&stage, dir.join("stage-link-aside"))?;
+    fs::write(&stage, b"own")?;
+    symlink(&other, checkpoints.join("quarantine"))?;
+    assert!(matches!(open(&dir), Err(EpochLedgerError::Io(_))));
+    assert_eq!(fs::read(&stage)?, b"own");
+    assert_eq!(fs::read(other.join(name))?, b"other");
+    assert_eq!(fs::read_dir(other)?.count(), 1);
+    Ok(())
+}
+
 #[test]
 fn exclusive_writer_rejects_competing_recovery_without_mutating_tail() -> TestResult {
     let dir = fresh_dir("writer-before-recovery")?;

@@ -155,6 +155,17 @@ claiming any bound on its total I/O. Large restores may therefore
 refuse ordinary session access even when offline inspection succeeds.
 Keep the inspection result and the admission failure separately.
 
+### V2 recovery files
+
+Retain recovery files separately with the site's private evidence.
+The native profiles rebuild `ledger/checkpoints` and `projections/mvcc`.
+Their quarantine contents are outside the bundle, even after a successful
+restore. A separate `ledger/quarantine` directory, including one created by
+[interrupted epoch recovery](epoch_append_recovery.md#a-writer-stopped-during-publication),
+is outside the admitted V2 directory set. The planner refuses it with
+`populated_subtree`. Keep that refusal with the last known anchor and
+the recovered paths. Never delete the originals to obtain a passing plan.
+
 ### Recover a site after its first daemon run
 
 **Plan again after a complete drain and stop.** Even a disconnected daemon

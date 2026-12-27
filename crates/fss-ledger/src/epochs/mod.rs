@@ -226,6 +226,78 @@ const fn build_crc32_table() -> [u32; 256] {
     table
 }
 
+fn stage_metadata(path: &std::path::Path) -> io::Result<std::fs::Metadata> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected regular staging file",
+        ));
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&metadata) != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "aliased staging file",
+        ));
+    }
+    Ok(metadata)
+}
+
+/// Move one recognized file under writer exclusion. Epoch headers and active
+/// tails use the ledger quarantine. Checkpoints stay under their own directory.
+fn quarantine_file(
+    parent: &std::path::Path,
+    source: &std::path::Path,
+    disposition: &str,
+) -> Result<PathBuf, EpochLedgerError> {
+    use std::fs;
+
+    let origin = source
+        .parent()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let quarantine_dir = parent.join("quarantine");
+    match fs::create_dir(&quarantine_dir) {
+        Ok(()) => sync_directory(parent)?,
+        Err(e)
+            if e.kind() == io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(&quarantine_dir)?.is_dir() => {}
+        Err(e) => return Err(e.into()),
+    }
+    let base_name = source
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // Under writer exclusion N occupied names leave a free slot among
+    // the first N + 1 candidates. A dangling link also occupies a name.
+    // Consume directory entries only on collision. Propagate a failed
+    // enumeration instead of silently treating it as an occupied slot.
+    let entries = fs::read_dir(&quarantine_dir)?.map(|entry| entry.map(|_| ()));
+    for (slot, entry) in std::iter::once(Ok(())).chain(entries).enumerate() {
+        entry?;
+        let suffix = if slot == 0 {
+            String::new()
+        } else {
+            format!(".{slot}")
+        };
+        let target = quarantine_dir.join(format!("{base_name}.{disposition}{suffix}"));
+        match fs::symlink_metadata(&target) {
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        fs::rename(source, &target)?;
+        sync_directory(&quarantine_dir)?;
+        sync_directory(origin)?;
+        return Ok(target);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "quarantine changed during ledger recovery",
+    )
+    .into())
+}
+
 /// Synchronizes a directory entry table on Unix platforms (best-effort no-op on non-Unix).
 pub(crate) fn sync_directory(dir: &std::path::Path) -> io::Result<()> {
     #[cfg(unix)]

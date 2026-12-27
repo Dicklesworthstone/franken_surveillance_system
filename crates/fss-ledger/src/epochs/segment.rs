@@ -172,13 +172,42 @@ pub(crate) fn list_epoch_ids(epochs_dir: &Path) -> Result<Vec<u64>, EpochLedgerE
 
 pub(super) fn list_epoch_ids_with(
     epochs_dir: &Path,
-    mut admit: impl FnMut(u64) -> Result<(), EpochLedgerError>,
+    admit: impl FnMut(u64) -> Result<(), EpochLedgerError>,
 ) -> Result<Vec<u64>, EpochLedgerError> {
-    if !epochs_dir.exists() {
-        return Ok(Vec::new());
-    }
+    list_epoch_files(epochs_dir, admit, |_| Ok(()))
+}
+
+/// Capture the only possible unpublished header in the existing writer scan.
+/// Readers continue to ignore hidden entries and never attempt recovery.
+pub(super) fn epoch_files_for_open(
+    epochs_dir: &Path,
+) -> Result<(Vec<u64>, Option<u64>), EpochLedgerError> {
+    let mut header = None;
+    let ids = list_epoch_files(
+        epochs_dir,
+        |_| Ok(()),
+        |id| {
+            if header.replace(id).is_some() {
+                return Err(invalid_header_stage("multiple staged epoch headers"));
+            }
+            Ok(())
+        },
+    )?;
+    Ok((ids, header))
+}
+
+fn list_epoch_files(
+    epochs_dir: &Path,
+    mut admit: impl FnMut(u64) -> Result<(), EpochLedgerError>,
+    mut header: impl FnMut(u64) -> Result<(), EpochLedgerError>,
+) -> Result<Vec<u64>, EpochLedgerError> {
+    let entries = match fs::read_dir(epochs_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
     let mut ids = Vec::new();
-    for (index, entry) in fs::read_dir(epochs_dir)?.enumerate() {
+    for (index, entry) in entries.enumerate() {
         admit(index as u64)?;
         let entry = entry?;
         let name = entry.file_name();
@@ -186,6 +215,15 @@ pub(super) fn list_epoch_ids_with(
             continue;
         };
         if name_str.starts_with('.') {
+            if let Some(digits) = name_str
+                .strip_prefix('.')
+                .and_then(|s| s.strip_suffix(".fssj.tmp"))
+                && digits.len() == 16
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(id) = digits.parse::<u64>()
+            {
+                header(id)?;
+            }
             continue;
         }
         if let Some(stem) = name_str.strip_suffix(".fssj")
@@ -210,6 +248,45 @@ pub(super) fn list_epoch_ids_with(
     Ok(ids)
 }
 
+fn invalid_header_stage(reason: &'static str) -> EpochLedgerError {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, reason).into()
+}
+
+/// The only bytes ever written to this name are a prefix of the next
+/// 90-byte header. Never interpret the stage as an acknowledged epoch.
+pub(super) fn preserve_header_stage(
+    root: &Path,
+    epochs_dir: &Path,
+    staged_id: u64,
+    expected: &EpochHeader,
+) -> Result<PathBuf, EpochLedgerError> {
+    if staged_id != expected.epoch_id {
+        return Err(invalid_header_stage("unexpected staged epoch number"));
+    }
+    let path = epoch_stage_path(epochs_dir, staged_id);
+    let metadata = super::stage_metadata(&path)?;
+    if metadata.len() > EPOCH_HEADER_LEN as u64 {
+        return Err(invalid_header_stage("oversized staged header"));
+    }
+    let file = OpenOptions::new().read(true).write(true).open(&path)?;
+    let mut prefix = Vec::with_capacity(EPOCH_HEADER_LEN + 1);
+    (&file)
+        .take((EPOCH_HEADER_LEN + 1) as u64)
+        .read_to_end(&mut prefix)?;
+    if prefix.len() as u64 != metadata.len() || !expected.encode().starts_with(&prefix) {
+        return Err(invalid_header_stage(
+            "staged epoch header conflicts with ledger history",
+        ));
+    }
+    file.sync_all()?;
+    drop(file);
+    super::quarantine_file(root, &path, "interrupted")
+}
+
+fn epoch_stage_path(epochs_dir: &Path, epoch_id: u64) -> PathBuf {
+    epochs_dir.join(format!(".{epoch_id:016}.fssj.tmp"))
+}
+
 /// Atomically creates a new epoch segment file with its verified 90-byte header via temp+fsync+rename.
 pub(crate) fn create_epoch_file_atomic(
     epochs_dir: &Path,
@@ -217,13 +294,19 @@ pub(crate) fn create_epoch_file_atomic(
 ) -> Result<PathBuf, EpochLedgerError> {
     fs::create_dir_all(epochs_dir)?;
     let final_path = epoch_file_path(epochs_dir, header.epoch_id);
-    let tmp_path = epochs_dir.join(format!(".{:016}.fssj.tmp", header.epoch_id));
+    // Under writer exclusion there is no legitimate second publisher.
+    // A dangling link occupies the destination too.
+    match fs::symlink_metadata(&final_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+        Ok(_) => return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into()),
+    }
+    let tmp_path = epoch_stage_path(epochs_dir, header.epoch_id);
     let header_bytes = header.encode();
     {
         let mut tmp = OpenOptions::new()
-            .create(true)
+            .create_new(true)
             .write(true)
-            .truncate(true)
             .open(&tmp_path)?;
         tmp.write_all(&header_bytes)?;
         tmp.sync_all()?;

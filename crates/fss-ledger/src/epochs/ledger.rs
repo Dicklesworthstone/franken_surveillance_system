@@ -18,8 +18,8 @@ use crate::merkle::{MerkleProof, RadixMerkleTrie, merkle_genesis_anchor};
 use crate::oracle::{CommitReceipt, MAX_ORACLE_TEXT_BYTES};
 
 use super::checkpoint::{
-    CheckpointData, list_checkpoint_files_desc, quarantine_corrupt_checkpoint,
-    read_checkpoint_with_head_digest, write_checkpoint_atomic,
+    CheckpointData, checkpoint_files, quarantine_corrupt_checkpoint,
+    quarantine_interrupted_checkpoints, read_checkpoint_with_head_digest, write_checkpoint_atomic,
 };
 use super::receipt::{
     ReceiptProofBudget, ReceiptProofUsage, VerifiedBatchReceipt, VerifiedCanonicalBatch,
@@ -27,8 +27,8 @@ use super::receipt::{
     verify_history_from_epochs, verify_receipt_from_epochs,
 };
 use super::segment::{
-    EPOCH_HEADER_LEN, EpochHeader, create_epoch_file_atomic, list_epoch_ids, scan_epoch_from,
-    verify_checkpoint_epoch_anchor,
+    EPOCH_HEADER_LEN, EpochHeader, create_epoch_file_atomic, epoch_files_for_open,
+    preserve_header_stage, scan_epoch_from, verify_checkpoint_epoch_anchor,
 };
 use super::validate::{
     ValidatedBatch, apply_deltas_incremental, check_counts, check_deltas, check_texts,
@@ -72,6 +72,8 @@ pub struct MerkleEpochLedger {
     batch_index: BTreeMap<BatchId, (u64, ContentDigest)>,
     active_writer: EpochSegmentWriter,
     recovery_summary: OpenRecoverySummary,
+    interrupted_checkpoints: Vec<PathBuf>,
+    interrupted_epoch_header: Option<PathBuf>,
     latest_checkpoint: Option<CheckpointSummary>,
     pending: Option<ValidatedBatch>,
     // Drop the writer before releasing exclusive root ownership. The lock file stays on disk;
@@ -89,6 +91,22 @@ pub enum EpochAppendReconciliation {
         /// Sequence still available for a safe retry.
         sequence: u64,
     },
+}
+
+fn next_epoch_header(
+    current_id: u64,
+    sequence: u64,
+    history_root: ContentDigest,
+) -> Result<EpochHeader, EpochLedgerError> {
+    Ok(EpochHeader {
+        epoch_id: current_id
+            .checked_add(1)
+            .ok_or(EpochLedgerError::SequenceExhausted)?,
+        first_commit_seq: sequence
+            .checked_add(1)
+            .ok_or(EpochLedgerError::SequenceExhausted)?,
+        prev_history_root: history_root,
+    })
 }
 
 impl MerkleEpochLedger {
@@ -135,17 +153,46 @@ impl MerkleEpochLedger {
         let checkpoints_dir = root_dir.join("checkpoints");
         fs::create_dir_all(&epochs_dir)?;
         fs::create_dir_all(&checkpoints_dir)?;
+        if !fs::symlink_metadata(&epochs_dir)?.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "epoch storage must be a directory within the ledger",
+            )
+            .into());
+        }
+        if !fs::symlink_metadata(&checkpoints_dir)?.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "checkpoint storage must be a directory within the ledger",
+            )
+            .into());
+        }
 
         let genesis = merkle_genesis_anchor(&site_lineage);
         let genesis_history = genesis_history_root_v2(&genesis)?;
 
-        let mut epoch_ids = list_epoch_ids(&epochs_dir)?;
+        let (mut epoch_ids, mut staged_id) = epoch_files_for_open(&epochs_dir)?;
+        let checkpoints = checkpoint_files(&checkpoints_dir, true)?;
+        let mut interrupted_epoch_header = None;
         if epoch_ids.is_empty() {
+            // Even a partial checkpoint requires a prior epoch. Recreating
+            // genesis here could relabel a valid checkpoint as corrupt.
+            if !checkpoints.published.is_empty() || !checkpoints.staged.is_empty() {
+                return Err(EpochLedgerError::MissingEpoch {
+                    expected_epoch_id: 0,
+                });
+            }
             let header0 = EpochHeader {
                 epoch_id: 0,
                 first_commit_seq: 1,
                 prev_history_root: genesis_history,
             };
+            // A first writer has no previous segment. Only the exact genesis
+            // header derived from this lineage can have been staged here.
+            if let Some(id) = staged_id.take() {
+                interrupted_epoch_header =
+                    Some(preserve_header_stage(&root_dir, &epochs_dir, id, &header0)?);
+            }
             create_epoch_file_atomic(&epochs_dir, &header0)?;
             epoch_ids.push(0);
         }
@@ -154,6 +201,7 @@ impl MerkleEpochLedger {
             load_best_checkpoint_or_genesis(
                 &epochs_dir,
                 &checkpoints_dir,
+                checkpoints.published,
                 &site_lineage,
                 &genesis,
                 genesis_history,
@@ -226,6 +274,15 @@ impl MerkleEpochLedger {
             }
         }
 
+        // Rollover cannot stage a new header while the prior epoch still
+        // has an incomplete append. Keep both files for reconciliation.
+        if active_incomplete_tail.is_some() && staged_id.is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "staged epoch header conflicts with an incomplete active tail",
+            )
+            .into());
+        }
         let truncated_tail_quarantine = if let Some(tail_offset) = active_incomplete_tail {
             match tail_policy {
                 IncompleteTailPolicy::Reject => {
@@ -260,6 +317,17 @@ impl MerkleEpochLedger {
             state.history_root,
         )?;
 
+        if let Some(id) = staged_id {
+            let next = next_epoch_header(
+                last_epoch_id,
+                state.head_anchor.commit_sequence,
+                state.history_root,
+            )?;
+            interrupted_epoch_header =
+                Some(preserve_header_stage(&root_dir, &epochs_dir, id, &next)?);
+        }
+        let interrupted_checkpoints =
+            quarantine_interrupted_checkpoints(&checkpoints_dir, checkpoints.staged)?;
         let recovery_summary = OpenRecoverySummary {
             loaded_checkpoint: latest_checkpoint.clone(),
             quarantined_checkpoints,
@@ -280,6 +348,8 @@ impl MerkleEpochLedger {
             batch_index: state.batch_index,
             active_writer,
             recovery_summary,
+            interrupted_checkpoints,
+            interrupted_epoch_header,
             latest_checkpoint,
             pending: None,
             writer_lock,
@@ -595,6 +665,20 @@ impl MerkleEpochLedger {
         &self.recovery_summary
     }
 
+    /// Path to the unpublished epoch header prefix preserved by this writer open.
+    /// This does not indicate a committed batch or an incomplete record tail.
+    #[must_use]
+    pub fn interrupted_epoch_header(&self) -> Option<&Path> {
+        self.interrupted_epoch_header.as_deref()
+    }
+
+    /// Unpublished checkpoint stages preserved by this successful writer open.
+    /// Separate from corrupt committed checkpoints in the recovery summary.
+    #[must_use]
+    pub fn interrupted_checkpoints(&self) -> &[PathBuf] {
+        &self.interrupted_checkpoints
+    }
+
     /// Summary of the most recently loaded or emitted checkpoint snapshot.
     #[must_use]
     pub const fn latest_checkpoint_summary(&self) -> Option<&CheckpointSummary> {
@@ -812,21 +896,11 @@ impl MerkleEpochLedger {
             let _ = self.emit_checkpoint()?;
         }
 
-        let next_epoch_id = self
-            .active_writer
-            .epoch_id()
-            .checked_add(1)
-            .ok_or(EpochLedgerError::SequenceExhausted)?;
-        let next_first_seq = self
-            .head_anchor
-            .commit_sequence
-            .checked_add(1)
-            .ok_or(EpochLedgerError::SequenceExhausted)?;
-        let next_header = EpochHeader {
-            epoch_id: next_epoch_id,
-            first_commit_seq: next_first_seq,
-            prev_history_root: self.history_root,
-        };
+        let next_header = next_epoch_header(
+            self.active_writer.epoch_id(),
+            self.head_anchor.commit_sequence,
+            self.history_root,
+        )?;
         let _ = create_epoch_file_atomic(&self.epochs_dir, &next_header)?;
         let mut next_writer = EpochSegmentWriter::open(
             &self.epochs_dir,
@@ -871,12 +945,13 @@ type LoadedCheckpointResult = (
 fn load_best_checkpoint_or_genesis(
     epochs_dir: &Path,
     checkpoints_dir: &Path,
+    published: Vec<(u64, PathBuf)>,
     site_lineage: &str,
     genesis: &LedgerAnchor,
     genesis_history: ContentDigest,
 ) -> Result<LoadedCheckpointResult, EpochLedgerError> {
     let mut quarantined = Vec::new();
-    for (seq, path) in list_checkpoint_files_desc(checkpoints_dir)? {
+    for (seq, path) in published {
         match read_checkpoint_with_head_digest(&path, Some(seq), site_lineage, false) {
             Ok((data, file_bytes, head_batch_digest)) => {
                 match verify_checkpoint_epoch_anchor(

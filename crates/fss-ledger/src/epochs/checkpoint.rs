@@ -66,17 +66,44 @@ pub fn checkpoint_file_path(checkpoints_dir: &Path, commit_sequence: u64) -> Pat
 pub(crate) fn list_checkpoint_files_desc(
     checkpoints_dir: &Path,
 ) -> Result<Vec<(u64, PathBuf)>, EpochLedgerError> {
-    if !checkpoints_dir.exists() {
-        return Ok(Vec::new());
-    }
-    let mut entries = Vec::new();
-    for entry in fs::read_dir(checkpoints_dir)? {
+    Ok(checkpoint_files(checkpoints_dir, false)?.published)
+}
+
+#[derive(Default)]
+pub(super) struct CheckpointFiles {
+    pub(super) published: Vec<(u64, PathBuf)>,
+    pub(super) staged: Vec<PathBuf>,
+}
+
+/// Scan once under the writer lock. Immutable inspection never examines staging files.
+pub(super) fn checkpoint_files(
+    checkpoints_dir: &Path,
+    include_staging: bool,
+) -> Result<CheckpointFiles, EpochLedgerError> {
+    let mut files = CheckpointFiles::default();
+    let entries = match fs::read_dir(checkpoints_dir) {
+        Ok(entries) => entries,
+        Err(e) if !include_staging && e.kind() == std::io::ErrorKind::NotFound => return Ok(files),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else {
             continue;
         };
         if name_str.starts_with('.') {
+            if include_staging
+                && let Some(digits) = name_str
+                    .strip_prefix(".seq-")
+                    .and_then(|s| s.strip_suffix(".fssc.tmp"))
+                && digits.len() == 20
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && digits.parse::<u64>().is_ok()
+            {
+                super::stage_metadata(&entry.path())?;
+                files.staged.push(entry.path());
+            }
             continue;
         }
         if let Some(middle) = name_str
@@ -86,11 +113,12 @@ pub(crate) fn list_checkpoint_files_desc(
             && middle.bytes().all(|b| b.is_ascii_digit())
             && let Ok(seq) = middle.parse::<u64>()
         {
-            entries.push((seq, entry.path()));
+            files.published.push((seq, entry.path()));
         }
     }
-    entries.sort_by_key(|a| std::cmp::Reverse(a.0));
-    Ok(entries)
+    files.published.sort_by_key(|a| std::cmp::Reverse(a.0));
+    files.staged.sort();
+    Ok(files)
 }
 
 /// Atomically writes, fsyncs, and publishes one immutable verified checkpoint snapshot.
@@ -106,9 +134,8 @@ pub(crate) fn write_checkpoint_atomic(
     let bytes = encode_checkpoint(checkpoint)?;
     {
         let mut file = OpenOptions::new()
-            .create(true)
+            .create_new(true)
             .write(true)
-            .truncate(true)
             .open(&tmp_path)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
@@ -308,25 +335,28 @@ pub(super) fn read_checkpoint_with_head_digest(
     ))
 }
 
+/// Preserve interrupted writes separately from published checkpoints. Only the
+/// exclusive writer calls this after successful replay. A staged file is not
+/// a candidate even when its payload is a complete checkpoint.
+pub(crate) fn quarantine_interrupted_checkpoints(
+    checkpoints_dir: &Path,
+    staged: Vec<PathBuf>,
+) -> Result<Vec<PathBuf>, EpochLedgerError> {
+    // A process can die before the writer syncs a partial file. Flush its
+    // exact bytes before giving it a durable quarantine name.
+    for path in &staged {
+        OpenOptions::new().write(true).open(path)?.sync_all()?;
+    }
+    staged
+        .into_iter()
+        .map(|path| super::quarantine_file(checkpoints_dir, &path, "interrupted"))
+        .collect()
+}
+
 /// Quarantines a corrupt or inconsistent checkpoint file into `<checkpoints_dir>/quarantine/`.
 pub(crate) fn quarantine_corrupt_checkpoint(
     checkpoints_dir: &Path,
     bad_path: &Path,
 ) -> Result<PathBuf, EpochLedgerError> {
-    let quarantine_dir = checkpoints_dir.join("quarantine");
-    fs::create_dir_all(&quarantine_dir)?;
-    let base_name = bad_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("unknown.fssc");
-    let mut target = quarantine_dir.join(format!("{base_name}.corrupt"));
-    let mut attempt = 1_u32;
-    while target.exists() {
-        target = quarantine_dir.join(format!("{base_name}.corrupt.{attempt}"));
-        attempt = attempt.saturating_add(1);
-    }
-    fs::rename(bad_path, &target)?;
-    sync_directory(&quarantine_dir)?;
-    sync_directory(checkpoints_dir)?;
-    Ok(target)
+    super::quarantine_file(checkpoints_dir, bad_path, "corrupt")
 }
