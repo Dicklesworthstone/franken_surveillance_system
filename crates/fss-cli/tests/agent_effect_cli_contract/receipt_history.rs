@@ -20,7 +20,12 @@ pub(super) fn first_poll(root: &Path) -> TestResult<usize> {
     Ok(2 + checks.load(Ordering::Relaxed))
 }
 
-fn check_wait_admission(agent: &Agent, operation: &str, stop_at: usize) -> TestResult {
+fn check_wait_admission(
+    agent: &Agent,
+    operation: &str,
+    stop_at: usize,
+    observation: &str,
+) -> TestResult {
     use fss_cli::envelope_dispatch::{
         DispatchAuthority, RequestEnvelopeSpec, dispatch_envelope_json_with_control,
     };
@@ -38,6 +43,7 @@ fn check_wait_admission(agent: &Agent, operation: &str, stop_at: usize) -> TestR
     let result = execute_live_fss_with_control(command, &RequestControl::new(&stop));
     if stop_at == 0 {
         assert!(result.is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
         return Ok(());
     }
     let (raw, exit) = result.ok_or("already dispatched")?;
@@ -81,11 +87,20 @@ fn check_wait_admission(agent: &Agent, operation: &str, stop_at: usize) -> TestR
     );
     let (_, body) = agent.answer(Some(i32::from(exit.code)), &answer.response_json)?;
     assert_eq!(text(&body, &["operationId"])?, "AOP-009");
+    assert_eq!(text(&body, &["outcome"])?, "cancelled");
+    assert_eq!(text(&body, &["errorId"])?, ERR_CLI_READ_CANCELLED);
     assert_eq!(field(&body, &["payload"])?, &Value::Null);
     assert_eq!(text(&body, &["safeRetry"])?, "no");
     assert!(texts(&body, &["executionBoundary", "possiblyOccurred"])?.is_empty());
+    assert_eq!(text(&body, &["epistemicState"])?, "unknown");
+    assert!(texts(&body, &["proofPointers"])?.is_empty());
+    assert!(
+        texts(&body, &["warnings"])?
+            .iter()
+            .any(|s| s.contains("Do not resend"))
+    );
     eprintln!(
-        "wait admission stop_at={stop_at} native_checks={} native_ns={} native_bytes={} dispatch_checks={} dispatch_ns={} dispatch_bytes={}",
+        "wait admission {observation} stop_at={stop_at} native_checks={} native_ns={} native_bytes={} dispatch_checks={} dispatch_ns={} dispatch_bytes={}",
         calls.load(Ordering::Relaxed),
         elapsed.as_nanos(),
         raw.len(),
@@ -105,7 +120,12 @@ fn wait_cancelled_before_snapshot_does_not_open_a_missing_site() -> TestResult {
         session: String::new(),
     };
     for stop_at in 0..=2 {
-        check_wait_admission(&agent, "operation:absent", stop_at)?;
+        check_wait_admission(
+            &agent,
+            "operation:absent",
+            stop_at,
+            "layout=missing known=false",
+        )?;
         assert!(!agent.root.try_exists()?);
     }
     Ok(())
@@ -224,6 +244,81 @@ fn restore(source: &Path, destination: &Path) -> TestResult<String> {
     Ok(pin.to_owned())
 }
 
+// A valid primary receipt alone cannot establish continuity. Native notifications
+// advance independently of the ledger and the primary effects journal.
+fn check_standing_prefix(agent: &Agent, primary: &str, path: &Path) -> TestResult {
+    use fss_core::{EffectIntent, IdempotencyKey, ObligationId, OperationId, TimestampNs};
+    use fss_reference::DurableEffectJournal;
+    use fss_reference::notify::escalation::{NOTIFY_EFFECT_CLASS, NOTIFY_TERMINAL_PREDICATE};
+
+    let empty = fs::read(path)?;
+    let prepare = |number: u64| -> TestResult<OperationId> {
+        fs::write(path, &empty)?;
+        let id = OperationId::parse(format!("op:standing:{number:032x}"))?;
+        let binding = ContentDigest::sha256(id.as_str().as_bytes()).to_text();
+        DurableEffectJournal::open_exclusive(path)?.prepare(
+            EffectIntent {
+                operation_id: id.clone(),
+                idempotency_key: IdempotencyKey::parse(format!("idem:standing:{number:032x}"))?,
+                effect_class: NOTIFY_EFFECT_CLASS.to_owned(),
+                request_digest: ContentDigest::sha256(&number.to_be_bytes()),
+                precondition_digest: ContentDigest::sha256(b"local standing fixture"),
+            },
+            ObligationId::parse(format!("ob:standing:{}", &binding[7..39]))?,
+            NOTIFY_TERMINAL_PREDICATE,
+            TimestampNs(10),
+        )?;
+        Ok(id)
+    };
+    let alternative = prepare(2)?;
+    let changed = fs::read(path)?;
+    let other = read_deployment(&agent.root, &OrientLimits::default())?;
+    assert!(
+        other
+            .operations
+            .iter()
+            .any(|op| op.intent.operation_id == alternative)
+    );
+    let id = prepare(1)?;
+    let pending = fs::read(path)?;
+    assert_eq!(changed.len(), pending.len());
+    assert_ne!(changed, pending);
+    let initial = read_deployment(&agent.root, &OrientLimits::default())?;
+    assert_ne!(initial.effect_journal_digest, other.effect_journal_digest);
+    DurableEffectJournal::open_exclusive(path)?.cancel(
+        &id,
+        TimestampNs(11),
+        ContentDigest::sha256(b"cancel unissued fixture notification"),
+        None,
+    )?;
+    let cancelled = fs::read(path)?;
+    assert!(cancelled.starts_with(&pending));
+    let poll = |target: &str, first: &[u8], second: &[u8]| -> TestResult<(u8, Value)> {
+        fs::write(path, first)?;
+        let reply = poll_after_observation(agent, target, || fs::write(path, second))?;
+        assert_eq!(fs::read(path)?, second);
+        Ok(reply)
+    };
+    let (code, progress) = poll(id.as_str(), &pending, &cancelled)?;
+    assert_eq!(code, 0);
+    assert_eq!(text(&progress, &["outcome"])?, "ok");
+    assert_eq!(text(&progress, &["payload", "state"])?, "cancelled");
+    let (code, stable) = poll(primary, &pending, &cancelled)?;
+    assert_eq!(code, 0);
+    assert_eq!(text(&stable, &["errorId"])?, "ERR-OP-TIMEOUT-001");
+    assert_eq!(text(&stable, &["payload", "state"])?, "prepared");
+    assert_receipt_lost(poll(primary, &pending, &changed)?)?;
+    assert_receipt_lost(poll(primary, &cancelled, &pending)?)?;
+    assert_receipt_lost(poll(id.as_str(), &cancelled, &pending)?)?;
+    let parked = path.with_extension("parked");
+    let lost = poll_after_observation(agent, primary, || fs::rename(path, &parked))?;
+    assert!(!path.try_exists()?);
+    assert_eq!(fs::read(&parked)?, pending);
+    fs::rename(&parked, path)?;
+    assert_receipt_lost(lost)?;
+    Ok(())
+}
+
 fn observations(agent: &Agent, operation: &str, state: &str) -> TestResult {
     let directory = agent.scratch.join(state);
     fs::create_dir(&directory)?;
@@ -244,7 +339,12 @@ fn observations(agent: &Agent, operation: &str, state: &str) -> TestResult {
         &pin,
     ])?;
     restore(&v2, &saved)?;
-    for root in [&agent.root, &v1, &v2, &saved] {
+    for (layout, root) in [
+        ("v1", &agent.root),
+        ("restored-v1", &v1),
+        ("v2", &v2),
+        ("restored-v2", &saved),
+    ] {
         let observer = Agent {
             root: root.to_path_buf(),
             scratch: agent.scratch.clone(),
@@ -253,21 +353,31 @@ fn observations(agent: &Agent, operation: &str, state: &str) -> TestResult {
         let before = read(root)?;
         assert_eq!(before.operations, original.operations);
         assert_eq!(before.open_obligations(), original.open_obligations());
-        if state == "prepared" {
-            let path = root.join("effects/journal.fssj");
-            let bytes = fs::read(&path)?;
+        let path = root.join("effects/journal.fssj");
+        let bytes = fs::read(&path)?;
+        let observation = format!(
+            "layout={layout} state={state} root={} effects={} journal={} journal_bytes={}",
+            before.anchor.state_root.to_text(),
+            before.effect_journal_digest.to_text(),
+            ContentDigest::sha256(&bytes).to_text(),
+            bytes.len(),
+        );
+        {
             let owner = fs::File::open(&path)?;
             owner.try_lock()?;
             let cutoff = first_poll(root)?;
             assert!(cutoff > 4);
-            for stop_at in [2, cutoff / 2, cutoff - 1] {
-                check_wait_admission(&observer, operation, stop_at)?;
-                check_wait_admission(&observer, "operation:absent", stop_at)?;
+            for (known, id) in [(true, operation), (false, "operation:absent")] {
+                let context = format!("{observation} known={known} first_poll={cutoff}");
+                for stop_at in [2, cutoff / 2, cutoff - 1] {
+                    check_wait_admission(&observer, id, stop_at, &context)?;
+                    assert_eq!(fs::read(&path)?, bytes);
+                }
             }
-            assert_eq!(fs::read(&path)?, bytes);
         }
-        wait_across_readers(&observer, "operation:nonexistent:9999", None)?;
-        wait_across_readers(&observer, operation, Some(state))?;
+        wait_across_readers(&observer, "operation:nonexistent:9999", None, &observation)?;
+        wait_across_readers(&observer, operation, Some(state), &observation)?;
+        assert_eq!(fs::read(&path)?, bytes);
         let after = read(root)?;
         assert_eq!(after.anchor, before.anchor);
         assert_eq!(after.operations, before.operations);
@@ -292,6 +402,8 @@ fn observations(agent: &Agent, operation: &str, state: &str) -> TestResult {
             assert_eq!(fs::read(&standing)?, separate);
             fs::rename(&parked, &journal)?;
             assert_receipt_lost(reply)?;
+            check_standing_prefix(&observer, operation, &standing)?;
+            assert_eq!(fs::read(&journal)?, original_bytes);
         }
     }
     Ok(())

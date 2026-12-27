@@ -624,7 +624,12 @@ fn operation_of(plan: &Value) -> TestResult<String> {
 
 /// A held writer and a deadline cannot license a second effect. Compare
 /// original bodies and statuses before checking cancellation of the reader.
-fn wait_across_readers(agent: &Agent, operation: &str, state: Option<&str>) -> TestResult {
+fn wait_across_readers(
+    agent: &Agent,
+    operation: &str,
+    state: Option<&str>,
+    observation: &str,
+) -> TestResult {
     use fss_cli::error::ExitIdentity;
     use fss_cli::fss_cmd::{
         execute_live_fss_with_control, execute_live_fss_with_exit, parse_fss_args,
@@ -644,10 +649,14 @@ fn wait_across_readers(agent: &Agent, operation: &str, state: Option<&str>) -> T
             principal,
         ],
     );
+    let start = Instant::now();
     let (code, stdout) = run_fss(&args)?;
+    let cli_time = start.elapsed();
     let (_, cli) = agent.answer(code, &stdout)?;
     let command = || parse_fss_args(args.iter().cloned());
+    let start = Instant::now();
     let (direct, exit) = execute_live_fss_with_exit(command()?);
+    let direct_time = start.elapsed();
     let api = parse(direct.trim())?;
     validate_live_response(
         api.object().ok_or("wait response")?,
@@ -655,7 +664,8 @@ fn wait_across_readers(agent: &Agent, operation: &str, state: Option<&str>) -> T
     )?;
     assert_eq!(code, Some(i32::from(exit.code)));
     assert_eq!(cli, api);
-    let reply = learning_mcp_tool_wire(
+    let start = Instant::now();
+    let (reply, wire_bytes) = measured_mcp_tool_wire(
         agent,
         principal,
         "wait",
@@ -664,6 +674,7 @@ fn wait_across_readers(agent: &Agent, operation: &str, state: Option<&str>) -> T
             learning_quote(operation)
         ),
     )?;
+    let mcp_time = start.elapsed();
     let error = field(&reply, &["result", "isError"])?
         .boolean()
         .ok_or("wait isError")?;
@@ -673,7 +684,8 @@ fn wait_across_readers(agent: &Agent, operation: &str, state: Option<&str>) -> T
     let [item] = content else {
         return Err("expected a single wait response".into());
     };
-    let mcp = parse(text(item, &["text"])?.trim())?;
+    let body = text(item, &["text"])?;
+    let mcp = parse(body.trim())?;
     validate_live_response(
         mcp.object().ok_or("wait tool body")?,
         Some(ResponseStatus::ErrorFlag(error)),
@@ -681,6 +693,19 @@ fn wait_across_readers(agent: &Agent, operation: &str, state: Option<&str>) -> T
     assert_eq!(error, state.is_none());
     assert_eq!(mcp, cli);
     assert_eq!(text(&cli, &["operationId"])?, "AOP-009");
+    eprintln!(
+        "wait observation {observation} known={} exit={} error={} cli_ns={} cli_bytes={} direct_ns={} direct_bytes={} mcp_ns={} mcp_body_bytes={} mcp_wire_bytes={}",
+        state.is_some(),
+        exit.code,
+        text(&cli, &["errorId"])?,
+        cli_time.as_nanos(),
+        stdout.len(),
+        direct_time.as_nanos(),
+        direct.len(),
+        mcp_time.as_nanos(),
+        body.len(),
+        wire_bytes,
+    );
     if let Some(expected) = state {
         assert_eq!(code, Some(0));
         assert_eq!(text(&cli, &["outcome"])?, "partial");
@@ -693,14 +718,27 @@ fn wait_across_readers(agent: &Agent, operation: &str, state: Option<&str>) -> T
         let first_poll = receipt_history::first_poll(&agent.root)?;
         let polls = AtomicUsize::new(0);
         let stop = || polls.fetch_add(1, Ordering::SeqCst) >= first_poll;
+        let start = Instant::now();
         let (raw, interrupted) =
             execute_live_fss_with_control(command()?, &fss_cli::RequestControl::new(&stop))
                 .ok_or("observation never started")?;
+        let elapsed = start.elapsed();
         assert_eq!(interrupted, ExitIdentity::AGENT_REFUSED);
         let (_, cancelled) = agent.answer(Some(i32::from(interrupted.code)), &raw)?;
         assert_eq!(text(&cancelled, &["outcome"])?, "cancelled");
         assert_eq!(field(&cancelled, &["errorId"])?, &Value::Null);
         assert_eq!(field(&cancelled, &["payload"])?, field(&cli, &["payload"])?);
+        assert_eq!(
+            texts(&cancelled, &["proofPointers"])?,
+            texts(&cli, &["proofPointers"])?
+        );
+        eprintln!(
+            "wait interrupted {observation} first_poll={first_poll} checks={} exit={} native_ns={} native_bytes={}",
+            polls.load(Ordering::SeqCst),
+            interrupted.code,
+            elapsed.as_nanos(),
+            raw.len(),
+        );
     } else {
         assert_eq!(code, Some(5));
         assert_eq!(text(&cli, &["errorId"])?, "ERR-OP-RECEIPT-UNAVAILABLE-001");
@@ -729,11 +767,22 @@ fn poll_after_observation(
         }
         false
     };
+    let started = Instant::now();
     let (raw, exit) =
         execute_live_fss_with_control(parse_fss_args(args)?, &fss_cli::RequestControl::new(&probe))
             .ok_or("wait observation never started")?;
+    let elapsed = started.elapsed();
     swap.into_inner().ok_or("did not reach poll")??;
     let (_, body) = agent.answer(Some(i32::from(exit.code)), &raw)?;
+    eprintln!(
+        "wait poll first_poll={first_poll} checks={} exit={} outcome={} error={} native_ns={} native_bytes={}",
+        checks.load(Ordering::SeqCst),
+        exit.code,
+        text(&body, &["outcome"])?,
+        field(&body, &["errorId"])?.text().unwrap_or("none"),
+        elapsed.as_nanos(),
+        raw.len(),
+    );
     Ok((exit.code, body))
 }
 
@@ -1102,8 +1151,13 @@ fn plan_prepare_commit_sends_exactly_once_and_shares_the_alert_identity() -> Tes
     assert_eq!(same_plan, plan_id);
     assert_ne!(dispatch, plan_approval);
     assert_ne!(fs::read(&effects)?, before);
-    wait_across_readers(&agent, "operation:nonexistent:9999", None)?;
-    wait_across_readers(&agent, &operation, Some("prepared"))?;
+    wait_across_readers(
+        &agent,
+        "operation:nonexistent:9999",
+        None,
+        "dispatch=unknown",
+    )?;
+    wait_across_readers(&agent, &operation, Some("prepared"), "dispatch=prepared")?;
     assert_eq!(relay.connections(), 0);
     // The prepared plan is mission state, not conversation: the session's situation and its
     // handoff both carry it.
@@ -1182,7 +1236,12 @@ fn plan_prepare_commit_sends_exactly_once_and_shares_the_alert_identity() -> Tes
     assert_eq!(code, Some(0));
     assert_eq!(text(&waited, &["outcome"])?, "partial");
     assert_eq!(text(&waited, &["errorId"])?, "ERR-OP-TIMEOUT-001");
-    wait_across_readers(&agent, &operation, Some("adapter_accepted"))?;
+    wait_across_readers(
+        &agent,
+        &operation,
+        Some("adapter_accepted"),
+        "dispatch=acknowledged",
+    )?;
     assert_eq!(relay.connections(), 1);
     assert_eq!(fs::read(&effects)?, journal);
     Ok(())
@@ -1219,7 +1278,12 @@ fn a_lost_acknowledgement_is_indeterminate_and_never_resent() -> TestResult {
     let (code, again) = agent.run("commit", &["--plan", &plan_id, "--approve", &dispatch])?;
     assert_eq!(code, Some(1));
     assert_eq!(text(&again, &["payload", "state"])?, "indeterminate");
-    wait_across_readers(&agent, &operation_of(&prepared)?, Some("indeterminate"))?;
+    wait_across_readers(
+        &agent,
+        &operation_of(&prepared)?,
+        Some("indeterminate"),
+        "dispatch=no-acknowledgment",
+    )?;
     assert_eq!(relay.connections(), 1);
     Ok(())
 }
@@ -2637,6 +2701,16 @@ fn learning_mcp_tool_wire(
     tool: &str,
     arguments: &str,
 ) -> TestResult<Value> {
+    measured_mcp_tool_wire(agent, principal, tool, arguments).map(|(reply, _)| reply)
+}
+
+// Includes initialization, the JSON-RPC frames and the final newline.
+fn measured_mcp_tool_wire(
+    agent: &Agent,
+    principal: &str,
+    tool: &str,
+    arguments: &str,
+) -> TestResult<(Value, usize)> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_fss-mcp"))
         .arg("--root")
         .arg(&agent.root)
@@ -2666,6 +2740,7 @@ fn learning_mcp_tool_wire(
     assert!(output.stderr.is_empty(), "{output:?}");
     // MCP wraps the complete semantic envelope in one bounded text string. Decode that
     // response boundary without applying the smaller intent-string admission limit to it.
+    let wire_bytes = output.stdout.len();
     let mut replies = String::from_utf8(output.stdout)?
         .lines()
         .map(mcp_response::parse_response)
@@ -2677,7 +2752,7 @@ fn learning_mcp_tool_wire(
     );
     let reply = replies.pop().ok_or("learning MCP reply")?;
     assert_eq!(field(&reply, &["id"])?.integer(), Some(2));
-    Ok(reply)
+    Ok((reply, wire_bytes))
 }
 
 fn learning_mcp(
