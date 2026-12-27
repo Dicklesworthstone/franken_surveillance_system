@@ -2447,8 +2447,8 @@
       "id": "ERR-PACKAGE-DETECT-CANCELLED-001"
     },
     {
-      "description": "package detection range, frame count (1..64) or retained media format outside the operation contract; refused before decode",
-      "guidance": "correct the request; do not retry unchanged",
+      "description": "Package detection refused before decode. The range, frame count (1..64), retained media format, review package pair or crop count (1..64) is outside the contract, or the requested MAC, tensor or output budget cannot admit the review plan.",
+      "guidance": "Correct the inputs or grant sufficient resources before retrying.",
       "id": "ERR-PACKAGE-DETECT-REQUEST-001"
     },
     {

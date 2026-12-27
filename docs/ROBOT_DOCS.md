@@ -1046,7 +1046,7 @@ All stable error identities and normative recovery guidance cataloged from `regi
 | `ERR-OPS-BOUNDS-001` | a bounded operational query, probe or intent exceeds its admitted limits | narrow the target or reduce the requested work |
 | `ERR-PACKAGE-DETECT-001` | package detection refused at a named segment by retained custody, decode, preprocessing, model execution or head projection; no partial report | inspect the cause; retry only after repair or with adequate bounds |
 | `ERR-PACKAGE-DETECT-CANCELLED-001` | package detection cancelled by its owner; no partial report | rerun the same range |
-| `ERR-PACKAGE-DETECT-REQUEST-001` | package detection range, frame count (1..64) or retained media format outside the operation contract; refused before decode | correct the request; do not retry unchanged |
+| `ERR-PACKAGE-DETECT-REQUEST-001` | Package detection refused before decode. The range, frame count (1..64), retained media format, review package pair or crop count (1..64) is outside the contract, or the requested MAC, tensor or output budget cannot admit the review plan. | Correct the inputs or grant sufficient resources before retrying. |
 | `ERR-PACKAGE-EVENT-001` | package retention or event publication refused by the tracker, event contract or storage owner | inspect the cause; retry only after repair |
 | `ERR-PACKAGE-EVENT-APPROVAL-STALE-001` | the approval digest is not the freshly prepared package-event proposal; nothing was published | prepare again and review the current proposal digest |
 | `ERR-PACKAGE-EVENT-CANCELLED-001` | package retention, report, preparation or publication cancelled by its owner; committed provenance may remain, no success is claimed | rerun; exact reruns resume without duplicates |

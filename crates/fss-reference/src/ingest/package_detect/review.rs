@@ -242,7 +242,14 @@ impl Reviewer<'_> {
             check()?;
             let start = (self.request.elapsed)();
             let bounds = proposal.bounds();
-            let crop = sample(rgb, allowed, frame.dimensions, bounds, &check)?;
+            let crop = sample(
+                frame.segment,
+                rgb,
+                allowed,
+                frame.dimensions,
+                bounds,
+                &check,
+            )?;
             let input = preprocess_rgb_u8_to_squeezenet_tensor(&crop)
                 .map_err(frame_error(frame.segment))?;
             let input_digest = input.content_digest().map_err(frame_error(frame.segment))?;
@@ -258,7 +265,7 @@ impl Reviewer<'_> {
             let output = dispatch
                 .outcome
                 .get_output(SQUEEZENET11_LOGITS_OUTPUT)
-                .ok_or(Error::InvalidRequest)?;
+                .ok_or_else(|| review_failure(frame.segment))?;
             let (top_class, top_logit) = prediction(output, frame.segment)?;
             self.rows.push(Observation {
                 segment: frame.segment,
@@ -285,10 +292,19 @@ impl Reviewer<'_> {
     }
 }
 
+// The request already passed preflight. Preserve the segment for reconciliation
+// without exposing crop coordinates, mask membership or the verifier logits.
+fn review_failure(segment: usize) -> Error {
+    Error::Frame {
+        segment,
+        source: "proposal review unavailable for this segment".into(),
+    }
+}
+
 fn prediction(output: &Tensor, segment: usize) -> Result<(usize, u32), Error> {
     let logits = output.to_vec::<f32>().map_err(frame_error(segment))?;
     if !logits.iter().all(|v| v.is_finite()) {
-        return Err(Error::InvalidRequest);
+        return Err(review_failure(segment));
     }
     let prediction = decode_squeezenet_prediction(&logits).map_err(frame_error(segment))?;
     let (index, logit, _) = prediction.top5[0];
@@ -299,6 +315,7 @@ fn prediction(output: &Tensor, segment: usize) -> Result<(usize, u32), Error> {
 /// directly into that interval. No color interpolation reads a neighboring
 /// region. Check the whole touched rectangle, even unsampled pixels.
 fn sample(
+    segment: usize,
     rgb: &[u8],
     allowed: &[u8],
     [width, height]: [u32; 2],
@@ -307,7 +324,7 @@ fn sample(
 ) -> Result<Vec<u8>, Error> {
     let pixel_count = (width as usize)
         .checked_mul(height as usize)
-        .ok_or(Error::InvalidRequest)?;
+        .ok_or_else(|| review_failure(segment))?;
     if left >= right
         || top >= bottom
         || right.div_ceil(BOX_SUBPIXELS) > width
@@ -315,7 +332,7 @@ fn sample(
         || Some(rgb.len()) != pixel_count.checked_mul(3)
         || allowed.len() != pixel_count
     {
-        return Err(Error::InvalidRequest);
+        return Err(review_failure(segment));
     }
     let stride = width as usize;
     let start = (left / BOX_SUBPIXELS) as usize;
@@ -324,7 +341,7 @@ fn sample(
         check()?;
         let line = row as usize * stride;
         if !allowed[line + start..line + end].iter().all(|v| *v == 1) {
-            return Err(Error::InvalidRequest);
+            return Err(review_failure(segment));
         }
     }
     let coordinate = |n: usize, a: u32, b: u32| {

@@ -108,7 +108,7 @@ impl Default for PackageDetectLimits {
 /// Typed refusal; no partial report is returned.
 #[derive(Debug)]
 pub enum PackageDetectError {
-    /// Range, interpretation or format outside this operation's contract.
+    /// Range, interpretation, format or review plan outside the request's preflight bounds.
     InvalidRequest,
     /// Retained custody, decode, inference or detection refused; see the source error.
     Frame {

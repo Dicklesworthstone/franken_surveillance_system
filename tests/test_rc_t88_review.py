@@ -266,6 +266,11 @@ class RecordedProposalReview(unittest.TestCase):
                 if name in invalid:
                     self.assertIn(b"ERR-CLI-MALFORMED-VALUE-001", error)
                     self.assertIn(invalid[name], error)
+                elif name in {"mac_cap", "byte_cap", "output_cap"}:
+                    self.assertEqual(
+                        error,
+                        b"ERR-PACKAGE-DETECT-REQUEST-001: package detection request outside its contract\n",
+                    )
                 else:
                     self.assertIn(b"ERR-CLI-RUNTIME-FAILURE-001", error)
                     self.assertNotIn(b"unknown option", error)
