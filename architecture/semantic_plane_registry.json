@@ -910,6 +910,8 @@
     "crates/fss-cli/src/unified/mod.rs": "support",
     "crates/fss-cli/src/unified/normalize.rs": "support",
     "crates/fss-cli/src/unified/tests.rs": "support",
+    "crates/fss-cli/src/unified/twin.rs": "support",
+    "crates/fss-cli/src/unified/twin/tests.rs": "support",
     "crates/fss-cli/src/vault_cmd.rs": "authority",
     "crates/fss-cli/tests/agent_effect_cli_contract/historical_health.rs": "support",
     "crates/fss-cli/tests/capture_rtsp_cli/live_sentinel.rs": "support",
