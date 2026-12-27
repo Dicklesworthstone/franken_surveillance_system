@@ -1023,6 +1023,16 @@ impl DeploymentHistory {
         &self,
         position: HistoryPosition,
     ) -> Option<(LedgerAnchor, ContentDigest, ContentDigest)> {
+        let (anchor, ledger, primary) = self.primary_roots_at(position)?;
+        Some((anchor, ledger, self.standing.bind(primary)))
+    }
+
+    // Only the primary journals have a common HistoryPosition. For a
+    // sequence of receipt observations, prove the standing prefix separately.
+    pub(super) fn primary_roots_at(
+        &self,
+        position: HistoryPosition,
+    ) -> Option<(LedgerAnchor, ContentDigest, ContentDigest)> {
         let batches = self.ledger_prefix(position.commit_sequence)?;
         let effects = self.effect_prefix(position.effect_records)?;
         let zero = ContentDigest::new(fss_core::DigestAlgorithm::Sha256, [0_u8; 32]);
@@ -1038,7 +1048,7 @@ impl DeploymentHistory {
             None => zero,
             Some(last) => self.effect_records.get(last)?.root(),
         };
-        Some((anchor, ledger_root, self.standing.bind(effect_root)))
+        Some((anchor, ledger_root, effect_root))
     }
 }
 

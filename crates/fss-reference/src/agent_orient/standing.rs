@@ -109,6 +109,13 @@ impl Standing {
         })
     }
 
+    pub(super) fn prefix(&self) -> Option<(u64, ContentDigest)> {
+        match self {
+            Self::Verified { digest, length, .. } => Some((*length, *digest)),
+            Self::Unavailable | Self::Separate => None,
+        }
+    }
+
     /// A raw digest comparison also catches same-length replacement, removal and
     /// creation. Charge both reads, including the initial read by the history.
     pub(super) fn recheck(
@@ -116,9 +123,15 @@ impl Standing {
         root: &Path,
         reader: &mut Reader<'_>,
         limit: usize,
+        previous: Option<(u64, ContentDigest)>,
     ) -> Result<StandingCoverage, DeploymentReadError> {
         let expected = match self {
-            Self::Separate => return Ok(StandingCoverage::Separate),
+            Self::Separate if previous.is_none() => return Ok(StandingCoverage::Separate),
+            Self::Separate => {
+                return Err(DeploymentReadError::NotCommitted {
+                    reason: "the previously observed standing journal is outside this read".into(),
+                });
+            }
             Self::Unavailable => None,
             Self::Verified { digest, length, .. } => {
                 reader.files_read += 1;
@@ -126,10 +139,20 @@ impl Standing {
                 Some(*digest)
             }
         };
-        let observed = read_bytes(root, reader, limit)?
-            .as_deref()
-            .map(ContentDigest::sha256);
-        if observed != expected {
+        let bytes = read_bytes(root, reader, limit)?;
+        let observed = bytes.as_deref().map(ContentDigest::sha256);
+        // The old length is a verified record boundary. Hash it only on
+        // growth, using the same bytes charged to this observation.
+        let survives = previous.is_none_or(|(length, digest)| {
+            if self.prefix() == Some((length, digest)) {
+                return true;
+            }
+            usize::try_from(length)
+                .ok()
+                .and_then(|end| bytes.as_deref()?.get(..end))
+                .is_some_and(|prefix| ContentDigest::sha256(prefix) == digest)
+        });
+        if observed != expected || !survives {
             return Err(DeploymentReadError::NotCommitted {
                 reason: "standing notifications changed, reopen the deployment history".to_owned(),
             });
@@ -258,6 +281,48 @@ mod tests {
     }
 
     #[test]
+    fn wait_accepts_only_a_continuous_standing_history() -> TestResult {
+        let site = scratch("receipt-prefix")?;
+        let fork = scratch("receipt-fork")?;
+        let path = site.0.join("effects/standing_alerts.fssj");
+        let other = fork.0.join("effects/standing_alerts.fssj");
+        let read = |root: &Path| Standing::read(root, &mut reader_with(None), LIMIT);
+        let check = |old: &Standing, root: &Path| {
+            read(root)?.recheck(root, &mut reader_with(None), LIMIT, old.prefix())
+        };
+        let absent = read(&site.0)?;
+        drop(Journal::open(&path, IncompleteTailPolicy::Reject)?);
+        let empty = read(&site.0)?;
+        check(&absent, &site.0)?;
+        assert!(check(&empty, &fork.0).is_err());
+        let a = prepare(KEY, NOTIFY_TERMINAL_PREDICATE)?;
+        let b = prepare(
+            "1123456789abcdef0123456789abcdef",
+            NOTIFY_TERMINAL_PREDICATE,
+        )?;
+        append(&path, &a)?;
+        let first = read(&site.0)?;
+        check(&empty, &site.0)?;
+        check(&first, &site.0)?;
+        append(&other, &b)?;
+        assert_eq!(fs::metadata(&path)?.len(), fs::metadata(&other)?.len());
+        assert!(matches!(
+            check(&first, &fork.0),
+            Err(DeploymentReadError::NotCommitted { .. })
+        ));
+        append(&other, &a)?;
+        assert!(check(&first, &fork.0).is_err());
+        append(&path, &b)?;
+        check(&first, &site.0)?;
+        let latest = read(&site.0)?;
+        assert!(check(&latest, &fork.0).is_err());
+        let earlier = scratch("receipt-short")?;
+        append(&earlier.0.join("effects/standing_alerts.fssj"), &a)?;
+        assert!(check(&latest, &earlier.0).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn arbitrary_standing_predicates_cannot_reach_the_agent() -> TestResult {
         let site = scratch("predicate")?;
         let path = site.0.join("effects/standing_alerts.fssj");
@@ -278,9 +343,9 @@ mod tests {
         assert!(matches!(missing, Standing::Unavailable));
         drop(Journal::open(&path, IncompleteTailPolicy::Reject)?);
         let empty = Standing::read(root, &mut reader, limit)?;
-        assert!(missing.recheck(root, &mut reader, limit).is_err());
+        assert!(missing.recheck(root, &mut reader, limit, None).is_err());
         append(&path, &prepare(KEY, NOTIFY_TERMINAL_PREDICATE)?)?;
-        assert!(empty.recheck(root, &mut reader, limit).is_err());
+        assert!(empty.recheck(root, &mut reader, limit, None).is_err());
         let first = Standing::read(root, &mut reader, limit)?;
         let bytes = fs::read(&path)?;
         assert!(Standing::read(root, &mut reader, bytes.len() - 1).is_err());
@@ -289,13 +354,13 @@ mod tests {
             Err(StatusError::OverBudget)
         ));
         assert_eq!(
-            first.recheck(root, &mut reader, limit)?,
+            first.recheck(root, &mut reader, limit, None)?,
             StandingCoverage::Verified(ContentDigest::sha256(&bytes))
         );
         let mut replaced = bytes.clone();
         replaced[0] ^= 1;
         fs::write(&path, &replaced)?;
-        assert!(first.recheck(root, &mut reader, limit).is_err());
+        assert!(first.recheck(root, &mut reader, limit, None).is_err());
         assert!(Standing::read(root, &mut reader, limit).is_err());
         fs::write(&path, &bytes[..bytes.len() - 1])?;
         assert!(Standing::read(root, &mut reader, limit).is_err());
@@ -312,7 +377,7 @@ mod tests {
             let budget = MetadataReadBudget::new(bytes, objects);
             let history = Standing::read(&site.0, &mut reader_with(Some(budget.clone())), LIMIT)?;
             let mut snapshot = reader_with(Some(budget.clone()));
-            let check = history.recheck(&site.0, &mut snapshot, LIMIT);
+            let check = history.recheck(&site.0, &mut snapshot, LIMIT, None);
             if bytes == 2 * length && objects == 2 {
                 assert!(matches!(check?, StandingCoverage::Verified(_)));
                 assert_eq!(budget.consumed(), (2 * length as u64, 2));
@@ -323,7 +388,11 @@ mod tests {
             } else {
                 assert!(matches!(check, Err(DeploymentReadError::Unreadable { .. })));
                 assert!(budget.exhausted());
-                assert!(history.recheck(&site.0, &mut snapshot, LIMIT).is_err());
+                assert!(
+                    history
+                        .recheck(&site.0, &mut snapshot, LIMIT, None)
+                        .is_err()
+                );
             }
         }
         Ok(())
@@ -363,7 +432,7 @@ mod tests {
                 pack_catalog: Some(&catalog),
                 ..reader_with(Some(budget.clone()))
             };
-            standing.recheck(&site.0, &mut snapshot, LIMIT)?;
+            standing.recheck(&site.0, &mut snapshot, LIMIT, None)?;
             assert_eq!(budget.consumed(), (prior as u64, 4));
             let result = snapshot.read_object(&objects, digest, payload.len());
             if bytes == exact && attempts == 5 {
@@ -531,7 +600,7 @@ mod tests {
                 append(&path, &step)?;
                 let bytes = fs::read(&path)?;
                 assert!(matches!(
-                    previous.recheck(root, &mut reader_with(None), LIMIT),
+                    previous.recheck(root, &mut reader_with(None), LIMIT, None),
                     Err(DeploymentReadError::NotCommitted { .. })
                 ));
                 let current = Standing::read(root, &mut reader_with(None), LIMIT)?;
@@ -551,7 +620,7 @@ mod tests {
                         Err(StatusError::Corrupt)
                     ));
                 }
-                current.recheck(root, &mut reader_with(None), LIMIT)?;
+                current.recheck(root, &mut reader_with(None), LIMIT, None)?;
                 assert_eq!(fs::read(&path)?, bytes);
                 previous = current;
             }

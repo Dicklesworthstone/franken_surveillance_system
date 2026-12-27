@@ -27,6 +27,9 @@ mod learning_explain;
 #[path = "agent_effect_cli_contract/historical_health.rs"]
 mod historical_health;
 
+#[path = "agent_effect_cli_contract/receipt_history.rs"]
+mod receipt_history;
+
 #[path = "mcp_investigation_contract/wire.rs"]
 mod mcp_response;
 
@@ -705,6 +708,94 @@ fn wait_across_readers(agent: &Agent, operation: &str, state: Option<&str>) -> T
     }
     assert_eq!(fs::read(&journal)?, before);
     Ok(())
+}
+
+/// Change the isolated fixture once, after the first complete snapshot.
+/// The transport and wait admission are the first two cancellation checks.
+/// The third is inside the polling loop, after the initial snapshot.
+fn poll_after_observation(
+    agent: &Agent,
+    operation: &str,
+    change: impl Fn() -> std::io::Result<()> + Sync,
+) -> TestResult<(u8, Value)> {
+    use fss_cli::fss_cmd::{execute_live_fss_with_control, parse_fss_args};
+    let args = agent.args("wait", &["--operation", operation, "--deadline-ms", "250"]);
+    let checks = AtomicUsize::new(0);
+    let swap = std::sync::OnceLock::new();
+    let probe = || {
+        if checks.fetch_add(1, Ordering::SeqCst) == 2 {
+            swap.get_or_init(&change);
+        }
+        false
+    };
+    let (raw, exit) =
+        execute_live_fss_with_control(parse_fss_args(args)?, &fss_cli::RequestControl::new(&probe))
+            .ok_or("wait observation never started")?;
+    swap.into_inner().ok_or("did not reach poll")??;
+    let (_, body) = agent.answer(Some(i32::from(exit.code)), &raw)?;
+    Ok((exit.code, body))
+}
+
+fn poll_across_journals(
+    agent: &Agent,
+    operation: &str,
+    first: &[u8],
+    second: &[u8],
+) -> TestResult<(u8, Value)> {
+    let journal = agent.root.join("effects/journal.fssj");
+    fs::write(&journal, first)?;
+    let reply = poll_after_observation(agent, operation, || fs::write(&journal, second))?;
+    assert_eq!(fs::read(&journal)?, second);
+    Ok(reply)
+}
+
+fn assert_receipt_lost((exit, body): (u8, Value)) -> TestResult {
+    assert_eq!(exit, 5);
+    assert_eq!(text(&body, &["operationId"])?, "AOP-009");
+    assert_eq!(text(&body, &["errorId"])?, "ERR-OP-RECEIPT-UNAVAILABLE-001");
+    assert_eq!(text(&body, &["safeRetry"])?, "no");
+    assert_eq!(field(&body, &["payload"])?, &Value::Null);
+    assert!(!texts(&body, &["executionBoundary", "invalidated"])?.is_empty());
+    assert!(
+        texts(&body, &["degradation"])?
+            .iter()
+            .any(|line| line.contains("Do not resend"))
+    );
+    Ok(())
+}
+
+#[test]
+fn wait_requires_continuous_journals_through_the_last_observation() -> TestResult {
+    let (directory, event) = corroborated_event("receipt-continuity")?;
+    let agent = Agent::open(&directory)?;
+    let relay = Relay::spawn(Some(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n"))?;
+    let path = agent.root.join("effects/journal.fssj");
+    let absent = fs::read(&path)?;
+    let (_, plan) = agent.plan(&event, relay.address, &[])?;
+    let (_, approval, _) = approvals(&plan)?;
+    let (_, prepared) = agent.plan(&event, relay.address, &["--approve", &approval])?;
+    let operation = operation_of(&prepared)?;
+    let (id, _, dispatch) = approvals(&prepared)?;
+    let pending = fs::read(&path)?;
+    let (code, committed) = agent.run("commit", &["--plan", &id, "--approve", &dispatch])?;
+    assert_eq!(code, Some(0));
+    assert_eq!(text(&committed, &["payload", "state"])?, "adapter_accepted");
+    let accepted = fs::read(&path)?;
+    let missing = poll_across_journals(&agent, &operation, &pending, &absent)?;
+    let rollback = poll_across_journals(&agent, &operation, &accepted, &pending)?;
+    let mut damaged = accepted.clone();
+    *damaged.first_mut().ok_or("missing journal header")? ^= 1;
+    let corrupt = poll_across_journals(&agent, &operation, &pending, &damaged)?;
+    let (code, progress) = poll_across_journals(&agent, &operation, &pending, &accepted)?;
+    assert_eq!(code, 0);
+    assert_eq!(text(&progress, &["outcome"])?, "ok");
+    assert_eq!(text(&progress, &["payload", "state"])?, "adapter_accepted");
+    receipt_history::check_unrelated_prefix(&agent, &operation, &pending, &accepted)?;
+    assert_eq!(relay.requests()?, 1);
+    assert_eq!(relay.connections(), 1);
+    assert_receipt_lost(missing)?;
+    assert_receipt_lost(corrupt)?;
+    assert_receipt_lost(rollback)
 }
 
 type CapturedPipe = JoinHandle<std::io::Result<Vec<u8>>>;

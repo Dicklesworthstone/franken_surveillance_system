@@ -30,7 +30,9 @@ use fss_core::{
     OperationId, OperationReceipt, PrincipalId, ResponseOutcome, ResponseSafeRetry, SessionId,
     StepReversibility, StepRisk, StepRobustness, TimestampNs,
 };
-use fss_reference::agent_orient::{DeploymentSnapshot, OrientLimits, read_deployment};
+use fss_reference::agent_orient::{
+    DeploymentHistory, DeploymentReadError, DeploymentSnapshot, OrientLimits, read_deployment,
+};
 use fss_reference::alert_control::{
     AlertControlError, cancel_prepared_alert, preview_alert_cancellation,
 };
@@ -2283,23 +2285,85 @@ fn execute_reconcile(args: &ReconcileArgs) -> (String, ExitIdentity) {
 // wait (AOP-009)
 // ---------------------------------------------------------------------------------------------
 
-fn wait_answer(args: &WaitArgs, control: &crate::RequestControl<'_>) -> Result<Answered, Failure> {
-    let first = snapshot(&args.root)?;
-    let initial = first
+// A later read can fail, or even name a different deployment. It cannot
+// supply the authority anchor for a refusal about an earlier observation.
+fn unavailable_receipt(
+    request: &Operation,
+    snapshot: &DeploymentSnapshot,
+    reason: String,
+    observed: bool,
+) -> Answered {
+    let mut boundary = effect_boundary(
+        vec![format!(
+            "Read the committed deployment at position {}.",
+            snapshot.anchor.commit_sequence
+        )],
+        vec!["Effect dispatch, cancellation and retry.".into()],
+        Vec::new(),
+        vec!["This observation wrote nothing. Delivery remains unknown.".into()],
+    );
+    if observed {
+        boundary
+            .invalidated
+            .push("The last verified receipt cannot be treated as the current outcome.".into());
+    }
+    (
+        crate::session_cmd::refusal_response(
+            request,
+            &snapshot.anchor,
+            snapshot.latest_evidence_time.0,
+            Refusal {
+                error_id: fss_core::ERR_OP_RECEIPT_UNAVAILABLE_001,
+                reason,
+                guidance: "Verify the deployment and operation against the preparation receipt. Reconcile any uncertain delivery with the owner. Do not resend the effect.",
+                recovery_class: "operator_action_required",
+                safe_retry: ResponseSafeRetry::No,
+            },
+            Some(boundary),
+        ),
+        ExitIdentity::AGENT_REFUSED,
+    )
+}
+
+fn wait_answer(
+    args: &WaitArgs,
+    request: &Operation,
+    control: &crate::RequestControl<'_>,
+) -> Result<Answered, Failure> {
+    let limits = OrientLimits::default();
+    let (first, mut pin) = DeploymentHistory::read(&args.root, &limits)
+        .and_then(|history| history.receipt_snapshot(None, &|| false))
+        .map_err(DeploymentSessionError::Read)?;
+    let Some(initial) = first
         .operations
         .iter()
         .find(|operation| operation.intent.operation_id == args.operation)
         .cloned()
-        .ok_or_else(|| {
-            operator_refusal(
-                fss_core::ERR_OP_RECEIPT_UNAVAILABLE_001,
-                format!("No committed receipt for {} is visible at this journal position. The effect outcome is unknown.", args.operation),
-                "Verify the deployment and operation against the preparation receipt. Reconcile any uncertain delivery with the owner. Do not resend the effect.",
-            )
-        })?;
+    else {
+        return Ok(unavailable_receipt(
+            request,
+            &first,
+            format!(
+                "No committed receipt for {} is visible at this journal position. The effect outcome is unknown.",
+                args.operation
+            ),
+            false,
+        ));
+    };
     let started = Instant::now();
     let deadline = Duration::from_millis(args.deadline_ms);
     let mut current = (first, initial.clone());
+    let lost_receipt = |snapshot: &DeploymentSnapshot, cause: &str| {
+        unavailable_receipt(
+            request,
+            snapshot,
+            format!(
+                "{cause} The last verified receipt for {} cannot establish its current outcome.",
+                args.operation
+            ),
+            true,
+        )
+    };
     // A bounded read-only poll of the committed journal: no lock, no write, no retry of anything.
     while current.1.receipt_digest() == initial.receipt_digest() && started.elapsed() < deadline {
         if control.is_cancelled() {
@@ -2317,15 +2381,43 @@ fn wait_answer(args: &WaitArgs, control: &crate::RequestControl<'_>) -> Result<A
         if control.is_cancelled() {
             break;
         }
-        let next = snapshot(&args.root)?;
-        if let Some(operation) = next
+        let stopped = || control.is_cancelled();
+        let poll = DeploymentHistory::read_cancellable(&args.root, &limits, &stopped)
+            .and_then(|history| history.receipt_snapshot(Some(&pin), &stopped));
+        let (next, next_pin) = match poll {
+            Err(_) if stopped() => break,
+            Err(error) => {
+                let cause = match error {
+                    DeploymentReadError::NotCommitted { .. } => {
+                        "The previously verified journal prefix disappeared or changed."
+                    }
+                    DeploymentReadError::Corrupt { .. } => {
+                        "The subsequent history failed verification."
+                    }
+                    DeploymentReadError::Unreadable { .. } => {
+                        "The subsequent deployment history could not be read."
+                    }
+                    DeploymentReadError::NotADeployment { .. } => {
+                        "The deployment is no longer available."
+                    }
+                };
+                return Ok(lost_receipt(&current.0, cause));
+            }
+            Ok(observation) => observation,
+        };
+        let Some(operation) = next
             .operations
             .iter()
             .find(|operation| operation.intent.operation_id == args.operation)
             .cloned()
-        {
-            current = (next, operation);
-        }
+        else {
+            return Ok(lost_receipt(
+                &current.0,
+                "The operation receipt disappeared.",
+            ));
+        };
+        pin = next_pin;
+        current = (next, operation);
     }
     let (snapshot_now, receipt) = current;
     let cancelled = control.is_cancelled();
@@ -2413,24 +2505,21 @@ fn execute_wait(args: &WaitArgs, control: &crate::RequestControl<'_>) -> (String
             ExitIdentity::AGENT_REFUSED,
         );
     }
-    let (answer, exit) = match wait_answer(args, control) {
+    let request = Operation {
+        command: "wait",
+        name: "wait",
+        capability: CAPABILITY_SITUATION_READ,
+        payload_schema: OPERATION_RECEIPT_SCHEMA,
+        view: AgentView::Operation,
+        root: args.root.clone(),
+        principal: args.principal.clone(),
+        request: args.operation.as_str().as_bytes().to_vec(),
+    };
+    let (answer, exit) = match wait_answer(args, &request, control) {
         Ok((answer, exit)) => (Ok(answer), exit),
         Err(error) => (Err(error), ExitIdentity::AGENT_REFUSED),
     };
-    finish(
-        answer,
-        exit,
-        &Operation {
-            command: "wait",
-            name: "wait",
-            capability: CAPABILITY_SITUATION_READ,
-            payload_schema: OPERATION_RECEIPT_SCHEMA,
-            view: AgentView::Operation,
-            root: args.root.clone(),
-            principal: args.principal.clone(),
-            request: args.operation.as_str().as_bytes().to_vec(),
-        },
-    )
+    finish(answer, exit, &request)
 }
 
 // ---------------------------------------------------------------------------------------------

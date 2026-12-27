@@ -55,7 +55,51 @@ fn coverage_retraction(
     }
 }
 
+/// The verified journal prefixes of a single receipt observation. This
+/// process-local comparison witness grants no disclosure or effect authority.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptJournalPin {
+    layout: ContentDigest,
+    position: HistoryPosition,
+    primary: (fss_core::LedgerAnchor, ContentDigest, ContentDigest),
+    standing: Option<(u64, ContentDigest)>,
+}
+
 impl DeploymentHistory {
+    /// Observe the current receipts only if all previously observed journal
+    /// prefixes survive. Compare each chain at its own prior boundary. A new
+    /// standing notification need not share the ledger's commit sequence.
+    pub fn receipt_snapshot(
+        &self,
+        previous: Option<&ReceiptJournalPin>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(DeploymentSnapshot, ReceiptJournalPin), DeploymentReadError> {
+        if cancelled() {
+            return Err(corrupt("retained read authority cancelled"));
+        }
+        if let Some(prior) = previous
+            && (self.layout_digest != prior.layout
+                || self.primary_roots_at(prior.position).as_ref() != Some(&prior.primary))
+        {
+            return Err(DeploymentReadError::NotCommitted {
+                reason: "the last verified deployment journal prefix is no longer present".into(),
+            });
+        }
+        let position = self.head();
+        let primary = self
+            .primary_roots_at(position)
+            .ok_or_else(|| corrupt("missing journal head"))?;
+        let snapshot =
+            self.snapshot_checked(position, cancelled, previous.and_then(|pin| pin.standing))?;
+        let pin = ReceiptJournalPin {
+            layout: self.layout_digest,
+            position,
+            primary,
+            standing: self.standing.prefix(),
+        };
+        Ok((snapshot, pin))
+    }
+
     /// A native mask commit can outlive the observer sidecar update. Apply
     /// that withdrawal even before the daemon restarts. Consult the full
     /// verified history only to restrict disclosure of the selected prefix.
@@ -130,6 +174,15 @@ impl DeploymentHistory {
         &self,
         position: HistoryPosition,
         cancelled: &dyn Fn() -> bool,
+    ) -> Result<DeploymentSnapshot, DeploymentReadError> {
+        self.snapshot_checked(position, cancelled, None)
+    }
+
+    fn snapshot_checked(
+        &self,
+        position: HistoryPosition,
+        cancelled: &dyn Fn() -> bool,
+        standing_prefix: Option<(u64, ContentDigest)>,
     ) -> Result<DeploymentSnapshot, DeploymentReadError> {
         if cancelled() {
             if let Some(budget) = &self.metadata_budget {
@@ -842,9 +895,12 @@ impl DeploymentHistory {
             }))
         };
 
-        let standing_coverage =
-            self.standing
-                .recheck(&self.root, &mut reader, self.limits.max_journal_bytes)?;
+        let standing_coverage = self.standing.recheck(
+            &self.root,
+            &mut reader,
+            self.limits.max_journal_bytes,
+            standing_prefix,
+        )?;
         reader
             .admit()
             .map_err(|_| corrupt("retained read authority cancelled"))?;

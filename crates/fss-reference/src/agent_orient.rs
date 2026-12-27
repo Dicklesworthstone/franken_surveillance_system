@@ -123,6 +123,7 @@ pub use reader::MetadataReadBudget;
 #[cfg(test)]
 use reader::{CancellableHistoryJournal, Reader};
 pub use reader::{DeploymentHistory, read_deployment, read_deployment_cancellable};
+pub use snapshot::ReceiptJournalPin;
 pub use standing::StandingCoverage;
 #[cfg(test)]
 use types::ProjectionPurpose;
@@ -141,11 +142,11 @@ pub use types::{
     UNBOUND_SESSION_DEGRADATION, WORLD_EVENTS_PREFIX, WORLD_PROTECTED_SUMMARY,
     WORLD_UNOBSERVED_ACTIVITY, inline_event_budget, obligation_state_str,
 };
+use types::{cell, corrupt, digest_of, read_cost, short_identity};
 pub use voi_plan::{
     AffordanceVoiMetadata, OrientationVoiPlan, VoiPlanInput, VoiPlannerMode,
     plan_orientation_probes, probe_partition, probe_token_cost,
 };
-use types::{cell, corrupt, digest_of, read_cost, short_identity};
 
 #[cfg(test)]
 mod tests;
