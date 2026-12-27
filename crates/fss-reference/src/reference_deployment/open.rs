@@ -41,6 +41,23 @@ impl ReferenceDeployment {
         Self::open(root, site_lineage, cx)
     }
 
+    /// Reconcile pending V1 effects under the normal writer lock, but require
+    /// the established layout and both journals on each side of lock acquisition.
+    pub fn open_existing_for_effects(
+        root: &Path,
+        site_lineage: &str,
+        cx: &ReplayCx<impl ReplayAdmission>,
+    ) -> Result<Self, ReferenceError> {
+        Self::open_with_mode(
+            root,
+            site_lineage,
+            DeploymentLimits::standard(),
+            cx,
+            &|_| {},
+            DeploymentOpenMode::ExistingAndReconcile,
+        )
+    }
+
     /// Opens an established deployment for retained-package evaluation without changing effect
     /// states. Local publisher recovery and the exclusive deployment lock still apply. This is
     /// deliberately crate-private: the evaluation wrapper owns the handle and never returns it.
@@ -153,7 +170,8 @@ impl ReferenceDeployment {
                 }
                 require_journals_or_empty_skeleton(root)?;
             }
-            DeploymentOpenMode::ExistingWithoutEffectReconciliation => {
+            DeploymentOpenMode::ExistingAndReconcile
+            | DeploymentOpenMode::ExistingWithoutEffectReconciliation => {
                 require_existing_layout_and_journals(root)?;
             }
         }
@@ -190,7 +208,8 @@ impl ReferenceDeployment {
                 }
                 require_journals_or_empty_skeleton(root)?;
             }
-            DeploymentOpenMode::ExistingWithoutEffectReconciliation => {
+            DeploymentOpenMode::ExistingAndReconcile
+            | DeploymentOpenMode::ExistingWithoutEffectReconciliation => {
                 require_existing_layout_and_journals(root)?;
             }
         }
@@ -280,7 +299,8 @@ impl ReferenceDeployment {
         // explicitly `Indeterminate` (`restart_reconciliation_pending_observation`) and is never
         // re-dispatched. The deployment lock is held, so no live dispatch can own it.
         let restart_reclassified = match mode {
-            DeploymentOpenMode::InitializeAndReconcile => effects
+            DeploymentOpenMode::InitializeAndReconcile
+            | DeploymentOpenMode::ExistingAndReconcile => effects
                 .reclassify_committed_without_provider_record(&alert_provider)
                 .map_err(|error| ReferenceError::DurableEffect(Box::new(error)))?,
             DeploymentOpenMode::ExistingWithoutEffectReconciliation => Vec::new(),

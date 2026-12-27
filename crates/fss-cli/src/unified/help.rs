@@ -124,6 +124,7 @@ pub const TOP_LEVEL_HELP_SPECS: &[TopLevelHelpSpec] = &[
             "  --intent <kind>             alert, privacy-mask, evidence-hold, retention-policy, or camera-supervision\n",
             "  --capability <cap>          Explicit capability grant for operational intents (repeatable)\n",
             "  --approve <sha256>          Exact alert preparation approval. Omit to preview.\n",
+            "  Alert preview and preparation require an existing V1 site. Close and mission checks also read V2.\n",
             "  --close <plan-id>           Record the terminal episode or withdraw an unprepared plan\n",
             "  --mission-bind <plan-id>    Enroll the exact plan from this session\n",
             "  --mission-deadline-ns <ns>  Absolute decision deadline on the admission clock\n",
@@ -137,7 +138,7 @@ pub const TOP_LEVEL_HELP_SPECS: &[TopLevelHelpSpec] = &[
         command: "commit",
         subverb: None,
         usage: "fss commit --json --root <deployment-dir> (--plan <plan-id> --approve <sha256> | --reconcile delivered|not_delivered --operation <id> --evidence <sha256> --statement <text> [--approve <sha256>] | --intent privacy-mask|evidence-hold|retention-policy|camera-supervision --approve <sha256> ...) [--help]",
-        summary: "AOP-008 commit: revalidate and commit an approved effect plan, reconciliation, or operational intent",
+        summary: "AOP-008 commit an approved V1 alert or reconciliation, or an operational intent",
         details: "OPTIONS:\n  --root <deployment-dir>  Existing deployment root\n  --plan <plan-id>         Prepared alert plan identifier to commit\n  --intent <kind>          dispatch, reconcile, privacy-mask, evidence-hold, retention-policy, or camera-supervision\n  --capability <cap>       Explicit capability grant for operational intents (repeatable)\n  --approve <sha256>       Exact dispatch, reconciliation, or operational approval digest\n  --reconcile <outcome>    delivered or not_delivered (owner-attested reconciliation)\n  --json                   Required AgentResponseEnvelope JSON output\n  --help, -h               Print this help and exit 0",
     },
     TopLevelHelpSpec {
@@ -151,7 +152,7 @@ pub const TOP_LEVEL_HELP_SPECS: &[TopLevelHelpSpec] = &[
         command: "cancel",
         subverb: None,
         usage: "fss cancel --json --root <deployment-dir> (--operation <id> | --session <id>) [--approve <sha256>] [--principal <id>] [--help]",
-        summary: "AOP-010 cancel: preview or cancel a prepared operation or revoke future session authority",
+        summary: "AOP-010 preview or cancel a prepared V1 alert, or revoke future session authority on V1 or V2",
         details: "OPTIONS:\n  --root <deployment-dir>  Existing deployment root\n  --operation <id>         Prepared operation identifier to cancel\n  --session <id>           Session identifier to revoke\n  --approve <sha256>       Exact cancellation approval digest (omit to preview)\n  --json                   Required AgentResponseEnvelope JSON output\n  --help, -h               Print this help and exit 0",
     },
     TopLevelHelpSpec {

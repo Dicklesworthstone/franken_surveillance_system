@@ -9,7 +9,8 @@ prose objective was achieved.
 
 ## Use the existing plan operation
 
-Create a session and a normal witnessed alert plan first. Enroll that exact own-session plan:
+Create a session and a witnessed alert plan on an existing V1 deployment.
+Enroll that exact own-session plan with
 
 ```sh
 fss plan --json --root DEPLOYMENT --session SESSION \
@@ -58,6 +59,22 @@ historical inspection only. With permission to read originals, use
 `fss-backup agent-inspect --root DIR --allow-originals`. A restore without inherited
 agent state can admit a new session. A plan must still resolve against the site's actual
 history. These commands grant no approval to prepare or dispatch an alert on either layout.
+
+Alert preview, preparation, dispatch, operator reconciliation and operation cancellation
+use the existing V1 alert writer. A clean native V2 site refuses that writer with
+`ERR-SCHEMA-UNSUPPORTED-001` before a session clock write, approval check or effect
+transition. A V2 core restore returns `ERR-RESTORE-EFFECT-FENCED-001`. A historical
+session copy retains its inspection-only guidance. A busy writer or incomplete
+recovery must be resolved before checking the available profile. Closing an episode
+and revoking a session use their own owners.
+
+After a lost reply keep the original plan, operation and evidence handles. Check
+`fss status --root DIR --json` and, for a known operation,
+`fss wait --root DIR --operation OP --deadline-ms 100 --json`. An unsupported
+writer cannot establish delivery, non-delivery or cancellation. Never resend an
+alert to test the outcome. The V1 writer requires both original journals and
+preserves the restart rule for unresolved committed operations.
+
 Mission proof checks reconstruct the recorded disclosure profile and its separate approval.
 A reference-only route and an event-metadata route have different operation identities.
 

@@ -367,6 +367,13 @@ impl ReplayIoAuthority {
         auth: &ContextAuthority,
         root_dir: impl Into<PathBuf>,
     ) -> Result<Self, ReplayAdapterError> {
+        Self::without_initialization(auth, root_dir)
+    }
+
+    fn without_initialization(
+        auth: &ContextAuthority,
+        root_dir: impl Into<PathBuf>,
+    ) -> Result<Self, ReplayAdapterError> {
         if auth.validate().is_err()
             || auth.cancellation_reason.is_some()
             || !auth.capabilities().iter().any(|capability| {
@@ -548,6 +555,17 @@ impl ReplayCx {
     ) -> Result<Self, ReplayAdapterError> {
         let io = ReplayIoAuthority::from_context_authority_read_only(auth, root_dir)?;
         Ok(Self::new(io))
+    }
+
+    /// Bind an exact existing root without creating it. A writer must still
+    /// check the layout and grant for the requested operation under its own lock.
+    pub fn from_context_authority_existing(
+        auth: &ContextAuthority,
+        root_dir: impl Into<PathBuf>,
+    ) -> Result<Self, ReplayAdapterError> {
+        Ok(Self::new(ReplayIoAuthority::without_initialization(
+            auth, root_dir,
+        )?))
     }
 
     /// Consume an unbound context and add borrowed live owner admission.

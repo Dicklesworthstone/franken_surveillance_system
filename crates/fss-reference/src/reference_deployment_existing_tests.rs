@@ -61,6 +61,10 @@ impl Fixture {
     fn evaluate_open(&self) -> Result<ReferenceDeployment, ReferenceError> {
         ReferenceDeployment::open_existing_without_effect_reconciliation(&self.root, SITE, &self.cx)
     }
+
+    fn effect_open(&self) -> Result<ReferenceDeployment, ReferenceError> {
+        ReferenceDeployment::open_existing_for_effects(&self.root, SITE, &self.cx)
+    }
 }
 
 impl Drop for Fixture {
@@ -93,6 +97,11 @@ fn evaluation_open_never_initializes_an_absent_or_empty_root() -> TestResult {
     let fixture = Fixture::new("absent")?;
     assert!(!fixture.root.exists());
     assert_missing(
+        fixture.effect_open(),
+        &fixture.root,
+        DEPLOYMENT_LAYOUT_FILENAME,
+    )?;
+    assert_missing(
         fixture.evaluate_open(),
         &fixture.root,
         DEPLOYMENT_LAYOUT_FILENAME,
@@ -100,6 +109,11 @@ fn evaluation_open_never_initializes_an_absent_or_empty_root() -> TestResult {
     assert!(!fixture.root.exists());
 
     fs::create_dir(&fixture.root)?;
+    assert_missing(
+        fixture.effect_open(),
+        &fixture.root,
+        DEPLOYMENT_LAYOUT_FILENAME,
+    )?;
     assert_missing(
         fixture.evaluate_open(),
         &fixture.root,
@@ -123,6 +137,7 @@ fn evaluation_open_refuses_missing_layout_or_even_empty_journals_before_cleanup(
         let temporary = fixture.root.join("LAYOUT.tmp.preserve-evaluation-clue");
         fs::write(&temporary, b"unfinished layout evidence")?;
         assert_missing(fixture.evaluate_open(), &fixture.root, relative)?;
+        assert_missing(fixture.effect_open(), &fixture.root, relative)?;
         assert!(!fixture.root.join(relative).exists());
         assert_eq!(fs::read(&temporary)?, b"unfinished layout evidence");
     }
@@ -131,34 +146,44 @@ fn evaluation_open_refuses_missing_layout_or_even_empty_journals_before_cleanup(
 
 #[test]
 fn evaluation_open_rechecks_layout_and_journals_under_the_publisher_lock() -> TestResult {
-    for (label, relative) in [
-        ("locked-layout", DEPLOYMENT_LAYOUT_FILENAME),
-        ("locked-ledger", RELATIVE_PATH_LEDGER),
-        ("locked-effects", RELATIVE_PATH_EFFECTS),
+    for mode in [
+        DeploymentOpenMode::ExistingAndReconcile,
+        DeploymentOpenMode::ExistingWithoutEffectReconciliation,
     ] {
-        let fixture = Fixture::new(label)?;
-        drop(fixture.initialize()?);
-        let temporary = fixture.root.join("LAYOUT.tmp.preserve-locked-clue");
-        fs::write(&temporary, b"unfinished layout evidence")?;
-        let removed = Cell::new(false);
-        let result = ReferenceDeployment::open_with_mode(
-            &fixture.root,
-            SITE,
-            DeploymentLimits::standard(),
-            &fixture.cx,
-            &|root| removed.set(fs::remove_file(root.join(relative)).is_ok()),
-            DeploymentOpenMode::ExistingWithoutEffectReconciliation,
-        );
-        assert!(removed.get(), "fault injection did not remove {relative}");
-        assert_missing(result, &fixture.root, relative)?;
-        assert!(!fixture.root.join(relative).exists());
-        assert_eq!(fs::read(&temporary)?, b"unfinished layout evidence");
+        for (label, relative) in [
+            ("locked-layout", DEPLOYMENT_LAYOUT_FILENAME),
+            ("locked-ledger", RELATIVE_PATH_LEDGER),
+            ("locked-effects", RELATIVE_PATH_EFFECTS),
+        ] {
+            let fixture = Fixture::new(label)?;
+            drop(fixture.initialize()?);
+            let temporary = fixture.root.join("LAYOUT.tmp.preserve-locked-clue");
+            fs::write(&temporary, b"unfinished layout evidence")?;
+            let removed = Cell::new(false);
+            let result = ReferenceDeployment::open_with_mode(
+                &fixture.root,
+                SITE,
+                DeploymentLimits::standard(),
+                &fixture.cx,
+                &|root| removed.set(fs::remove_file(root.join(relative)).is_ok()),
+                mode,
+            );
+            assert!(removed.get(), "fault injection did not remove {relative}");
+            assert_missing(result, &fixture.root, relative)?;
+            assert!(!fixture.root.join(relative).exists());
+            assert_eq!(fs::read(&temporary)?, b"unfinished layout evidence");
+        }
     }
     Ok(())
 }
 
 #[test]
 fn evaluation_preserves_pending_effects_and_normal_open_still_reconciles() -> TestResult {
+    check_recovery(false)?;
+    check_recovery(true)
+}
+
+fn check_recovery(existing_only: bool) -> TestResult {
     let fixture = Fixture::new("pending-effects")?;
     let mut deployment = fixture.initialize()?;
     let mut operations = Vec::new();
@@ -232,7 +257,11 @@ fn evaluation_preserves_pending_effects_and_normal_open_still_reconciles() -> Te
         assert_eq!(fs::read(&effects_path)?, effects_before);
     }
 
-    let ordinary = ReferenceDeployment::open(&fixture.root, SITE, &fixture.cx)?;
+    let ordinary = if existing_only {
+        fixture.effect_open()?
+    } else {
+        ReferenceDeployment::open(&fixture.root, SITE, &fixture.cx)?
+    };
     assert_eq!(ordinary.restart_reclassified(), &[operations[1].0.clone()]);
     assert_eq!(
         ordinary

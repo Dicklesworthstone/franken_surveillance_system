@@ -7,6 +7,18 @@ use super::mission::{MissionAnswer, MissionError, MissionRequest};
 use super::*;
 use fss_core::ExecutionEpisode;
 
+/// Which on-disk owner could accept an alert request. This observation never
+/// authorizes a transition. The writer still checks its locked deployment.
+#[derive(Debug, Eq, PartialEq)]
+pub enum AlertWriterProfile {
+    /// Canonical existing reference root. Only the V1 writer may reopen this.
+    ReferenceV1(PathBuf),
+    /// A native deployment has no operator alert writer in this profile.
+    NativeV2,
+    /// A verified core restore has a permanent external-effect fence.
+    RestoredV2,
+}
+
 /// One local plan command. No deployment initialization, effect recovery or dispatch.
 /// The session journal and immutable publications retain their own exclusive writers.
 pub struct PlanDeployment<'a> {
@@ -114,6 +126,53 @@ impl<'a> PlanDeployment<'a> {
     /// Bind or assess the selected plan at this deployment's verified head.
     pub fn mission(self, request: &MissionRequest) -> Result<MissionAnswer, MissionError> {
         mission::execute_held(&self, request)
+    }
+
+    /// Decide before touching a session clock, preparing an operation or attempting
+    /// V1 recovery. An unsupported V2 writer does not imply an absent operation.
+    pub fn alert_writer_profile(self) -> Result<AlertWriterProfile, DeploymentSessionError> {
+        self.verify()?;
+        let locks = self
+            .locks
+            .as_ref()
+            .ok_or_else(|| DeploymentSessionError::Internal("missing deployment reader".into()))?;
+        if !locks.owners.native_plan(&self.root) {
+            return Ok(AlertWriterProfile::ReferenceV1(self.root));
+        }
+        // Admission has already verified any restore fence, including its
+        // custody. Distinguish a missing or torn effect prefix from a clean site.
+        let limits = OrientLimits::default();
+        let history = DeploymentHistory::read_metadata(&self.root, &limits, &locks.budget)
+            .map_err(|error| {
+                if locks.budget.exhausted() {
+                    DeploymentSessionError::PlanVerificationBudget
+                } else {
+                    error.into()
+                }
+            })?;
+        if history.head().effect_records.is_none()
+            || history.has_uncommitted_tail()
+            || history.roots_at(history.head()).is_none()
+        {
+            return Err(DeploymentSessionError::StoreInvalid(
+                "native effect history needs verification".into(),
+            ));
+        }
+        let fence = fss_core::ObjectId::parse(crate::deployment_backup::RESTORE_FENCE_OBJECT_ID)?;
+        self.verify()?;
+        // V2 keeps the exact committed batches. Its lightweight LedgerSnapshot
+        // contains the head anchor alone, so an empty object map says nothing
+        // about a prior restoration, even after unrelated native appends.
+        if history
+            .batches_through_head()
+            .iter()
+            .rev()
+            .any(|batch| batch.deltas.iter().any(|delta| delta.object_id == fence))
+        {
+            Ok(AlertWriterProfile::RestoredV2)
+        } else {
+            Ok(AlertWriterProfile::NativeV2)
+        }
     }
 
     pub(super) fn verify(&self) -> Result<(), DeploymentSessionError> {

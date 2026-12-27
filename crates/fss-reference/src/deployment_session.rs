@@ -112,7 +112,7 @@ pub mod investigation;
 /// Published, witnessed control plans (AOP-007) for the canonical agent effect grammar.
 pub mod plan;
 mod plan_lock;
-pub use plan_lock::PlanDeployment;
+pub use plan_lock::{AlertWriterProfile, PlanDeployment};
 
 /// Advisory, evidence-linked feedback proposals (AOP-013); never a policy mutation.
 pub mod feedback;

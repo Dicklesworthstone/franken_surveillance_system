@@ -18,6 +18,7 @@ use crate::error::ReferenceError;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum DeploymentOpenMode {
     InitializeAndReconcile,
+    ExistingAndReconcile,
     ExistingWithoutEffectReconciliation,
 }
 
@@ -150,8 +151,8 @@ pub(super) fn require_journals_or_empty_skeleton(root: &Path) -> Result<(), Refe
     Ok(())
 }
 
-/// An evaluation may inspect an established deployment, but cannot complete initialization or
-/// replace lost history. Check this before opening the publisher and again under its lock.
+/// An existing-only open cannot complete initialization or replace lost history.
+/// Check this before opening the publisher and again under its lock.
 pub(super) fn require_existing_layout_and_journals(root: &Path) -> Result<(), ReferenceError> {
     match fs::symlink_metadata(root.join(DEPLOYMENT_LAYOUT_FILENAME)) {
         Ok(metadata) if metadata.is_file() => {}

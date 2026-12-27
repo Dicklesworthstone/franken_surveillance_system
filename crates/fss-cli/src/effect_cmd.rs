@@ -43,7 +43,9 @@ use fss_reference::deployment_session::plan::{
     AlertRoute, PlanRecord, PlanningContext, hold_planning_context, publish_plan, read_plan,
     verify_plan_publication,
 };
-use fss_reference::deployment_session::{DeploymentSessionError, PlanDeployment, SessionTimeError};
+use fss_reference::deployment_session::{
+    AlertWriterProfile, DeploymentSessionError, PlanDeployment, SessionTimeError,
+};
 use fss_reference::plan_obligation_graph::PlanObligationProjection;
 use fss_reference::webhook::{
     WebhookDenial, WebhookDisclosureProfile, WebhookEndpoint, WebhookRequestPreview,
@@ -721,9 +723,39 @@ pub(crate) fn hold_deployment<'a>(
     })
 }
 
+/// Select a writer before a session clock, a plan lookup or any effect state
+/// can change. Wait, episode closure and session revocation have separate owners.
+struct AlertRoot(PathBuf);
+
+fn alert_root(root: &Path) -> Result<AlertRoot, Failure> {
+    let (error_id, reason, guidance) = match hold_deployment(root, None)?.alert_writer_profile()? {
+        AlertWriterProfile::ReferenceV1(path) => return Ok(AlertRoot(path)),
+        AlertWriterProfile::NativeV2 => (
+            "ERR-SCHEMA-UNSUPPORTED-001",
+            "This alert writer supports existing V1 sites only. V2 alert preview, preparation, dispatch, reconciliation and operation cancellation are unavailable.",
+            "Keep the V2 site intact. Use status and wait to inspect retained operations. This refusal establishes no delivery outcome. Do not resend.",
+        ),
+        AlertWriterProfile::RestoredV2 => (
+            "ERR-RESTORE-EFFECT-FENCED-001",
+            "The verified restore fence prohibits alert dispatch on this V2 copy.",
+            "Retain pending obligations and compare the original site with independent delivery evidence. This restore cannot determine later delivery. Do not resend or cancel a copied operation.",
+        ),
+    };
+    Err(Failure::Typed(
+        Refusal {
+            error_id,
+            reason: reason.to_owned(),
+            guidance,
+            recovery_class: "operator_action_required",
+            safe_retry: ResponseSafeRetry::No,
+        },
+        ExitIdentity::AGENT_REFUSED,
+    ))
+}
+
 /// Opens the deployment under a root authority holding exactly `capabilities`.
 fn open_deployment(
-    root: &Path,
+    AlertRoot(root): AlertRoot,
     site: &str,
     principal: &PrincipalId,
     capabilities: &[&str],
@@ -762,13 +794,17 @@ fn open_deployment(
         generation: 1,
     })
     .map_err(|_| Failure::Internal)?;
-    let cx = ReplayCx::from_context_authority(&authority, root.to_path_buf())
+    let cx = ReplayCx::from_context_authority_existing(&authority, &root)
         .map_err(|_| Failure::Internal)?;
-    match ReferenceDeployment::open(root, site, &cx) {
+    let opened = ReferenceDeployment::open_existing_for_effects(&root, site, &cx);
+    if opened.is_err() {
+        cx.drain_and_finalize();
+    }
+    match opened {
         Ok(deployment) => Ok((deployment, authority, cx)),
         Err(error) if error.is_deployment_locked() => Err(Failure::Typed(
             Refusal {
-                error_id: ERR_OP_PRECONDITION_FAILED,
+                error_id: fss_core::ERR_OP_EXECUTION_FAILED_001,
                 reason: "another command holds the deployment".to_owned(),
                 guidance: "Retry after the other deployment command finishes.",
                 recovery_class: "backoff",
@@ -776,7 +812,17 @@ fn open_deployment(
             },
             ExitIdentity::AGENT_REFUSED,
         )),
-        Err(error) => Err(alert_refusal(&AlertEffectError::Authority(error))),
+        Err(_) => Err(Failure::Typed(
+            Refusal {
+                error_id: fss_core::ERR_OP_EXECUTION_FAILED_001,
+                reason: "The V1 deployment could not be verified under the alert writer lock."
+                    .into(),
+                guidance: "Inspect the original site with fss doctor before retrying. Preserve unresolved effects and do not resend.",
+                recovery_class: "operator_action_required",
+                safe_retry: ResponseSafeRetry::No,
+            },
+            ExitIdentity::AGENT_REFUSED,
+        )),
     }
 }
 
@@ -1272,6 +1318,7 @@ fn plan_answer(
     args: &PlanArgs,
     clock: crate::session_time::Clock<'_>,
 ) -> Result<Result<String, Box<dyn std::error::Error>>, Failure> {
+    let writer = alert_root(&args.root)?;
     // Keep the exact case and session owned through preparation and root-last publication.
     let planning = hold_planning_context(
         crate::session_time::context(&args.root, clock),
@@ -1298,7 +1345,7 @@ fn plan_answer(
     }
     let principal_label = args.principal.as_str();
     let (mut deployment, _authority, cx) = open_deployment(
-        &args.root,
+        writer,
         &context.site_lineage,
         &args.principal,
         &[CAP_ALERT_PREPARE],
@@ -1683,6 +1730,7 @@ fn commit_answer(
     args: &CommitArgs,
     clock: crate::session_time::Clock<'_>,
 ) -> Result<Answered, Failure> {
+    let writer = alert_root(&args.root)?;
     let (record, plan_root) = read_plan(&args.root, &args.plan)?;
     if record.principal != args.principal {
         return Err(precondition(
@@ -1706,7 +1754,7 @@ fn commit_answer(
         .map_err(|_| alert_refusal(&AlertEffectError::Route))?;
     let event_id = EventId::parse(record.event_id.clone()).map_err(|_| Failure::Internal)?;
     let (mut deployment, authority, cx) = open_deployment(
-        &args.root,
+        writer,
         &context.site_lineage,
         &args.principal,
         &[CAP_ALERT_PREPARE, CAP_ALERT_COMMIT],
@@ -2085,15 +2133,11 @@ fn reconcile_refusal(error: &AlertReconcileError) -> Failure {
 fn reconcile_answer(
     args: &ReconcileArgs,
 ) -> Result<Result<String, Box<dyn std::error::Error>>, Failure> {
+    let writer = alert_root(&args.root)?;
     let before = snapshot(&args.root)?;
     let site = before.site_lineage.clone();
-    let (mut deployment, authority, cx) = open_deployment(
-        &args.root,
-        &site,
-        &args.principal,
-        &[CAP_ALERT_RECONCILE],
-        None,
-    )?;
+    let (mut deployment, authority, cx) =
+        open_deployment(writer, &site, &args.principal, &[CAP_ALERT_RECONCILE], None)?;
     let result = (|| {
         let (plan, outcome) = match args.approve {
             None => (
@@ -2391,15 +2435,11 @@ fn execute_wait(args: &WaitArgs, control: &crate::RequestControl<'_>) -> (String
 // ---------------------------------------------------------------------------------------------
 
 fn cancel_answer(args: &CancelArgs) -> Result<Result<String, Box<dyn std::error::Error>>, Failure> {
+    let writer = alert_root(&args.root)?;
     let before = snapshot(&args.root)?;
     let site = before.site_lineage.clone();
-    let (mut deployment, authority, cx) = open_deployment(
-        &args.root,
-        &site,
-        &args.principal,
-        &[CAPABILITY_CANCEL],
-        None,
-    )?;
+    let (mut deployment, authority, cx) =
+        open_deployment(writer, &site, &args.principal, &[CAPABILITY_CANCEL], None)?;
     let result = (|| {
         let (plan, outcome) = match args.approve {
             None => (

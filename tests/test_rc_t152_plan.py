@@ -67,13 +67,17 @@ def commitment(value):
 
 
 def mcp_request(session, action):
+    return tool_request("plan", {**action, "session": session, "plan": PLAN})
+
+
+def tool_request(name, arguments):
     frames = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-06-18", "capabilities": {},
             "clientInfo": {"name": "rc-t152", "version": "1"}}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
-            "name": "plan", "arguments": {**action, "session": session, "plan": PLAN}}},
+            "name": name, "arguments": arguments}},
     ]
     return "".join(json.dumps(f) + "\n" for f in frames).encode()
 
