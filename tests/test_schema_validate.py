@@ -818,10 +818,11 @@ def assert_reviewed_inventory(test: unittest.TestCase, result: dict[str, Any]) -
     # DPOR lab, DRO/SCM/VOI, DBSP search, and remote agent transport: 1567 domains), preserving all 1549 prior rows.
     # RC-90 adds the inner record and outer frame domains to the 1567 prior declarations.
     # RC-102 adds the orientation guard, SCM graph and v2 receipt. Keep the historical v1 row.
-    test.assertEqual(result["digestDomainCount"], 1572)
+    # RC-73 adds the stopped-daemon manifest, archived journals and archive heads.
+    test.assertEqual(result["digestDomainCount"], 1575)
     test.assertEqual(
         inventory_digest(result["digestDomains"]),
-        "c5884d504e07044c325573940e3e9b47184710d597e283eb35d5b448830f66f6",
+        "a47ec1007b0c985d64b85626f92f23ae24860043015838b7866d6b25e12a6d3f",
         "review the changed digest declarations before updating the inventory",
     )
     owners = sorted(
