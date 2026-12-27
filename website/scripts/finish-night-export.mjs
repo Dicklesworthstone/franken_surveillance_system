@@ -18,7 +18,8 @@ const verified = verifyWatchTake(take);
 const html = await readFile(join(out, "index.html"), "utf8");
 const snapshot = JSON.parse(await readFile(join(out, "capabilities.json"), "utf8"));
 const registry = JSON.parse(await readFile(join(web, "../architecture/graph_algorithms.json"), "utf8"));
-for (const source of ["crates/fss-cli/src/unified/domains.rs", "architecture/graph_algorithms.json"]) {
+for (const source of ["crates/fss-cli/src/unified/domains.rs", "crates/fss-cli/src/fss_cmd.rs",
+  "crates/fss-cli/src/capabilities_witness.rs", "architecture/graph_algorithms.json"]) {
   const bytes = await readFile(join(web, "..", source));
   assert.equal(snapshot.catalog_sources_sha256?.[source], "sha256:" + createHash("sha256").update(bytes).digest("hex"),
     "Refresh the capability inventory after changing " + source);

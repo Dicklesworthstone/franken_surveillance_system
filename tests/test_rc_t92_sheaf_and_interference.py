@@ -33,6 +33,8 @@ RELEVANT_FILES = [
     "crates/fss-cli/src/bin/fss_mcp/ops.rs",
     "crates/fss-cli/src/compact_envelope.rs",
     "crates/fss-cli/src/capabilities_witness.rs",
+    "crates/fss-cli/src/unified/domains.rs",
+    "architecture/graph_algorithms.json",
     "crates/fss-core/src/build_provenance.rs",
     "schemas/agent_response_envelope.v1.json",
     "schemas/agent_response_compact_envelope.v1.json",
@@ -217,6 +219,84 @@ class TestSheafH1ContractAudit(unittest.TestCase):
             keys = {ob["key"] for ob in report["h1_obstructions"]}
             self.assertIn("capabilities:tier_drift:implemented", keys, f"got: {report['h1_obstructions']}")
             self.assertIn("capabilities:tier_drift:partial", keys, f"got: {report['h1_obstructions']}")
+
+    def test_catalog_completeness_is_checked_before_set_comparison(self) -> None:
+        for change, key in (
+            ("duplicate_web", "capabilities:invalid_snapshot"),
+            ("extra_tier", "capabilities:invalid_snapshot"),
+            ("unverified", "capabilities:unbacked_qualified_promotion"),
+            ("missing_source_tier", "capabilities:invalid_witness"),
+            ("missing_scope", "capabilities:invalid_witness"),
+            ("detached_identity", "capabilities:invalid_witness"),
+            ("wrong_generated_name", "capabilities:invalid_witness"),
+            ("duplicate_rust", "capabilities:invalid_witness"),
+        ):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                root = _make_isolated_copy(Path(tmp))
+                source = root / "crates/fss-cli/src/capabilities_witness.rs"
+                public = root / "website/public/capabilities.json"
+                text = source.read_text()
+                doc = json.loads(public.read_text())
+                caps = doc["capabilities"]
+                if change == "duplicate_web":
+                    caps["partial"].append(caps["partial"][0])
+                    doc["badge_summary"]["partial_count"] += 1
+                elif change == "extra_tier":
+                    caps["available"] = ["orphan"]
+                elif change == "unverified":
+                    promoted = caps["implemented"].pop()
+                    caps["qualified"].append(promoted)
+                    doc["proof_receipts"] = {promoted: {"sha256": "sha256:" + "1" * 64}}
+                    doc["badge_summary"].update(implemented_count=len(caps["implemented"]), qualified_count=1)
+                elif change == "missing_source_tier":
+                    text = text.replace("CapabilityTier::Partial, sym", "CapabilityTier::Unknown, sym")
+                elif change == "missing_scope":
+                    text = text.replace("fixture!(", "unknown!(", 1)
+                elif change == "detached_identity":
+                    text = text.replace("unavailable!(", "linked!(", 1)
+                elif change == "wrong_generated_name":
+                    text = text.replace("unified_fss_backends:{native}", "unified_fss_backends:{hybrid}", 1)
+                else:
+                    text = text.replace('"deployment_doctor"', '"event_evaluation_harness"')
+                source.write_text(text)
+                public.write_text(json.dumps(doc))
+                rc, report = _run_sheaf(root)
+                self.assertNotEqual(rc, 0)
+                self.assertIn(key, {ob["key"] for ob in report["h1_obstructions"]})
+
+    def test_catalog_counts_follow_only_dispatched_verbs_and_unique_graph_rows(self) -> None:
+        for change, key in (
+            ("backend", "capabilities:tier_drift:implemented"),
+            ("grammar", "capabilities:tier_drift:implemented"),
+            ("graph", "capabilities:tier_drift:implemented"),
+            ("detached", "capabilities:invalid_catalog"),
+            ("duplicate_graph", "capabilities:invalid_catalog"),
+            ("missing_graph", "capabilities:invalid_catalog"),
+        ):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                root = _make_isolated_copy(Path(tmp))
+                public = root / "website/public/capabilities.json"
+                doc = json.loads(public.read_text())
+                graphs = root / "architecture/graph_algorithms.json"
+                domains = root / "crates/fss-cli/src/unified/domains.rs"
+                if change == "detached":
+                    domains.write_text(domains.read_text().replace("verbs: OBSERVER_VERBS", "verbs: CAMERA_VERBS"))
+                elif change == "duplicate_graph":
+                    registry = json.loads(graphs.read_text())
+                    registry["algorithms"].append(registry["algorithms"][0])
+                    graphs.write_text(json.dumps(registry))
+                elif change == "missing_graph":
+                    graphs.rename(graphs.with_suffix(".held"))
+                else:
+                    prefix = {"backend": "unified_fss_backends:", "grammar": "unified_fss_cli_grammar:",
+                              "graph": "graph_algorithms_implemented_unqualified:"}[change]
+                    rows = doc["capabilities"]["implemented"]
+                    i = next(i for i, row in enumerate(rows) if row.startswith(prefix))
+                    rows[i] = prefix + "999" + rows[i][len(prefix):]
+                    public.write_text(json.dumps(doc))
+                rc, report = _run_sheaf(root)
+                self.assertNotEqual(rc, 0)
+                self.assertIn(key, {ob["key"] for ob in report["h1_obstructions"]})
 
     def test_8_unparseable_plan_intent_registry_fails_closed_without_fallback(self) -> None:
         """Blanking PlanIntentId/CommitIntentId arms in intents.rs MUST emit an obstruction instead of using a fallback list."""

@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://franken-surveillance-system.dev/schemas/capability_evidence.v1.json",
+  "title": "FSS product capability declaration",
+  "description": "One exact key from the same binary's capability index. A test reference describes a check to run. It records no test result, deployment availability or grant.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "id", "tier", "scope", "entry", "requiredInput", "expectedObservation", "firstConsumer",
+    "falsifier", "checkSource", "buildProvenance", "cargoFeatures", "validity", "evidenceStatus",
+    "observedScopes", "qualified", "grantsAuthority"
+  ],
+  "properties": {
+    "schema": {"const": "fss.capability_evidence.v1"},
+    "id": {"type": "string", "maxLength": 256, "pattern": "^[a-z0-9_:,-]+$"},
+    "tier": {"enum": ["implemented", "partial", "not_implemented"]},
+    "scope": {"enum": ["library", "fixture", "unavailable"]},
+    "entry": {"type": ["string", "null"], "pattern": "^(crate|fss_\\w+)::[\\w:<>]+$", "maxLength": 256},
+    "requiredInput": {"$ref": "#/$defs/text"},
+    "expectedObservation": {"$ref": "#/$defs/text"},
+    "firstConsumer": {"$ref": "#/$defs/text"},
+    "falsifier": {"$ref": "#/$defs/text"},
+    "checkSource": {"type": "string", "pattern": "^(tests|crates)/[\\w/-]+\\.(rs|py)$", "maxLength": 256},
+    "buildProvenance": {"$ref": "#/$defs/build"},
+    "cargoFeatures": {"const": []},
+    "validity": {"const": "this_build_only"},
+    "evidenceStatus": {"const": "declaration_only"},
+    "observedScopes": {"const": []},
+    "qualified": {"const": false},
+    "grantsAuthority": {"const": false}
+  },
+  "if": {"properties": {"tier": {"const": "not_implemented"}}},
+  "then": {"properties": {"scope": {"const": "unavailable"}, "entry": {"type": "null"}}},
+  "else": {"properties": {"scope": {"enum": ["library", "fixture"]}, "entry": {"type": "string"}}},
+  "$defs": {
+    "text": {"type": "string", "minLength": 1, "maxLength": 256},
+    "digest": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
+    "build": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema", "package_version", "toolchain_channel", "source_mode", "binding_status", "clean_tree",
+        "git_commit_sha", "git_tree_sha256", "manifest_root_sha256", "admission_receipt_sha256"
+      ],
+      "properties": {
+        "schema": {"const": "fss.build_provenance.v1"},
+        "package_version": {"$ref": "#/$defs/text"},
+        "toolchain_channel": {"$ref": "#/$defs/text"},
+        "source_mode": {"enum": ["git_checkout", "archive_snapshot", "unbound"]},
+        "binding_status": {"enum": ["clean_git", "clean_archive", "dirty_diagnostic_only", "unbound_diagnostic_only"]},
+        "clean_tree": {"type": "boolean"},
+        "git_commit_sha": {"type": ["string", "null"], "pattern": "^[a-f0-9]{40}$"},
+        "git_tree_sha256": {"type": ["string", "null"], "pattern": "^([a-f0-9]{40}|(sha256:)?[a-f0-9]{64})$"},
+        "manifest_root_sha256": {"$ref": "#/$defs/digest"},
+        "admission_receipt_sha256": {"$ref": "#/$defs/digest"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"source_mode": {"enum": ["archive_snapshot", "unbound"]}}},
+          "then": {"properties": {"git_commit_sha": {"type": "null"}, "git_tree_sha256": {"type": "null"}}}
+        },
+        {
+          "if": {"properties": {"clean_tree": {"const": true}}},
+          "then": {
+            "properties": {"manifest_root_sha256": {"type": "string"}},
+            "oneOf": [
+              {"properties": {"source_mode": {"const": "archive_snapshot"}, "binding_status": {"const": "clean_archive"}}},
+              {"properties": {"source_mode": {"const": "git_checkout"}, "binding_status": {"const": "clean_git"},
+                              "git_commit_sha": {"type": "string"}, "git_tree_sha256": {"type": "string"}}}
+            ]
+          },
+          "else": {"properties": {"binding_status": {"enum": ["dirty_diagnostic_only", "unbound_diagnostic_only"]}}}
+        }
+      ]
+    }
+  }
+}

@@ -1,7 +1,7 @@
 {
   "schema": "fss.website.capabilities.v1",
   "source_command": "fss capabilities --json",
-  "capabilities_sha256": "sha256:366859a6aca41e72811eba34228597c6eed2a7ea22b1ac98a6410c96485a4d6b",
+  "capabilities_sha256": "sha256:665dbb39162af0c2d35e281e6f9af8da7aca4b3e32cc718aaa96af883740a8bf",
   "capabilities": {
     "schema": "fss.capabilities.v1",
     "version": "0.0.1",
@@ -58,7 +58,6 @@
       "jpeg_baseline_and_progressive_decode",
       "kalman_iou_tracking_reference",
       "live_operator_view:fss_dashboard_live_uds_sse_tui_mvcc_fallback",
-      "live_twin_handoff_and_obj_glb_bridge",
       "local_capture_archive_verify_export",
       "local_encrypted_secret_vault:argon2id_chacha20_zeroize",
       "local_qualification_runner:fss_qualify_cli",
@@ -96,13 +95,14 @@
       "tuya_lan_daemon_supervision:v34_v35_vault_zeroize",
       "two_sensor_corroborated_webhook_alert",
       "unified_camera_discovery:census_beacons_mdns_ssdp_wsdiscovery_fingerprint_dispatch",
-      "unified_fss_backends:36_in_process_32_delegated_2_hybrid",
-      "unified_fss_cli_grammar:15_domains_70_verbs_canonical_handles",
+      "unified_fss_backends:36_in_process_33_delegated_2_hybrid",
+      "unified_fss_cli_grammar:15_domains_71_verbs_canonical_handles",
       "uvc_acquisition:linux_v4l2_safe_ioctl_hindsight_replay"
     ],
     "partial": [
       "camera_pose_and_localization:site_calibration_cli_from_owner_correspondences_or_loose_jpeg_frames",
-      "cross_camera_association:caller_supplied_ground_plane"
+      "cross_camera_association:caller_supplied_ground_plane",
+      "live_twin_handoff_and_obj_glb_bridge"
     ],
     "not_implemented": [
       "h264_interlaced_or_non_420",
@@ -116,14 +116,16 @@
     "status": "reference_implementation_unqualified",
     "version": "0.0.1",
     "qualified_count": 0,
-    "implemented_count": 79,
-    "partial_count": 2,
+    "implemented_count": 78,
+    "partial_count": 3,
     "not_implemented_count": 5
   },
   "proof_receipts": {},
-  "honesty_statement": "Capabilities mirror `fss capabilities --json` verbatim. Status is `reference_implementation_unqualified` with 0 `qualified` entries until a clean passing `scripts/qualify.sh` receipt is retained on `HEAD`. Previously cited macOS `target/test-logs/...` paths are absent from this tree and are intentionally omitted rather than fabricated.",
+  "honesty_statement": "This snapshot records the exact output of fss capabilities --json from an unbound diagnostic build. The source digests below identify the inventory inputs. The counts describe implementation scope. Installed availability, device authorization and release qualification require separate evidence. Zero features are qualified.",
   "catalog_sources_sha256": {
-    "crates/fss-cli/src/unified/domains.rs": "sha256:aafec096024e379be53d81f8b7b778e3522d025db8a959ebb37c9f6fcf52e487",
+    "crates/fss-cli/src/unified/domains.rs": "sha256:47cd3319a8bb93844310781c2b2faa222e9c21da4791f7ab7a20f7777d250bb3",
+    "crates/fss-cli/src/fss_cmd.rs": "sha256:67fea117a04e8edaa1c9065091ebe919b497b91b572264eed53e6febba0d360c",
+    "crates/fss-cli/src/capabilities_witness.rs": "sha256:561694a18f176d787796606b43e111e63915ae6a5420d3bc5314a8fdc67ffb8c",
     "architecture/graph_algorithms.json": "sha256:50b589202906dbbc05a3d9de2ca35bf7734a6b15a47e515d6014645949ad3741"
   }
 }

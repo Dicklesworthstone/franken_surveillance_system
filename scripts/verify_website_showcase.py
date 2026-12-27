@@ -30,13 +30,20 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
+
+if __package__:
+    from . import capability_evidence as catalog
+else:
+    import capability_evidence as catalog
 
 ROOT = Path(__file__).resolve().parents[1]
 TAKE_DIR = ROOT / "website/public/watch/intrusion"
 NATIVE_JSON = TAKE_DIR / "native.json"
 CAPABILITIES_JSON = ROOT / "website/public/capabilities.json"
-CATALOG_FILES = ("crates/fss-cli/src/unified/domains.rs", "architecture/graph_algorithms.json")
+CATALOG_FILES = catalog.CATALOG_FILES
 
 EXPECTED_TOP_KEYS = (
     "schema",
@@ -254,8 +261,8 @@ def verify_capabilities_json() -> tuple[list[str], dict[str, object]]:
         return [f"missing {CAPABILITIES_JSON}"], {}
 
     try:
-        doc = json.loads(CAPABILITIES_JSON.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+        doc = catalog.decode(catalog.pinned_bytes(CAPABILITIES_JSON, catalog.INDEX_LIMIT))
+    except (OSError, ValueError) as exc:
         return [f"capabilities.json JSON parse error: {exc}"], {}
 
     if doc.get("schema") != "fss.website.capabilities.v1":
@@ -271,25 +278,26 @@ def verify_capabilities_json() -> tuple[list[str], dict[str, object]]:
     except FileNotFoundError as exc:
         return [str(exc)], {}
 
-    proc = subprocess.run(
-        [str(fss_bin), "capabilities", "--json"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        errors.append(f"`fss capabilities --json` failed (exit {proc.returncode}): {proc.stderr.strip()}")
+    try:
+        with tempfile.TemporaryDirectory(prefix="fss-showcase-") as directory:
+            raw, _ = catalog.read_reply(fss_bin.absolute(), directory, ["capabilities", "--json"],
+                                        time.monotonic_ns() + 10_000_000_000, catalog.INDEX_LIMIT)
+        live_raw = raw.removesuffix(b"\n").decode("utf-8")
+        live_caps = catalog.decode(raw)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        errors.append(f"`fss capabilities --json` failed ({type(exc).__name__})")
         return errors, {}
 
-    live_raw = proc.stdout.strip()
-    live_caps = json.loads(live_raw)
     recorded_caps = doc.get("capabilities")
-    if recorded_caps != live_caps:
+    if not catalog.same_json(recorded_caps, live_caps):
         errors.append("website/public/capabilities.json `capabilities` differs from live `fss capabilities --json`")
     if doc.get("capabilities_sha256") != sha256_prefixed(live_raw.encode("utf-8")):
         errors.append("website/public/capabilities.json `capabilities_sha256` disagrees with live output digest")
 
     badge = doc.get("badge_summary") or {}
+    if not isinstance(badge, dict):
+        errors.append("badge_summary must be a JSON object")
+        badge = {}
     for field, expected in (
         ("status", live_caps.get("status")),
         ("version", live_caps.get("version")),
@@ -298,7 +306,7 @@ def verify_capabilities_json() -> tuple[list[str], dict[str, object]]:
         ("partial_count", len(live_caps.get("partial") or [])),
         ("not_implemented_count", len(live_caps.get("not_implemented") or [])),
     ):
-        if badge.get(field) != expected:
+        if not catalog.same_json(badge.get(field), expected):
             errors.append(f"badge_summary.{field}={badge.get(field)!r} != live {expected!r}")
 
     # Verify retained proof receipt pointers and exact SHA-256 digests.

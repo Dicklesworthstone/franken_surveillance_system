@@ -28,7 +28,7 @@ Standard machine introspection entrypoints available on every conforming node:
 
 | Endpoint | CLI Command | Description |
 |---|---|---|
-| `capabilities` | `fss capabilities --json [--schema-bundle]` | Report capabilities in JSON format. |
+| `capabilities` | `fss capabilities --json [--evidence &lt;id&gt; \| --schema-bundle]` | Report capabilities in JSON format. |
 | `doctor` | `fss doctor --json [--root &lt;dir&gt;] [--site &lt;site-id&gt;] [--principal &lt;id&gt;] [--envelope \| --agent]` | Report system diagnostic doctor results in JSON format. |
 | `negative_evidence` | `fss negative-evidence list --json` | Negative evidence ledger management. |
 | `status` | `fss status --json [--root &lt;dir&gt;] [--site &lt;site-id&gt;]` | Report system status in JSON format. |
@@ -369,6 +369,7 @@ All authoritative schemas cataloged from `registries/SCHEMAS.md`:
 | `SCHEMA-CALIBRATION-COVERAGE-PROPOSAL-001` | `fss.calibration_coverage_proposal.v1` | `schemas/calibration_coverage_proposal.v1.json` | `derived coverage diagnostics` | `lossless per-zone abstention; full-camera assessments and aggregate guard work; creates no witness or effect authority; existing guard/refusal identities remain historical` |
 | `SCHEMA-CANCEL-DRAIN-001` | `fss.cancellation_drain_certificate.v1` | `schemas/cancellation_drain_certificate.v1.json` | `runtime evidence` | `terminal/indeterminate outcome and outstanding effects preserved` |
 | `SCHEMA-CAPABILITIES-001` | `fss.capabilities.v1` | `CLI output` | `product boundary` | `additions compatible; changed meaning requires new schema` |
+| `SCHEMA-CAPABILITY-EVIDENCE-001` | `fss.capability_evidence.v1` | `schemas/capability_evidence.v1.json` | `exact capability lookup` | `The same binary supplies one declared tier, entry, expected observation, consumer, falsifier and check. This lookup attests no execution or operating availability. Qualified and grantsAuthority stay false, observedScopes stays empty. A new schema is required for observations or grants.` |
 | `SCHEMA-CLI-DIAGNOSTIC-001` | `fss.cli_diagnostic.v1` | `schemas/cli_diagnostic.v1.json` | `authority/diagnostic` | `diagnostic schema immutable; errors follow structured envelope` |
 | `SCHEMA-CLOCK-ALIGNMENT-QUERY-001` | `fss.clock_alignment_query.v1` | `schemas/clock_alignment_query.v1.json` | `caller input / derived geometry` | `Owner: fss-cli::clock_alignment. Finite exact offset inventory and pinned camera/clock/calibration/image scope, complete training and validation observations and native fit limits. JSON specifies shape; native admission checks geometry, temporal/source membership and bounded unique hypotheses. Pins are caller assertions; no source authentication, physical synchronization or clock activation.` |
 | `SCHEMA-CLOCK-DRIFT-QUERY-001` | `fss.clock_drift_query.v1` | `schemas/clock_drift_query.v1.json` | `caller input / derived geometry` | `Owner: fss-cli::clock_alignment. Finite exact offset/rate inventory at one declared target anchor with pinned camera/clock/calibration/image scope, complete observations and native fit limits. Native admission checks signed arithmetic, bounded rates, distinct source membership and every supplied hypothesis. Unsupported hypotheses remain explicit; no clock activation or physical synchronization claim.` |

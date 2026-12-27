@@ -32,7 +32,7 @@ Keep those failures and the 10 ms warm and 15 ms concurrent budgets visible.
 
 | Surface | Reviewed status | Qualified count | Scope |
 |---|---|---:|---|
-| `fss capabilities --json` | `reference_implementation_unqualified` | `0` | The 79 implemented entries include library and fixture code. Check installed dispatch and proof for the requested mode. |
+| `fss capabilities --json` | `reference_implementation_unqualified` | `0` | The 78 implemented entries include library and fixture code. Three entries are partial, including live twin handoff. Five are unavailable. Use `fss capabilities --json --evidence ID` to locate the producer and test for an exact ID. Check installed dispatch and proof for the requested mode. |
 | `website/public/capabilities.json` | `reference_implementation_unqualified` | `0` | The captured report matches an unbound diagnostic build. Inspect build provenance separately. Replaying the night digest changes coverage receipts and the Pulse outcome. |
 | `architecture/claims.json` & `scripts/claim_proof_bundle_checker.py` | `0 / 29` promoted claims | `0` | No claim may promote without a verified on-disk proof bundle & passing `HEAD` receipt |
 | `architecture/release_qualification.json` | `unqualified` | `0` | Multi-target DSR release matrix (`linux-x86_64`, `darwin-arm64`, `windows-x86_64`) and physical hardware-tuple field qualification remain open |

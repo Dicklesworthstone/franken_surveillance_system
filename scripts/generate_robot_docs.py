@@ -31,16 +31,17 @@ import math
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 ROOT = Path(__file__).resolve().parents[1]
 
-ERR_ROBOT_DOCS_STALE = "ERR-ROBOT-DOCS-STALE-001"
-ERR_ROBOT_DOCS_MISSING = "ERR-ROBOT-DOCS-MISSING-001"
-ERR_ROBOT_DOCS_DRIFT = "ERR-ROBOT-DOCS-DRIFT-001"
-ERR_ROBOT_DOCS_CORRUPT = "ERR-ROBOT-DOCS-CORRUPT-001"
-ERR_ROBOT_DOCS_UNREGISTERED = "ERR-ROBOT-DOCS-UNREGISTERED-001"
-ERR_ROBOT_DOCS_SECRET_DETECTED = "ERR-ROBOT-DOCS-SECRET-DETECTED-001"
+# Public diagnostic identities in registries/ERRORS.md.
+ERR_ROBOT_DOCS_STALE: Final = "ERR-ROBOT-DOCS-STALE-001"
+ERR_ROBOT_DOCS_MISSING: Final = "ERR-ROBOT-DOCS-MISSING-001"
+ERR_ROBOT_DOCS_DRIFT: Final = "ERR-ROBOT-DOCS-DRIFT-001"
+ERR_ROBOT_DOCS_CORRUPT: Final = "ERR-ROBOT-DOCS-CORRUPT-001"
+ERR_ROBOT_DOCS_UNREGISTERED: Final = "ERR-ROBOT-DOCS-UNREGISTERED-001"
+ERR_ROBOT_DOCS_SECRET_DETECTED: Final = "ERR-ROBOT-DOCS-SECRET-DETECTED-001"  # ubs:ignore — public ERRORS.md identifier
 # VALID_RECOVERY_CLASSES is dynamically derived from schemas/agent_response_envelope.v1.json below
 
 
@@ -569,7 +570,10 @@ def collect_cli_discovery_endpoints(root: Path) -> dict[str, dict[str, str]]:
                     content,
                 )
                 if helper is not None:
-                    variant = re.search(r'Ok\(FssCommand::([A-Za-z0-9_]+)', helper.group(1))
+                    # One parser can return distinct variants for the index,
+                    # an individual entry and the schema bundle.
+                    for returned in re.findall(r'Ok\(FssCommand::([A-Za-z0-9_]+)', helper.group(1)):
+                        parser_match_arms.setdefault(returned, arm.group(1))
         if variant is not None:
             parser_match_arms.setdefault(variant.group(1), arm.group(1))
 
@@ -610,6 +614,15 @@ def collect_cli_discovery_endpoints(root: Path) -> dict[str, dict[str, str]]:
                 f"Missing help usage line for {cmd_word} in help_text()",
                 target="fss_cmd.rs",
             )
+        flags = set(re.findall(r"--[a-z0-9-]+", usage_line))
+        for variant_name, option in (("CapabilityEvidence", "--evidence"), ("SchemaBundle", "--schema-bundle")):
+            if (parser_match_arms.get(variant_name) != cmd_word
+                    or variant_name not in var_docs or option not in flags):
+                raise RobotDocsError(
+                    ERR_ROBOT_DOCS_CORRUPT,
+                    f"Parser or help mismatch for {cmd_word} {option}",
+                    target="fss_cmd.rs",
+                )
         cli_str = usage_line
         if "--json" not in cli_str and "--format json" not in cli_str:
             cli_str += " --json"

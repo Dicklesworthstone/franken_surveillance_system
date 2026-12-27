@@ -265,6 +265,142 @@ def _check_u3_u4_cli_schema_registry_overlap(root: Path, obstructions: list[Obst
                 )
 
 
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return fields
+
+
+def dispatched_verbs(text: str) -> dict[tuple[str, str], str]:
+    """Read the published slices, including named VerbSpec constants. Reject unfamiliar forms."""
+    text = re.sub(r"(?m)^\s*//.*$", "", text)
+    declaration = re.search(r"\bUNIFIED_DOMAINS:\s*&\[DomainSpec\]\s*=\s*&\[(.*?)\];", text, re.S)
+    if declaration is None:
+        raise ValueError("missing UNIFIED_DOMAINS")
+    listing = declaration[1]
+    bindings = re.findall(r'DomainSpec\s*\{\s*name:\s*"([\w-]+)",[^{}]*?\bverbs:\s*(\w+)', listing)
+    slices = re.findall(r"\bconst\s+(\w+):\s*&\[VerbSpec\]\s*=\s*&\[(.*?)\];", text, re.S)
+    constants = re.findall(r"\bconst\s+(\w+):\s*VerbSpec\s*=\s*(VerbSpec\s*\{.*?\});", text, re.S)
+    tables = dict(slices)
+    named = dict(constants)
+    if (not bindings or len(bindings) != listing.count("DomainSpec")
+            or len({name for name, _ in bindings}) != len(bindings)
+            or len(slices) != len(tables) or len(constants) != len(named)):
+        raise ValueError("ambiguous dispatch declarations")
+    routes: dict[tuple[str, str], str] = {}
+    for name, table in bindings:
+        body = tables.pop(table)
+        # The observer table references named constants. A declaration
+        # detached from the dispatched array must never inflate the count.
+        if not re.search(r"\bVerbSpec\s*\{", body):
+            body = "\n".join(named.pop(ref.strip()) for ref in body.split(",") if ref.strip())
+        specs = re.split(r"\bVerbSpec\s*\{", body)
+        if len(specs) < 2 or specs[0].strip():
+            raise ValueError("unclassified verb table")
+        for spec in specs[1:]:
+            domain, = re.findall(r'(?m)^\s*domain:\s*"([\w-]+)"', spec)
+            verb, = re.findall(r'(?m)^\s*verb:\s*"([\w-]+)"', spec)
+            backend, = re.findall(r"(?m)^\s*backend:\s*(?:UnifiedBackend::)?(\w+)", spec)
+            if domain != name or (domain, verb) in routes:
+                raise ValueError("verb bound twice or to the wrong domain")
+            if backend == "InProcessFusionOrCompanion":
+                kind = "hybrid"
+            elif backend in {"comp", "Companion"}:
+                kind = "delegated"
+            elif backend.startswith("InProcess"):
+                kind = "native"
+            else:
+                raise ValueError("unclassified backend")
+            routes[domain, verb] = kind
+    if tables or named:
+        raise ValueError("detached verb declarations")
+    return routes
+
+
+def dynamic_capabilities(root: Path) -> dict[str, str]:
+    routes = dispatched_verbs((root / "crates/fss-cli/src/unified/domains.rs").read_text(encoding="utf-8"))
+    domains = len({domain for domain, _ in routes})
+    backends = list(routes.values())
+    native, delegated, hybrid = (backends.count(k) for k in ("native", "delegated", "hybrid"))
+    graphs = json.loads((root / "architecture/graph_algorithms.json").read_text(encoding="utf-8"),
+                        object_pairs_hook=_unique_fields)
+    rows = graphs["algorithms"]
+    if (graphs["schema"] != "fss.algorithm_registry.v1" or not isinstance(rows, list) or not rows
+            or any(not isinstance(row["id"], str) or not row["id"]
+                   or not isinstance(row["status"], str) or not row["status"] for row in rows)
+            or len({row["id"] for row in rows}) != len(rows)):
+        raise ValueError("invalid graph inventory")
+    implemented = sum(row["status"] == "implemented" for row in rows)
+    return {
+        "graph_algorithms_implemented_unqualified:{implemented_graphs}_of_{registered_graphs}":
+            f"graph_algorithms_implemented_unqualified:{implemented}_of_{len(rows)}",
+        "unified_fss_backends:{native}_in_process_{delegated}_delegated_{hybrid}_hybrid":
+            f"unified_fss_backends:{native}_in_process_{delegated}_delegated_{hybrid}_hybrid",
+        "unified_fss_cli_grammar:{domains}_domains_{verbs}_verbs_canonical_handles":
+            f"unified_fss_cli_grammar:{domains}_domains_{len(routes)}_verbs_canonical_handles",
+    }
+
+
+# Only the closed declaration syntax is admitted. Parse every row and every
+# generated key, including the rustfmt form with a final comma. Never discard a
+# malformed declaration just because a regular expression skipped over it.
+_TRACE = (
+    r'(?P<kind>linked|fixture|unavailable)!\(\s*'
+    r'(?:(?P<entry>(?:crate|fss_\w+)::[\w:<>]+)(?:\s*=>\s*\w+)?\s*,\s*)?'
+    r'"(?P<requiredInput>[^"\\\n]+)"\s*,\s*"(?P<expectedObservation>[^"\\\n]+)"\s*,\s*'
+    r'"(?P<firstConsumer>[^"\\\n]+)"\s*,\s*"(?P<falsifier>[^"\\\n]+)"\s*,\s*'
+    r'"(?P<checkSource>(?:tests|crates)/[\w/-]+\.(?:rs|py))"\s*,?\s*\)'
+)
+_STATIC_ROW = re.compile(r'\s*\(\s*"(?P<key>[a-z0-9_:,-]+)"\s*,\s*' + _TRACE + r'\s*,?\s*\)\s*,')
+_COUNT_ROW = re.compile(
+    r'push\(\s*format!\(\s*"(?P<key>[^"]+)"\s*\)\s*,\s*CapabilityTier::Implemented\s*,\s*'
+    + _TRACE + r'\s*,?\s*\);'
+)
+_TIERS = {"Implemented": "implemented", "Partial": "partial", "NotImplemented": "not_implemented"}
+
+
+def capability_traces(source: str, generated: dict[str, str]) -> dict[str, dict[str, str | None]]:
+    """Read the actual Rust inventory. No scope here asserts execution."""
+    result: dict[str, dict[str, str | None]] = {}
+
+    def record(match: re.Match[str], tier: str, key: str) -> None:
+        fields = match.groupdict()
+        fields.pop("key")
+        kind = fields.pop("kind")
+        absent = kind == "unavailable"
+        if (key in result or absent != (tier == "not_implemented")
+                or absent != (fields["entry"] is None)):
+            raise ValueError("duplicate or incorrectly scoped declaration")
+        scope = {"linked": "library", "fixture": "fixture", "unavailable": "unavailable"}[kind]
+        result[key] = {"id": key, "tier": tier, "scope": scope, **fields}
+
+    blocks = re.findall(
+        r"for\s*\(\s*id\s*,\s*sym\s*\)\s*in\s*\[(.*?)\]\s*\{\s*"
+        r"push\(id\.to_owned\(\),\s*CapabilityTier::(\w+),\s*sym\);",
+        source, flags=re.DOTALL,
+    )
+    if sorted(tier for _, tier in blocks) != sorted(_TIERS):
+        raise ValueError("missing or repeated tier")
+    for body, tier in blocks:
+        remaining = body.strip()
+        if not remaining:
+            raise ValueError("empty tier")
+        cursor = 0
+        while cursor < len(remaining):
+            match = _STATIC_ROW.match(remaining, cursor)
+            if not match:
+                raise ValueError(f"malformed {tier} declaration at {cursor}")
+            record(match, _TIERS[tier], match["key"])
+            cursor = match.end()
+    counts = dict(generated)
+    for match in _COUNT_ROW.finditer(source):
+        record(match, "implemented", counts.pop(match["key"]))
+    if counts or len(re.findall(r"\b(?:linked|fixture|unavailable)!\(", source)) != len(result):
+        raise ValueError("missing generated key or detached declaration")
+    return result
+
+
 def _check_u5_capabilities_honesty(root: Path, obstructions: list[ObstructionWitness]) -> None:
     """Overlap U5: capabilities_witness.rs vs website/public/capabilities.json & honest qualification."""
     witness_rs = root / "crates/fss-cli/src/capabilities_witness.rs"
@@ -284,37 +420,47 @@ def _check_u5_capabilities_honesty(root: Path, obstructions: list[ObstructionWit
         )
         return
 
-    w_text = witness_rs.read_text(encoding="utf-8")
-    doc = json.loads(web_cap_json.read_text(encoding="utf-8"))
-    caps = doc.get("capabilities", {})
+    def invalid(part: str, detail: str) -> None:
+        obstructions.append(ObstructionWitness(
+            u_i="U5", u_j="U5", key=f"capabilities:invalid_{part}",
+            digest_i=sha256_text("unique classified capabilities"), digest_j=sha256_text(detail),
+            detail=detail, deterministic_remediation="Check the canonical witness, live dispatch and published tiers.",
+        ))
 
-    # Extract per-tier static capability keys declared in capabilities_witness.rs so swapping an ID
-    # across tiers (e.g., implemented <-> partial) cannot hide behind an equal set union and counts!
-    tier_blocks = re.findall(
-        r"for\s*\(\s*id\s*,\s*sym\s*\)\s*in\s*\[(.*?)\]\s*\{\s*push\([^;]*CapabilityTier::(Implemented|Partial|NotImplemented)",
-        w_text,
-        flags=re.DOTALL,
-    )
-    witness_by_tier: dict[str, set[str]] = {
-        "implemented": set(),
-        "partial": set(),
-        "not_implemented": set(),
+    try:
+        w_text = witness_rs.read_text(encoding="utf-8")
+        doc = json.loads(web_cap_json.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
+        caps = doc["capabilities"]
+        tiers = ("implemented", "partial", "not_implemented", "qualified")
+        if (set(caps) != {"schema", "version", "status", "buildProvenance", *tiers}
+                or caps["schema"] != "fss.capabilities.v1"
+                or not isinstance(doc["badge_summary"], dict)
+                or any(not isinstance(caps[tier], list) for tier in tiers)):
+            raise ValueError("unexpected fields or tiers")
+        keys = [item for tier in tiers for item in caps[tier]]
+        if (any(not isinstance(item, str) or not item for item in keys)
+                or len(set(keys)) != len(keys)):
+            raise ValueError("duplicate or malformed public capability")
+    except (KeyError, TypeError, ValueError, OSError) as error:
+        invalid("snapshot", f"Malformed public capability inventory ({type(error).__name__})")
+        return
+
+    try:
+        generated = dynamic_capabilities(root)
+    except (KeyError, TypeError, OSError, ValueError):
+        invalid("catalog", "Cannot resolve dispatched domains, backends and graph algorithms uniquely")
+        return
+    try:
+        declarations = capability_traces(w_text, generated)
+    except (KeyError, TypeError, ValueError):
+        invalid("witness", "Expected every feature once in exactly one recognized tier and scope")
+        return
+    witness_by_tier = {
+        tier: {key for key, row in declarations.items() if row["tier"] == tier}
+        for tier in _TIERS.values()
     }
-    tier_key_map = {
-        "Implemented": "implemented",
-        "Partial": "partial",
-        "NotImplemented": "not_implemented",
-    }
-    for body, rust_tier in tier_blocks:
-        ids = set(re.findall(r'\(\s*"([a-z0-9_:,-]+)"\s*,\s*"[a-zA-Z0-9_:<> ]+"\s*\)', body))
-        witness_by_tier[tier_key_map[rust_tier]].update(ids)
-    witness_static_ids = set().union(*witness_by_tier.values())
-    web_all_ids = (
-        set(caps.get("implemented", []))
-        | set(caps.get("partial", []))
-        | set(caps.get("not_implemented", []))
-        | set(caps.get("qualified", []))
-    )
+    witness_ids = set(declarations)
+    web_all_ids = set(keys)
 
     # 1. Legacy conflated h265_main10_rext must never reappear.
     if "h265_main10_rext" in web_all_ids:
@@ -330,22 +476,9 @@ def _check_u5_capabilities_honesty(root: Path, obstructions: list[ObstructionWit
             )
         )
 
-    # 2. Check witness static entries vs website capabilities PER TIER (ignoring the 3 dynamic catalog entries
-    # in `implemented`). Preserving per-tier parity catches any cross-tier swap even when union & counts match.
-    dynamic_prefixes = (
-        "graph_algorithms_implemented_unqualified:",
-        "unified_fss_backends:",
-        "unified_fss_cli_grammar:",
-    )
+    # Recompute all three generated keys. Equal totals cannot hide a tier swap.
     for tier_name, expected_ids in witness_by_tier.items():
-        if not expected_ids:
-            continue
-        raw_web_ids = set(caps.get(tier_name, []))
-        web_tier_ids = (
-            {x for x in raw_web_ids if not x.startswith(dynamic_prefixes)}
-            if tier_name == "implemented"
-            else raw_web_ids
-        )
+        web_tier_ids = set(caps[tier_name])
         if expected_ids != web_tier_ids:
             only_witness = sorted(expected_ids - web_tier_ids)
             only_web = sorted(web_tier_ids - expected_ids)
@@ -363,17 +496,16 @@ def _check_u5_capabilities_honesty(root: Path, obstructions: list[ObstructionWit
                     deterministic_remediation="Regenerate website/public/capabilities.json from compiled `fss capabilities --json`.",
                 )
             )
-    web_static_ids = {x for x in web_all_ids if not x.startswith(dynamic_prefixes)}
-    if witness_static_ids and witness_static_ids != web_static_ids:
-        only_witness = sorted(witness_static_ids - web_static_ids)
-        only_web = sorted(web_static_ids - witness_static_ids)
+    if witness_ids != web_all_ids:
+        only_witness = sorted(witness_ids - web_all_ids)
+        only_web = sorted(web_all_ids - witness_ids)
         obstructions.append(
             ObstructionWitness(
                 u_i="U5",
                 u_j="U5",
                 key="capabilities:witness_vs_website_drift",
-                digest_i=sha256_set(witness_static_ids),
-                digest_j=sha256_set(web_static_ids),
+                digest_i=sha256_set(witness_ids),
+                digest_j=sha256_set(web_all_ids),
                 detail=f"Capability drift between capabilities_witness.rs and website/public/capabilities.json (only_witness={only_witness[:5]}, only_web={only_web[:5]})",
                 deterministic_remediation="Regenerate website/public/capabilities.json from compiled `fss capabilities --json`.",
             )
@@ -382,16 +514,18 @@ def _check_u5_capabilities_honesty(root: Path, obstructions: list[ObstructionWit
     # 3. Badge summary & honesty invariant: no inflated qualified claims without verified proof_receipts.
     badge = doc.get("badge_summary", {})
     qualified = caps.get("qualified", [])
-    proof_receipts = doc.get("proof_receipts", {})
-    if qualified and not proof_receipts:
+    # No verified receipt input exists in the CLI producer. A URL or a digest
+    # in the mirror cannot confer a stronger status.
+    if (qualified or caps["status"] != "reference_implementation_unqualified"
+            or badge.get("status") != caps["status"]):
         obstructions.append(
             ObstructionWitness(
                 u_i="U5",
                 u_j="U6",
                 key="capabilities:unbacked_qualified_promotion",
                 digest_i=sha256_set(qualified),
-                digest_j=sha256_text("empty_proof_receipts"),
-                detail="Non-empty `qualified` array without retained verified `proof_receipts`",
+                digest_j=sha256_text("no_verified_receipt_input"),
+                detail="Public status exceeds the current unqualified producer",
                 deterministic_remediation="Keep qualified=[] until clean-HEAD qualification receipts are retained.",
             )
         )

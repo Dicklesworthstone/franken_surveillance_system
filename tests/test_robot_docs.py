@@ -1675,6 +1675,22 @@ class RobotDocsContractTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, ERR_ROBOT_DOCS_CORRUPT)
         self.assertIn("Missing CLI discovery endpoints", ctx.exception.message)
 
+    def test_all_capabilities_variants_must_come_from_same_parser(self) -> None:
+        cmd_file = self.fake_root / "crates/fss-cli/src/fss_cmd.rs"
+        original = cmd_file.read_text(encoding="utf-8")
+        _, document = generate_docs(self.fake_root)
+        self.assertEqual(json.loads(document)["discovery"]["capabilities"]["cli"],
+                         "fss capabilities --json [--evidence <id> | --schema-bundle]")
+        for variant in ("Capabilities", "CapabilityEvidence", "SchemaBundle"):
+            with self.subTest(variant=variant):
+                needle = f"Ok(FssCommand::{variant}"
+                self.assertIn(needle, original)
+                cmd_file.write_text(original.replace(needle, "Ok(FssCommand::Other", 1),
+                                    encoding="utf-8")
+                with self.assertRaises(RobotDocsError) as error:
+                    generate_docs(self.fake_root)
+                self.assertEqual(error.exception.code, ERR_ROBOT_DOCS_CORRUPT)
+
     def test_delegated_doctor_does_not_consume_next_command(self) -> None:
         """A helper-backed command remains distinct from its adjacent status arm."""
         fss_cmd_file = self.fake_root / "crates/fss-cli/src/fss_cmd.rs"
@@ -1909,7 +1925,7 @@ class RobotDocsContractTests(unittest.TestCase):
         cmd_file = self.fake_root / "crates/fss-cli/src/fss_cmd.rs"
         orig = cmd_file.read_text(encoding="utf-8")
         help_cases = [
-            ("capabilities", r"  fss capabilities --json [--schema-bundle]\n"),
+            ("capabilities", r"  fss capabilities --json [--evidence <id> | --schema-bundle]\n"),
             ("doctor", rf"  {DOCTOR_USAGE}\n"),
             ("status", rf"  {STATUS_USAGE}\n"),
             ("negative_evidence", r"  fss negative-evidence <init|list|verify|append> [--path <file>] [--json]\n"),
@@ -1960,9 +1976,9 @@ class RobotDocsContractTests(unittest.TestCase):
         """fss-77my8: Removing status parser match arm raises ERR-ROBOT-DOCS-CORRUPT-001 (kills S6)."""
         cmd_file = self.fake_root / "crates/fss-cli/src/fss_cmd.rs"
         orig = cmd_file.read_text(encoding="utf-8")
-        token = "FssCommand::Status"
-        self.assertIn(token, orig)
-        cmd_file.write_text(orig.replace(token, "FssCommand::Status_Missing", 1), encoding="utf-8")
+        status_variant = "FssCommand::Status"
+        self.assertIn(status_variant, orig)
+        cmd_file.write_text(orig.replace(status_variant, "FssCommand::Status_Missing", 1), encoding="utf-8")
         with self.assertRaises(RobotDocsError) as ctx:
             generate_docs(self.fake_root)
         self.assertEqual(ctx.exception.code, ERR_ROBOT_DOCS_CORRUPT)

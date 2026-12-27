@@ -17,7 +17,8 @@ use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use fss_cli::capabilities_witness::{
-    QualificationReceiptCandidate, evaluate_qualified_capabilities, render_capabilities_json,
+    QualificationBlocker, QualificationReceiptCandidate, evaluate_qualified_capabilities,
+    qualification_blocker, render_capabilities_json,
 };
 use fss_cli::fss_cmd;
 use fss_codec_h265::color_provenance::{
@@ -265,6 +266,62 @@ fn case_3_forged_or_stale_qualification_receipt_cannot_promote_capabilities() ->
         evaluate_qualified_capabilities(&dirty_prov, &entries, Some(&matching_tree_receipt))
             .is_empty()
     );
+    // This tree really matches. There is still no retained receipt, target
+    // closure or independent verification behind the supplied digest.
+    assert_eq!(
+        clean_prov.git_tree_sha256.as_ref(),
+        Some(&matching_tree_receipt.git_tree_sha256)
+    );
+    assert!(
+        evaluate_qualified_capabilities(&clean_prov, &entries, Some(&matching_tree_receipt))
+            .is_empty(),
+        "a claim about a digest cannot promote a feature"
+    );
+    let rendered = render_capabilities_json(
+        "0.0.1",
+        15,
+        70,
+        36,
+        32,
+        2,
+        36,
+        36,
+        &clean_prov,
+        Some(&matching_tree_receipt),
+    );
+    assert_eq!(rendered, json_stale);
+    assert_eq!(
+        qualification_blocker(&clean_prov, &entries, None),
+        QualificationBlocker::NoCandidate
+    );
+    assert_eq!(
+        qualification_blocker(&clean_prov, &entries, Some(&stale_receipt)),
+        QualificationBlocker::SourceMismatch
+    );
+    let check = |candidate: &QualificationReceiptCandidate| {
+        qualification_blocker(&clean_prov, &entries, Some(candidate))
+    };
+    assert_eq!(
+        check(&matching_tree_receipt),
+        QualificationBlocker::UnverifiedReceipt
+    );
+    for digit in ["z", "0", "A"] {
+        let mut malformed = matching_tree_receipt.clone();
+        malformed.receipt_sha256 = format!("sha256:{}", digit.repeat(64));
+        assert_eq!(check(&malformed), QualificationBlocker::InvalidDigest);
+    }
+    for extra in [
+        matching_tree_receipt.attested_capabilities[0].as_str(),
+        "not_a_feature",
+        "property_reconstruction",
+        "cross_camera_association:caller_supplied_ground_plane",
+        "live_twin_handoff_and_obj_glb_bridge",
+    ] {
+        let mut mixed = matching_tree_receipt.clone();
+        mixed.attested_capabilities.push(extra.to_owned());
+        assert_eq!(check(&mixed), QualificationBlocker::InvalidFeatureSet);
+        assert!(evaluate_qualified_capabilities(&clean_prov, &entries, Some(&mixed)).is_empty());
+    }
 
     let cap_sha = ContentDigest::sha256(json_stale.as_bytes()).to_string();
     logger.log(

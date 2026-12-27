@@ -124,7 +124,7 @@
   ],
   "discovery": {
     "capabilities": {
-      "cli": "fss capabilities --json [--schema-bundle]",
+      "cli": "fss capabilities --json [--evidence <id> | --schema-bundle]",
       "description": "Report capabilities in JSON format."
     },
     "doctor": {
@@ -5108,6 +5108,13 @@
       "file": "CLI output",
       "id": "SCHEMA-CAPABILITIES-001",
       "schema": "fss.capabilities.v1"
+    },
+    {
+      "authority": "exact capability lookup",
+      "compatibilityRule": "The same binary supplies one declared tier, entry, expected observation, consumer, falsifier and check. This lookup attests no execution or operating availability. Qualified and grantsAuthority stay false, observedScopes stays empty. A new schema is required for observations or grants.",
+      "file": "schemas/capability_evidence.v1.json",
+      "id": "SCHEMA-CAPABILITY-EVIDENCE-001",
+      "schema": "fss.capability_evidence.v1"
     },
     {
       "authority": "authority/diagnostic",

@@ -179,9 +179,9 @@ pub const TOP_LEVEL_HELP_SPECS: &[TopLevelHelpSpec] = &[
     TopLevelHelpSpec {
         command: "capabilities",
         subverb: None,
-        usage: "fss capabilities --json [--help]",
+        usage: "fss capabilities --json [--evidence <id> | --schema-bundle] [--help]",
         summary: "Report disjoint implemented, partial, and unimplemented capabilities as JSON",
-        details: "OPTIONS:\n  --json                   Required machine-readable capabilities JSON output\n  --help, -h               Print this help and exit 0",
+        details: "OPTIONS:\n  --json                   Required machine-readable capabilities JSON output\n  --evidence <id>          Show one exact catalog entry, its limits and the test to run\n  --schema-bundle          Export this binary's schemas for offline validation\n  --help, -h               Print this help and exit 0",
     },
     TopLevelHelpSpec {
         command: "version",
