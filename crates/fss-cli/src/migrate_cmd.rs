@@ -18,8 +18,8 @@ use fss_reference::migration::{
 };
 use fss_reference::{ADP_REPLAY_ROW_ID, ReplayCx};
 
-use crate::agent_json::{object, string};
 use crate::error::{CliError, ExitIdentity};
+use crate::orient_cmd::{ExecutionDiagnostic, Recovery};
 use crate::token::ArgToken;
 
 /// Parsed options for `fss migrate`.
@@ -310,7 +310,9 @@ pub(crate) fn execute_migrate_with_control(
     control: &crate::RequestControl<'_>,
 ) -> (String, ExitIdentity) {
     let mut request = MigrationRequest::new(&args.from, &args.to);
+    let mut destination_reserved = false;
     let mut progress_sink = |event: fss_reference::migration::MigrationProgressEvent| {
+        destination_reserved |= event.stage == "reserve_destination";
         if args.progress_jsonl {
             let mut stderr = io::stderr().lock();
             let _ = writeln!(stderr, "{}", event.to_jsonl());
@@ -366,11 +368,15 @@ pub(crate) fn execute_migrate_with_control(
                 (human, ExitIdentity::SUCCESS)
             }
         }
-        Err(error) => render_migration_failure(args, &error),
+        Err(error) => render_migration_failure(args, &error, destination_reserved),
     }
 }
 
-fn render_migration_failure(args: &MigrateArgs, error: &MigrationError) -> (String, ExitIdentity) {
+fn render_migration_failure(
+    args: &MigrateArgs,
+    error: &MigrationError,
+    destination_reserved: bool,
+) -> (String, ExitIdentity) {
     let exit_id = match error {
         MigrationError::NotADeployment { .. } => ExitIdentity::DOCTOR_NOT_A_DEPLOYMENT,
         _ => ExitIdentity::RUNTIME_FAILURE,
@@ -399,24 +405,17 @@ fn render_migration_failure(args: &MigrateArgs, error: &MigrationError) -> (Stri
             MigrationError::VerificationFailed { .. } => "the migrated copy did not verify",
             MigrationError::Io { operation, .. } => operation,
         };
-        let json = object(&[
-            ("schema", string("fss.cli_diagnostic.v1")),
-            ("phase", string("execution")),
-            ("binary", string("fss")),
-            ("command", string("migrate")),
-            ("argument_index", "null".to_owned()),
-            ("redacted_input", string("[redacted]")),
-            ("error_id", string(error_id)),
-            ("exit_id", string(exit_id.identifier)),
-            ("exit_code", exit_id.code.to_string()),
-            ("reason", string(reason)),
-            ("repair", string(repair)),
-            ("contract_basis", string("fss/1")),
-            ("effect_started", "false".to_owned()),
-            ("retryable", "false".to_owned()),
-            ("recovery_class", string("operator_action_required")),
-        ]);
-        (json, exit_id)
+        let diagnostic = ExecutionDiagnostic::new("migrate", error_id, exit_id);
+        if destination_reserved {
+            diagnostic.recovery(Recovery::WriteStarted).refusal(
+                reason,
+                &format!(
+                    "Keep the destination offline and verify its state before any retry. {repair}"
+                ),
+            )
+        } else {
+            diagnostic.refusal(reason, repair)
+        }
     } else {
         let human = format!(
             "fss: error[{error_id}]: {error}\n  exit identity: {} (code {})\n  repair: {repair}",
@@ -429,7 +428,7 @@ fn render_migration_failure(args: &MigrateArgs, error: &MigrationError) -> (Stri
 const fn migration_repair_guidance(error: &MigrationError) -> &'static str {
     match error {
         MigrationError::DestinationExists { .. } => {
-            "choose a brand-new, non-existent `--to <new-v2-root>` path; existing directories are never overwritten"
+            "choose a new destination with `--to <new-v2-root>`. Existing directories are never overwritten"
         }
         MigrationError::SourceNotClean { .. } => {
             "inspect the v1 root with `fss doctor --json --root <v1-root>` and complete any required recovery before migrating"

@@ -1407,6 +1407,11 @@
       "id": "ERR-EVIDENCE-DELETED-001"
     },
     {
+      "description": "evidence export could not assemble or publish the bundle",
+      "guidance": "check the indicated stage. Once writes have begun, preserve and reconcile partial output before using a fresh destination",
+      "id": "ERR-EVIDENCE-EXPORT-001"
+    },
+    {
       "description": "canonical root references unavailable required evidence",
       "guidance": "repair; no adjudication requiring it",
       "id": "ERR-EVIDENCE-MISSING-001"
@@ -2040,6 +2045,16 @@
       "description": "evidence batch committed durably but optional checkpoint maintenance failed; exact commit receipt retained",
       "guidance": "repair checkpoint storage and retry `force_checkpoint`; do not submit the committed batch as new evidence",
       "id": "ERR-LEDGER-STORAGE-CHECKPOINT-001"
+    },
+    {
+      "description": "the requested memory append could not be confirmed",
+      "guidance": "reconcile the journal and requested memory ID before any retry",
+      "id": "ERR-MEMORY-APPEND-001"
+    },
+    {
+      "description": "operational memory journal read or decoding failed",
+      "guidance": "check read access and journal integrity. Preserve the original",
+      "id": "ERR-MEMORY-READ-001"
     },
     {
       "description": "mixed or stale model/index generation",
@@ -3080,6 +3095,11 @@
       "description": "input durable schema version unsupported",
       "guidance": "migrate with registered path or reject",
       "id": "ERR-SCHEMA-UNSUPPORTED-001"
+    },
+    {
+      "description": "search could not read the deployment snapshot",
+      "guidance": "verify the source deployment and read access",
+      "id": "ERR-SEARCH-UNREADABLE-001"
     },
     {
       "description": "secret handle cannot be resolved",

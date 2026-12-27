@@ -77,13 +77,16 @@ class HistoricalMigration(unittest.TestCase):
         if refused:
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(answer["error_id"], "ERR-MIGRATION-SOURCE-NOT-CLEAN-001")
-            self.assertIn("backup plan", answer["repair"])
+            self.assertIn("backup plan", answer["recovery_hint"])
+            self.assertTrue(answer["detail"])
+            self.assertEqual(answer["correlation_id"], "corr-fss-" + answer["error_id"])
+            self.assertEqual(answer["proof_handle"], "fss://proof/cli/migrate-refusal")
             self.assertFalse(answer["effect_started"])
             self.assertFalse(answer["retryable"])
             self.assertFalse(dest.exists())
             self.assertNotIn(os.fsencode(source), result.stdout)
         else:
-            self.assertEqual(result.returncode, 0, answer.get("reason"))
+            self.assertEqual(result.returncode, 0, answer.get("detail"))
             self.assertTrue(answer["semantic_equivalence_verified"])
             self.assertEqual(json.loads((dest / "migration_receipt.json").read_bytes()), answer)
         return answer

@@ -600,6 +600,10 @@ operation states rather than generic errors.
 | `ERR-SOURCE-EVIDENCE-UNSUPPORTED-VERSION-001` | unsupported source evidence binary wire format version | encode with current supported format version |
 | `ERR-DOCTOR-ATTENTION-REQUIRED-001` | doctor inspection detected deployment conditions requiring attention | inspect doctor report and follow next affordance |
 | `ERR-DOCTOR-NOT-A-DEPLOYMENT-001` | target directory is not a recognized reference deployment root | provide a valid reference deployment root |
+| `ERR-SEARCH-UNREADABLE-001` | search could not read the deployment snapshot | verify the source deployment and read access |
+| `ERR-EVIDENCE-EXPORT-001` | evidence export could not assemble or publish the bundle | check the indicated stage. Once writes have begun, preserve and reconcile partial output before using a fresh destination |
+| `ERR-MEMORY-READ-001` | operational memory journal read or decoding failed | check read access and journal integrity. Preserve the original |
+| `ERR-MEMORY-APPEND-001` | the requested memory append could not be confirmed | reconcile the journal and requested memory ID before any retry |
 | `ERR-STATUS-UNREADABLE-001` | `fss status --root`: a required status input (`LAYOUT`, a journal, a capsule metadata object, or the agent handoff publication directory) cannot be read; no inventory is printed | restore read access to the deployment root, then rerun the read-only status |
 | `ERR-STATUS-CORRUPT-001` | `fss status --root`: committed history, a capsule metadata object, a capsule identity, or a published agent handoff (tampered, broken, mis-slotted, or foreign to the site lineage) failed verification; no inventory is printed | run `fss doctor --json --root <dir>` and follow its recovery affordances; never repair through status |
 | `ERR-STATUS-OVER-BUDGET-001` | `fss status --root`: a journal, object, stream, capsule, metadata, handoff, or output bound was exceeded; the read is refused and no count is ever a total from a partial replay | raise `--max-journal-bytes` within its ceiling or inspect a narrower root; never retry unchanged |

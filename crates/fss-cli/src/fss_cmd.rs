@@ -1192,40 +1192,11 @@ fn execute_fss_with_clock_and_control(
                 && let Err(reason) =
                     crate::compact_envelope::verify_site_filter(Some(expected_site), actual_site)
             {
-                let exit = ExitIdentity::AGENT_REFUSED;
-                let error_id = crate::session_cmd::ERR_OP_REQUEST_REFUSED;
-                let input = crate::redact::redact_value_or_digest(expected_site);
-                let err_json = crate::json_output::object(&[
-                    (
-                        "schema",
-                        crate::json_output::string("fss.cli_diagnostic.v1"),
-                    ),
-                    ("phase", crate::json_output::string("execution")),
-                    ("binary", crate::json_output::string("fss")),
-                    ("command", crate::json_output::string("doctor")),
-                    ("argument_index", "null".to_owned()),
-                    ("redacted_input", crate::json_output::string(&input)),
-                    ("error_id", crate::json_output::string(error_id)),
-                    ("exit_id", crate::json_output::string(exit.identifier)),
-                    ("exit_code", exit.code.to_string()),
-                    ("reason", crate::json_output::string(&reason)),
-                    ("contract_basis", crate::json_output::string("fss/1")),
-                    ("effect_started", "false".to_owned()),
-                    ("retryable", "false".to_owned()),
-                    (
-                        "recovery_class",
-                        crate::json_output::string("never_unchanged"),
-                    ),
-                    (
-                        "correlation_id",
-                        crate::json_output::string(&format!("corr-fss-{error_id}")),
-                    ),
-                    (
-                        "proof_handle",
-                        crate::json_output::string("fss://proof/cli/doctor-site-refusal"),
-                    ),
-                ]);
-                return (err_json, exit);
+                return crate::orient_cmd::ExecutionDiagnostic::wrong_site(
+                    "doctor",
+                    expected_site,
+                    &reason,
+                );
             }
             if agent
                 && matches!(

@@ -36,6 +36,7 @@ use fss_search::memory_non_authority::scan_memory_for_authority_injection;
 
 use crate::error::{CliError, ExitIdentity};
 use crate::json_output::{array, object, string};
+use crate::orient_cmd::{ExecutionDiagnostic, Recovery};
 use crate::token::ArgToken;
 
 /// Default capability required to search non-redacted committed events.
@@ -773,14 +774,16 @@ pub fn parse_memory_args(tokens: &[ArgToken]) -> Result<MemoryCommand, CliError>
 pub fn execute_search(args: &SearchCmdArgs) -> (String, ExitIdentity) {
     let snapshot = match read_deployment(&args.root, &OrientLimits::default()) {
         Ok(s) => s,
-        Err(e) => {
-            let err = object(&[
-                ("schema", string("fss.cli_diagnostic.v1")),
-                ("command", string("search")),
-                ("error_id", string("ERR-SEARCH-UNREADABLE-001")),
-                ("reason", string(&e.to_string())),
-            ]);
-            return (err, ExitIdentity::RUNTIME_FAILURE);
+        Err(_) => {
+            return ExecutionDiagnostic::new(
+                "search",
+                "ERR-SEARCH-UNREADABLE-001",
+                ExitIdentity::RUNTIME_FAILURE,
+            )
+            .refusal(
+                "Search could not read the deployment snapshot.",
+                "Verify the root with fss doctor and check read access before searching again.",
+            );
         }
     };
 
@@ -942,6 +945,25 @@ pub fn execute_search(args: &SearchCmdArgs) -> (String, ExitIdentity) {
     (out, ExitIdentity::SUCCESS)
 }
 
+fn memory_read_refusal() -> (String, ExitIdentity) {
+    ExecutionDiagnostic::new(
+        "memory",
+        "ERR-MEMORY-READ-001",
+        ExitIdentity::RUNTIME_FAILURE,
+    )
+    .refusal(
+        "The operational memory journal could not be read or decoded.",
+        "Check read access and verify the complete journal. Preserve the original.",
+    )
+}
+
+fn memory_append_refusal() -> (String, ExitIdentity) {
+    ExecutionDiagnostic::new("memory", "ERR-MEMORY-APPEND-001", ExitIdentity::RUNTIME_FAILURE)
+        .recovery(Recovery::WriteStarted)
+        .refusal("Could not confirm the memory journal append.",
+                 "Check the journal and the requested memory ID for partial or duplicate records before any retry.")
+}
+
 /// Executes `fss memory <store|query|invert|reconcile>`.
 #[must_use]
 pub fn execute_memory(cmd: &MemoryCommand) -> (String, ExitIdentity) {
@@ -985,15 +1007,8 @@ pub fn execute_memory(cmd: &MemoryCommand) -> (String, ExitIdentity) {
                     ExitIdentity::AGENT_REFUSED,
                 );
             }
-            if let Err(err) = append_memory_note(root, &note) {
-                return (
-                    object(&[
-                        ("schema", string("fss.cli_diagnostic.v1")),
-                        ("command", string("memory")),
-                        ("reason", string(&err)),
-                    ]),
-                    ExitIdentity::RUNTIME_FAILURE,
-                );
+            if append_memory_note(root, &note).is_err() {
+                return memory_append_refusal();
             }
             let out = object(&[
                 ("format", string("fss-operational-memory/v1")),
@@ -1013,16 +1028,7 @@ pub fn execute_memory(cmd: &MemoryCommand) -> (String, ExitIdentity) {
         } => {
             let notes = match load_memory_notes(root) {
                 Ok(n) => n,
-                Err(err) => {
-                    return (
-                        object(&[
-                            ("schema", string("fss.cli_diagnostic.v1")),
-                            ("command", string("memory")),
-                            ("reason", string(&err)),
-                        ]),
-                        ExitIdentity::RUNTIME_FAILURE,
-                    );
-                }
+                Err(_) => return memory_read_refusal(),
             };
             let rows: Vec<String> = notes
                 .iter()
@@ -1063,16 +1069,7 @@ pub fn execute_memory(cmd: &MemoryCommand) -> (String, ExitIdentity) {
         } => {
             let notes = match load_memory_notes(root) {
                 Ok(n) => n,
-                Err(err) => {
-                    return (
-                        object(&[
-                            ("schema", string("fss.cli_diagnostic.v1")),
-                            ("command", string("memory")),
-                            ("reason", string(&err)),
-                        ]),
-                        ExitIdentity::RUNTIME_FAILURE,
-                    );
-                }
+                Err(_) => return memory_read_refusal(),
             };
             let Some(mut target) = notes.into_iter().find(|n| n.memory_id == *memory_id) else {
                 return (
@@ -1086,15 +1083,8 @@ pub fn execute_memory(cmd: &MemoryCommand) -> (String, ExitIdentity) {
             };
             target.inverted_antipattern = true;
             target.inversion_reason = Some(reason.clone());
-            if let Err(err) = append_memory_note(root, &target) {
-                return (
-                    object(&[
-                        ("schema", string("fss.cli_diagnostic.v1")),
-                        ("command", string("memory")),
-                        ("reason", string(&err)),
-                    ]),
-                    ExitIdentity::RUNTIME_FAILURE,
-                );
+            if append_memory_note(root, &target).is_err() {
+                return memory_append_refusal();
             }
             let out = object(&[
                 ("format", string("fss-operational-memory/v1")),
@@ -1113,16 +1103,7 @@ pub fn execute_memory(cmd: &MemoryCommand) -> (String, ExitIdentity) {
         } => {
             let notes = match load_memory_notes(root) {
                 Ok(n) => n,
-                Err(err) => {
-                    return (
-                        object(&[
-                            ("schema", string("fss.cli_diagnostic.v1")),
-                            ("command", string("memory")),
-                            ("reason", string(&err)),
-                        ]),
-                        ExitIdentity::RUNTIME_FAILURE,
-                    );
-                }
+                Err(_) => return memory_read_refusal(),
             };
             let verdicts: Vec<String> = notes
                 .iter()

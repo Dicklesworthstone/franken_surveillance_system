@@ -407,10 +407,20 @@ fn migrate_inner(
         v1_ledger.snapshot.anchor.commit_sequence,
         v1_ledger.last_root.to_text(),
     );
-    write_new_file_fsynced(&sentinel_path, sentinel_body.as_bytes())?;
-    sync_dir(&dest_root)?;
-    if let Some(parent) = dest_root.parent() {
-        sync_dir(parent)?;
+    // Preserve the durable reservation milestone. If marker I/O fails,
+    // creation has still happened and callers must reconcile the new root.
+    let reservation = write_new_file_fsynced(&sentinel_path, sentinel_body.as_bytes())
+        .and_then(|()| sync_dir(&dest_root))
+        .and_then(|()| dest_root.parent().map_or(Ok(()), sync_dir));
+    if let Err(error) = reservation {
+        progress(MigrationProgressEvent {
+            stage: "reserve_destination",
+            detail: "destination created but its incomplete marker could not be confirmed"
+                .to_owned(),
+            completed: 0,
+            total: 1,
+        });
+        return Err(error);
     }
 
     progress(MigrationProgressEvent {

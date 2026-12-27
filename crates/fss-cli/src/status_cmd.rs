@@ -33,8 +33,8 @@ use fss_reference::doctor::writer_state_name;
 
 use crate::agent_json::{array, object, optional_string, string, strings};
 use crate::error::{CliError, ERR_DOCTOR_NOT_A_DEPLOYMENT, ExitIdentity};
+use crate::orient_cmd::{ExecutionDiagnostic, Recovery};
 use crate::orient_cmd::{collect_options, take};
-use crate::redact::redact_value_or_digest;
 use crate::token::ArgToken;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -178,32 +178,11 @@ pub fn execute_status_with(
                 args.site.as_deref(),
                 &status.snapshot.anchor.site_lineage,
             ) {
-                let exit = ExitIdentity::AGENT_REFUSED;
-                let error_id = crate::session_cmd::ERR_OP_REQUEST_REFUSED;
-                let input = redact_value_or_digest(args.site.as_deref().unwrap_or(""));
-                let err_json = object(&[
-                    ("schema", string("fss.cli_diagnostic.v1")),
-                    ("phase", string("execution")),
-                    ("binary", string("fss")),
-                    ("command", string("status")),
-                    ("argument_index", "null".to_owned()),
-                    ("redacted_input", string(&input)),
-                    ("error_id", string(error_id)),
-                    ("exit_id", string(exit.identifier)),
-                    ("exit_code", exit.code.to_string()),
-                    ("reason", string(&reason)),
-                    ("contract_basis", string("fss/1")),
-                    ("effect_started", "false".to_owned()),
-                    ("partial_totals", "false".to_owned()),
-                    ("retryable", "false".to_owned()),
-                    ("recovery_class", string("never_unchanged")),
-                    ("correlation_id", string(&format!("corr-fss-{error_id}"))),
-                    (
-                        "proof_handle",
-                        string("fss://proof/cli/status-site-refusal"),
-                    ),
-                ]);
-                return (err_json, exit);
+                return crate::orient_cmd::ExecutionDiagnostic::wrong_site(
+                    "status",
+                    args.site.as_deref().unwrap_or(""),
+                    &reason,
+                );
             }
             let rendered = render_status(&status, &limits, max_output_bytes);
             if let Err(error) = checkpoint() {
@@ -236,31 +215,15 @@ pub const fn refusal_identity(error: StatusError) -> (&'static str, ExitIdentity
 
 fn refusal(root: &Path, error: StatusError) -> (String, ExitIdentity) {
     let (error_id, exit) = refusal_identity(error);
-    let (retryable, recovery) = match error {
-        StatusError::Changed => (true, "safe_read_retry"),
-        StatusError::OverBudget => (false, "never_unchanged"),
-        _ => (false, "operator_action_required"),
+    let recovery = match error {
+        StatusError::Changed => Recovery::SafeReadRetry,
+        StatusError::OverBudget => Recovery::NeverUnchanged,
+        _ => Recovery::Operator,
     };
-    let input = redact_value_or_digest(&root.to_string_lossy());
-    let rendered = object(&[
-        ("schema", string("fss.cli_diagnostic.v1")),
-        ("phase", string("execution")),
-        ("binary", string("fss")),
-        ("command", string("status")),
-        ("argument_index", "null".to_owned()),
-        ("redacted_input", string(&input)),
-        ("error_id", string(error_id)),
-        ("exit_id", string(exit.identifier)),
-        ("exit_code", exit.code.to_string()),
-        ("reason", string(&error.to_string())),
-        ("contract_basis", string("fss/1")),
-        ("effect_started", "false".to_owned()),
-        ("partial_totals", "false".to_owned()),
-        ("retryable", retryable.to_string()),
-        ("recovery_class", string(recovery)),
-        ("correlation_id", string(&format!("corr-fss-{error_id}"))),
-        ("proof_handle", string("fss://proof/cli/status-refusal")),
-    ]);
+    let detail = format!("{}. No partial totals returned.", error);
+    let rendered = ExecutionDiagnostic::new("status", error_id, exit)
+        .recovery(recovery)
+        .render(&root.to_string_lossy(), Some(&detail), None);
     (rendered, exit)
 }
 

@@ -41,26 +41,106 @@ pub(crate) fn execution_diagnostic_with_detail(
     detail: Option<&str>,
     recovery_hint: Option<&str>,
 ) -> String {
-    let input = redact_value_or_digest(&root.to_string_lossy());
-    let mut extras = String::new();
-    if let Some(raw_detail) = detail.filter(|text| !text.trim().is_empty()) {
-        let sanitized = sanitize_diagnostic_text(raw_detail);
-        extras.push_str(",\"detail\":\"");
-        extras.push_str(&escape_json_str(&sanitized));
-        extras.push('"');
-    }
-    if let Some(raw_hint) = recovery_hint.filter(|text| !text.trim().is_empty()) {
-        let sanitized = sanitize_diagnostic_text(raw_hint);
-        extras.push_str(",\"recovery_hint\":\"");
-        extras.push_str(&escape_json_str(&sanitized));
-        extras.push('"');
-    }
-    format!(
-        "{{\"schema\":\"fss.cli_diagnostic.v1\",\"phase\":\"execution\",\"binary\":\"fss\",\"command\":\"{command}\",\"argument_index\":null,\"redacted_input\":\"{}\",\"error_id\":\"{error_id}\",\"exit_id\":\"{}\",\"exit_code\":{},\"contract_basis\":\"fss/1\",\"effect_started\":false,\"retryable\":false,\"recovery_class\":\"operator_action_required\",\"correlation_id\":\"corr-fss-{error_id}\",\"proof_handle\":\"fss://proof/cli/{command}-refusal\"{extras}}}",
-        escape_json_str(&input),
-        exit.identifier,
-        exit.code
+    ExecutionDiagnostic::new(command, error_id, exit).render(
+        &root.to_string_lossy(),
+        detail,
+        recovery_hint,
     )
+}
+
+/// Keep the action state and retry advice together. Once a requested write has
+/// begun, a failed operation can have durable output and must be reconciled.
+#[derive(Clone, Copy)]
+pub(crate) enum Recovery {
+    Operator,
+    NeverUnchanged,
+    SafeReadRetry,
+    WriteStarted,
+}
+
+/// One closed execution diagnostic for refusals before a typed answer is available.
+pub(crate) struct ExecutionDiagnostic<'a> {
+    command: &'a str,
+    error_id: &'a str,
+    exit: ExitIdentity,
+    recovery: Recovery,
+    site_filter: bool,
+}
+
+impl<'a> ExecutionDiagnostic<'a> {
+    pub(crate) const fn new(command: &'a str, error_id: &'a str, exit: ExitIdentity) -> Self {
+        Self {
+            command,
+            error_id,
+            exit,
+            recovery: Recovery::Operator,
+            site_filter: false,
+        }
+    }
+
+    pub(crate) const fn recovery(mut self, recovery: Recovery) -> Self {
+        self.recovery = recovery;
+        self
+    }
+
+    pub(crate) fn wrong_site(command: &'a str, site: &str, reason: &str) -> (String, ExitIdentity) {
+        let mut diagnostic = Self::new(
+            command,
+            crate::session_cmd::ERR_OP_REQUEST_REFUSED,
+            ExitIdentity::AGENT_REFUSED,
+        )
+        .recovery(Recovery::NeverUnchanged);
+        diagnostic.site_filter = true;
+        (diagnostic.render(site, Some(reason), None), diagnostic.exit)
+    }
+
+    pub(crate) fn refusal(self, detail: &str, hint: &str) -> (String, ExitIdentity) {
+        (
+            self.render("[redacted]", Some(detail), Some(hint)),
+            self.exit,
+        )
+    }
+
+    pub(crate) fn render(&self, input: &str, detail: Option<&str>, hint: Option<&str>) -> String {
+        let (effect_started, retryable, recovery_class) = match self.recovery {
+            Recovery::Operator => (false, false, "operator_action_required"),
+            Recovery::NeverUnchanged => (false, false, "never_unchanged"),
+            Recovery::SafeReadRetry => (false, true, "safe_read_retry"),
+            Recovery::WriteStarted => (true, false, "reconciliation_required"),
+        };
+        let mut extras = String::new();
+        for (key, value) in [("detail", detail), ("recovery_hint", hint)] {
+            if let Some(text) = value.filter(|text| !text.trim().is_empty()) {
+                extras.push_str(",\"");
+                extras.push_str(key);
+                extras.push_str("\":\"");
+                extras.push_str(&escape_json_str(&sanitize_diagnostic_text(text)));
+                extras.push('"');
+            }
+        }
+        let command = escape_json_str(self.command);
+        let error_id = escape_json_str(self.error_id);
+        let suffix = if self.site_filter { "-site" } else { "" };
+        format!(
+            concat!(
+                r#"{{"schema":"fss.cli_diagnostic.v1","phase":"execution","binary":"fss","command":"{command}","#,
+                r#""argument_index":null,"redacted_input":"{input}","error_id":"{error_id}","exit_id":"{exit_id}","#,
+                r#""exit_code":{code},"contract_basis":"fss/1","effect_started":{effect_started},"retryable":{retryable},"#,
+                r#""recovery_class":"{recovery_class}","correlation_id":"corr-fss-{error_id}","#,
+                r#""proof_handle":"fss://proof/cli/{command}{suffix}-refusal"{extras}}}"#,
+            ),
+            command = command,
+            input = escape_json_str(&redact_value_or_digest(input)),
+            error_id = error_id,
+            exit_id = self.exit.identifier,
+            code = self.exit.code,
+            effect_started = effect_started,
+            retryable = retryable,
+            recovery_class = recovery_class,
+            suffix = suffix,
+            extras = extras,
+        )
+    }
 }
 
 pub(super) fn sanitize_diagnostic_text(raw: &str) -> String {

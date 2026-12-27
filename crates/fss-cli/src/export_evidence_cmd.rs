@@ -22,6 +22,7 @@ use fss_reference::site::ed25519::ed25519_verify;
 
 use crate::error::{CliError, ExitIdentity};
 use crate::json_output::{array, object, string, strings};
+use crate::orient_cmd::{ExecutionDiagnostic, Recovery};
 use crate::token::ArgToken;
 
 /// Bundle format identifier (internal bundle format tag; not a public `fss.*.vN` schema ID).
@@ -446,7 +447,8 @@ pub fn execute_export_evidence(cmd: &ExportEvidenceCommand) -> (String, ExitIden
 
 fn execute_export(args: &ExportEvidenceArgs) -> (String, ExitIdentity) {
     let started = Instant::now();
-    match export_bundle_inner(args) {
+    let mut stage = ExportStage::Snapshot;
+    match export_bundle_inner(args, &mut stage) {
         Ok(summary) => {
             let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
             let out = object(&[
@@ -471,16 +473,39 @@ fn execute_export(args: &ExportEvidenceArgs) -> (String, ExitIdentity) {
             ]);
             (out, ExitIdentity::SUCCESS)
         }
-        Err(reason) => {
-            let err = object(&[
-                ("schema", string("fss.cli_diagnostic.v1")),
-                ("phase", string("execution")),
-                ("binary", string("fss")),
-                ("command", string("export-evidence")),
-                ("error_id", string("ERR-EVIDENCE-EXPORT-001")),
-                ("reason", string(&reason)),
-            ]);
-            (err, ExitIdentity::RUNTIME_FAILURE)
+        Err(_) => stage.refusal(),
+    }
+}
+
+/// I/O errors can contain private paths. Report the last attempted operation
+/// and whether partial output is possible without echoing the raw error.
+enum ExportStage {
+    Snapshot,
+    Orientation,
+    CreateDestination,
+    Publish,
+}
+
+impl ExportStage {
+    fn refusal(self) -> (String, ExitIdentity) {
+        let diagnostic = ExecutionDiagnostic::new(
+            "export-evidence",
+            "ERR-EVIDENCE-EXPORT-001",
+            ExitIdentity::RUNTIME_FAILURE,
+        );
+        let detail = match self {
+            Self::Snapshot => "Could not read the deployment snapshot.",
+            Self::Orientation => "Could not assemble the deployment orientation.",
+            Self::CreateDestination => "Could not prepare the export destination.",
+            Self::Publish => "Could not complete the evidence bundle.",
+        };
+        match self {
+            Self::Snapshot | Self::Orientation => diagnostic.refusal(
+                detail, "Check the source deployment with fss doctor and confirm read access.",
+            ),
+            Self::CreateDestination | Self::Publish => diagnostic.recovery(Recovery::WriteStarted).refusal(
+                detail, "Check the destination for partial files. Preserve them and use a fresh directory after resolving the failure.",
+            ),
         }
     }
 }
@@ -496,10 +521,14 @@ struct ExportSummary {
     pdf_bytes: usize,
 }
 
-fn export_bundle_inner(args: &ExportEvidenceArgs) -> Result<ExportSummary, String> {
+fn export_bundle_inner(
+    args: &ExportEvidenceArgs,
+    stage: &mut ExportStage,
+) -> Result<ExportSummary, String> {
     let limits = OrientLimits::default();
     let snapshot = read_deployment(&args.root, &limits)
         .map_err(|e| format!("failed to read deployment `{}`: {e}", args.root.display()))?;
+    *stage = ExportStage::Orientation;
     let orient_req = OrientRequest {
         view: AgentView::Brief,
         principal: args.principal.clone(),
@@ -508,8 +537,10 @@ fn export_bundle_inner(args: &ExportEvidenceArgs) -> Result<ExportSummary, Strin
     let orientation = orient_deployment(&snapshot, &orient_req, &limits)
         .map_err(|e| format!("failed to compile orientation: {e}"))?;
 
+    *stage = ExportStage::CreateDestination;
     fs::create_dir_all(&args.out)
         .map_err(|e| format!("failed to create bundle dir `{}`: {e}", args.out.display()))?;
+    *stage = ExportStage::Publish;
 
     // 1. Collect un-reencoded retained GOP/source objects & compute SHA-256 Merkle tree.
     let gop_chunks = collect_retained_gop_chunks(&args.root)?;

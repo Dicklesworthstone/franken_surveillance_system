@@ -1055,6 +1055,22 @@ text content. The reader checks up to 256 replies of 16 MiB each and a 32 MiB ex
 It prints counts only after every check passes. A refusal can be a valid envelope
 with no payload. CLI diagnostics and JSON-RPC wrappers use other contracts.
 
+When a command returns `fss.cli_diagnostic.v1`, validate it against
+[`cli_diagnostic.v1.json`](schemas/cli_diagnostic.v1.json) from the same bundle.
+Match `error_id` and the exit identity before interpreting any optional
+`detail` or `recovery_hint`. Older status and site refusals used `reason`,
+and migration used `reason` and `repair`. Switch those readers to the two
+registered fields. A refused status has no inventory. Never use a missing
+`partial_totals` flag to infer that a count is complete.
+
+For migration, export and memory writes, a refusal with
+`effect_started: true` means the requested write began and partial output
+is possible. Preserve the destination and reconcile it before retrying.
+Migration marks the write once it creates the destination. Export and
+memory mark the first attempt to write, including directory creation.
+A failed metered query reply can still have consumed session budget.
+Follow `recovery_class` even if no external action began.
+
 For a stateless compact orientation, save the original UTF-8 JSON in `quote.json`.
 Use your expected principal and an independent byte limit. Run the first check
 before requesting any bytes. If `resnapshotRequired` is true, obtain a fresh

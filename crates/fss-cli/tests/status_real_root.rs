@@ -947,6 +947,43 @@ fn rtpplay_import_root_reports_recorded_gaps_and_its_own_import_family() -> Test
     Ok(())
 }
 
+fn assert_no_partial_totals(document: &Json) -> TestResult {
+    // The registered diagnostic is closed. Check the complete key set so
+    // no count or partial payload can ride alongside the refusal.
+    let Json::Object(fields) = document else {
+        return Err("expected an object".into());
+    };
+    let expected = [
+        "schema",
+        "phase",
+        "binary",
+        "command",
+        "argument_index",
+        "redacted_input",
+        "error_id",
+        "exit_id",
+        "exit_code",
+        "contract_basis",
+        "effect_started",
+        "retryable",
+        "recovery_class",
+        "correlation_id",
+        "proof_handle",
+        "detail",
+    ];
+    assert_eq!(fields.len(), expected.len());
+    for key in expected {
+        assert!(document.has(key), "missing diagnostic key {key}");
+    }
+    assert!(
+        document
+            .get("detail")?
+            .text()?
+            .contains("No partial totals returned.")
+    );
+    Ok(())
+}
+
 fn assert_refusal(args: &[&str], code: i32, error_id: &str) -> TestResult<Json> {
     let (exit, stdout, stderr) = fss(args)?;
     assert_eq!(exit, code, "stdout={stdout} stderr={stderr}");
@@ -1118,7 +1155,7 @@ fn refusals_are_typed_print_no_inventory_and_write_nothing() -> TestResult {
         "ERR-STATUS-OVER-BUDGET-001",
     )?;
     assert_eq!(over.get("exit_id")?.text()?, "EXIT-STATUS-REFUSED-007");
-    assert!(!over.get("partial_totals")?.boolean()?);
+    assert_no_partial_totals(&over)?;
     assert!(!over.get("retryable")?.boolean()?);
     assert_eq!(before, tree_digest(&root)?);
 
@@ -1376,7 +1413,7 @@ fn assert_rendered_refusal(
     assert_eq!(document.get("error_id")?.text()?, error_id);
     assert_eq!(document.get("exit_id")?.text()?, "EXIT-STATUS-REFUSED-007");
     assert!(!document.get("effect_started")?.boolean()?);
-    assert!(!document.get("partial_totals")?.boolean()?);
+    assert_no_partial_totals(&document)?;
     for key in [
         "sensors",
         "capsules",
@@ -1475,7 +1512,7 @@ fn an_unreadable_effect_journal_is_a_typed_refusal_through_the_binary() -> TestR
     let before = tree_digest(&copy)?;
     let refused = assert_refusal(&status_args(&copy, &[])?, 7, "ERR-STATUS-UNREADABLE-001")?;
     assert_eq!(refused.get("exit_id")?.text()?, "EXIT-STATUS-REFUSED-007");
-    assert!(!refused.get("partial_totals")?.boolean()?);
+    assert_no_partial_totals(&refused)?;
     assert_eq!(
         refused.get("recovery_class")?.text()?,
         "operator_action_required"

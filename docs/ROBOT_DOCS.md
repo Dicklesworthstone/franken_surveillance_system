@@ -842,6 +842,7 @@ All stable error identities and normative recovery guidance cataloged from `regi
 | `ERR-DOCTOR-NOT-A-DEPLOYMENT-001` | target directory is not a recognized reference deployment root | provide a valid reference deployment root |
 | `ERR-EFFECT-INDETERMINATE-001` | dispatch outcome cannot be determined | reconcile before retry |
 | `ERR-EVIDENCE-DELETED-001` | the requested import (or its derivative) was deleted under a committed deletion record; availability 'deleted', not missing; a deleted import identity is never re-imported | do not retry; the record names the deletion plan |
+| `ERR-EVIDENCE-EXPORT-001` | evidence export could not assemble or publish the bundle | check the indicated stage. Once writes have begun, preserve and reconcile partial output before using a fresh destination |
 | `ERR-EVIDENCE-MISSING-001` | canonical root references unavailable required evidence | repair; no adjudication requiring it |
 | `ERR-EXEC-GENERATION-MISMATCH-001` | an input tensor's generation differs from the graph generation; tensors of different generations are never mixed, outcome 'error' | rebuild the input under the graph's generation; do not retry unchanged |
 | `ERR-EXEC-IR-VALIDATION-001` | the Model IR validator or shape inference refused the graph (dangling port, cycle, invalid attribute, version or arity); nothing executed, outcome 'error' | repair the graph and re-validate; do not retry unchanged |
@@ -969,6 +970,8 @@ All stable error identities and normative recovery guidance cataloged from `regi
 | `ERR-LEDGER-ORACLE-SUCCESSOR-CONFLICT-001` | another batch already committed on the same basis (first committer wins) | rebase onto the current head and prepare a new batch |
 | `ERR-LEDGER-SEALED-NAMESPACE-001` | batch writes the sealed publication-lineage namespace (a lineage or proof-marker family or object) outside record_reference_publication, or the gated writer was handed an unsealed batch | reject input; record publications only through record_reference_publication |
 | `ERR-LEDGER-STORAGE-CHECKPOINT-001` | evidence batch committed durably but optional checkpoint maintenance failed; exact commit receipt retained | repair checkpoint storage and retry 'force_checkpoint'; do not submit the committed batch as new evidence |
+| `ERR-MEMORY-APPEND-001` | the requested memory append could not be confirmed | reconcile the journal and requested memory ID before any retry |
+| `ERR-MEMORY-READ-001` | operational memory journal read or decoding failed | check read access and journal integrity. Preserve the original |
 | `ERR-MODEL-GENERATION-001` | mixed or stale model/index generation | rebuild/retry at coherent generation |
 | `ERR-MODEL-OUTPUT-001` | malformed/out-of-bounds model output | reject output; terminate/quarantine generation |
 | `ERR-MODEL-PACKAGE-CANCELLED-001` | model package load cancelled by its owner before a complete verified package existed | retry when the owner permits; nothing was loaded |
@@ -1177,6 +1180,7 @@ All stable error identities and normative recovery guidance cataloged from `regi
 | `ERR-SCENE-CALIBRATION-LIMIT-001` | Complete calibration input, authority traversal/read reservation or shared geometry work exceeds its finite allowance | Admit an adequate bounded request or reduce the selected inventory; never truncate authority history or renew a spent allowance. |
 | `ERR-SCENE-CALIBRATION-UNSUPPORTED-001` | The calibrated image model or requested interpretation is outside the explicitly selected native profile, including nonzero radial terms in the original pinhole profile or unsupported native coefficients | Select the exact calibrated pinhole mode or explicitly opt into the native radial profile and bind its complete verified rectification model; never reinterpret raw distorted pixels as pinhole. |
 | `ERR-SCHEMA-UNSUPPORTED-001` | input durable schema version unsupported | migrate with registered path or reject |
+| `ERR-SEARCH-UNREADABLE-001` | search could not read the deployment snapshot | verify the source deployment and read access |
 | `ERR-SECRET-UNAVAILABLE-001` | secret handle cannot be resolved | repair/rotate; bounded retry if provider transient |
 | `ERR-SITE-CALIBRATION-BASIS-001` | the owner twin or atlas package was refused before any localization: a digest differs from its owner pin, the format or references are invalid, the atlas was built against another twin, or its descriptor generation differs from the observations' (frame input needs an atlas in the native extractor's generation); nothing was written | supply the exact twin and atlas packages with their pinned digests |
 | `ERR-SITE-CALIBRATION-CAMERA-UNBOUND-001` | the supplied calibration names none of the corroborated cameras, so it would bind no pose; nothing was analysed | use the calibration of these cameras (matching names) or omit --calibration |

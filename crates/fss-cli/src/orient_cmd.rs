@@ -64,8 +64,8 @@ use cognitive::{EVENT_PRIVACY_CLASS, cognitive_payload_with_budget};
 #[cfg(test)]
 use diagnostics::sanitize_diagnostic_text;
 pub(crate) use diagnostics::{
-    RenderError, execution_diagnostic, internal_failure, read_only_boundary, read_refusal,
-    rendered, request_identity,
+    ExecutionDiagnostic, Recovery, RenderError, execution_diagnostic, internal_failure,
+    read_only_boundary, read_refusal, rendered, request_identity,
 };
 #[allow(unused_imports)]
 pub(crate) use diagnostics::{execution_diagnostic_with_detail, internal_failure_with_detail};

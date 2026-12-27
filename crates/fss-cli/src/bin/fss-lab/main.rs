@@ -152,10 +152,9 @@ fn recover_command(root: &Path, request: &RecoverRequest, json: bool) -> ExitCod
     match report.outcome() {
         recover::RecoverOutcome::Refused(refusal) => {
             eprintln!(
-                "fss-lab: error[{}]: {}: recover refused on {}",
+                "fss-lab: error[{}]: {}: recover refused",
                 refusal.error_id(),
-                refusal.code(),
-                root.display()
+                refusal.code()
             );
             eprintln!("{}", lab_recover_diagnostic(refusal.error_id(), root));
             ExitCode::from(fss_cli::ExitIdentity::LAB_RECOVER_REFUSED.code)
