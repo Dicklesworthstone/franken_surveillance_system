@@ -12,7 +12,7 @@ use crate::error::ProjectionError;
 use crate::payloads::PayloadResolver;
 use crate::schema::ProjectionAnchor;
 use crate::snapshot::ProjectionSnapshot;
-use crate::wal::{PreparedWalBatch, write_snapshot_atomic};
+use crate::wal::PreparedWalBatch;
 
 /// Internal preparation owns the writer lock across ledger commitment. Dropping it before
 /// publication performs no projection write and makes no candidate visible to readers.
@@ -68,9 +68,7 @@ impl PreparedProjectionBatch<'_> {
         if self.writer.config.snapshot_stride > 0
             && self.writer.wal.frames_written() >= self.writer.config.snapshot_stride
         {
-            let maintenance =
-                write_snapshot_atomic(&self.writer.dir, &self.next, self.writer.config.durability)
-                    .and_then(|_| self.writer.wal.reset_empty());
+            let maintenance = self.writer.compact(&self.next);
             if let Err(source) = maintenance {
                 // The new head and WAL are already published. Never turn an optional
                 // compaction failure into permission to repeat the canonical mutation.

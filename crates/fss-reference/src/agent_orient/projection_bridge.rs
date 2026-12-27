@@ -738,6 +738,15 @@ impl ProjectionBridge {
         limits: &OrientLimits,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, DeploymentReadError> {
+        Self::open_with_replay(root, limits, cancelled, false)
+    }
+
+    fn open_with_replay(
+        root: &Path,
+        limits: &OrientLimits,
+        cancelled: &dyn Fn() -> bool,
+        force_replay: bool,
+    ) -> Result<Self, DeploymentReadError> {
         if cancelled() {
             return Err(DeploymentReadError::Corrupt {
                 reason: "retained read authority cancelled".to_owned(),
@@ -946,15 +955,13 @@ impl ProjectionBridge {
                 deleted_digests,
                 limits.max_object_bytes,
             );
-            let store = MvccProjectionStore::open_or_rebuild_with_config(
+            let store = Self::recover_projection(
                 &projection_dir,
                 &epoch_ledger,
                 &resolver,
                 config,
-            )
-            .map_err(|err| DeploymentReadError::Corrupt {
-                reason: format!("projection store open/catch-up failed: {err}"),
-            })?;
+                force_replay,
+            )?;
             let recovery = store.recovery_report().clone();
             return Ok(Self {
                 root: root.to_path_buf(),
@@ -1019,15 +1026,8 @@ impl ProjectionBridge {
             history_mode: HistoryChainMode::V1LedgerOracle,
             ..ProjectionStoreConfig::default()
         };
-        let store = MvccProjectionStore::open_or_rebuild_with_config(
-            &projection_dir,
-            &source,
-            &resolver,
-            config,
-        )
-        .map_err(|err| DeploymentReadError::Corrupt {
-            reason: format!("projection store open/catch-up failed: {err}"),
-        })?;
+        let store =
+            Self::recover_projection(&projection_dir, &source, &resolver, config, force_replay)?;
         let recovery = store.recovery_report().clone();
         Ok(Self {
             root: root.to_path_buf(),
@@ -1039,19 +1039,40 @@ impl ProjectionBridge {
         })
     }
 
-    /// Deletes the derived projection directory `<root>/projections/mvcc` and deterministically
-    /// rebuilds bit-identical materialized state from canonical ledger history.
+    fn recover_projection(
+        dir: &Path,
+        ledger: &impl CanonicalBatchSource,
+        resolver: &dyn PayloadResolver,
+        config: ProjectionStoreConfig,
+        force_replay: bool,
+    ) -> Result<MvccProjectionStore, DeploymentReadError> {
+        let result = if force_replay {
+            MvccProjectionStore::rebuild_from_canonical(dir, ledger, resolver, config)
+        } else {
+            MvccProjectionStore::open_or_rebuild_with_config(dir, ledger, resolver, config)
+        };
+        result.map_err(|err| match err {
+            ProjectionError::Io { source, .. }
+                if source.kind() == std::io::ErrorKind::WouldBlock =>
+            {
+                DeploymentReadError::Unreadable {
+                    reason: "projection directory has an active writer".to_owned(),
+                }
+            }
+            _ => DeploymentReadError::Corrupt {
+                reason: format!("projection store open/catch-up failed: {err}"),
+            },
+        })
+    }
+
+    /// Rebuild from canonical ledger history under the projection writer lease.
+    /// Drop a previous bridge first. Immutable snapshots remain readable.
+    /// The old derived files are preserved only after replay verifies the new head.
     pub fn rebuild_from_canonical(
         root: &Path,
         limits: &OrientLimits,
     ) -> Result<Self, DeploymentReadError> {
-        let projection_dir = root.join(PROJECTION_SUBDIR);
-        if projection_dir.exists() {
-            fs::remove_dir_all(&projection_dir).map_err(|err| DeploymentReadError::Unreadable {
-                reason: format!("failed clearing derived projection directory: {err}"),
-            })?;
-        }
-        Self::open_or_catch_up(root, limits)
+        Self::open_with_replay(root, limits, &|| false, true)
     }
 
     /// Returns the underlying anchor-pinned [`MvccProjectionStore`].

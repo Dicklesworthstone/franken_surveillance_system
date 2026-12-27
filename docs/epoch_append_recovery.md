@@ -36,7 +36,8 @@ See [V2 recovery files](deployment_backup.md#v2-recovery-files) before planning.
 
 ## Pack ownership during handoff
 
-The pack writer holds an exclusive lock on `objects/LOCK`. An offline
+The pack writer holds an exclusive lock on `LOCK` in the directory passed
+to `PackStore::open`, beside the `objects` directory. An offline
 replica reader holds a shared lock on the same file. Close all owners
 before switching modes. A second writer or an overlapping writer and
 reader receive `StoreLocked` immediately. A live second reader still
@@ -90,6 +91,32 @@ the projection error, and any ledger checkpoint diagnostic. Recover the projecti
 that receipt before submitting further evidence.
 
 ## Projection preparation and snapshot maintenance
+
+Keep one `MvccProjectionStore` per projection directory. Each store holds
+`mvcc.snap.lock` until its WAL closes. Share the store between callers
+and retain immutable snapshots for readers. An overlapping open returns
+`ProjectionError::Io` with `WouldBlock`. At the orient bridge it becomes
+`DeploymentReadError::Unreadable`. End the writer's ownership before
+opening a successor. A reader holding only a snapshot can stay open.
+
+* Use `open_empty` only for a fresh directory. It refuses an existing
+  `mvcc.snap`, `mvcc.wal` or `.mvcc.snap.tmp`, including a zero-length file.
+* Use `open_or_rebuild` with the canonical source and payload resolver for
+  an existing deployment. The writer must reconcile against the canonical
+  head before moving any interrupted snapshot.
+* Use `ProjectionBridge::rebuild_from_canonical` for explicit full replay.
+  Its recovery report gives `ProjectionRebuildReason::Requested`. A failed
+  replay leaves the previous snapshot, WAL and stage in place. Following
+  successful replay, the writer moves the prior snapshot and WAL into
+  `quarantine` with a `.superseded-0001` suffix and publishes the replacement.
+  Rebuild starts without a scrub receipt. Run the scrub separately.
+
+Inspect `recovery_report().quarantined_files` on this open. Interrupted
+stages have an `.interrupted-0001` suffix even if their bytes could decode.
+Occupied names advance the suffix up to 10,000 attempts. Keep these files
+and any error when storage or publication fails. Moves and replacement
+are separate durability steps. After interruption, replay canonical history
+again. A retained stage cannot establish coverage or authority.
 
 The direct pack/ledger/projection sink resolves and validates required projection
 payloads, computes the successor snapshot, and encodes its bounded WAL frame before

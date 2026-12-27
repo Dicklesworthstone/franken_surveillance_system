@@ -18,8 +18,8 @@ use fss_projection_store::{
     CombinerError, CommitCombiner, CommitCombinerConfig, CommitProposal, CommitSink,
     CoverageStatus, CoverageWitnessPayload, DoctorScrubReceipt, FAMILY_COVERAGE_WITNESS,
     InMemoryPayloadResolver, LedgerPackProjectionSink, MvccProjectionStore, OwnedPackObject,
-    PackStorePayloadResolver, ProjectionError, ProjectionRecordPayload, ProjectionStore,
-    ProjectionStoreConfig, ScrubVerdict, SinkCommitOutcome,
+    PackStorePayloadResolver, ProjectionError, ProjectionRecordPayload, ProjectionRecoveryMode,
+    ProjectionStore, ProjectionStoreConfig, ScrubVerdict, SinkCommitOutcome,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -135,6 +135,307 @@ fn prepare_exact(
 }
 
 #[test]
+fn live_writer_fences_a_second_wal_handle_until_its_last_owner_drops() -> TestResult {
+    let dir = TempDir::new("second-writer")?;
+    let root = dir.0.join("projection");
+    let (sink, projection) = stores(&dir, 0, 0)?;
+    let combiner = CommitCombiner::new(sink, CommitCombinerConfig::default())?;
+    let first = combiner.submit(proposal(1)?)?;
+    let wal = fs::read(root.join("mvcc.wal"))?;
+    assert!(!wal.is_empty());
+    let (ledger, packs, owned) = combiner.into_sink()?.into_parts();
+    let resolver = PackStorePayloadResolver::new(&packs);
+    let reopen = || MvccProjectionStore::open_or_rebuild(&root, &ledger, &resolver);
+    assert!(
+        matches!(reopen(), Err(ProjectionError::Io {source,..}) if source.kind()==std::io::ErrorKind::WouldBlock)
+    );
+    let pinned = owned.snapshot_latest();
+    drop(projection);
+    assert!(
+        matches!(MvccProjectionStore::open_empty(&root, ledger.genesis_anchor(), ProjectionStoreConfig::default()),
+        Err(ProjectionError::Io {source,..}) if source.kind()==std::io::ErrorKind::WouldBlock)
+    );
+    assert_eq!(fs::read(root.join("mvcc.wal"))?, wal);
+    drop(owned);
+    let prior = fs::read(root.join("mvcc.snap"))?;
+    let reset = MvccProjectionStore::open_empty(
+        &root,
+        ledger.genesis_anchor(),
+        ProjectionStoreConfig::default(),
+    );
+    assert_eq!(
+        fs::read(root.join("mvcc.wal"))?,
+        wal,
+        "genesis open erased a committed WAL"
+    );
+    assert_eq!(fs::read(root.join("mvcc.snap"))?, prior);
+    assert!(matches!(reset, Err(ProjectionError::InvalidRequest(_))));
+    let recovered = reopen()?;
+    assert_eq!(
+        recovered.snapshot_latest().state_digest(),
+        pinned.state_digest()
+    );
+    assert_eq!(recovered.head_anchor().history_root, first.history_root);
+    recovered.compact_snapshot()?;
+    assert_eq!(
+        pinned.state_digest(),
+        recovered.snapshot_latest().state_digest()
+    );
+    Ok(())
+}
+
+#[test]
+fn genesis_open_never_replaces_incomplete_prior_publication() -> TestResult {
+    let dir = TempDir::new("fresh-only")?;
+    let (sink, _projection) = stores(&dir, 0, 0)?;
+    let (ledger, _packs, _owned) = sink.into_parts();
+    for name in ["mvcc.snap", "mvcc.wal", ".mvcc.snap.tmp"] {
+        let path = dir.0.join(format!("interrupted-{name}"));
+        fs::create_dir(&path)?;
+        fs::write(path.join(name), b"retained")?;
+        let result = MvccProjectionStore::open_empty(
+            &path,
+            ledger.genesis_anchor(),
+            ProjectionStoreConfig::default(),
+        );
+        assert!(
+            matches!(result, Err(ProjectionError::InvalidRequest(_))),
+            "{name}"
+        );
+        assert_eq!(fs::read(path.join(name))?, b"retained");
+        assert_eq!(
+            fs::read_dir(&path)?.count(),
+            2,
+            "only the artifact and the lease"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn no_hard_linked_stage_or_lease_is_a_private_projection_file() -> TestResult {
+    for name in [".mvcc.snap.tmp", "mvcc.snap.lock", "mvcc.snap", "mvcc.wal"] {
+        let dir = TempDir::new("linked-stage")?;
+        let root = dir.0.join("projection");
+        let (sink, projection) = stores(&dir, 0, 0)?;
+        let (ledger, packs, owned) = sink.into_parts();
+        drop(projection);
+        drop(owned);
+        let file = root.join(name);
+        if !file.try_exists()? {
+            fs::write(&file, b"stage")?;
+        }
+        let before = fs::read(&file)?;
+        let other = dir.0.join("other");
+        fs::hard_link(&file, &other)?;
+        assert!(
+            MvccProjectionStore::open_or_rebuild(
+                &root,
+                &ledger,
+                &PackStorePayloadResolver::new(&packs)
+            )
+            .is_err(),
+            "{name}"
+        );
+        assert_eq!(fs::read(&other)?, before);
+        assert_eq!(fs::read(&file)?, before);
+        assert!(!root.join("quarantine").try_exists()?);
+    }
+    Ok(())
+}
+
+#[test]
+fn loaded_current_preserves_the_exact_staged_snapshot_without_admitting_it() -> TestResult {
+    let dir = TempDir::new("current-stage")?;
+    let root = dir.0.join("projection");
+    let (sink, projection) = stores(&dir, 0, 0)?;
+    let combiner = CommitCombiner::new(sink, CommitCombinerConfig::default())?;
+    let first = combiner.submit(proposal(1)?)?;
+    let expected = projection.snapshot_latest().state_digest();
+    let (ledger, packs, owned) = combiner.into_sink()?.into_parts();
+    drop(owned);
+    drop(projection);
+
+    // The old verified snapshot is valid for genesis, but the WAL has advanced.
+    let published = fs::read(root.join("mvcc.snap"))?;
+    let wal = fs::read(root.join("mvcc.wal"))?;
+    let stage = root.join(".mvcc.snap.tmp");
+    let unrelated = root.join(".mvcc.someone-else.tmp");
+    fs::write(&stage, &published)?;
+    fs::write(&unrelated, b"unrelated")?;
+    let quarantine = root.join("quarantine");
+    fs::create_dir(&quarantine)?;
+    let existing = quarantine.join(".mvcc.snap.tmp.interrupted-0001");
+    let retained = quarantine.join(".mvcc.snap.tmp.interrupted-0002");
+    fs::write(&existing, b"earlier")?;
+
+    let resolver = PackStorePayloadResolver::new(&packs);
+    let reopened = MvccProjectionStore::open_or_rebuild(&root, &ledger, &resolver)?;
+    assert!(!stage.try_exists()?);
+    assert_eq!(
+        reopened.recovery_report().mode,
+        ProjectionRecoveryMode::LoadedCurrent
+    );
+    assert_eq!(
+        reopened.recovery_report().quarantined_files,
+        std::slice::from_ref(&retained)
+    );
+    assert_eq!(reopened.head_anchor().history_root, first.history_root);
+    assert_eq!(reopened.snapshot_latest().state_digest(), expected);
+    assert_eq!(fs::read(&retained)?, published);
+    assert_eq!(fs::read(root.join("mvcc.snap"))?, published);
+    assert_eq!(fs::read(root.join("mvcc.wal"))?, wal);
+    drop(reopened);
+
+    let reopened = Arc::new(MvccProjectionStore::open_or_rebuild(
+        &root, &ledger, &resolver,
+    )?);
+    assert!(reopened.recovery_report().quarantined_files.is_empty());
+    let sink = LedgerPackProjectionSink::new(ledger, packs, Arc::clone(&reopened));
+    let combiner = CommitCombiner::new(sink, CommitCombinerConfig::default())?;
+    let second = combiner.submit(proposal(2)?)?;
+    assert_eq!(second.commit_sequence, 2);
+    reopened.compact_snapshot()?;
+    let (ledger, packs, owned) = combiner.into_sink()?.into_parts();
+    drop(owned);
+    drop(reopened);
+    let final_store = MvccProjectionStore::open_or_rebuild(
+        &root,
+        &ledger,
+        &PackStorePayloadResolver::new(&packs),
+    )?;
+    assert_eq!(final_store.head_anchor().history_root, second.history_root);
+    assert_eq!(fs::read(existing)?, b"earlier");
+    assert_eq!(fs::read(retained)?, published);
+    assert_eq!(fs::read(unrelated)?, b"unrelated");
+    Ok(())
+}
+
+#[test]
+fn recovery_requires_successful_replay_before_disposing_of_staging() -> TestResult {
+    for corrupt in [false, true] {
+        let dir = TempDir::new("catch-up-stage")?;
+        let root = dir.0.join("projection");
+        let (sink, projection) = stores(&dir, 0, 0)?;
+        let batch = prepare_exact(&sink, 1)?;
+        let (mut ledger, packs, owned) = sink.into_parts();
+        let committed = ledger.append_batch(batch)?;
+        drop(owned);
+        drop(projection);
+        let stage = root.join(".mvcc.snap.tmp");
+        let published = root.join("mvcc.snap");
+        if corrupt {
+            fs::write(&published, b"damaged")?;
+        }
+        let before = fs::read(&published)?;
+        let wal = fs::read(root.join("mvcc.wal"))?;
+        fs::write(&stage, b"partial")?;
+        let forced = MvccProjectionStore::rebuild_from_canonical(
+            &root,
+            &ledger,
+            &InMemoryPayloadResolver::new(),
+            ProjectionStoreConfig::default(),
+        );
+        assert!(matches!(
+            forced,
+            Err(ProjectionError::MissingPayload { ref family, .. }) if family == FAMILY_COVERAGE_WITNESS
+        ));
+        assert_eq!(fs::read(&stage)?, b"partial");
+        assert_eq!(fs::read(&published)?, before);
+        assert_eq!(fs::read(root.join("mvcc.wal"))?, wal);
+        assert!(!root.join("quarantine").try_exists()?);
+        assert!(
+            MvccProjectionStore::open_or_rebuild(&root, &ledger, &InMemoryPayloadResolver::new())
+                .is_err()
+        );
+        assert_eq!(fs::read(&stage)?, b"partial");
+        assert_eq!(fs::read(&published)?, before);
+        assert_eq!(fs::read(root.join("mvcc.wal"))?, wal);
+        assert!(!root.join("quarantine").try_exists()?);
+
+        let resolver = PackStorePayloadResolver::new(&packs);
+        let recovered = MvccProjectionStore::open_or_rebuild(&root, &ledger, &resolver)?;
+        let report = recovered.recovery_report();
+        let mode = if corrupt {
+            ProjectionRecoveryMode::RebuiltFromGenesis
+        } else {
+            ProjectionRecoveryMode::CaughtUpFromSnapshot
+        };
+        assert_eq!(report.mode, mode);
+        assert_eq!(report.replayed_ledger_batches, 1);
+        assert_eq!(report.head_anchor.history_root, committed.history_root);
+        assert!(!stage.try_exists()?);
+        let retained = root.join("quarantine/.mvcc.snap.tmp.interrupted-0001");
+        assert!(report.quarantined_files.contains(&retained));
+        assert_eq!(fs::read(retained)?, b"partial");
+        if corrupt {
+            assert_eq!(
+                fs::read(root.join("quarantine/mvcc.snap.corrupt-0001"))?,
+                before
+            );
+        }
+        let expected = recovered.snapshot_latest().state_digest();
+        drop(recovered);
+        let current = MvccProjectionStore::open_or_rebuild(&root, &ledger, &resolver)?;
+        assert_eq!(current.snapshot_latest().state_digest(), expected);
+        assert!(current.recovery_report().quarantined_files.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn live_snapshot_publication_and_blocked_quarantine_preserve_the_stage() -> TestResult {
+    let dir = TempDir::new("busy-stage")?;
+    let root = dir.0.join("projection");
+    let (sink, projection) = stores(&dir, 0, 0)?;
+    let (ledger, packs, owned) = sink.into_parts();
+    drop(owned);
+    let lease = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("mvcc.snap.lock"))?;
+    assert!(matches!(
+        lease.try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    let stage = root.join(".mvcc.snap.tmp");
+    fs::write(&stage, b"publishing")?;
+    let snapshot = fs::read(root.join("mvcc.snap"))?;
+    let resolver = PackStorePayloadResolver::new(&packs);
+    let open = || MvccProjectionStore::open_or_rebuild(&root, &ledger, &resolver);
+    assert!(
+        matches!(open(), Err(ProjectionError::Io {source,..}) if source.kind()==std::io::ErrorKind::WouldBlock)
+    );
+    assert!(projection.compact_snapshot().is_err());
+    assert_eq!(fs::read(&stage)?, b"publishing");
+    drop(projection);
+    lease.try_lock()?;
+    assert!(
+        matches!(open(), Err(ProjectionError::Io {source,..}) if source.kind()==std::io::ErrorKind::WouldBlock)
+    );
+    drop(lease);
+    assert_eq!(fs::read(&stage)?, b"publishing");
+    let quarantine = root.join("quarantine");
+    fs::write(&quarantine, b"occupied")?;
+    assert!(matches!(open(), Err(ProjectionError::Io { .. })));
+    assert_eq!(fs::read(&stage)?, b"publishing");
+    assert_eq!(fs::read(&quarantine)?, b"occupied");
+    assert_eq!(fs::read(root.join("mvcc.snap"))?, snapshot);
+    fs::rename(&quarantine, dir.0.join("occupied-aside"))?;
+    let repaired = open()?;
+    assert_eq!(repaired.recovery_report().quarantined_files.len(), 1);
+    assert_eq!(
+        fs::read(&repaired.recovery_report().quarantined_files[0])?,
+        b"publishing"
+    );
+    assert!(!stage.try_exists()?);
+    Ok(())
+}
+
+#[test]
 fn durable_checkpoint_failure_still_publishes_projection_and_next_commit() -> TestResult {
     let dir = TempDir::new("ledger")?;
     let (sink, projection) = stores(&dir, 1, 0)?;
@@ -208,13 +509,67 @@ fn projection_snapshot_failure_does_not_turn_a_published_commit_into_failure() -
             .is_some_and(|detail| !detail.is_empty())
     );
     fs::remove_dir(&snapshot)?;
+    let saved = dir
+        .0
+        .join("projection/quarantine/.mvcc.snap.tmp.interrupted-0001");
+    let attempted = fs::read(&saved)?;
+    assert!(!attempted.is_empty());
+    assert!(!dir.0.join("projection/.mvcc.snap.tmp").try_exists()?);
     projection.compact_snapshot()?;
+    assert_eq!(fs::read(&snapshot)?, attempted);
     let second = combiner.submit(proposal(2)?)?;
+    assert_eq!(fs::read(saved)?, attempted);
     assert_eq!(second.commit_sequence, 2);
     assert!(second.checkpoint_failure.is_none());
     assert!(second.projection_snapshot_failure.is_none());
     let sink = combiner.into_sink()?;
     assert_eq!(sink.ledger().verify_full_chain()?.batches_verified, 2);
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn snapshot_recovery_refuses_aliases_and_preserves_occupied_slots() -> TestResult {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new("stage-alias")?;
+    let root = dir.0.join("projection");
+    let (sink, projection) = stores(&dir, 0, 0)?;
+    let (ledger, packs, owned) = sink.into_parts();
+    drop(owned);
+    let resolver = PackStorePayloadResolver::new(&packs);
+    let open = || MvccProjectionStore::open_or_rebuild(&root, &ledger, &resolver);
+    let other = dir.0.join("other");
+    fs::create_dir(&other)?;
+    fs::write(other.join("prior"), b"prior")?;
+    let stage = root.join(".mvcc.snap.tmp");
+    symlink(other.join("prior"), &stage)?;
+    assert!(projection.compact_snapshot().is_err());
+    drop(projection);
+    assert!(open().is_err());
+    assert_eq!(fs::read(other.join("prior"))?, b"prior");
+    assert!(fs::symlink_metadata(&stage)?.is_symlink());
+    fs::rename(&stage, dir.0.join("stage-aside"))?;
+    fs::write(&stage, b"partial")?;
+    let quarantine = root.join("quarantine");
+    symlink(&other, &quarantine)?;
+    assert!(open().is_err());
+    assert_eq!(fs::read_dir(&other)?.count(), 1);
+    assert_eq!(fs::read(&stage)?, b"partial");
+    fs::rename(&quarantine, dir.0.join("quarantine-link-aside"))?;
+    fs::create_dir(&quarantine)?;
+    let occupied = quarantine.join(".mvcc.snap.tmp.interrupted-0001");
+    symlink(other.join("absent"), &occupied)?;
+    let recovered = open()?;
+    assert_eq!(
+        recovered.recovery_report().quarantined_files,
+        [quarantine.join(".mvcc.snap.tmp.interrupted-0002")]
+    );
+    assert!(fs::symlink_metadata(occupied)?.is_symlink());
+    assert_eq!(
+        fs::read(&recovered.recovery_report().quarantined_files[0])?,
+        b"partial"
+    );
     Ok(())
 }
 

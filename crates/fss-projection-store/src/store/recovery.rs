@@ -18,8 +18,8 @@ use crate::store::{
     ProjectionRecoveryMode, ProjectionRecoveryReport, ProjectionStoreConfig,
 };
 use crate::wal::{
-    ProjectionWal, WAL_FILENAME, WalRecord, load_snapshot_if_present, quarantine_derived_files,
-    visit_verified_wal, write_snapshot_atomic,
+    ProjectionWal, SnapshotPublication, WAL_FILENAME, WalRecord, load_snapshot_if_present,
+    visit_verified_wal,
 };
 
 impl MvccProjectionStore {
@@ -43,26 +43,64 @@ impl MvccProjectionStore {
         projection_dir: impl AsRef<Path>,
         ledger_backend: &L,
         payload_resolver: &dyn PayloadResolver,
+        config: ProjectionStoreConfig,
+    ) -> Result<Self, ProjectionError> {
+        Self::open_configured(
+            projection_dir.as_ref(),
+            ledger_backend,
+            payload_resolver,
+            config,
+            false,
+        )
+    }
+
+    /// Ignore derived inputs and rebuild from canonical history under the
+    /// writer lease. A replay failure leaves previous publications in place.
+    /// On success the former snapshot and WAL remain available for inspection.
+    pub fn rebuild_from_canonical<L: CanonicalBatchSource>(
+        projection_dir: impl AsRef<Path>,
+        ledger_backend: &L,
+        payload_resolver: &dyn PayloadResolver,
+        config: ProjectionStoreConfig,
+    ) -> Result<Self, ProjectionError> {
+        Self::open_configured(
+            projection_dir.as_ref(),
+            ledger_backend,
+            payload_resolver,
+            config,
+            true,
+        )
+    }
+
+    fn open_configured<L: CanonicalBatchSource>(
+        dir: &Path,
+        ledger_backend: &L,
+        payload_resolver: &dyn PayloadResolver,
         mut config: ProjectionStoreConfig,
+        force_replay: bool,
     ) -> Result<Self, ProjectionError> {
         config.validate()?;
         config.history_mode = ledger_backend.history_mode();
 
-        let dir = projection_dir.as_ref().to_path_buf();
-        fs::create_dir_all(&dir)
+        fs::create_dir_all(dir)
             .map_err(|err| ProjectionError::io(ProjectionIoOperation::CreateDir, err))?;
 
+        let publication = SnapshotPublication::acquire(dir)?;
         let genesis_ledger = ledger_backend.genesis_anchor();
         let head_ledger = ledger_backend.head_ledger_anchor();
         let genesis_anchor = ProjectionAnchor::genesis(&genesis_ledger, config.history_mode)?;
 
-        let try_existing = try_load_existing_state(
-            &dir,
-            genesis_anchor,
-            config.history_mode,
-            ledger_backend,
-            payload_resolver,
-        )?;
+        let try_existing = if force_replay {
+            ExistingLoadOutcome::NeedsRebuild(ProjectionRebuildReason::Requested)
+        } else {
+            try_load_existing_state(
+                dir,
+                genesis_anchor,
+                config.history_mode,
+                ledger_backend,
+                payload_resolver,
+            )?
+        };
 
         match try_existing {
             ExistingLoadOutcome::Valid {
@@ -84,9 +122,10 @@ impl MvccProjectionStore {
                     ProjectionRecoveryMode::CaughtUpFromSnapshot
                 };
 
-                let mut wal = ProjectionWal::open_append(&dir, config.wal_sync, config.durability)?;
+                let quarantined_files = publication.retain_interrupted()?;
+                let mut wal = ProjectionWal::open_append(dir, config.wal_sync, config.durability)?;
                 if replayed_ledger_batches > 0 {
-                    let _ = write_snapshot_atomic(&dir, &snapshot, config.durability)?;
+                    let _ = publication.publish(&snapshot, config.durability)?;
                     wal.reset_empty()?;
                 }
 
@@ -98,17 +137,20 @@ impl MvccProjectionStore {
                     loaded_snapshot_seq,
                     replayed_wal_frames,
                     replayed_ledger_batches,
-                    quarantined_files: Vec::new(),
+                    quarantined_files,
                     head_anchor,
                 };
                 Ok(Self {
                     read_state: RwLock::new(read_state),
-                    writer: Mutex::new(MvccWriterState { dir, config, wal }),
+                    writer: Mutex::new(MvccWriterState {
+                        config,
+                        wal,
+                        publication,
+                    }),
                     recovery_report,
                 })
             }
             ExistingLoadOutcome::NeedsRebuild(reason) => {
-                let quarantined_files = quarantine_derived_files(&dir)?;
                 let mut snapshot = ProjectionSnapshot::empty(genesis_anchor, config.history_mode);
                 let (retained_history, replayed_ledger_batches) = replay_to_head(
                     &mut snapshot,
@@ -118,8 +160,9 @@ impl MvccProjectionStore {
                     config.max_retained_snapshots,
                 )?;
 
-                let _ = write_snapshot_atomic(&dir, &snapshot, config.durability)?;
-                let mut wal = ProjectionWal::open_append(&dir, config.wal_sync, config.durability)?;
+                let quarantined_files = publication.quarantine_for_rebuild(force_replay)?;
+                let _ = publication.publish(&snapshot, config.durability)?;
+                let mut wal = ProjectionWal::open_append(dir, config.wal_sync, config.durability)?;
                 wal.reset_empty()?;
 
                 let read_state = build_read_state(retained_history, config.max_retained_snapshots);
@@ -135,7 +178,11 @@ impl MvccProjectionStore {
                 };
                 Ok(Self {
                     read_state: RwLock::new(read_state),
-                    writer: Mutex::new(MvccWriterState { dir, config, wal }),
+                    writer: Mutex::new(MvccWriterState {
+                        config,
+                        wal,
+                        publication,
+                    }),
                     recovery_report,
                 })
             }

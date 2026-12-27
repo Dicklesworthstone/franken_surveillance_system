@@ -464,32 +464,180 @@ pub fn inspect_wal_readonly(
     Ok(summary)
 }
 
-/// Atomically writes a verified `mvcc.snap` snapshot via temp file + sync + rename + dir sync.
-pub(crate) fn write_snapshot_atomic(
-    dir: &Path,
-    snapshot: &ProjectionSnapshot,
-    durability: DurabilityMode,
-) -> Result<usize, ProjectionError> {
-    fs::create_dir_all(dir)
-        .map_err(|err| ProjectionError::io(ProjectionIoOperation::CreateDir, err))?;
-    let bytes = snapshot.encode_snapshot_bytes()?;
-    let tmp_path = dir.join(".mvcc.snap.tmp");
-    let final_path = dir.join(SNAPSHOT_FILENAME);
-    {
-        let mut tmp = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&tmp_path)
-            .map_err(|err| ProjectionError::io(ProjectionIoOperation::Open, err))?;
-        tmp.write_all(&bytes)
-            .map_err(|err| ProjectionError::io(ProjectionIoOperation::Write, err))?;
-        sync_file_mode(&tmp, durability)?;
+const SNAPSHOT_STAGE: &str = ".mvcc.snap.tmp";
+
+/// Owns the WAL and snapshot namespace for one projection directory.
+/// Locking only during rename permits a concurrent open to reset a live WAL.
+/// Readers keep immutable snapshots without holding this lease.
+pub(crate) struct SnapshotPublication {
+    dir: PathBuf,
+    lease: File,
+}
+
+fn regular_file_present(path: &Path) -> Result<bool, ProjectionError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {
+            #[cfg(unix)]
+            if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+                return Err(ProjectionError::InvalidRequest("aliased projection file"));
+            }
+            Ok(true)
+        }
+        Ok(_) => Err(ProjectionError::io(
+            ProjectionIoOperation::Metadata,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "expected a regular projection file",
+            ),
+        )),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(ProjectionError::io(ProjectionIoOperation::Metadata, err)),
     }
-    fs::rename(&tmp_path, &final_path)
-        .map_err(|err| ProjectionError::io(ProjectionIoOperation::Rename, err))?;
-    sync_directory(dir)?;
-    Ok(bytes.len())
+}
+
+impl SnapshotPublication {
+    /// Genesis has no canonical source to verify a replacement against.
+    /// Check all three names under the same lease used for publication.
+    pub(crate) fn acquire_new(dir: &Path) -> Result<Self, ProjectionError> {
+        let publication = Self::acquire(dir)?;
+        for name in [SNAPSHOT_FILENAME, WAL_FILENAME, SNAPSHOT_STAGE] {
+            if regular_file_present(&dir.join(name))? {
+                return Err(ProjectionError::InvalidRequest(
+                    "projection files already exist, use open_or_rebuild",
+                ));
+            }
+        }
+        Ok(publication)
+    }
+
+    pub(crate) fn acquire(dir: &Path) -> Result<Self, ProjectionError> {
+        let meta = fs::symlink_metadata(dir)
+            .map_err(|err| ProjectionError::io(ProjectionIoOperation::Metadata, err))?;
+        if !meta.is_dir() {
+            return Err(ProjectionError::InvalidRequest(
+                "invalid projection directory",
+            ));
+        }
+        let path = dir.join("mvcc.snap.lock");
+        regular_file_present(&path)?;
+        let lease = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)
+            .map_err(|err| ProjectionError::io(ProjectionIoOperation::Open, err))?;
+        lease.try_lock().map_err(|err| {
+            let source = match err {
+                fs::TryLockError::WouldBlock => std::io::ErrorKind::WouldBlock.into(),
+                fs::TryLockError::Error(err) => err,
+            };
+            ProjectionError::io(ProjectionIoOperation::Open, source)
+        })?;
+        let publication = Self {
+            dir: dir.to_owned(),
+            lease,
+        };
+        for name in [SNAPSHOT_FILENAME, WAL_FILENAME, SNAPSHOT_STAGE] {
+            regular_file_present(&dir.join(name))?;
+        }
+        Ok(publication)
+    }
+
+    /// Never replace an unknown stage on a maintenance retry. Preserve our
+    /// own failed attempt while we still hold publication authority.
+    pub(crate) fn publish(
+        &self,
+        snapshot: &ProjectionSnapshot,
+        durability: DurabilityMode,
+    ) -> Result<usize, ProjectionError> {
+        let bytes = snapshot.encode_snapshot_bytes()?;
+        let tmp_path = self.dir.join(SNAPSHOT_STAGE);
+        let final_path = self.dir.join(SNAPSHOT_FILENAME);
+        let mut tmp = File::create_new(&tmp_path)
+            .map_err(|err| ProjectionError::io(ProjectionIoOperation::Open, err))?;
+        let written = tmp
+            .write_all(&bytes)
+            .map_err(|err| ProjectionError::io(ProjectionIoOperation::Write, err))
+            .and_then(|()| sync_file_mode(&tmp, durability));
+        drop(tmp);
+        if let Err(failure) = written.and_then(|()| {
+            fs::rename(&tmp_path, &final_path)
+                .map_err(|err| ProjectionError::io(ProjectionIoOperation::Rename, err))
+        }) {
+            self.retain_interrupted()?;
+            return Err(failure);
+        }
+        sync_directory(&self.dir)?;
+        Ok(bytes.len())
+    }
+
+    /// The staging file is never a load candidate, even when complete.
+    pub(crate) fn retain_interrupted(&self) -> Result<Vec<PathBuf>, ProjectionError> {
+        self.quarantine(&[(SNAPSHOT_STAGE, "interrupted")])
+    }
+
+    pub(crate) fn quarantine_for_rebuild(
+        &self,
+        requested: bool,
+    ) -> Result<Vec<PathBuf>, ProjectionError> {
+        let reason = if requested { "superseded" } else { "corrupt" };
+        self.quarantine(&[
+            (SNAPSHOT_STAGE, "interrupted"),
+            (SNAPSHOT_FILENAME, reason),
+            (WAL_FILENAME, reason),
+        ])
+    }
+
+    fn quarantine(&self, files: &[(&str, &str)]) -> Result<Vec<PathBuf>, ProjectionError> {
+        let quarantine_dir = self.dir.join(QUARANTINE_DIRNAME);
+        let mut moves = Vec::new();
+        for &(filename, reason) in files {
+            let src = self.dir.join(filename);
+            if !regular_file_present(&src)? {
+                continue;
+            }
+            if filename == SNAPSHOT_STAGE || reason == "superseded" {
+                // Preserve partial writes and flush-only WAL receipts across
+                // interrupted writes and explicit replacements.
+                let stage = OpenOptions::new()
+                    .write(true)
+                    .open(&src)
+                    .map_err(|err| ProjectionError::io(ProjectionIoOperation::Open, err))?;
+                sync_file_mode(&stage, DurabilityMode::FullSync)?;
+            }
+            if moves.is_empty() {
+                fs::create_dir_all(&quarantine_dir)
+                    .map_err(|err| ProjectionError::io(ProjectionIoOperation::CreateDir, err))?;
+                let meta = fs::symlink_metadata(&quarantine_dir)
+                    .map_err(|err| ProjectionError::io(ProjectionIoOperation::Metadata, err))?;
+                if !meta.is_dir() {
+                    return Err(ProjectionError::InvalidRequest(
+                        "invalid projection quarantine directory",
+                    ));
+                }
+            }
+            let dst = next_quarantine_path(&quarantine_dir, filename, reason)?;
+            moves.push((src, dst));
+        }
+        let mut moved = Vec::new();
+        for (src, dst) in moves {
+            fs::rename(src, &dst)
+                .map_err(|err| ProjectionError::io(ProjectionIoOperation::Rename, err))?;
+            sync_directory(&quarantine_dir)?;
+            sync_directory(&self.dir)?;
+            moved.push(dst);
+        }
+        Ok(moved)
+    }
+}
+
+impl Drop for SnapshotPublication {
+    fn drop(&mut self) {
+        // A concurrent process launch can retain a duplicate descriptor
+        // until exec. Release ownership now, before closing our descriptor.
+        let _ = self.lease.unlock();
+    }
 }
 
 /// Reads and verifies `mvcc.snap` if present; returns `Ok(None)` when missing.
@@ -520,35 +668,17 @@ pub(crate) fn load_snapshot_if_present(
     ProjectionSnapshot::decode_snapshot_bytes(&raw).map(Some)
 }
 
-/// Moves any existing derived `mvcc.snap` and `mvcc.wal` into `<dir>/quarantine/` for forensic
-/// retention before rebuilding from canonical ledger history.
-pub(crate) fn quarantine_derived_files(dir: &Path) -> Result<Vec<PathBuf>, ProjectionError> {
-    let quarantine_dir = dir.join(QUARANTINE_DIRNAME);
-    let mut moved = Vec::new();
-    for filename in [SNAPSHOT_FILENAME, WAL_FILENAME] {
-        let src = dir.join(filename);
-        if !src.exists() {
-            continue;
-        }
-        fs::create_dir_all(&quarantine_dir)
-            .map_err(|err| ProjectionError::io(ProjectionIoOperation::CreateDir, err))?;
-        let dst = next_quarantine_path(&quarantine_dir, filename)?;
-        fs::rename(&src, &dst)
-            .map_err(|err| ProjectionError::io(ProjectionIoOperation::Rename, err))?;
-        moved.push(dst);
-    }
-    if !moved.is_empty() {
-        sync_directory(&quarantine_dir)?;
-        sync_directory(dir)?;
-    }
-    Ok(moved)
-}
-
-fn next_quarantine_path(quarantine_dir: &Path, filename: &str) -> Result<PathBuf, ProjectionError> {
+fn next_quarantine_path(
+    quarantine_dir: &Path,
+    filename: &str,
+    reason: &str,
+) -> Result<PathBuf, ProjectionError> {
     for attempt in 1_u64..=10_000 {
-        let candidate = quarantine_dir.join(format!("{filename}.corrupt-{attempt:04}"));
-        if !candidate.exists() {
-            return Ok(candidate);
+        let candidate = quarantine_dir.join(format!("{filename}.{reason}-{attempt:04}"));
+        match fs::symlink_metadata(&candidate) {
+            Ok(_) => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
+            Err(err) => return Err(ProjectionError::io(ProjectionIoOperation::Metadata, err)),
         }
     }
     Err(ProjectionError::InvalidRequest(
@@ -596,6 +726,23 @@ mod tests {
         ));
         fs::create_dir_all(&dir).expect("create temp dir");
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_lease_ends_even_if_a_process_launch_holds_a_duplicate() {
+        let dir = unique_temp_dir("lease-drop");
+        let owner = SnapshotPublication::acquire(&dir).expect("lease");
+        // Mirror the interval after a descriptor is duplicated and before
+        // it is closed on exec. Only the original guard owns publication.
+        let pending_exec = owner.lease.try_clone().expect("duplicate");
+        assert!(SnapshotPublication::acquire(&dir).is_err());
+        drop(owner);
+        let next = SnapshotPublication::acquire(&dir).expect("next publisher");
+        drop(pending_exec);
+        assert!(SnapshotPublication::acquire(&dir).is_err());
+        drop(next);
+        drop(SnapshotPublication::acquire(&dir).expect("owner released"));
     }
 
     #[test]

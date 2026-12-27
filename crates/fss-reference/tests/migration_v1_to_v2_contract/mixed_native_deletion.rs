@@ -149,6 +149,21 @@ fn mixed_native_deletion_after_migration_preserves_queries_and_reference_closure
             .get_footage_import(&fixture.deleted_import)
             .is_none()
     );
+    let prior = reopened.store().snapshot_latest();
+    drop(reopened);
+    let rebuilt = ProjectionBridge::rebuild_from_canonical(&destination, &OrientLimits::default())?;
+    let replay = rebuilt.store().snapshot_latest();
+    assert_eq!(replay.state_digest(), prior.state_digest());
+    assert!(replay.get_footage_import(&fixture.deleted_import).is_none());
+    assert!(replay.get_footage_import(&fixture.held_import).is_some());
+    assert_eq!(
+        rebuilt.store().recovery_report().rebuild_reason,
+        Some(fss_projection_store::ProjectionRebuildReason::Requested)
+    );
+    assert_eq!(
+        rebuilt.health_view().scrub_status,
+        fss_reference::agent_orient::projection_bridge::ScrubStatus::NeverScrubbed
+    );
     Ok(())
 }
 

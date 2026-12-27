@@ -5,7 +5,7 @@
 //!   never falsely claims `"healthy"`);
 //! - Bit-exact `SituationCapsule` and `decisionFingerprint` parity between full-replay
 //!   `ReferenceDeployment` and MVCC `ProjectionBridge::orient_decoupled` once scrubbed;
-//! - Delete-and-rebuild bit-exact equivalence;
+//! - Writer handoff and forced replay with bit-exact equivalence;
 //! - Structured JSONL trace output.
 
 use std::error::Error;
@@ -111,6 +111,33 @@ fn make_event(idx: u64) -> TestResult<EventHypothesis> {
     };
     event.verify()?;
     Ok(event)
+}
+
+#[test]
+fn failed_canonical_rebuild_leaves_the_previous_projection_tree_intact() -> TestResult {
+    let temp = TempRoot::new("missing-layout")?;
+    let root = temp.0.join("deployment");
+    let projection = root.join(PROJECTION_SUBDIR);
+    fs::create_dir_all(projection.join("quarantine"))?;
+    let paths = [
+        "mvcc.snap",
+        "mvcc.wal",
+        ".mvcc.snap.tmp",
+        "quarantine/.mvcc.snap.tmp.interrupted-0001",
+        "operator-note",
+    ];
+    for path in paths {
+        fs::write(projection.join(path), path.as_bytes())?;
+    }
+    assert!(ProjectionBridge::rebuild_from_canonical(&root, &OrientLimits::default()).is_err());
+    for path in paths {
+        assert_eq!(
+            fs::read(projection.join(path)).ok().as_deref(),
+            Some(path.as_bytes()),
+            "{path}"
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -222,6 +249,11 @@ fn decoupled_mvcc_orient_preserves_epistemic_honesty_matches_full_replay_and_reb
     );
 
     // 5. Reopening hits LoadedCurrent with 0 replayed ledger batches and retains scrub receipt!
+    assert!(matches!(
+        ProjectionBridge::open_or_catch_up(&root, &limits),
+        Err(fss_reference::agent_orient::DeploymentReadError::Unreadable { .. })
+    ));
+    drop(bridge);
     let reopened = ProjectionBridge::open_or_catch_up(&root, &limits)?;
     assert_eq!(
         reopened.health_view().recovery_mode,
@@ -230,20 +262,61 @@ fn decoupled_mvcc_orient_preserves_epistemic_honesty_matches_full_replay_and_reb
     assert_eq!(reopened.health_view().replayed_batches, 0);
     assert_eq!(reopened.health_view().scrub_status, expected_scrub_status);
 
-    // 6. Deleting projections/mvcc and rebuilding yields bit-identical MVCC state_digest!
-    let before_digest = reopened.store().snapshot_latest().state_digest();
-    assert!(root.join(PROJECTION_SUBDIR).exists());
+    // 6. Keep a reader pinned and prove that only a new writer can start replay.
+    let pinned = reopened.store().snapshot_latest();
+    let before_digest = pinned.state_digest();
+    let dir = root.join(PROJECTION_SUBDIR);
+    let snapshot = fs::read(dir.join("mvcc.snap"))?;
+    let wal = fs::read(dir.join("mvcc.wal"))?;
+    let stage = dir.join(".mvcc.snap.tmp");
+    fs::write(&stage, b"interrupted")?;
+    fs::write(dir.join("other"), b"unrelated")?;
+    assert!(matches!(
+        ProjectionBridge::rebuild_from_canonical(&root, &limits),
+        Err(fss_reference::agent_orient::DeploymentReadError::Unreadable { .. })
+    ));
+    assert_eq!(fs::read(&stage)?, b"interrupted");
+    assert_eq!(fs::read(dir.join("mvcc.snap"))?, snapshot);
+    assert_eq!(fs::read(dir.join("mvcc.wal"))?, wal);
+    drop(reopened);
     let rebuilt = ProjectionBridge::rebuild_from_canonical(&root, &limits)?;
+    let report = rebuilt.store().recovery_report();
+    assert_eq!(
+        report.rebuild_reason,
+        Some(fss_projection_store::ProjectionRebuildReason::Requested)
+    );
+    assert_eq!(
+        report.replayed_ledger_batches,
+        report.head_anchor.commit_sequence
+    );
+    let quarantine = dir.join("quarantine");
+    assert_eq!(report.quarantined_files.len(), 3);
+    assert_eq!(
+        fs::read(quarantine.join("mvcc.snap.superseded-0001"))?,
+        snapshot
+    );
+    assert_eq!(fs::read(quarantine.join("mvcc.wal.superseded-0001"))?, wal);
+    assert_eq!(
+        fs::read(quarantine.join(".mvcc.snap.tmp.interrupted-0001"))?,
+        b"interrupted"
+    );
+    assert_eq!(fs::read(dir.join("other"))?, b"unrelated");
+    assert_eq!(pinned.state_digest(), before_digest);
     assert_eq!(
         rebuilt.store().snapshot_latest().state_digest(),
         before_digest,
-        "deleted projection store must rebuild to bit-identical state_digest"
+        "canonical replay must reproduce the state digest"
     );
     assert_eq!(
         rebuilt.health_view().scrub_status,
         ScrubStatus::NeverScrubbed,
         "freshly rebuilt derived state must NOT fabricate a scrub receipt"
     );
+    drop(rebuilt);
+    let cold = ProjectionBridge::open_or_catch_up(&root, &limits)?;
+    assert_eq!(cold.health_view().scrub_status, ScrubStatus::NeverScrubbed);
+    assert_eq!(cold.store().snapshot_latest().state_digest(), before_digest);
+    assert!(cold.store().recovery_report().quarantined_files.is_empty());
     Ok(())
 }
 
@@ -291,6 +364,7 @@ fn decoupled_orient_does_not_scan_spool_and_detects_stale_scrub_on_new_commits()
     cx.drain_and_finalize();
 
     // Incremental catch-up replays ONLY the 1 new batch and classifies the prior scrub as Stale!
+    drop(bridge);
     let caught_up = ProjectionBridge::open_or_catch_up(&root, &limits)?;
     assert_eq!(
         caught_up.health_view().recovery_mode,

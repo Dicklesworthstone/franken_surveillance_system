@@ -22,7 +22,7 @@ use crate::schema::{
     FootageQueryPage, HistoryChainMode, ProjectedCoverageState, ProjectionAnchor,
 };
 use crate::snapshot::ProjectionSnapshot;
-use crate::wal::{ProjectionWal, WalSyncPolicy, write_snapshot_atomic};
+use crate::wal::{ProjectionWal, SnapshotPublication, WalSyncPolicy};
 use recovery::advance_snapshot_in_place;
 
 /// Default commit stride between automatic atomic `mvcc.snap` compactions.
@@ -83,6 +83,8 @@ pub enum ProjectionRecoveryMode {
 /// Specific reason a full rebuild from canonical ledger history was required.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ProjectionRebuildReason {
+    /// The caller requested a new replay even if the existing state was usable.
+    Requested,
     /// Neither `mvcc.snap` nor `mvcc.wal` existed on disk.
     Missing,
     /// `mvcc.snap` failed magic, domain, SHA-256, or canonical decoding checks.
@@ -106,7 +108,9 @@ pub struct ProjectionRecoveryReport {
     pub replayed_wal_frames: u64,
     /// Number of canonical ledger batches replayed during catch-up or full rebuild.
     pub replayed_ledger_batches: u64,
-    /// Quarantined corrupt or mismatched derived file paths, if any.
+    /// Derived files preserved on open. Explicit rebuilds retain previous
+    /// generations as `.superseded-`. Interrupted stages use `.interrupted-`
+    /// and never supply a recovery anchor.
     pub quarantined_files: Vec<PathBuf>,
     /// Verified projection head anchor after open/rebuild completed.
     pub head_anchor: ProjectionAnchor,
@@ -230,13 +234,28 @@ impl MvccReadState {
 }
 
 pub(crate) struct MvccWriterState {
-    pub(crate) dir: PathBuf,
     pub(crate) config: ProjectionStoreConfig,
     pub(crate) wal: ProjectionWal,
+    // Release the directory only after its mutable WAL handle is closed.
+    publication: SnapshotPublication,
+}
+
+impl MvccWriterState {
+    /// Hold the same publication lease until the WAL for this snapshot has
+    /// been reset. Recovery cannot interleave between these two writes.
+    fn compact(&mut self, snapshot: &ProjectionSnapshot) -> Result<usize, ProjectionError> {
+        let written = self.publication.publish(snapshot, self.config.durability)?;
+        self.wal.reset_empty()?;
+        Ok(written)
+    }
 }
 
 /// Durable, anchor-pinned MVCC materialized projection store backed by `<dir>/mvcc.snap` and
 /// `<dir>/mvcc.wal`.
+///
+/// One store owns the writable directory through its last drop. Share the
+/// store with `Arc` or retain immutable snapshots for concurrent reads.
+/// Another writable open returns an I/O error with `ErrorKind::WouldBlock`.
 pub struct MvccProjectionStore {
     pub(crate) read_state: RwLock<MvccReadState>,
     pub(crate) writer: Mutex<MvccWriterState>,
@@ -244,7 +263,9 @@ pub struct MvccProjectionStore {
 }
 
 impl MvccProjectionStore {
-    /// Opens an empty genesis projection store in `projection_dir`.
+    /// Creates a genesis projection store in `projection_dir`. A snapshot,
+    /// WAL or interrupted snapshot requires [`Self::open_or_rebuild`] with
+    /// canonical history instead.
     pub fn open_empty(
         projection_dir: impl AsRef<Path>,
         genesis_anchor: &LedgerAnchor,
@@ -257,7 +278,8 @@ impl MvccProjectionStore {
 
         let anchor = ProjectionAnchor::genesis(genesis_anchor, config.history_mode)?;
         let snapshot = Arc::new(ProjectionSnapshot::empty(anchor, config.history_mode));
-        let _ = write_snapshot_atomic(&dir, &snapshot, config.durability)?;
+        let publication = SnapshotPublication::acquire_new(&dir)?;
+        let _ = publication.publish(&snapshot, config.durability)?;
         let mut wal = ProjectionWal::open_append(&dir, config.wal_sync, config.durability)?;
         wal.reset_empty()?;
 
@@ -272,7 +294,11 @@ impl MvccProjectionStore {
         };
         Ok(Self {
             read_state: RwLock::new(MvccReadState::new(snapshot, config.max_retained_snapshots)),
-            writer: Mutex::new(MvccWriterState { dir, config, wal }),
+            writer: Mutex::new(MvccWriterState {
+                config,
+                wal,
+                publication,
+            }),
             recovery_report,
         })
     }
@@ -341,9 +367,7 @@ impl MvccProjectionStore {
             .lock()
             .map_err(|_| ProjectionError::LockPoisoned)?;
         let snapshot = self.snapshot_latest();
-        let written = write_snapshot_atomic(&writer.dir, &snapshot, writer.config.durability)?;
-        writer.wal.reset_empty()?;
-        Ok(written)
+        writer.compact(&snapshot)
     }
 }
 
@@ -449,9 +473,7 @@ impl ProjectionStore for MvccProjectionStore {
         if writer.config.snapshot_stride > 0
             && writer.wal.frames_written() >= writer.config.snapshot_stride
         {
-            let maintenance =
-                write_snapshot_atomic(&writer.dir, &next_arc, writer.config.durability)
-                    .and_then(|_| writer.wal.reset_empty());
+            let maintenance = writer.compact(&next_arc);
             if let Err(source) = maintenance {
                 return Err(ProjectionError::AppliedMaintenanceFailed {
                     anchor: next_arc.anchor,
