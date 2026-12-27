@@ -24,6 +24,7 @@ const MAX_RECONSTRUCTION_ATLAS_REPORT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_RECONSTRUCTION_ATLAS_REPORT_NODES: usize = 2_097_152;
 /// Largest native result embedded as text in one MCP tool response.
 pub const MAX_MCP_TOOL_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_AGENT_RESPONSE_NODES: usize = 524_288;
 // JSON escaping can expand a byte to six bytes, including within a 128-byte
 // string ID. Reserve 1 KiB for that ID and the result wrapper.
 const MAX_MCP_REPLY_BYTES: usize = 6 * MAX_MCP_TOOL_OUTPUT_BYTES + 1024;
@@ -151,6 +152,21 @@ pub fn parse_mcp_reply(text: &str) -> Result<Value, JsonError> {
         MAX_NODES,
         MAX_MCP_TOOL_OUTPUT_BYTES,
         "document exceeds the MCP reply bound",
+    )
+}
+
+/// Decode one native agent response, after removing its transport framing.
+///
+/// A replay of a priced compact answer may fill the complete 4 MiB tool result.
+/// Retain the ordinary 64 KiB string, depth and numeric limits on the inner
+/// document and allow at most 524,288 nodes. Use [`parse`] for request inputs.
+pub fn parse_agent_response(text: &str) -> Result<Value, JsonError> {
+    parse_bounded(
+        text,
+        MAX_MCP_TOOL_OUTPUT_BYTES,
+        MAX_AGENT_RESPONSE_NODES,
+        MAX_STRING_BYTES,
+        "document exceeds the agent response bound",
     )
 }
 
@@ -540,6 +556,32 @@ mod tests {
         let oversized = format!(r#""{}""#, "x".repeat(MAX_MCP_TOOL_OUTPUT_BYTES + 1));
         assert!(parse_mcp_reply(&oversized).is_err());
         assert!(parse_mcp_reply(r#"{"id":1,"id":2}"#).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn agent_response_limits_are_separate_from_request_and_mcp_wrapper_limits()
+    -> Result<(), JsonError> {
+        let document = format!("{}null", " ".repeat(MAX_MCP_TOOL_OUTPUT_BYTES - 4));
+        assert!(parse(&document).is_err());
+        assert_eq!(parse_agent_response(&document)?, Value::Null);
+        assert!(parse_agent_response(&format!("{document} ")).is_err());
+        let text = format!("\"{}\"", "x".repeat(MAX_STRING_BYTES + 1));
+        assert!(parse_mcp_reply(&text).is_ok());
+        assert!(parse_agent_response(&text).is_err());
+        let entries = "0,".repeat(MAX_AGENT_RESPONSE_NODES - 2);
+        assert!(parse(&format!("[{entries}0]")).is_err());
+        assert!(parse_agent_response(&format!("[{entries}0]")).is_ok());
+        assert!(parse_agent_response(&format!("[{entries}0,0]")).is_err());
+        assert!(parse_agent_response(r#"{"a":1,"a":2}"#).is_err());
+        assert!(
+            parse_agent_response(&format!(
+                "{}0{}",
+                "[".repeat(MAX_DEPTH + 1),
+                "]".repeat(MAX_DEPTH + 1)
+            ))
+            .is_err()
+        );
         Ok(())
     }
 

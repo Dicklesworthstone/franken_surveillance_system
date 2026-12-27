@@ -837,6 +837,26 @@ request a fresh `--full` answer explicitly. For a durable session, use `fss sess
 with its existing `--session` ID. That read can record clock admission or expiry. Reopening a
 session cannot recover its original answer. Explicit `--full` overrides `FSS_COMPACT_ENVELOPE=1`.
 
+For a Rust consumer, use
+`fss_cli::compact_wire_client::classify_and_validate_agent_reply` with the expected
+principal and basis in `WireClientPolicy`. Keep the legacy schema fallback disabled
+unless reading a known pre-migration reply. Call `check_hydration_budget` with your
+own allowance before spending it. Pass the exact native reply to
+`verify_hydrated_full_reply` before relying on recovered facts. A valid quote alone
+does not establish that a warning, duty or action matches the original answer.
+
+The reader counts UTF-8 bytes. Pulse permits 1,536 bytes and the other compact
+views permit 4,096. Only one trailing LF or CRLF belongs to the transport.
+A native reply permits 4 MiB and 524,288 JSON values with the usual nesting and
+string limits. Ordinary JSON requests keep their 1 MiB bound. For MCP, decode
+the outer reply separately before passing its native result to the reader.
+
+Rust callers constructing `CompactReplySummary` by hand must migrate to the
+parser. The summary now retains private replay context and exposes coverage
+status, absence certification and indeterminate operation IDs separately.
+The wire schema is unchanged. On a mismatch, discard the recommendation and
+request a fresh orientation before planning.
+
 There is no generic shell, SQL, vendor-method, codec, model-prompt, object-store, or drone-control
 escape hatch. Free-form language compiles into an inspectable `AgentQueryPlan`; it cannot cross an
 effect boundary.

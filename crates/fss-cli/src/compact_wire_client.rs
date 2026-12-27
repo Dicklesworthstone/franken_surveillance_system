@@ -3,7 +3,7 @@
 //! Independent cold-consumer wire discriminator and pre-hydration validator (`RC-80`, `RC-T73`).
 //!
 //! Deliberately shares NO producer helpers with `compact_envelope.rs` or `compact_replay.rs`:
-//! parses raw wire JSON directly via `fss_core::json_input::parse`, discriminates full
+//! parses raw wire JSON directly via `fss_core::json_input::parse_agent_response`, discriminates full
 //! `fss.agent_response_envelope.v1` vs compact `fss.agent_response_compact_envelope.v1`,
 //! rejects disguised full/compact swaps, verifies principal, contract basis, safety fields,
 //! compression receipt consistency, separate view/wire/hydration cost accounting, and verifies
@@ -14,8 +14,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use fss_core::json_input::{Value, parse};
-use fss_core::{AgentView, ContentDigest};
+use fss_core::json_input::{Value, parse_agent_response};
+use fss_core::{AgentOperation, AgentView, ContentDigest, ContractBasis, DigestAlgorithm};
 
 type JsonObject = BTreeMap<String, Value>;
 
@@ -236,12 +236,20 @@ pub struct CompactReplySummary {
     pub contradictions: Vec<String>,
     /// Preserved coverage gap strings.
     pub coverage_gaps: Vec<String>,
+    /// Observability of the declared domain, separate from a certified absence.
+    pub coverage_status: String,
+    /// Whether the original assessment certified its absence claims.
+    pub absence_certified: bool,
     /// Preserved protected world IDs.
     pub protected_world_ids: Vec<String>,
     /// Preserved obligation IDs.
     pub obligation_ids: Vec<String>,
+    /// Operations whose external outcomes still need reconciliation.
+    pub indeterminate_effect_ids: Vec<String>,
     /// Priced hydration offer or typed resnapshot continuation.
     pub hydration: CompactHydrationState,
+    // Retain only fields the paid answer can independently corroborate.
+    context: Box<ProjectionContext>,
     /// Separate view/wire/hydration cost accounting.
     pub cost: WireCostAccounting,
 }
@@ -323,6 +331,30 @@ impl std::error::Error for CompactWireError {}
 fn req_str<'a>(obj: &'a JsonObject, key: &'static str) -> Result<&'a str, CompactWireError> {
     obj.get(key)
         .and_then(Value::text)
+        .filter(|text| !text.is_empty())
+        .ok_or(CompactWireError::MissingOrInvalidField(key))
+}
+
+fn bounded_id<'a>(obj: &'a JsonObject, key: &'static str) -> Result<&'a str, CompactWireError> {
+    let text = req_str(obj, key)?;
+    if text.chars().count() > 256 {
+        return Err(CompactWireError::MissingOrInvalidField(key));
+    }
+    Ok(text)
+}
+
+// The readers below consume every required field. Reject extra fields as
+// well, including a price and a stop in the same hydration object.
+fn closed(obj: &JsonObject, key: &'static str, allowed: &[&str]) -> Result<(), CompactWireError> {
+    if obj.keys().any(|field| !allowed.contains(&field.as_str())) {
+        return Err(CompactWireError::MissingOrInvalidField(key));
+    }
+    Ok(())
+}
+
+fn rows<'a>(obj: &'a JsonObject, key: &'static str) -> Result<&'a [Value], CompactWireError> {
+    obj.get(key)
+        .and_then(Value::array)
         .ok_or(CompactWireError::MissingOrInvalidField(key))
 }
 
@@ -333,6 +365,12 @@ fn req_u64(obj: &JsonObject, key: &'static str) -> Result<u64, CompactWireError>
         .ok_or(CompactWireError::MissingOrInvalidField(key))
 }
 
+fn req_bool(obj: &JsonObject, key: &'static str) -> Result<bool, CompactWireError> {
+    obj.get(key)
+        .and_then(Value::boolean)
+        .ok_or(CompactWireError::MissingOrInvalidField(key))
+}
+
 fn req_usize(obj: &JsonObject, key: &'static str) -> Result<usize, CompactWireError> {
     let v = req_u64(obj, key)?;
     usize::try_from(v).map_err(|_| CompactWireError::MissingOrInvalidField(key))
@@ -340,7 +378,10 @@ fn req_usize(obj: &JsonObject, key: &'static str) -> Result<usize, CompactWireEr
 
 fn req_digest(obj: &JsonObject, key: &'static str) -> Result<ContentDigest, CompactWireError> {
     let text = req_str(obj, key)?;
-    ContentDigest::parse(text).map_err(|_| CompactWireError::MissingOrInvalidField(key))
+    ContentDigest::parse(text)
+        .ok()
+        .filter(|digest| digest.algorithm() == DigestAlgorithm::Sha256 && digest.to_text() == text)
+        .ok_or(CompactWireError::MissingOrInvalidField(key))
 }
 
 fn req_obj<'a>(obj: &'a JsonObject, key: &'static str) -> Result<&'a JsonObject, CompactWireError> {
@@ -350,10 +391,7 @@ fn req_obj<'a>(obj: &'a JsonObject, key: &'static str) -> Result<&'a JsonObject,
 }
 
 fn req_str_array(obj: &JsonObject, key: &'static str) -> Result<Vec<String>, CompactWireError> {
-    let arr = obj
-        .get(key)
-        .and_then(Value::array)
-        .ok_or(CompactWireError::MissingOrInvalidField(key))?;
+    let arr = rows(obj, key)?;
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let s = item
@@ -368,6 +406,16 @@ fn has_key(obj: &JsonObject, key: &str) -> bool {
     obj.contains_key(key)
 }
 
+fn full_basis_digest(obj: &JsonObject) -> Result<ContentDigest, CompactWireError> {
+    let field = "contractBasis";
+    let value = obj
+        .get(field)
+        .ok_or(CompactWireError::MissingOrInvalidField(field))?;
+    ContractBasis::from_json_value(value)
+        .map(|basis| basis.basis_digest())
+        .map_err(|_| CompactWireError::MissingOrInvalidField(field))
+}
+
 fn parse_hydration_offer(
     offer_obj: &JsonObject,
 ) -> Result<CompactHydrationState, CompactWireError> {
@@ -376,20 +424,49 @@ fn parse_hydration_offer(
         return Err(CompactWireError::MissingOrInvalidField("v"));
     }
     if has_key(offer_obj, "status") {
+        closed(
+            offer_obj,
+            "hydration",
+            &["v", "status", "reason", "operation"],
+        )?;
         let status = req_str(offer_obj, "status")?;
         if status != "resnapshot_required" {
             return Err(CompactWireError::MissingOrInvalidField("status"));
         }
         let reason = req_str(offer_obj, "reason")?.to_owned();
         let operation = req_str(offer_obj, "operation")?.to_owned();
+        if operation != "session.orient" {
+            return Err(CompactWireError::MissingOrInvalidField("operation"));
+        }
         return Ok(CompactHydrationState::ResnapshotRequired { reason, operation });
     }
-    let _requires = req_str(offer_obj, "requires")?;
+    closed(
+        offer_obj,
+        "hydration",
+        &[
+            "v",
+            "requires",
+            "fullBytes",
+            "estimatedTokens",
+            "answer",
+            "budgetTokens",
+        ],
+    )?;
+    if !matches!(
+        req_str(offer_obj, "requires")?,
+        "--root --principal --hydrate-compact --max-hydration-bytes"
+            | "--hydrate-compact --max-hydration-bytes"
+    ) {
+        return Err(CompactWireError::MissingOrInvalidField("requires"));
+    }
     let full_bytes = req_usize(offer_obj, "fullBytes")?;
     let estimated_tokens = req_usize(offer_obj, "estimatedTokens")?;
     let answer_digest = req_digest(offer_obj, "answer")?;
-    if full_bytes == 0 || estimated_tokens == 0 {
+    if full_bytes == 0 || full_bytes > fss_core::json_input::MAX_MCP_TOOL_OUTPUT_BYTES {
         return Err(CompactWireError::MissingOrInvalidField("fullBytes"));
+    }
+    if estimated_tokens != full_bytes.div_ceil(4) {
+        return Err(CompactWireError::MissingOrInvalidField("estimatedTokens"));
     }
     let budget_tokens = match offer_obj.get("budgetTokens") {
         None => None,
@@ -410,13 +487,234 @@ fn parse_hydration_offer(
     })
 }
 
-/// Discriminates and validates an agent wire reply BEFORE paying to hydrate (`RC-80`, `RC-T73`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ProjectionContext {
+    epistemic_state: String,
+    completeness: String,
+    stop: String,
+    omitted_classes: usize,
+    view: ProjectedView,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Action {
+    id: String,
+    operation: AgentOperation,
+    robustness: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ProjectedView {
+    Pulse(Vec<String>),
+    Orient {
+        mission: String,
+        workspace: Option<u64>,
+        receipt: String,
+        capsule: String,
+        revision: u64,
+        protected: Vec<bool>,
+        actions: Vec<Action>,
+    },
+}
+
+fn optional_revision(obj: &JsonObject) -> Result<Option<u64>, CompactWireError> {
+    match obj.get("workspaceRevision") {
+        Some(Value::Null) => Ok(None),
+        _ => req_u64(obj, "workspaceRevision").map(Some),
+    }
+}
+
+fn actions(payload: &JsonObject) -> Result<Vec<Action>, CompactWireError> {
+    let items = rows(payload, "affordances")?;
+    if items.len() > 8 {
+        return Err(CompactWireError::MissingOrInvalidField("affordances"));
+    }
+    let mut selected = Vec::with_capacity(items.len());
+    for item in items {
+        let row = item
+            .object()
+            .ok_or(CompactWireError::MissingOrInvalidField("affordances"))?;
+        closed(row, "affordances", &["id", "op", "class"])?;
+        let operation = AgentOperation::from_name(req_str(row, "op")?)
+            .map_err(|_| CompactWireError::MissingOrInvalidField("op"))?;
+        let robustness = match req_str(row, "class")? {
+            "robust" => "robust_across_envelope",
+            "conditional" => "conditional_on_named_worlds",
+            "probe" => "information_gathering",
+            "wait" => "wait_and_watch",
+            "blocked" => "blocked",
+            "unavailable" => "unavailable",
+            _ => return Err(CompactWireError::MissingOrInvalidField("class")),
+        };
+        selected.push(Action {
+            id: req_str(row, "id")?.into(),
+            operation,
+            robustness,
+        });
+    }
+    Ok(selected)
+}
+
+fn orient_view(obj: &JsonObject, receipt: &JsonObject) -> Result<ProjectedView, CompactWireError> {
+    closed(
+        receipt,
+        "compressionReceipt",
+        &[
+            "schema",
+            "receiptId",
+            "receiptDigest",
+            "stopReason",
+            "fullEnvelopeBytes",
+            "omittedClasses",
+            "preservedProtectedWorlds",
+            "preservedContradictions",
+            "preservedCoverageGaps",
+            "preservedObligations",
+            "preservedWarnings",
+        ],
+    )?;
+    if req_str(receipt, "schema")? != "fss.semantic_compression_receipt.v1" {
+        return Err(CompactWireError::MissingOrInvalidField(
+            "compressionReceipt",
+        ));
+    }
+    if req_str(obj, "payloadSchema")? != "fss.situation_capsule.v1" {
+        return Err(CompactWireError::MissingOrInvalidField("payloadSchema"));
+    }
+    let payload = req_obj(obj, "payload")?;
+    closed(
+        payload,
+        "payload",
+        &[
+            "capsuleId",
+            "revision",
+            "coverageStatus",
+            "absenceClaimsCertified",
+            "coverageGaps",
+            "protectedWorlds",
+            "salientEvents",
+            "contradictions",
+            "obligations",
+            "indeterminateEffects",
+            "affordances",
+        ],
+    )?;
+    let mut protected = Vec::new();
+    for item in rows(payload, "protectedWorlds")? {
+        let world = item
+            .object()
+            .ok_or(CompactWireError::MissingOrInvalidField("protectedWorlds"))?;
+        closed(world, "protectedWorlds", &["id", "protected"])?;
+        protected.push(req_bool(world, "protected")?);
+    }
+    let events = rows(payload, "salientEvents")?;
+    if events.len() > 6 {
+        return Err(CompactWireError::MissingOrInvalidField("salientEvents"));
+    }
+    for item in events {
+        let row = item
+            .object()
+            .ok_or(CompactWireError::MissingOrInvalidField("salientEvents"))?;
+        let keys = ["id", "state", "handle"];
+        closed(row, "salientEvents", &keys)?;
+        for field in keys {
+            req_str(row, field)?;
+        }
+    }
+    let handles = req_obj(obj, "hydrationHandles")?;
+    closed(
+        handles,
+        "hydrationHandles",
+        &["fullCapsule", "contractBasis"],
+    )?;
+    if handles.contains_key("contractBasis") {
+        let locator = req_obj(handles, "contractBasis")?;
+        closed(locator, "contractBasis", &["via", "pointer"])?;
+        if req_str(locator, "via")? != "fullCapsule"
+            || req_str(locator, "pointer")? != "/contractBasis"
+        {
+            return Err(CompactWireError::MissingOrInvalidField("contractBasis"));
+        }
+    }
+    Ok(ProjectedView::Orient {
+        mission: req_str(obj, "missionId")?.into(),
+        workspace: optional_revision(obj)?,
+        receipt: req_str(receipt, "receiptId")?.into(),
+        capsule: req_str(payload, "capsuleId")?.into(),
+        revision: req_u64(payload, "revision")?,
+        protected,
+        actions: actions(payload)?,
+    })
+}
+
+fn context(
+    obj: &JsonObject,
+    pulse: bool,
+    refused: bool,
+) -> Result<ProjectionContext, CompactWireError> {
+    let receipt = req_obj(obj, "compressionReceipt")?;
+    let stop = req_str(receipt, if pulse { "stop" } else { "stopReason" })?;
+    let completeness = req_str(obj, "completeness")?;
+    if refused != (stop == "ERR-AGENT-COMPACT-WIRE-OVER-BUDGET-001")
+        || (refused && completeness != "bounded")
+    {
+        return Err(CompactWireError::MissingOrInvalidField("outcome"));
+    }
+    let view = if pulse {
+        closed(
+            receipt,
+            "compressionReceipt",
+            &[
+                "digest",
+                "stop",
+                "fullBytes",
+                "protectedWorlds",
+                "contradictions",
+                "coverageGaps",
+                "obligations",
+                "warnings",
+                "omittedClasses",
+            ],
+        )?;
+        ProjectedView::Pulse(req_str_array(obj, "affordances")?)
+    } else {
+        orient_view(obj, receipt)?
+    };
+    Ok(ProjectionContext {
+        epistemic_state: req_str(obj, "epistemicState")?.into(),
+        completeness: completeness.into(),
+        stop: stop.into(),
+        omitted_classes: req_usize(receipt, "omittedClasses")?,
+        view,
+    })
+}
+
+// Strip at most one transport line ending. Any other whitespace belongs
+// to the native reply and must be charged and included in its digest.
+fn native_reply(raw: &str) -> Result<(&str, Value), CompactWireError> {
+    let document = raw
+        .strip_suffix("\r\n")
+        .or_else(|| raw.strip_suffix('\n'))
+        .unwrap_or(raw);
+    let parsed = parse_agent_response(document)
+        .map_err(|e| CompactWireError::MalformedJson(e.to_string()))?;
+    Ok((document, parsed))
+}
+
+/// Discriminates and validates an agent wire reply before paying to hydrate.
 pub fn classify_and_validate_agent_reply(
     raw_json: &str,
     policy: &WireClientPolicy,
 ) -> Result<ParsedAgentWireReply, CompactWireError> {
-    let trimmed = raw_json.trim_end_matches(['\r', '\n']);
-    let parsed = parse(trimmed).map_err(|e| CompactWireError::MalformedJson(e.to_string()))?;
+    let (trimmed, parsed) = native_reply(raw_json)?;
+    classify_parsed(trimmed, &parsed, policy)
+}
+
+fn classify_parsed(
+    trimmed: &str,
+    parsed: &Value,
+    policy: &WireClientPolicy,
+) -> Result<ParsedAgentWireReply, CompactWireError> {
     let obj = parsed.object().ok_or_else(|| {
         CompactWireError::MalformedJson("top-level value must be JSON object".to_owned())
     })?;
@@ -459,6 +757,12 @@ pub fn classify_and_validate_agent_reply(
                 });
             }
             let operation_id = req_str(obj, "operationId")?.to_owned();
+            if let Some(expected) = policy.expected_basis_digest {
+                let observed = full_basis_digest(obj)?;
+                if observed != expected {
+                    return Err(CompactWireError::StaleContractBasis { expected, observed });
+                }
+            }
             let outcome = req_str(obj, "outcome")?.to_owned();
             let effective_view_id = req_str(obj, "effectiveViewId")?.to_owned();
             let payload_digest = req_digest(obj, "payloadDigest")?;
@@ -547,6 +851,23 @@ fn parse_compact_reply(
 
     let operation_id = req_str(obj, if is_pulse { "op" } else { "operationId" })?.to_owned();
     let outcome = req_str(obj, "outcome")?.to_owned();
+    if !matches!(operation_id.as_str(), "AOP-003" | "AOP-001")
+        || (is_pulse && operation_id != "AOP-003")
+    {
+        return Err(CompactWireError::MissingOrInvalidField("operationId"));
+    }
+    if !matches!(outcome.as_str(), "ok" | "refused") {
+        return Err(CompactWireError::MissingOrInvalidField("outcome"));
+    }
+    let has_session = match obj.get("sessionId") {
+        None if is_pulse => false,
+        Some(Value::Null) if !is_pulse => false,
+        _ => {
+            bounded_id(obj, "sessionId")?;
+            true
+        }
+    };
+    let context = context(obj, is_pulse, outcome == "refused")?;
     let effective_view_id =
         req_str(obj, if is_pulse { "view" } else { "effectiveViewId" })?.to_owned();
     let view = AgentView::from_id(&effective_view_id)
@@ -560,7 +881,7 @@ fn parse_compact_reply(
     let principal_id = if legacy_fallback && is_pulse && !has_key(obj, "principalId") {
         String::new()
     } else {
-        req_str(obj, "principalId")?.to_owned()
+        bounded_id(obj, "principalId")?.to_owned()
     };
     if let Some(ref exp) = policy.expected_principal
         && &principal_id != exp
@@ -572,6 +893,14 @@ fn parse_compact_reply(
     }
 
     let contract_basis_digest = req_digest(obj, "contractBasisDigest")?;
+    if obj.contains_key("contractBasis") && full_basis_digest(obj)? != contract_basis_digest {
+        return Err(CompactWireError::MissingOrInvalidField(
+            "contractBasisDigest",
+        ));
+    }
+    if operation_id == "AOP-001" && outcome == "ok" && !obj.contains_key("contractBasis") {
+        return Err(CompactWireError::MissingOrInvalidField("contractBasis"));
+    }
     if let Some(exp_basis) = policy.expected_basis_digest
         && contract_basis_digest != exp_basis
     {
@@ -582,7 +911,8 @@ fn parse_compact_reply(
     }
 
     let anchor_obj = req_obj(obj, "anchor")?;
-    let anchor_site = req_str(anchor_obj, "site")?.to_owned();
+    closed(anchor_obj, "anchor", &["site", "epoch", "seq", "root"])?;
+    let anchor_site = bounded_id(anchor_obj, "site")?.to_owned();
     let anchor_epoch = req_u64(anchor_obj, "epoch")?;
     let anchor_seq = req_u64(anchor_obj, "seq")?;
     let anchor_root = req_digest(anchor_obj, "root")?;
@@ -594,8 +924,11 @@ fn parse_compact_reply(
 
     let (
         coverage_gaps,
+        coverage_status,
+        absence_certified,
         protected_world_ids,
         obligation_ids,
+        indeterminate_effect_ids,
         compression_receipt_digest,
         receipt_full_bytes,
         hydration,
@@ -603,8 +936,7 @@ fn parse_compact_reply(
         let cov_gaps = req_str_array(obj, "coverageGaps")?;
         let worlds = req_str_array(obj, "protectedWorlds")?;
         let obligations = req_str_array(obj, "obligations")?;
-        let _indeterminate = req_str_array(obj, "indeterminate")?;
-        let _affordances = req_str_array(obj, "affordances")?;
+        let indeterminate = req_str_array(obj, "indeterminate")?;
         let receipt_obj = req_obj(obj, "compressionReceipt")?;
         let receipt_digest = req_digest(receipt_obj, "digest")?;
         let full_bytes = req_usize(receipt_obj, "fullBytes")?;
@@ -631,8 +963,11 @@ fn parse_compact_reply(
         let hyd = parse_hydration_offer(req_obj(obj, "hydration")?)?;
         (
             cov_gaps,
+            req_str(obj, "coverageStatus")?.to_owned(),
+            req_bool(obj, "absenceCertified")?,
             worlds,
             obligations,
+            indeterminate,
             receipt_digest,
             full_bytes,
             hyd,
@@ -641,7 +976,7 @@ fn parse_compact_reply(
         let payload_obj = req_obj(obj, "payload")?;
         let cov_gaps = req_str_array(payload_obj, "coverageGaps")?;
         let obligations = req_str_array(payload_obj, "obligations")?;
-        let _indeterminate = req_str_array(payload_obj, "indeterminateEffects")?;
+        let indeterminate = req_str_array(payload_obj, "indeterminateEffects")?;
         let payload_contradictions = req_str_array(payload_obj, "contradictions")?;
         if payload_contradictions != contradictions {
             return Err(CompactWireError::InconsistentCompressionReceipt(
@@ -682,14 +1017,27 @@ fn parse_compact_reply(
         let hyd = parse_hydration_offer(req_obj(handles_obj, "fullCapsule")?)?;
         (
             cov_gaps,
+            req_str(payload_obj, "coverageStatus")?.to_owned(),
+            req_bool(payload_obj, "absenceClaimsCertified")?,
             worlds,
             obligations,
+            indeterminate,
             receipt_digest,
             full_bytes,
             hyd,
         )
     };
 
+    if receipt_full_bytes == 0 {
+        return Err(CompactWireError::MissingOrInvalidField("fullBytes"));
+    }
+    if absence_certified
+        && (coverage_status != "complete_for_declared_domain" || !coverage_gaps.is_empty())
+    {
+        return Err(CompactWireError::InconsistentCompressionReceipt(
+            "absence certification requires complete coverage without gaps".into(),
+        ));
+    }
     let full_response_digest =
         if is_pulse || (legacy_fallback && !has_key(obj, "fullResponseDigest")) {
             match &hydration {
@@ -706,8 +1054,14 @@ fn parse_compact_reply(
             full_bytes,
             estimated_tokens,
             answer_digest,
-            ..
+            budget_tokens,
         } => {
+            if has_session || operation_id != "AOP-003" {
+                return Err(CompactWireError::MissingOrInvalidField("hydration"));
+            }
+            if budget_tokens.is_some_and(|tokens| tokens > u64::from(view.maximum_tokens())) {
+                return Err(CompactWireError::MissingOrInvalidField("budgetTokens"));
+            }
             if *full_bytes != receipt_full_bytes {
                 return Err(CompactWireError::InconsistentCompressionReceipt(format!(
                     "hydration fullBytes ({full_bytes}) != compressionReceipt fullBytes ({receipt_full_bytes})"
@@ -756,9 +1110,13 @@ fn parse_compact_reply(
         warnings,
         contradictions,
         coverage_gaps,
+        coverage_status,
+        absence_certified,
         protected_world_ids,
         obligation_ids,
+        indeterminate_effect_ids,
         hydration,
+        context: Box::new(context),
         cost: WireCostAccounting {
             wire_bytes,
             estimated_view_tokens: wire_bytes.div_ceil(4),
@@ -771,6 +1129,161 @@ fn parse_compact_reply(
         Ok(ParsedAgentWireReply::CompactPulse(summary))
     } else {
         Ok(ParsedAgentWireReply::CompactOrient(summary))
+    }
+}
+
+fn mismatched(field: &str) -> CompactWireError {
+    CompactWireError::HydratedReplayMismatch(format!(
+        "compact and full replies disagree on {field}"
+    ))
+}
+
+// RC-92 adds a search high-water generation to the outer response only.
+// The answer digest binds that generation and its warnings. The capsule,
+// frame, receipt and possible worlds all share the underlying ledger anchor.
+fn same_ledger(input: &JsonObject, anchor: &JsonObject) -> bool {
+    input.len() == anchor.len()
+        && input.iter().all(|(name, value)| {
+            let inner = anchor.get(name);
+            inner == Some(value)
+                || (name == "searchGeneration"
+                    && inner == Some(&Value::Null)
+                    && value
+                        .text()
+                        .is_some_and(|token| fss_core::SearchGeneration::parse(token).is_ok()))
+        })
+}
+
+fn world_ids(envelope: &JsonObject) -> Result<Vec<&str>, CompactWireError> {
+    let mut worlds = Vec::new();
+    for (key, id) in [
+        ("materialAlternativeWorlds", "worldId"),
+        ("adversarialResiduals", "residualId"),
+    ] {
+        let rows = envelope
+            .get(key)
+            .and_then(Value::array)
+            .ok_or(CompactWireError::MissingOrInvalidField(key))?;
+        for row in rows {
+            let fields = row
+                .object()
+                .ok_or(CompactWireError::MissingOrInvalidField(key))?;
+            worlds.push(req_str(fields, id)?);
+        }
+    }
+    Ok(worlds)
+}
+
+// The stateless Pulse may defer historical detail for exactly one native
+// sample. Reconstruct the short form from the *full* label and evidence ID.
+// A general substring match would also accept a different camera or zone.
+fn native_gap_matches(short: &str, full: &str) -> bool {
+    let Some((label, sample)) = full.rsplit_once(" daemon sample at commit ") else {
+        return false;
+    };
+    let Some((_, evidence)) = sample.rsplit_once(". Current activity unknown. Evidence ") else {
+        return false;
+    };
+    let Some(digest) = evidence.strip_suffix('.') else {
+        return false;
+    };
+    ContentDigest::parse(digest).is_ok()
+        && short == format!("{label} not_observable. Current activity unknown. {digest}")
+}
+
+impl ProjectionContext {
+    fn verify(
+        &self,
+        obj: &JsonObject,
+        payload: &JsonObject,
+        receipt: &JsonObject,
+        worlds: &JsonObject,
+        refused: bool,
+    ) -> Result<(), CompactWireError> {
+        if req_str(obj, "outcome")? != "ok"
+            || req_str(obj, "epistemicState")? != self.epistemic_state
+            || req_str(obj, "missionId")? != req_str(payload, "missionId")?
+            || obj.get("sessionId") != payload.get("sessionId")
+            || req_str(obj, "payloadSchema")? != req_str(payload, "schema")?
+            || req_str(obj, "compressionReceiptId")? != req_str(receipt, "receiptId")?
+            || req_str(receipt, "viewId")? != req_str(obj, "effectiveViewId")?
+            || req_str(receipt, "schema")? != "fss.semantic_compression_receipt.v1"
+        {
+            return Err(mismatched("context identity"));
+        }
+        // A refusal has its own wire stop, bounded completeness and omission
+        // accounting. It cannot be used as the full answer's recommendation.
+        if !refused
+            && (self.completeness != req_str(obj, "completeness")?
+                || self.stop != req_str(receipt, "stopReason")?
+                || self.omitted_classes != rows(receipt, "omittedClasses")?.len())
+        {
+            return Err(mismatched("completeness or compression stop"));
+        }
+        match &self.view {
+            ProjectedView::Pulse(ids) if !refused => {
+                // Frame.next is carried by mandatory ContextPack items.
+                // The pack orders them by context identity, not display order.
+                let mut next = Vec::new();
+                for item in rows(req_obj(payload, "contextPack")?, "items")? {
+                    let item = item.object().ok_or_else(|| mismatched("context item"))?;
+                    if req_str(item, "kind")? == "next_affordance" {
+                        next.push(
+                            req_str(item, "itemId")?
+                                .strip_prefix("context:affordance:")
+                                .ok_or_else(|| mismatched("next action id"))?,
+                        );
+                    }
+                }
+                let mut offered: Vec<_> = ids.iter().map(String::as_str).collect();
+                next.sort_unstable();
+                offered.sort_unstable();
+                if next != offered {
+                    return Err(mismatched("next actions"));
+                }
+            }
+            ProjectedView::Pulse(_) => {}
+            ProjectedView::Orient {
+                mission,
+                workspace,
+                receipt: id,
+                capsule,
+                revision,
+                protected,
+                actions,
+            } => {
+                if mission != req_str(payload, "missionId")?
+                    || *workspace != optional_revision(obj)?
+                    || id != req_str(receipt, "receiptId")?
+                    || capsule != req_str(payload, "capsuleId")?
+                    || *revision != req_u64(payload, "revision")?
+                {
+                    return Err(mismatched("mission, workspace or capsule"));
+                }
+                // Only the residual class independently implies protection
+                // in the full wire. Never demote an adversarial residual.
+                let alternatives = rows(worlds, "materialAlternativeWorlds")?.len();
+                if protected.iter().skip(alternatives).any(|flag| !flag) {
+                    return Err(mismatched("residual protection"));
+                }
+                if !refused {
+                    let full = rows(payload, "affordances")?;
+                    if actions.len() != full.len().min(8) {
+                        return Err(mismatched("action count"));
+                    }
+                    for (short, row) in actions.iter().zip(full) {
+                        let row = row.object().ok_or_else(|| mismatched("action"))?;
+                        if short.id != req_str(row, "affordanceId")?
+                            || short.operation.id() != req_str(row, "operationId")?
+                            || short.robustness != req_str(row, "robustnessClass")?
+                        {
+                            return Err(mismatched("action, operation or robustness"));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -807,8 +1320,88 @@ impl CompactReplySummary {
         }
     }
 
-    /// Independently verifies that a hydrated full reply matches this compact reply's pinned
-    /// digest, principal, decision fingerprint, payload digest, and safety arrays.
+    fn verify_coverage(&self, coverage: &JsonObject) -> Result<(), CompactWireError> {
+        if req_str(coverage, "status")? != self.coverage_status
+            || req_bool(coverage, "absenceClaimsCertified")? != self.absence_certified
+        {
+            return Err(mismatched("coverage status or absence certification"));
+        }
+        let gaps = req_str_array(coverage, "gaps")?;
+        if self.coverage_gaps == gaps
+            || (self.is_wire_budget_refusal() && self.coverage_gaps.is_empty())
+        {
+            return Ok(());
+        }
+        if let ([short], [full]) = (self.coverage_gaps.as_slice(), gaps.as_slice()) {
+            match self.coverage_status.as_str() {
+                "uncertified"
+                    if short == "no_coverage_witness_retained"
+                        && full == "No CoverageWitness is retained for the site." =>
+                {
+                    return Ok(());
+                }
+                "not_observable"
+                    if self.wire_profile == "compact_pulse" && native_gap_matches(short, full) =>
+                {
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        Err(mismatched("coverage gaps"))
+    }
+
+    fn verify_capsule(&self, obj: &JsonObject) -> Result<(), CompactWireError> {
+        let payload = req_obj(obj, "payload")?;
+        let frame = req_obj(payload, "situationFrame")?;
+        let worlds = req_obj(frame, "worldEnvelope")?;
+        let receipt = req_obj(payload, "compressionReceipt")?;
+        let anchor = req_obj(payload, "anchor")?;
+        if req_str(payload, "schema")? != "fss.situation_capsule.v1"
+            || req_str(payload, "principalId")? != req_str(obj, "principalId")?
+            || req_digest(payload, "decisionFingerprint")? != self.decision_fingerprint
+            || payload.get("contractBasis") != obj.get("contractBasis")
+        {
+            return Err(mismatched("capsule identity"));
+        }
+        if req_str(anchor, "deploymentId")? != self.anchor_site
+            || req_u64(anchor, "observationEpoch")? != self.anchor_epoch
+            || req_u64(anchor, "capsuleSequence")? != self.anchor_seq
+            || req_digest(anchor, "authorityRoot")? != self.anchor_root
+            || !same_ledger(req_obj(obj, "inputAnchor")?, anchor)
+            || req_obj(frame, "anchor")? != anchor
+            || req_obj(worlds, "anchor")? != anchor
+            || req_obj(receipt, "sourceAnchor")? != anchor
+        {
+            return Err(mismatched("anchor"));
+        }
+        if req_digest(receipt, "outputDigest")? != self.compression_receipt_digest
+            || req_str(receipt, "viewId")? != self.effective_view_id
+            || req_str(receipt, "receiptId")? != req_str(obj, "compressionReceiptId")?
+        {
+            return Err(mismatched("compression receipt"));
+        }
+        // A bounded refusal may withhold an entire group. It can never
+        // substitute a different group or present a partial list as complete.
+        let refused = self.is_wire_budget_refusal();
+        self.context
+            .verify(obj, payload, receipt, worlds, refused)?;
+        if !(refused && self.protected_world_ids.is_empty())
+            && self.protected_world_ids != world_ids(worlds)?
+        {
+            return Err(mismatched("protected worlds"));
+        }
+        if !(refused && self.obligation_ids.is_empty() && self.indeterminate_effect_ids.is_empty())
+            && (req_str_array(payload, "obligations")? != self.obligation_ids
+                || req_str_array(payload, "indeterminateEffects")? != self.indeterminate_effect_ids)
+        {
+            return Err(mismatched("obligations or indeterminate effects"));
+        }
+        self.verify_coverage(req_obj(frame, "coverage")?)
+    }
+
+    /// Compare a paid answer with the received projection. A wire refusal can
+    /// describe an exact full recovery without itself being decision context.
     pub fn verify_hydrated_full_reply(
         &self,
         full_raw_json: &str,
@@ -819,16 +1412,20 @@ impl CompactReplySummary {
             } else {
                 Some(self.principal_id.clone())
             },
-            expected_basis_digest: None,
+            expected_basis_digest: Some(self.contract_basis_digest),
             allow_legacy_v1_compact_fallback: false,
         };
-        let ParsedAgentWireReply::Full(full) =
-            classify_and_validate_agent_reply(full_raw_json, &strict_policy)?
+        let quoted = self.check_hydration_budget(self.receipt_full_bytes)?;
+        let (trimmed, parsed) = native_reply(full_raw_json)?;
+        let ParsedAgentWireReply::Full(full) = classify_parsed(trimmed, &parsed, &strict_policy)?
         else {
             return Err(CompactWireError::HydratedReplayMismatch(
                 "hydrated response was not a strict full fss.agent_response_envelope.v1".to_owned(),
             ));
         };
+        if quoted != self.receipt_full_bytes || full.cost.wire_bytes != quoted {
+            return Err(mismatched("full answer price"));
+        }
         if full.raw_digest != self.full_response_digest {
             return Err(CompactWireError::HydratedReplayMismatch(
                 "hydrated full response digest disagrees with compact fullResponseDigest"
@@ -862,6 +1459,10 @@ impl CompactReplySummary {
                 )));
             }
         }
+        let obj = parsed
+            .object()
+            .ok_or(CompactWireError::MissingOrInvalidField("payload"))?;
+        self.verify_capsule(obj)?;
         Ok(full)
     }
 }

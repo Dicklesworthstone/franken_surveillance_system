@@ -253,6 +253,44 @@ fn case_1_cold_consumer_discriminates_pulse_brief_epistemic_map_and_full_at_one_
         // 5. Cold consumer verifies hydrated reply matches compact digest & safety arrays!
         let verified = compact_summary.verify_hydrated_full_reply(&hydrated_raw)?;
         assert_eq!(verified.raw_digest, full_summary.raw_digest);
+        // Cold comparison must work without a trusted server replay. Each of these
+        // statements can disagree while the exact original full answer stays fixed.
+        let other = ContentDigest::sha256(b"other projection");
+        let mut missed = Vec::new();
+        for field in [
+            "basis",
+            "site",
+            "epoch",
+            "sequence",
+            "root",
+            "receipt",
+            "obligation",
+            "world",
+            "price",
+        ] {
+            let mut different = compact_summary.clone();
+            match field {
+                "basis" => different.contract_basis_digest = other,
+                "site" => different.anchor_site = "site:stale".to_owned(),
+                "epoch" => different.anchor_epoch += 1,
+                "sequence" => different.anchor_seq += 1,
+                "root" => different.anchor_root = other,
+                "receipt" => different.compression_receipt_digest = other,
+                "obligation" => different.obligation_ids.push("ob:unrelated".to_owned()),
+                "world" => different
+                    .protected_world_ids
+                    .push("world:unrelated".to_owned()),
+                "price" => different.receipt_full_bytes += 1,
+                _ => return Err("unexpected comparison case".into()),
+            }
+            if different.verify_hydrated_full_reply(&hydrated_raw).is_ok() {
+                missed.push(field);
+            }
+        }
+        assert!(
+            missed.is_empty(),
+            "{view_arg} accepted inconsistent fields {missed:?}"
+        );
         // Reject a malformed projection even before comparing the full digest.
         let damaged = hydrated_raw.replacen(
             r#""effectivePrivacyProjection":{"#,
@@ -600,19 +638,302 @@ fn case_3_utf8_wire_byte_cap_bounded_refusal_and_client_oversized_rejection() ->
         );
         let overhead = "\"warnings\":[\"\"]".len() - target_key.len();
         let need_padding = (max_cap + 1).saturating_sub(trimmed.len() + overhead);
-        let pad = "a".repeat(need_padding);
+        let pad = format!(
+            "{}{}",
+            "é".repeat(need_padding / 2),
+            "a".repeat(need_padding % 2)
+        );
+        assert!(pad.len() > pad.chars().count());
         let mut forged = trimmed.replacen(target_key, &format!("\"warnings\":[\"{pad}\"]"), 1);
         if view_arg == "pulse" {
             forged = forged.replacen("\"warnings\":0", "\"warnings\":1", 1);
         } else {
             forged = forged.replacen("\"preservedWarnings\":0", "\"preservedWarnings\":1", 1);
         }
-        assert!(forged.len() > max_cap);
+        assert_eq!(forged.len(), max_cap + 1);
+        assert!(forged.chars().count() <= max_cap);
         assert!(matches!(
             classify_and_validate_agent_reply(&forged, &strict),
             Err(CompactWireError::OversizedCompactSuccess { wire_bytes, max_bytes, .. })
                 if wire_bytes > max_bytes && max_bytes == max_cap
         ));
+    }
+    Ok(())
+}
+
+fn altered(raw: &str, path: &str, replacement: Option<Value>) -> TestResult<String> {
+    let mut value = fss_core::json_input::parse(raw)?;
+    let mut cursor = &mut value;
+    let mut parts = path.split('.').peekable();
+    while let Some(key) = parts.next() {
+        if parts.peek().is_none() {
+            let Value::Object(map) = cursor else {
+                return Err("expected object".into());
+            };
+            if let Some(new) = replacement {
+                assert_ne!(map.get(key), Some(&new), "fixture already had {path}");
+                map.insert(key.to_string(), new);
+            } else {
+                assert!(map.remove(key).is_some(), "fixture lacks {path}");
+            }
+            break;
+        }
+        cursor = match cursor {
+            Value::Object(map) => map.get_mut(key),
+            Value::Array(items) => items.get_mut(key.parse::<usize>()?),
+            _ => None,
+        }
+        .ok_or_else(|| format!("missing fixture parent at {path}"))?;
+    }
+    Ok(fss_cli::json_output::render_canonical_json_value(&value))
+}
+
+#[test]
+fn case_6_nested_schema_and_pricing_are_checked_before_hydration() -> TestResult {
+    let site = TempSite::new("closed")?;
+    let policy = WireClientPolicy::default();
+    let mut accepted = Vec::new();
+    for view in ["pulse", "brief"] {
+        let (exit, raw, err) = run_fss(&[
+            "orient",
+            "--json",
+            "--compact",
+            "--view",
+            view,
+            "--root",
+            site.root_str()?,
+            "--principal",
+            PRINCIPAL,
+        ])?;
+        assert_eq!(exit, 0, "{err}");
+        classify_and_validate_agent_reply(&raw, &policy)?;
+        let pulse = view == "pulse";
+        let mut cases = vec![
+            ("epistemicState", None),
+            ("completeness", Some(Value::Bool(false))),
+            ("outcome", Some(Value::Text("completed".into()))),
+            ("principalId", Some(Value::Text(String::new()))),
+            ("anchor.site", Some(Value::Text(String::new()))),
+            ("anchor.extra", Some(Value::Null)),
+            (
+                "compressionReceipt.omittedClasses",
+                Some(Value::Number("-1".into())),
+            ),
+            ("compressionReceipt.extra", Some(Value::Null)),
+            ("sessionId", Some(Value::Number("2".into()))),
+        ];
+        let extra = Some(Value::Bool(true));
+        if pulse {
+            cases.extend([
+                ("op", Some(Value::Text("AOP-008".into()))),
+                ("compressionReceipt.stop", None),
+                ("hydration.extra", extra),
+                ("hydration.requires", Some(Value::Text(String::new()))),
+                ("hydration.estimatedTokens", Some(Value::Number("1".into()))),
+                (
+                    "hydration.budgetTokens",
+                    Some(Value::Number("999999".into())),
+                ),
+                ("absenceCertified", Some(Value::Bool(true))),
+                (
+                    "hydration.status",
+                    Some(Value::Text("resnapshot_required".into())),
+                ),
+            ]);
+        } else {
+            cases.extend([
+                ("operationId", Some(Value::Text("AOP-008".into()))),
+                ("sessionId", None),
+                ("workspaceRevision", Some(Value::Number("-1".into()))),
+                ("missionId", None),
+                (
+                    "payloadSchema",
+                    Some(Value::Text("fss.unrelated.v1".into())),
+                ),
+                ("compressionReceipt.stopReason", None),
+                ("compressionReceipt.schema", None),
+                ("compressionReceipt.receiptId", None),
+                ("payload.capsuleId", None),
+                ("payload.revision", None),
+                ("payload.extra", extra.clone()),
+                ("payload.protectedWorlds.0.protected", None),
+                ("payload.protectedWorlds.0.extra", extra.clone()),
+                ("payload.affordances.0.class", None),
+                ("payload.affordances.0.extra", extra.clone()),
+                (
+                    "payload.salientEvents",
+                    Some(Value::Array(vec![Value::Null])),
+                ),
+                ("payload.absenceClaimsCertified", Some(Value::Bool(true))),
+                ("hydrationHandles.fullCapsule.extra", extra.clone()),
+                ("hydrationHandles.extra", extra),
+                (
+                    "hydrationHandles.contractBasis.pointer",
+                    Some(Value::Text("/wrong".into())),
+                ),
+                (
+                    "hydrationHandles.fullCapsule.requires",
+                    Some(Value::Text("--other".into())),
+                ),
+            ]);
+        }
+        for (path, value) in cases {
+            let corrupt = altered(&raw, path, value)?;
+            if classify_and_validate_agent_reply(&corrupt, &policy).is_ok() {
+                accepted.push((view, path));
+            }
+        }
+    }
+    assert!(accepted.is_empty(), "priced invalid replies {accepted:?}");
+    Ok(())
+}
+
+#[test]
+fn case_7_paid_replay_detects_relabelled_context_and_actions() -> TestResult {
+    let site = TempSite::new("projection")?;
+    let policy = WireClientPolicy::default();
+    let mut accepted = Vec::new();
+    for view in ["pulse", "brief"] {
+        let mut args = vec![
+            "orient",
+            "--json",
+            "--view",
+            view,
+            "--root",
+            site.root_str()?,
+            "--principal",
+            PRINCIPAL,
+        ];
+        let (exit, full, err) = run_fss(&args)?;
+        assert_eq!(exit, 0, "{err}");
+        args.push("--compact");
+        let (exit, raw, err) = run_fss(&args)?;
+        assert_eq!(exit, 0, "{err}");
+        let mut cases = vec![
+            ("epistemicState", Value::Text("known".into())),
+            ("completeness", Value::Text("complete".into())),
+            (
+                "compressionReceipt.omittedClasses",
+                Value::Number("99".into()),
+            ),
+        ];
+        if view == "pulse" {
+            cases.push((
+                "affordances",
+                Value::Array(vec![Value::Text("affordance:other".into())]),
+            ));
+            cases.push(("compressionReceipt.stop", Value::Text("other".into())));
+        } else {
+            cases.extend([
+                ("missionId", Value::Text("mission:other".into())),
+                ("workspaceRevision", Value::Number("42".into())),
+                (
+                    "compressionReceipt.receiptId",
+                    Value::Text("compression:other".into()),
+                ),
+                ("compressionReceipt.stopReason", Value::Text("other".into())),
+                ("payload.capsuleId", Value::Text("situation:other".into())),
+                ("payload.revision", Value::Number("99".into())),
+                ("payload.protectedWorlds.0.protected", Value::Bool(false)),
+                ("payload.affordances.0.class", Value::Text("robust".into())),
+                ("payload.affordances.0.op", Value::Text("plan".into())),
+                (
+                    "payload.affordances.0.id",
+                    Value::Text("affordance:other".into()),
+                ),
+                ("payload.affordances", Value::Array(Vec::new())),
+            ]);
+        }
+        for (key, value) in cases {
+            let modified = altered(&raw, key, Some(value))?;
+            match classify_and_validate_agent_reply(&modified, &policy) {
+                Ok(
+                    ParsedAgentWireReply::CompactOrient(summary)
+                    | ParsedAgentWireReply::CompactPulse(summary),
+                ) => {
+                    if summary.verify_hydrated_full_reply(&full).is_ok() {
+                        accepted.push((view, key));
+                    }
+                }
+                Ok(_) => return Err("compact reply changed family".into()),
+                Err(_) => {}
+            }
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "accepted relabelled context {accepted:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn case_8_full_recovery_uses_the_quoted_output_limit_without_relaxing_intents() -> TestResult {
+    use fss_core::json_input::{MAX_MCP_TOOL_OUTPUT_BYTES, parse};
+    let site = TempSite::new("large-recovery")?;
+    let mut args = vec![
+        "orient",
+        "--json",
+        "--view",
+        "pulse",
+        "--root",
+        site.root_str()?,
+        "--principal",
+        PRINCIPAL,
+    ];
+    let (exit, full, err) = run_fss(&args)?;
+    assert_eq!(exit, 0, "{err}");
+    args.push("--compact");
+    let (exit, raw, err) = run_fss(&args)?;
+    assert_eq!(exit, 0, "{err}");
+
+    // Transport framing is excluded. Spaces within the native document are
+    // part of its price and digest, even when they add no semantic content.
+    let limit = MAX_MCP_TOOL_OUTPUT_BYTES;
+    let mut document = full.trim_end().to_owned();
+    document.push_str(&" ".repeat(limit - document.len()));
+    assert!(parse(&document).is_err());
+    let mut priced = raw;
+    for (path, value) in [
+        (
+            "compressionReceipt.fullBytes",
+            Value::Number(limit.to_string()),
+        ),
+        ("hydration.fullBytes", Value::Number(limit.to_string())),
+        (
+            "hydration.estimatedTokens",
+            Value::Number(limit.div_ceil(4).to_string()),
+        ),
+        (
+            "hydration.answer",
+            Value::Text(ContentDigest::sha256(document.as_bytes()).to_text()),
+        ),
+    ] {
+        priced = altered(&priced, path, Some(value))?;
+    }
+    let policy = WireClientPolicy::default();
+    let ParsedAgentWireReply::CompactPulse(summary) =
+        classify_and_validate_agent_reply(&priced, &policy)?
+    else {
+        return Err("expected priced pulse".into());
+    };
+    assert!(summary.check_hydration_budget(limit - 1).is_err());
+    assert_eq!(summary.check_hydration_budget(limit)?, limit);
+    for framing in ["", "\n", "\r\n"] {
+        let framed = format!("{document}{framing}");
+        assert_eq!(
+            summary.verify_hydrated_full_reply(&framed)?.cost.wire_bytes,
+            limit
+        );
+        assert!(matches!(
+            classify_and_validate_agent_reply(&framed, &policy)?,
+            ParsedAgentWireReply::Full(_)
+        ));
+    }
+    for suffix in [" ", "\r", "\n\n"] {
+        let over = format!("{document}{suffix}");
+        assert!(summary.verify_hydrated_full_reply(&over).is_err());
+        assert!(classify_and_validate_agent_reply(&over, &policy).is_err());
     }
     Ok(())
 }
