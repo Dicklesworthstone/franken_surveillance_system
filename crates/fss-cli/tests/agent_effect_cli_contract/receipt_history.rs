@@ -20,6 +20,24 @@ pub(super) fn first_poll(root: &Path) -> TestResult<usize> {
     Ok(2 + checks.load(Ordering::Relaxed))
 }
 
+pub(super) fn check_cancelled_before_snapshot(agent: &Agent, raw: &str) -> TestResult {
+    let value = parse(raw.trim())?;
+    assert_eq!(text(&value, &["schema"])?, "fss.cli_diagnostic.v1");
+    assert_eq!(text(&value, &["command"])?, "wait");
+    assert_eq!(
+        text(&value, &["error_id"])?,
+        fss_cli::ERR_CLI_READ_CANCELLED
+    );
+    assert_eq!(
+        text(&value, &["exit_id"])?,
+        fss_cli::ExitIdentity::AGENT_REFUSED.identifier
+    );
+    assert_eq!(field(&value, &["effect_started"])?.boolean(), Some(false));
+    assert_eq!(field(&value, &["retryable"])?.boolean(), Some(false));
+    assert_conforms("cli_diagnostic.v1.json", raw.trim(), &agent.scratch)?;
+    Ok(())
+}
+
 fn check_wait_admission(
     agent: &Agent,
     operation: &str,
@@ -49,14 +67,7 @@ fn check_wait_admission(
     let (raw, exit) = result.ok_or("already dispatched")?;
     let elapsed = start.elapsed();
     assert_eq!(exit, ExitIdentity::AGENT_REFUSED);
-    let value = parse(raw.trim())?;
-    assert_eq!(text(&value, &["schema"])?, "fss.cli_diagnostic.v1");
-    assert_eq!(text(&value, &["command"])?, "wait");
-    assert_eq!(text(&value, &["error_id"])?, ERR_CLI_READ_CANCELLED);
-    assert_eq!(text(&value, &["exit_id"])?, exit.identifier);
-    assert_eq!(field(&value, &["effect_started"])?.boolean(), Some(false));
-    assert_eq!(field(&value, &["retryable"])?.boolean(), Some(false));
-    assert_conforms("cli_diagnostic.v1.json", raw.trim(), &agent.scratch)?;
+    check_cancelled_before_snapshot(agent, &raw)?;
 
     let authority = DispatchAuthority::owner_standard(
         agent.root.clone(),

@@ -39,6 +39,56 @@ fn response(output: &mut ChildStdout, pending: &mut Vec<u8>) -> TestResult<Value
     }
 }
 
+// A ping proves the transport can service control traffic. The native
+// reader can still be checking the very first journal prefix.
+fn cancel_observation(
+    input: &mut std::process::ChildStdin,
+    output: &mut ChildStdout,
+    pending: &mut Vec<u8>,
+    operation: &str,
+    request: u32,
+    delay: Duration,
+) -> TestResult<String> {
+    let ping = request + 1;
+    let drain = request + 2;
+    writeln!(
+        input,
+        r#"{{"jsonrpc":"2.0","id":{request},"method":"tools/call","params":{{"name":"wait","arguments":{{"operation_id":"{operation}","deadline_ms":10000}}}}}}"#
+    )?;
+    writeln!(input, r#"{{"jsonrpc":"2.0","id":{ping},"method":"ping"}}"#)?;
+    let live = response(output, pending)?;
+    assert_eq!(field(&live, &["id"])?, &Value::Number(ping.to_string()));
+    assert!(field(&live, &["result"]).is_ok());
+
+    std::thread::sleep(delay);
+    writeln!(
+        input,
+        r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":{request}}}}}"#
+    )?;
+    writeln!(input, r#"{{"jsonrpc":"2.0","id":{drain},"method":"ping"}}"#)?;
+    let replies = [response(output, pending)?, response(output, pending)?];
+    let with_id = |id: u32| {
+        replies.iter().find(|reply| {
+            field(reply, &["id"]).is_ok_and(|raw| raw == &Value::Number(id.to_string()))
+        })
+    };
+    let ping = with_id(drain).ok_or("ping response missing after cancellation")?;
+    assert!(field(ping, &["result"]).is_ok());
+    let cancelled = with_id(request).ok_or("cancelled wait response missing")?;
+    assert_eq!(
+        field(cancelled, &["result", "isError"])?,
+        &Value::Bool(true)
+    );
+    let [item] = field(cancelled, &["result", "content"])?
+        .array()
+        .ok_or("MCP content")?
+    else {
+        return Err("expected one MCP wait answer".into());
+    };
+    assert_eq!(text(item, &["type"])?, "text");
+    Ok(text(item, &["text"])?.to_owned())
+}
+
 #[test]
 fn cancelling_mcp_wait_retains_the_real_prepared_receipt_and_does_not_cancel_its_effect()
 -> TestResult {
@@ -51,7 +101,9 @@ fn cancelling_mcp_wait_retains_the_real_prepared_receipt_and_does_not_cancel_its
     let operation = operation_of(&planned)?;
     let (code, _) = agent.plan(&event_id, relay.address, &["--approve", &approval])?;
     assert_eq!(code, Some(0));
+    let started = Instant::now();
     let (_, initial) = agent.run("wait", &["--operation", &operation, "--deadline-ms", "1"])?;
+    let verified_read = started.elapsed();
     assert_eq!(text(&initial, &["payload", "state"])?, "prepared");
     let journals = [
         agent.root.join("ledger/journal.fssj"),
@@ -91,55 +143,58 @@ fn cancelling_mcp_wait_retains_the_real_prepared_receipt_and_does_not_cancel_its
     );
 
     let operation = fss_cli::escape_json_str(&operation);
-    writeln!(
-        input,
-        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"wait","arguments":{{"operation_id":"{operation}","deadline_ms":10000}}}}}}"#
-    )?;
-    writeln!(
-        input,
-        "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}}"
-    )?;
-    assert_eq!(
-        field(&response(&mut output, &mut pending)?, &["id"])?,
-        &Value::Number("3".to_owned())
-    );
-    std::thread::sleep(Duration::from_millis(150));
-    writeln!(
-        input,
-        "{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{{\"requestId\":2}}}}"
-    )?;
-    writeln!(
-        input,
-        "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}}"
-    )?;
-    let replies = [
-        response(&mut output, &mut pending)?,
-        response(&mut output, &mut pending)?,
-    ];
-    let ping = replies
-        .iter()
-        .find(|reply| field(reply, &["id"]).is_ok_and(|id| id == &Value::Number("4".to_owned())))
-        .ok_or("ping response missing after cancellation")?;
-    assert!(field(ping, &["result"]).is_ok());
-    let cancelled = replies
-        .iter()
-        .find(|reply| field(reply, &["id"]).is_ok_and(|id| id == &Value::Number("2".to_owned())))
-        .ok_or("cancelled wait response missing")?;
-    assert_eq!(field(cancelled, &["id"])?, &Value::Number("2".to_owned()));
-    assert_eq!(
-        field(cancelled, &["result", "isError"])?,
-        &Value::Bool(true)
-    );
-    let content = field(cancelled, &["result", "content"])?
-        .array()
-        .ok_or("MCP content")?;
-    let body = parse(text(content.first().ok_or("MCP text")?, &["text"])?)?;
-    assert_eq!(text(&body, &["outcome"])?, "cancelled");
-    assert_eq!(text(&body, &["payload", "state"])?, "prepared");
-    assert_eq!(field(&body, &["payload"])?, field(&initial, &["payload"])?);
-    assert_eq!(
-        texts(&body, &["proofPointers"])?,
-        texts(&initial, &["proofPointers"])?
+    // Keep the original 150 ms cut. If cancellation won the race with
+    // verification, require that exact diagnostic and inspect custody
+    // before sampling a later cut with a fresh read-only request ID.
+    // No early result, timeout, or count of attempts can pass this test.
+    let later = verified_read
+        .saturating_mul(2)
+        .clamp(Duration::from_millis(500), Duration::from_secs(2));
+    let mut observed = false;
+    for (id, delay) in [
+        (2, Duration::from_millis(150)),
+        (5, later),
+        (8, later.saturating_mul(2)),
+    ] {
+        let started = Instant::now();
+        let raw = cancel_observation(&mut input, &mut output, &mut pending, &operation, id, delay)?;
+        let elapsed = started.elapsed();
+        let body = parse(raw.trim())?;
+        let schema = text(&body, &["schema"])?;
+        eprintln!(
+            "wait mcp_cancel id={id} schema={schema} delay_ns={} elapsed_ns={} body_bytes={}",
+            delay.as_nanos(),
+            elapsed.as_nanos(),
+            raw.len()
+        );
+        assert_eq!(
+            journals
+                .iter()
+                .map(fs::read)
+                .collect::<io::Result<Vec<_>>>()?,
+            before
+        );
+        assert_eq!(relay.connections(), 0);
+        if schema == "fss.cli_diagnostic.v1" {
+            receipt_history::check_cancelled_before_snapshot(&agent, &raw)?;
+            continue;
+        }
+        let (_, body) = agent.answer(Some(5), &raw)?;
+        assert_eq!(text(&body, &["operationId"])?, "AOP-009");
+        assert_eq!(text(&body, &["outcome"])?, "cancelled");
+        assert_eq!(field(&body, &["errorId"])?, &Value::Null);
+        assert_eq!(text(&body, &["payload", "state"])?, "prepared");
+        assert_eq!(field(&body, &["payload"])?, field(&initial, &["payload"])?);
+        assert_eq!(
+            texts(&body, &["proofPointers"])?,
+            texts(&initial, &["proofPointers"])?
+        );
+        observed = true;
+        break;
+    }
+    assert!(
+        observed,
+        "no cancelled observation preserved the prepared receipt"
     );
 
     drop(input);
