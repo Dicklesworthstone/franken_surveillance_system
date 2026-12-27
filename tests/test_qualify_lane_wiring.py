@@ -388,20 +388,28 @@ run probe "$@"
             self.assertTrue(any("out-of-bundle" in f for f in ver["findings"]), ver["findings"])
 
 
-def aggregate_scale(directory: Path, fast: bool) -> subprocess.CompletedProcess[str]:
+def aggregate_scale(directory: Path, fast: bool, producer_exit: int | None = None) -> subprocess.CompletedProcess[str]:
     """Run only the real lane reader. No timed workload is simulated by this command."""
     lane = (REPO_ROOT / "scripts/lanes/scale_benchmark.sh").read_text(encoding="utf-8")
     reader, end, _ = lane.partition("<<'PYEOF'\n")[2].partition("\nPYEOF")
     if not end:
         raise AssertionError("scale lane reader absent")
     return subprocess.run(
-        [sys.executable, "-B", "-", str(directory), str(int(fast)), "scale", "storage", "migration"],
+        [sys.executable, "-B", "-", str(directory), str(int(fast)), "scale", "storage", "migration",
+         *([] if producer_exit is None else [str(producer_exit)])],
         input=reader, text=True, cwd=REPO_ROOT, capture_output=True, timeout=15,
     )
 
 
 class TestScaleEvidence(unittest.TestCase):
     """RC-T127. Small parser fixtures carry no benchmark or performance authority."""
+
+    @staticmethod
+    def diagnostic(ns):
+        ordered = sorted(ns)
+        return dict(samples_ns=ns, total_ns=sum(ns), mean_us=round(sum(ns) / len(ns) / 1000, 2),
+                    p50_ns=ordered[len(ns) // 2 - 1], p95_ns=ordered[(95 * len(ns) + 99) // 100 - 1],
+                    p99_ns=ordered[(99 * len(ns) + 99) // 100 - 1])
 
     @staticmethod
     def inputs(fast=False):
@@ -476,22 +484,51 @@ class TestScaleEvidence(unittest.TestCase):
             categories=5, cuts_per_category=10, data_loss_total=0, partial_roots_total=0,
             orphans_total=0, all_scrubber_clean=True, all_projection_equivalent=True,
         ))
+        oracle = json.loads((REPO_ROOT / "tests/fixtures/scale/migration_brief_control.v1.json").read_bytes())
+        receipt = oracle["receipt"]
         migration = [dict(
             schema="fss.migration_scale.v1", record_type="sigkill_cut", cut_index=i, stage=stage,
-            source_digest=sha("migration"), recovered_files=i,
+            source_digest=oracle["source_digest"], recovered_files=i,
             killed_by_sigkill=True, sentinel_present=True, source_v1_untouched=True,
             error_id="ERR-DEPLOYMENT-MIGRATE-INCOMPLETE-001",
         ) for i, stage in enumerate((
             "reserve_destination", "stream_ledger", "pack_objects", "publish_virtual_roots",
             "materialize_projections", "copy_effects_and_agent",
         ), 1)]
+        orientations = []
+        def full(version, ns):
+            return dict(samples=30, total_ns=30 * ns, p50_ns=ns, p95_ns=ns, p99_ns=ns,
+                        mean_us=ns / 1_000, fingerprint=oracle[version]["fingerprint"])
+        for i in range(60):
+            first = i % 4 in (0, 3)
+            version = "v1" if first else "v2"
+            orientations.append(dict(
+                schema="fss.migration_orient_sample.v1", format=version, iteration=i // 2 + 1,
+                position=i % 2 + 1, operation="read_deployment+orient_deployment+decision_fingerprint",
+                view="AVIEW-002", principal="principal:scale-migration-operator", budget_tokens=None,
+                sequence=68, receipt_digest=receipt["receipt_digest"],
+                state_root=receipt["source_v1_anchor" if first else "dest_v2_anchor"]["state_root"],
+                history_root=receipt["source_v1_ledger_root" if first else "dest_v2_history_root"],
+                events=24, files_read=63 if first else 65, bytes_read=112336 if first else 113552,
+                elapsed_ns=100_000 if first else 20_000, **oracle[version],
+            ))
+        bind(orientations, "migration")
+        samples = "".join(json.dumps(r) + "\n" for r in orientations)
         migration.append(dict(
-            schema="fss.migration_scale.v1", record_type="speedup_summary",
+            schema="fss.migration_scale.v2", record_type="speedup_summary",
+            source_digest=oracle["source_digest"], receipt=receipt, samples_digest=sha(samples),
+            v2_cold_work="cold_open_and_orient_summary_counters",
+            v2_mvcc_work="warm_orient_summary_counters", speedup_v2_full_vs_v1=5,
+            fresh_migration_standing="unknown", fresh_migration_fingerprint=oracle["fresh_migration_fingerprint"],
+            timed_standing="verified_empty", standing_digest=oracle["standing_digest"],
+            v1_attention="unreferenced_objects", v2_attention=None,
             sigkill_cuts_passed=6, equivalence_verified=True, migration_wall_ms=360.0,
             batches_migrated=68, objects_migrated=203, roots_migrated=6,
             events_migrated=24, holds_migrated=4, masks_migrated=8, tombstones_migrated=16,
-            v1_full_orient=dict(mean_us=100), v1_decoupled_orient=dict(mean_us=50),
-            v2_cold_open_orient=dict(mean_us=20), v2_mvcc_orient=dict(mean_us=1, p99_us=2),
+            v1_full_orient=full("v1", 100_000), v2_full_orient=full("v2", 20_000),
+            v1_decoupled_orient=TestScaleEvidence.diagnostic([50_000] * 30),
+            v2_cold_open_orient=TestScaleEvidence.diagnostic([20_000] * 30),
+            v2_mvcc_orient=TestScaleEvidence.diagnostic([1000] * 200),
             speedup_v2_mvcc_vs_v1=100, speedup_v2_cold_vs_v1=5, speedup_decoupled_vs_v1=2,
         ))
         targets = [1000, 10000, 25000, 50000, 100000] if fast else [1000, 10000, 100000, 500000, 1000000]
@@ -526,15 +563,16 @@ class TestScaleEvidence(unittest.TestCase):
             "sigkill_campaign_attempts.jsonl": attempts(storage, migration=False),
             "migration_speedup.jsonl": "".join(json.dumps(r) + "\n" for r in migration),
             "migration_speedup_attempts.jsonl": attempts(migration, migration=True),
+            "migration_orient.jsonl": samples,
         }
 
-    def run_reader(self, inputs, *, fast=False, success=False):
+    def run_reader(self, inputs, *, fast=False, success=False, producer_exit=None, failed_gates=None):
         with tempfile.TemporaryDirectory(prefix="scale evidence ") as td:
             root = Path(td) / "run.test1234"
             root.mkdir()
             for name, payload in inputs.items():
                 (root / name).write_bytes(payload.encode())
-            proc = aggregate_scale(root, fast)
+            proc = aggregate_scale(root, fast, producer_exit)
             report = root / "scale_benchmark_report.json"
             if success:
                 self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -545,12 +583,102 @@ class TestScaleEvidence(unittest.TestCase):
                 })
                 self.assertEqual(result["sigkill_campaign"]["total_sigkill_cuts"], 56)
                 self.assertEqual(result["sigkill_campaign"]["applicable_pack_scrubs"], 40)
+                self.assertTrue(result["slo_gates"]["full_brief_migration_speedup_gte_5x"])
+                self.assertTrue(result["slo_gates"]["full_brief_v2_p99_lt_10ms"])
+                self.assertEqual(result["producer_exit"], producer_exit)
                 return
             self.assertNotEqual(proc.returncode, 0, "unjustified PASS")
             self.assertIn("[QL-SCALE-001]", proc.stderr)
             self.assertNotIn("Traceback", proc.stderr)
-            if report.is_file():
-                self.assertEqual(json.loads(report.read_bytes())["status"], "FAIL")
+            if failed_gates is None:
+                self.assertFalse(report.exists(), "malformed inputs cannot publish a timing report")
+            else:
+                result = json.loads(report.read_bytes())
+                self.assertEqual(result["status"], "FAIL")
+                self.assertEqual(result["producer_exit"], producer_exit)
+                self.assertEqual({k for k, v in result["slo_gates"].items() if not v}, failed_gates)
+
+    def test_complete_data_cannot_hide_a_failed_cargo_step(self):
+        inputs = self.inputs()
+        self.run_reader(inputs, producer_exit=0, success=True)
+        self.run_reader(inputs, producer_exit=101, failed_gates={"all_producers_exited_successfully"})
+
+    def test_both_readers_require_full_orientation_primary_evidence(self):
+        inputs = self.inputs()
+        leaf = "migration_orient.jsonl"
+        summary = "migration_speedup.jsonl"
+        self.run_reader({k: v for k, v in inputs.items() if k != leaf})
+        for key, change in (
+            ("operation", "snapshot_latest+orient_summary"), ("elapsed_ns", 40_000),
+            ("format", "v1"), ("request_digest", "sha256:" + "3" * 64),
+            ("fingerprint", "sha256:" + "4" * 64), ("receipt_digest", "sha256:" + "5" * 64),
+            ("sequence", 67), ("view", "AVIEW-001"), ("position", True),
+            ("files_read", 0), ("bytes_read", 1), ("events", 0), ("iteration", 2),
+            ("budget_tokens", 0), ("principal", "principal:other"),
+            ("producer_digest", "sha256:" + "6" * 64),
+        ):
+            with self.subTest(field=key):
+                data = [json.loads(r) for r in inputs[leaf].splitlines()]
+                data[1][key] = change
+                payload = "".join(json.dumps(r) + "\n" for r in data)
+                lines = inputs[summary].splitlines(keepends=True)
+                terminal = json.loads(lines[-1])
+                # Rebind the whole sample file to force semantic validation.
+                terminal["samples_digest"] = "sha256:" + hashlib.sha256(payload.encode()).hexdigest()
+                lines[-1] = json.dumps(terminal) + "\n"
+                self.run_reader({**inputs, leaf: payload, summary: "".join(lines)})
+
+    def test_even_resealed_common_substitutions_fail(self):
+        inputs = self.inputs()
+        leaf = "migration_orient.jsonl"
+        summary = "migration_speedup.jsonl"
+        for change in ("common", "missing", "duplicate", "receipt", "ratio", "mislabeled", "legacy"):
+            with self.subTest(change=change):
+                data = [json.loads(r) for r in inputs[leaf].splitlines()]
+                lines = inputs[summary].splitlines(keepends=True)
+                terminal = json.loads(lines[-1])
+                if change == "common":
+                    forged = "sha256:" + "f" * 64
+                    for row in data:
+                        if row["format"] == "v2":
+                            row["fingerprint"] = forged
+                    terminal["v2_full_orient"]["fingerprint"] = forged
+                elif change == "receipt":
+                    terminal["receipt"]["source_v1_anchor"]["privacy_epoch"] += 1
+                elif change == "missing":
+                    data.pop()
+                elif change == "duplicate":
+                    data[-1] = data[0]
+                elif change == "ratio":
+                    terminal["speedup_v2_full_vs_v1"] *= 2
+                elif change == "legacy":
+                    terminal["schema"] = "fss.migration_scale.v1"
+                else:
+                    terminal["v2_mvcc_work"] = "full_orientation"
+                payload = "".join(json.dumps(r) + "\n" for r in data)
+                terminal["samples_digest"] = "sha256:" + hashlib.sha256(payload.encode()).hexdigest()
+                lines[-1] = json.dumps(terminal) + "\n"
+                self.run_reader({**inputs, leaf: payload, summary: "".join(lines)})
+
+    def test_full_request_gates_use_unrounded_totals_and_nearest_rank(self):
+        inputs = self.inputs()
+        for slowest in (20_001, 10_000_000):
+            with self.subTest(slowest=slowest):
+                data = [json.loads(r) for r in inputs["migration_orient.jsonl"].splitlines()]
+                data[1]["elapsed_ns"] = slowest
+                payload = "".join(json.dumps(r) + "\n" for r in data)
+                lines = inputs["migration_speedup.jsonl"].splitlines(keepends=True)
+                terminal = json.loads(lines[-1])
+                total = 20_000 * 29 + slowest
+                terminal["samples_digest"] = "sha256:" + hashlib.sha256(payload.encode()).hexdigest()
+                terminal["speedup_v2_full_vs_v1"] = round(3_000_000 / total, 6)
+                terminal["v2_full_orient"].update(total_ns=total, p99_ns=slowest, mean_us=round(total/30_000, 2))
+                lines[-1] = json.dumps(terminal) + "\n"
+                failed = {"full_brief_migration_speedup_gte_5x"}
+                if slowest == 10_000_000:
+                    failed.add("full_brief_v2_p99_lt_10ms")
+                self.run_reader({**inputs, "migration_orient.jsonl": payload,
+                                 "migration_speedup.jsonl": "".join(lines)}, failed_gates=failed)
 
     def test_complete_producer_rosters(self):
         for fast in (False, True):
@@ -590,13 +718,35 @@ class TestScaleEvidence(unittest.TestCase):
     def test_timing_requirements_apply_even_to_self_consistent_ratios(self):
         base = self.inputs()
         name = "migration_speedup.jsonl"
-        for mean, ratio, p99 in ((25, 4, 25), (1, 100, 10000)):
+        for ns in ([25_000] * 200, [20_000] * 199 + [20_001], [1000] * 197 + [10_000_000] * 3):
             rows = base[name].splitlines(keepends=True)
             row = json.loads(rows[-1])
-            row.update(v2_mvcc_orient=dict(mean_us=mean, p99_us=p99),
-                       speedup_v2_mvcc_vs_v1=ratio)
+            row.update(v2_mvcc_orient=self.diagnostic(ns),
+                       speedup_v2_mvcc_vs_v1=round(100_000 * 200 / sum(ns), 2))
+            failed = {"warm_counter_speedup_gte_5x"}
+            if ns[-1] == 10_000_000:
+                failed.add("warm_counter_p99_lt_10ms")
+            rows[-1] = json.dumps(row) + "\n"
+            self.run_reader({**base, name: "".join(rows)}, failed_gates=failed)
+
+    def test_diagnostics_cannot_drop_or_truncate_submicrosecond_samples(self):
+        base = self.inputs()
+        name = "migration_speedup.jsonl"
+        for field in ("v2_mvcc_orient", "v2_cold_open_orient", "v1_decoupled_orient"):
+            rows = base[name].splitlines(keepends=True)
+            row = json.loads(rows[-1])
+            row[field]["samples_ns"].pop()
             rows[-1] = json.dumps(row) + "\n"
             self.run_reader({**base, name: "".join(rows)})
+        rows = base[name].splitlines(keepends=True)
+        row = json.loads(rows[-1])
+        row.update(v2_mvcc_orient=self.diagnostic([203] * 200),
+                   speedup_v2_mvcc_vs_v1=round(100_000 / 203, 2))
+        rows[-1] = json.dumps(row) + "\n"
+        self.run_reader({**base, name: "".join(rows)}, success=True)
+        row["v2_mvcc_orient"]["p99_ns"] = 0
+        rows[-1] = json.dumps(row) + "\n"
+        self.run_reader({**base, name: "".join(rows)})
 
     def test_unearned_scrub_and_fifty_five_cuts_are_not_a_campaign(self):
         evidence = self.inputs()
@@ -685,7 +835,7 @@ class TestScaleEvidence(unittest.TestCase):
         base["scale_timeseries.jsonl"] = "".join(json.dumps(r) + "\n" for r in report["milestones"])
         self.run_reader({**base, name: json.dumps(report)})
         report["slo_gates"]["orient_p99_lt_10ms"] = False
-        self.run_reader({**base, name: json.dumps(report)})
+        self.run_reader({**base, name: json.dumps(report)}, failed_gates={"orient_p99_lt_10ms"})
 
     def test_scale_invocations_keep_separate_inputs_under_the_selected_bundle(self):
         source = (REPO_ROOT / "scripts/lanes/scale_benchmark.sh").read_text(encoding="utf-8")

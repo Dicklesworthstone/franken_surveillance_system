@@ -78,12 +78,8 @@ echo "[QL-SCALE-001] Step 3/3: v1->v2 migration SIGKILL recovery & orient speedu
 "${RUN[@]}" cargo test --locked --release --offline -p fss-reference \
   --test scale_migration_sigkill_e2e -- --nocapture || record_failure migration "$?"
 
-if ((producer_status)); then
-  exit "$producer_status"
-fi
-
 echo "[QL-SCALE-001] Aggregating consolidated proof bundle..."
-python3 -B - "$FSS_SCALE_LOG_DIR" "$FAST_MODE" "$CMD1" "$CMD2" "$CMD3" <<'PYEOF'
+if python3 -B - "$FSS_SCALE_LOG_DIR" "$FAST_MODE" "$CMD1" "$CMD2" "$CMD3" "$producer_status" <<'PYEOF'
 import hashlib
 import json
 import math
@@ -95,6 +91,7 @@ import sys
 from pathlib import Path
 
 from scripts.json_instance_validate import JsonInstanceValidationError, parse_strict_json
+from scripts.scale_orientation import verify_orientation
 
 log_dir = Path(sys.argv[1])
 fast_mode = sys.argv[2] == "1"
@@ -284,28 +281,15 @@ def migration_evidence(rows):
                error_id="ERR-DEPLOYMENT-MIGRATE-INCOMPLETE-001")
     cut_log("migration_speedup", rows[:-1], migration=True)
     summary = rows[-1]
-    fields(summary, "migration summary", schema="fss.migration_scale.v1",
+    fields(summary, "migration summary", schema="fss.migration_scale.v2",
            record_type="speedup_summary", sigkill_cuts_passed=len(MIGRATION),
            equivalence_verified=True, events_migrated=24, holds_migrated=4, masks_migrated=8)
     for key in ("batches_migrated", "objects_migrated", "roots_migrated", "tombstones_migrated"):
         count(summary, key, 1)
     require(number(summary, "migration_wall_ms") > 0, "migration duration")
-    baseline = number(summary["v1_full_orient"], "mean_us")
-    require(baseline > 0, "v1 latency")
-    for measure, key, floor in (
-        ("v2_mvcc_orient", "speedup_v2_mvcc_vs_v1", 0.001),
-        ("v2_cold_open_orient", "speedup_v2_cold_vs_v1", 0.1),
-        ("v1_decoupled_orient", "speedup_decoupled_vs_v1", 0.1),
-    ):
-        # Both means and the ratio are independently rounded to two decimals.
-        # Check their compatible range using the same floor as the Rust writer.
-        mean = number(summary[measure], "mean_us")
-        low = (baseline - 0.005) / max(mean + 0.005, floor)
-        high = (baseline + 0.005) / max(mean - 0.005, floor)
-        require(low - 0.005 <= number(summary, key) <= high + 0.005, key)
-    require(count(summary["v2_mvcc_orient"], "p99_us") < 10000 and
-            number(summary, "speedup_v2_mvcc_vs_v1") >= 5.0, "migration speedup budget")
-    return summary
+    samples = load("migration_orient.jsonl")
+    return summary, verify_orientation(summary, samples, input_sha256["migration_orient.jsonl"],
+                                       rows[0]["source_digest"])
 
 def scale_evidence(report, series):
     milestones = ([1000, 10000, 25000, 50000, 100000] if fast_mode
@@ -350,10 +334,13 @@ try:
     require(re.fullmatch(r"run\.[a-zA-Z0-9]{8}", run_id) and log_dir.name == run_id,
             "campaign directory")
     sigkill_summary, by_category, scrub_count = storage_evidence(load("sigkill_campaign.jsonl"))
-    mig_summary = migration_evidence(load("migration_speedup.jsonl"))
+    mig_summary, orientation_gates = migration_evidence(load("migration_speedup.jsonl"))
     scale_report = load("scale_million_report.json")
     slo_gates = scale_evidence(scale_report, load("scale_timeseries.jsonl"))
     require(len(set(workers.values())) == 3, "distinct producers")
+    producer_exit = int(sys.argv[6]) if len(sys.argv) == 7 else None
+    require(len(sys.argv) in (6, 7) and (producer_exit is None or 0 <= producer_exit <= 255),
+            "producer status")
 except (JsonInstanceValidationError, KeyError, TypeError, ValueError, OSError,
         OverflowError, RecursionError) as exc:
     sys.exit(f"[QL-SCALE-001] Malformed evidence ({type(exc).__name__})")
@@ -362,6 +349,9 @@ by_category["migration_v1_to_v2"] = mig_summary["sigkill_cuts_passed"]
 total_sigkill_cuts = sum(by_category.values())
 slo_gates["sigkill_campaign_56_cuts_zero_loss"] = total_sigkill_cuts == 56
 slo_gates["migration_equivalence_verified"] = mig_summary["equivalence_verified"]
+slo_gates.update(orientation_gates)
+if producer_exit is not None:
+    slo_gates["all_producers_exited_successfully"] = producer_exit == 0
 all_slos_pass = all(slo_gates.values())
 
 platform_info = {
@@ -375,7 +365,9 @@ platform_info = {
 }
 
 consolidated = {
-    "schema": "fss.scale_benchmark_report.v1",
+    "schema": "fss.scale_benchmark_report.v2",
+    "producer_exit": producer_exit,
+    "evidence_scope": "producer_and_reader" if producer_exit is not None else "reader_only",
     "lane_id": "QL-SCALE-001",
     "run_id": run_id,
     "producer_digests": workers,
@@ -408,6 +400,7 @@ consolidated = {
         "sigkill_attempts": str(log_dir / "sigkill_campaign_attempts.jsonl"),
         "migration_attempts": str(log_dir / "migration_speedup_attempts.jsonl"),
         "migration_speedup_jsonl": str(log_dir / "migration_speedup.jsonl"),
+        "migration_orient_jsonl": str(log_dir / "migration_orient.jsonl"),
     },
 }
 
@@ -425,3 +418,12 @@ if not all_slos_pass:
     print(f"[QL-SCALE-001] FAILED SLO gates: {failed}", file=sys.stderr)
     sys.exit(1)
 PYEOF
+then
+  reader_status=0
+else
+  reader_status=$?
+fi
+if ((producer_status)); then
+  exit "$producer_status"
+fi
+exit "$reader_status"

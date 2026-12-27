@@ -5,14 +5,14 @@
 //!    corroborations, durable alert effects, active legal holds, per-sensor privacy masks,
 //!    completed deletions/tombstones, unreferenced spool orphan, and `agent/` state).
 //! 2. Executes **6 real child-process `SIGKILL` crash cuts** across all migration phases
-//!    (`stream_ledger`, `pack_objects`, `publish_virtual_roots`, `materialize_projections`,
-//!    `copy_effects_and_agent`, and pre-activation `finalize`), proving `.migrate-incomplete`
+//!    (`reserve_destination`, `stream_ledger`, `pack_objects`, `publish_virtual_roots`,
+//!    `materialize_projections` and `copy_effects_and_agent`), proving `.migrate-incomplete`
 //!    fails closed with `ERR-DEPLOYMENT-MIGRATE-INCOMPLETE-001` and the v1 source remains
 //!    100% byte-for-byte untouched!
 //! 3. Executes clean v1→v2 migration, independently verifies cryptographic equivalence via
-//!    `MigrationEquivalenceReceipt::verify_equivalence`, and benchmarks v1 full-replay
-//!    `orient_deployment` vs v2 `ProjectionBridge` / `MvccProjectionStore` orient latency,
-//!    writing structured JSONL telemetry to `target/test-logs/scale-benchmark/migration_speedup.jsonl`.
+//!    `MigrationEquivalenceReceipt::verify_equivalence`, then measures both complete
+//!    deployment reads, Brief orientations and fingerprints. The separate warm counter
+//!    and cold store benchmarks cannot satisfy the full orientation gates.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -41,7 +41,8 @@ use fss_projection_store::{
 };
 use fss_reference::agent_orient::projection_bridge::ProjectionBridge;
 use fss_reference::agent_orient::{
-    OrientLimits, OrientRequest, orient_deployment, read_deployment,
+    CLAIM_EFFECT_JOURNAL, DeploymentHistory, DeploymentSnapshot, OrientLimits, OrientRequest,
+    StandingCoverage, orient_deployment, read_deployment,
 };
 use fss_reference::deletion::holds::{
     CAP_HOLD_COMMIT, CAP_HOLD_PREPARE, HoldRequest, HoldState, commit_hold, preview_hold,
@@ -71,6 +72,7 @@ mod scale_run;
 
 const SITE: &str = "site:scale-migration-sigkill";
 const PRINCIPAL: &str = "principal:scale-migration-operator";
+const BENCH_ITERS: usize = 30;
 
 const MIGRATION_CUT_STAGES: [&str; 6] = [
     "reserve_destination",
@@ -377,22 +379,119 @@ fn walk_inventory(
     Ok(())
 }
 
-fn percentile_us(samples: &[u64], pct_num: usize, pct_den: usize) -> u64 {
-    if samples.is_empty() {
-        return 0;
-    }
+fn nearest_rank(samples: &[u64], percent: usize) -> u64 {
     let mut sorted = samples.to_vec();
     sorted.sort_unstable();
-    let idx = (sorted.len().saturating_sub(1) * pct_num) / pct_den;
+    let idx = (sorted.len() * percent).div_ceil(100) - 1;
     sorted[idx]
 }
 
-fn mean_us(samples: &[u64]) -> f64 {
-    if samples.is_empty() {
-        return 0.0;
+fn total_ns(ns: &[u64]) -> u128 {
+    assert!(!ns.is_empty() && ns.iter().all(|&n| n > 0));
+    ns.iter().copied().map(u128::from).sum()
+}
+
+fn mean_us(ns: &[u64]) -> f64 {
+    total_ns(ns) as f64 / (ns.len() as f64 * 1_000.0)
+}
+
+fn diagnostic(ns: &[u64]) -> String {
+    format!(
+        concat!(
+            "{{\"samples_ns\":{:?},\"total_ns\":{},",
+            "\"p50_ns\":{},\"p95_ns\":{},\"p99_ns\":{},\"mean_us\":{:.2}}}"
+        ),
+        ns,
+        total_ns(ns),
+        nearest_rank(ns, 50),
+        nearest_rank(ns, 95),
+        nearest_rank(ns, 99),
+        mean_us(ns)
+    )
+}
+
+struct OrientTrial<'a> {
+    format: &'static str,
+    root: &'a Path,
+    expected: &'a DeploymentSnapshot,
+    fingerprint: ContentDigest,
+    samples_ns: Vec<u64>,
+}
+
+impl OrientTrial<'_> {
+    fn measure(
+        &mut self,
+        request: &OrientRequest,
+        limits: &OrientLimits,
+        receipt: ContentDigest,
+        position: usize,
+    ) -> TestResult<String> {
+        let clock = Instant::now();
+        let snapshot = read_deployment(self.root, limits)?;
+        let answer = orient_deployment(&snapshot, request, limits)?;
+        let fingerprint = std::hint::black_box(answer.capsule().decision_fingerprint()?);
+        let ns = u64::try_from(clock.elapsed().as_nanos())?;
+
+        // Keep verification and telemetry outside both clocks. Every sample must
+        // reproduce its own full, receipt-bound control and measured I/O work.
+        assert!(ns > 0);
+        assert!(
+            &snapshot == self.expected,
+            "deployment changed during orientation"
+        );
+        assert_eq!(fingerprint, self.fingerprint);
+        assert_eq!(answer.capsule().principal_id, request.principal);
+        assert_eq!(answer.capsule().anchor, snapshot.anchor);
+        assert_eq!(answer.view, request.view);
+        self.samples_ns.push(ns);
+        Ok(format!(
+            concat!(
+                "{{\"schema\":\"fss.migration_orient_sample.v1\",\"format\":\"{}\",",
+                "\"iteration\":{},\"position\":{},\"operation\":\"read_deployment+orient_deployment+decision_fingerprint\",",
+                "\"view\":\"{}\",\"principal\":\"{}\",\"budget_tokens\":null,",
+                "\"request_digest\":\"{}\",\"receipt_digest\":\"{}\",\"state_root\":\"{}\",",
+                "\"history_root\":\"{}\",\"sequence\":{},\"fingerprint\":\"{}\",",
+                "\"events\":{},\"files_read\":{},\"bytes_read\":{},\"elapsed_ns\":{}}}"
+            ),
+            self.format,
+            self.samples_ns.len(),
+            position,
+            request.view.id(),
+            request.principal.as_str(),
+            request.digest_at(&snapshot.anchor),
+            receipt,
+            snapshot.anchor.state_root,
+            snapshot.ledger_root,
+            snapshot.anchor.commit_sequence,
+            fingerprint,
+            snapshot.events.len(),
+            snapshot.files_read,
+            snapshot.bytes_read,
+            ns,
+        ))
     }
-    let sum: u128 = samples.iter().map(|&v| u128::from(v)).sum();
-    (sum as f64) / (samples.len() as f64)
+
+    fn total_ns(&self) -> u128 {
+        total_ns(&self.samples_ns)
+    }
+
+    fn summary(&self) -> String {
+        let ns = &self.samples_ns;
+        assert_eq!(ns.len(), BENCH_ITERS);
+        format!(
+            concat!(
+                "{{\"samples\":{},\"fingerprint\":\"{}\",\"total_ns\":{},",
+                "\"p50_ns\":{},\"p95_ns\":{},\"p99_ns\":{},\"mean_us\":{:.2}}}"
+            ),
+            ns.len(),
+            self.fingerprint,
+            self.total_ns(),
+            nearest_rank(ns, 50),
+            nearest_rank(ns, 95),
+            nearest_rank(ns, 99),
+            mean_us(ns),
+        )
+    }
 }
 
 /// Child worker invoked by parent via `std::env::current_exe()` and killed mid-migration via `SIGKILL`.
@@ -449,10 +548,8 @@ fn run_migration_sigkill_cut(
 
 #[test]
 fn migration_sigkill_recovery_and_v1_to_v2_orient_speedup_benchmark() -> TestResult {
-    let mut campaign = scale_evidence::Campaign::new(
-        scale_run::Producer::new(log_output_dir())?,
-        "migration_speedup",
-    )?;
+    let producer = scale_run::Producer::new(log_output_dir())?;
+    let mut campaign = scale_evidence::Campaign::new(producer.clone(), "migration_speedup")?;
     let ws = TempMigWorkspace::new("e2e")?;
     let v1_root = build_multicam_v1_deployment(&ws.0)?;
     let source_before = directory_sha256_inventory(&v1_root)?;
@@ -533,7 +630,7 @@ fn migration_sigkill_recovery_and_v1_to_v2_orient_speedup_benchmark() -> TestRes
     assert_eq!(receipt.agent_files_verified, 1);
 
     // -----------------------------------------------------------------------
-    // Part 3: Orient latency benchmark — v1 full replay vs v2 MVCC ProjectionBridge
+    // Part 3: Measure the same complete read, Brief capsule and fingerprint twice.
     // -----------------------------------------------------------------------
     let limits = OrientLimits::default();
     let orient_req = OrientRequest {
@@ -542,27 +639,271 @@ fn migration_sigkill_recovery_and_v1_to_v2_orient_speedup_benchmark() -> TestRes
         budget_tokens: None,
     };
 
-    const BENCH_ITERS: usize = 30;
-
-    // Baseline (v1): read_deployment (full-spool doctor + ledger/effect replay) + orient_deployment.
-    let mut v1_orient_us = Vec::with_capacity(BENCH_ITERS);
-    for _ in 0..BENCH_ITERS {
-        let t0 = Instant::now();
-        let snap = read_deployment(&v1_root, &limits)?;
-        let orient = orient_deployment(&snap, &orient_req, &limits)?;
-        assert_eq!(snap.events.len(), 24);
-        let _fp = orient.capsule().decision_fingerprint()?;
-        v1_orient_us.push(t0.elapsed().as_micros() as u64);
+    let earlier = read_deployment(&v1_root, &limits)?;
+    let pristine = directory_sha256_inventory(&dest_v2)?;
+    let uninitialized = read_deployment(&dest_v2, &limits)?;
+    assert_eq!(earlier.standing_coverage, StandingCoverage::Separate);
+    assert_eq!(
+        uninitialized.standing_coverage,
+        StandingCoverage::Unavailable
+    );
+    assert_eq!(
+        earlier.effect_journal_digest,
+        uninitialized.effect_journal_digest
+    );
+    assert_eq!(
+        earlier.effect_journal_root,
+        uninitialized.effect_journal_root
+    );
+    let missing = orient_deployment(&uninitialized, &orient_req, &limits)?;
+    let cell = missing
+        .capsule()
+        .frame
+        .knowledge_cells
+        .iter()
+        .find(|cell| cell.claim_id() == CLAIM_EFFECT_JOURNAL)
+        .ok_or("missing effects claim")?;
+    assert_eq!(cell.knowledge_state(), fss_core::KnowledgeState::Unknown);
+    assert_eq!(pristine, directory_sha256_inventory(&dest_v2)?);
+    // A migration alone cannot attest prior standing deliveries. Use a second,
+    // brand-new fixture for the positive comparison. Only its first journal
+    // owner can establish an explicitly empty standing history.
+    let dest_v2 = ws.0.join("v2-first-owner");
+    let initialized = migrate_v1_to_v2(&MigrationRequest::new(&v1_root, &dest_v2), &|| false)?;
+    assert_eq!(initialized.receipt_digest, receipt.receipt_digest);
+    let path = dest_v2.join("effects/standing_alerts.fssj");
+    assert!(!path.try_exists()?);
+    let owner = fss_reference::DurableEffectJournal::open_exclusive(&path)?;
+    assert_eq!(owner.operations().count(), 0);
+    drop(owner);
+    let standing = ContentDigest::sha256(&fs::read(&path)?);
+    let target_before = directory_sha256_inventory(&dest_v2)?;
+    let later = read_deployment(&dest_v2, &limits)?;
+    assert_eq!(earlier.anchor, receipt.source_v1_anchor);
+    assert_eq!(later.anchor, receipt.dest_v2_anchor);
+    assert_eq!(earlier.ledger_root, receipt.source_v1_ledger_root);
+    assert_eq!(later.ledger_root, receipt.dest_v2_history_root);
+    let joined = |primary| {
+        let mut e = fss_core::CanonicalEncoder::new();
+        e.text("fss.agent_standing_effects.v1");
+        e.digest(primary);
+        e.digest(standing);
+        ContentDigest::sha256(&e.finish())
+    };
+    assert_eq!(
+        joined(earlier.effect_journal_digest),
+        later.effect_journal_digest
+    );
+    assert_eq!(
+        joined(earlier.effect_journal_root),
+        later.effect_journal_root
+    );
+    assert_eq!(earlier.completed_imports, later.completed_imports);
+    assert_eq!(earlier.coverage, later.coverage);
+    assert_eq!(earlier.source_coverage, later.source_coverage);
+    assert_eq!(earlier.native_coverage, later.native_coverage);
+    let legacy = DeploymentHistory::read(&v1_root, &limits)?;
+    let history = DeploymentHistory::read(&dest_v2, &limits)?;
+    let basis = history
+        .verified_migration_basis()
+        .ok_or("missing migration basis")?;
+    assert_eq!(basis.receipt_digest(), receipt.receipt_digest);
+    assert_eq!(basis.migration_anchor(), &later.anchor);
+    assert_eq!(earlier.deletions.entries().len(), 2);
+    assert_eq!(later.deletions.entries().len(), 2);
+    for (left, right) in earlier
+        .deletions
+        .entries()
+        .iter()
+        .zip(later.deletions.entries())
+    {
+        assert_eq!(left.plan, right.plan);
+        assert_eq!(left.plan_digest, right.plan_digest);
+        assert_eq!(left.completion_digest, right.completion_digest);
+        // The deletion basis map certifies preconditions, not completion
+        // positions. Check both post-commit anchors in their own verified prefixes.
+        let a = left
+            .completion_anchor
+            .as_ref()
+            .ok_or("source deletion incomplete")?;
+        let b = right
+            .completion_anchor
+            .as_ref()
+            .ok_or("native deletion incomplete")?;
+        assert_eq!(a.commit_sequence, b.commit_sequence);
+        assert!(a.commit_sequence <= basis.migrated_through());
+        let mut position = legacy.head();
+        position.commit_sequence = a.commit_sequence;
+        assert_eq!(
+            &legacy.roots_at(position).ok_or("source deletion anchor")?.0,
+            a
+        );
+        assert_eq!(
+            &history
+                .roots_at(position)
+                .ok_or("native deletion anchor")?
+                .0,
+            b
+        );
     }
+    assert_eq!(
+        later.standing_coverage,
+        StandingCoverage::Verified(standing)
+    );
+    use fss_reference::doctor::{DoctorSeverity, DoctorVerdict, inspect_deployment};
+    assert_eq!(earlier.doctor_verdict, DoctorVerdict::AttentionRequired);
+    assert_eq!(later.doctor_verdict, DoctorVerdict::Healthy);
+    let report = inspect_deployment(&v1_root);
+    let attention = report
+        .checks
+        .iter()
+        .flat_map(|c| &c.findings)
+        .filter(|f| f.severity == DoctorSeverity::Attention)
+        .map(|f| f.kind.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(attention, ["unreferenced_objects"]);
+    assert!(
+        receipt
+            .source_unreferenced_orphans
+            .contains(&ContentDigest::sha256(
+                b"scale-migration-explicit-v1-orphan-bytes"
+            ))
+    );
+    assert_eq!(earlier.unrooted_spool, later.unrooted_spool);
+    assert_eq!(earlier.position, later.position);
+    assert_eq!(earlier.family_counts, later.family_counts);
+    assert_eq!(earlier.operations, later.operations);
+    assert_eq!(earlier.obligations, later.obligations);
+    assert_eq!(earlier.events.len(), later.events.len());
+    for (a, b) in earlier.events.iter().zip(&later.events) {
+        assert_eq!(a.event, b.event);
+        assert_eq!(a.revisions, b.revisions);
+        assert_eq!(a.event_root, b.event_root);
+        assert_eq!(a.revision_digest, b.revision_digest);
+        assert_eq!(a.committed_sequence, b.committed_sequence);
+        assert_eq!(a.tamper, b.tamper);
+    }
+    let original = orient_deployment(&earlier, &orient_req, &limits)?;
+    let migrated = orient_deployment(&later, &orient_req, &limits)?;
+    assert_eq!(original.headline_event, migrated.headline_event);
+    assert_eq!(original.target_tokens, migrated.target_tokens);
+    assert_eq!(original.open_obligations, migrated.open_obligations);
+    assert_eq!(
+        original.indeterminate_effects,
+        migrated.indeterminate_effects
+    );
+    assert_eq!(
+        original.privacy_generation_id,
+        migrated.privacy_generation_id
+    );
+    assert_eq!(
+        original.candidate_world_count,
+        migrated.candidate_world_count
+    );
+    assert_eq!(
+        original.aggregated_world_count,
+        migrated.aggregated_world_count
+    );
+    let mut expected = original.degradation.clone();
+    let warning =
+        "The deployment doctor reports attention_required; only the committed prefix was read.";
+    let offset = expected
+        .iter()
+        .position(|s| s == warning)
+        .ok_or("V1 orphan warning missing")?;
+    expected.remove(offset);
+    assert_eq!(expected, migrated.degradation);
+    assert_eq!(
+        original.capsule().completeness,
+        migrated.capsule().completeness
+    );
+    assert_eq!(original.capsule().frame.now, migrated.capsule().frame.now);
+    let mut risks = original.capsule().frame.at_risk.clone();
+    let offset = risks
+        .iter()
+        .position(|s| s == "fss doctor: attention_required.")
+        .ok_or("V1 orphan risk missing")?;
+    risks.remove(offset);
+    assert_eq!(risks, migrated.capsule().frame.at_risk);
+    assert_eq!(
+        original.capsule().frame.unknown,
+        migrated.capsule().frame.unknown
+    );
+    assert_eq!(original.capsule().frame.next, migrated.capsule().frame.next);
+    assert_eq!(
+        original.capsule().frame.knowledge_cells.len(),
+        migrated.capsule().frame.knowledge_cells.len()
+    );
+    for (a, b) in original
+        .capsule()
+        .frame
+        .knowledge_cells
+        .iter()
+        .zip(&migrated.capsule().frame.knowledge_cells)
+    {
+        assert_eq!(a.claim_id(), b.claim_id());
+        assert_eq!(a.knowledge_state(), b.knowledge_state());
+        assert_eq!(a.provenance(), b.provenance());
+        assert_eq!(a.hypothesis(), b.hypothesis());
+        if a.claim_id() == CLAIM_EFFECT_JOURNAL {
+            assert_eq!(b.knowledge_state(), fss_core::KnowledgeState::Known);
+            assert!(b.statement().starts_with("Primary and standing effects"));
+        } else {
+            assert_eq!(a.statement(), b.statement());
+        }
+    }
+    let mut v1 = OrientTrial {
+        format: "v1",
+        root: &v1_root,
+        expected: &earlier,
+        fingerprint: original.capsule().decision_fingerprint()?,
+        samples_ns: Vec::with_capacity(BENCH_ITERS),
+    };
+    let mut v2 = OrientTrial {
+        format: "v2",
+        root: &dest_v2,
+        expected: &later,
+        fingerprint: migrated.capsule().decision_fingerprint()?,
+        samples_ns: Vec::with_capacity(BENCH_ITERS),
+    };
+    let mut output = fs::File::create_new(producer.directory.join("migration_orient.jsonl"))?;
+    let mut primary = Vec::new();
+    for i in 0..BENCH_ITERS {
+        let order = if i % 2 == 0 {
+            [&mut v1, &mut v2]
+        } else {
+            [&mut v2, &mut v1]
+        };
+        for (position, trial) in order.into_iter().enumerate() {
+            let row = trial.measure(&orient_req, &limits, receipt.receipt_digest, position + 1)?;
+            let line = producer.bind(&row);
+            writeln!(primary, "{line}")?;
+            writeln!(output, "{line}")?;
+        }
+        output.sync_data()?;
+    }
+    let samples_digest = ContentDigest::sha256(&primary);
+    let full_ratio = v1.total_ns() as f64 / v2.total_ns() as f64;
+    let full_p99 = nearest_rank(&v2.samples_ns, 99);
+    assert_eq!(source_before, directory_sha256_inventory(&v1_root)?);
+    assert_eq!(target_before, directory_sha256_inventory(&dest_v2)?);
 
-    // v1 Decoupled ProjectionBridge::orient_decoupled (no full-spool doctor scan).
-    let v1_bridge = ProjectionBridge::open_or_catch_up(&v1_root, &limits)?;
-    let mut v1_decoupled_us = Vec::with_capacity(BENCH_ITERS);
+    // Opening a mutable bridge publishes derived files. Run it on a private
+    // byte-for-byte fixture and never give that writer the actual migration input.
+    let bridge_root = ws.0.join("v1-decoupled");
+    for relative in source_before.keys() {
+        let path = bridge_root.join(relative);
+        fs::create_dir_all(path.parent().ok_or("missing fixture parent")?)?;
+        fs::copy(v1_root.join(relative), path)?;
+    }
+    assert_eq!(source_before, directory_sha256_inventory(&bridge_root)?);
+    let v1_bridge = ProjectionBridge::open_or_catch_up(&bridge_root, &limits)?;
+    let mut v1_decoupled_ns = Vec::with_capacity(BENCH_ITERS);
     for _ in 0..BENCH_ITERS {
         let t0 = Instant::now();
         let (orient, _, _) = v1_bridge.orient_decoupled(&orient_req, &limits)?;
         let _fp = orient.capsule().decision_fingerprint()?;
-        v1_decoupled_us.push(t0.elapsed().as_micros() as u64);
+        v1_decoupled_ns.push(u64::try_from(t0.elapsed().as_nanos())?);
     }
 
     // v2 MerkleEpochLedger + MvccProjectionStore (cold open + warm O(1) MVCC orient_summary!).
@@ -597,7 +938,25 @@ fn migration_sigkill_recovery_and_v1_to_v2_orient_speedup_benchmark() -> TestRes
         v2_store.snapshot_latest().state_digest(),
         receipt.projection_state_digest
     );
-    let mut v2_cold_open_and_orient_us = Vec::with_capacity(BENCH_ITERS);
+    let left = v1_bridge.store().snapshot_latest();
+    let right = v2_store.snapshot_latest();
+    for cam in 0..8_u8 {
+        let id = SensorId::parse(format!("sensor:cam_{cam:02}"))?;
+        let policy = PrivacyMaskPolicy::new(id.clone(), [1280, 720], &[[16, 16, 120, 80]])?;
+        let mask = right
+            .get_privacy_mask(&id)
+            .ok_or("missing migrated privacy policy")?;
+        assert_eq!(Some(mask), left.get_privacy_mask(&id));
+        assert_eq!(mask.policy_digest, policy.digest());
+        if cam < 4 {
+            let hold_id = format!("hold-sm-{cam:02}");
+            let hold = right.get_hold(&hold_id).ok_or("missing migrated hold")?;
+            assert_eq!(Some(hold), left.get_hold(&hold_id));
+            assert!(hold.active);
+        }
+    }
+    assert_eq!(source_before, directory_sha256_inventory(&v1_root)?);
+    let mut v2_cold_ns = Vec::with_capacity(BENCH_ITERS);
     for _ in 0..BENCH_ITERS {
         let t0 = Instant::now();
         let store = open_v2_mvcc()?;
@@ -605,43 +964,24 @@ fn migration_sigkill_recovery_and_v1_to_v2_orient_speedup_benchmark() -> TestRes
         assert_eq!(sum.total_events, 24);
         assert_eq!(sum.active_holds, 4);
         assert_eq!(sum.privacy_masks, 8);
-        v2_cold_open_and_orient_us.push(t0.elapsed().as_micros() as u64);
+        v2_cold_ns.push(u64::try_from(t0.elapsed().as_nanos())?);
     }
 
-    let mut v2_mvcc_orient_us = Vec::with_capacity(200);
-    let mut v2_mvcc_total_ns: u128 = 0;
+    let mut v2_mvcc_ns = Vec::with_capacity(200);
     for _ in 0..200 {
         let t0 = Instant::now();
         let sum = v2_store.snapshot_latest().orient_summary();
         assert_eq!(sum.total_events, 24);
         assert_eq!(sum.active_holds, 4);
         assert_eq!(sum.privacy_masks, 8);
-        let elapsed = t0.elapsed();
-        v2_mvcc_total_ns = v2_mvcc_total_ns.saturating_add(elapsed.as_nanos());
-        v2_mvcc_orient_us.push(elapsed.as_micros() as u64);
+        v2_mvcc_ns.push(u64::try_from(t0.elapsed().as_nanos())?);
     }
 
-    let v1_p50 = percentile_us(&v1_orient_us, 50, 100);
-    let v1_p95 = percentile_us(&v1_orient_us, 95, 100);
-    let v1_p99 = percentile_us(&v1_orient_us, 99, 100);
-    let v1_mean = mean_us(&v1_orient_us);
-
-    let v1_decoupled_p50 = percentile_us(&v1_decoupled_us, 50, 100);
-    let v1_decoupled_p99 = percentile_us(&v1_decoupled_us, 99, 100);
-    let v1_decoupled_mean = mean_us(&v1_decoupled_us);
-
-    let v2_cold_p50 = percentile_us(&v2_cold_open_and_orient_us, 50, 100);
-    let v2_cold_p99 = percentile_us(&v2_cold_open_and_orient_us, 99, 100);
-    let v2_cold_mean = mean_us(&v2_cold_open_and_orient_us);
-
-    let v2_mvcc_p50 = percentile_us(&v2_mvcc_orient_us, 50, 100);
-    let v2_mvcc_p95 = percentile_us(&v2_mvcc_orient_us, 95, 100);
-    let v2_mvcc_p99 = percentile_us(&v2_mvcc_orient_us, 99, 100);
-    let v2_mvcc_mean = (v2_mvcc_total_ns as f64) / (200.0 * 1_000.0);
-
-    let speedup_mvcc_vs_v1 = v1_mean / v2_mvcc_mean.max(0.001);
-    let speedup_v2_cold_vs_v1 = v1_mean / v2_cold_mean.max(0.1);
-    let speedup_decoupled_vs_v1 = v1_mean / v1_decoupled_mean.max(0.1);
+    let v1_mean = mean_us(&v1.samples_ns);
+    let v2_mvcc_p99 = nearest_rank(&v2_mvcc_ns, 99);
+    let speedup_mvcc_vs_v1 = v1_mean / mean_us(&v2_mvcc_ns);
+    let speedup_v2_cold_vs_v1 = v1_mean / mean_us(&v2_cold_ns);
+    let speedup_decoupled_vs_v1 = v1_mean / mean_us(&v1_decoupled_ns);
 
     // Also verify v2 MVCC anchor matches migrated ledger head exactly.
     assert_eq!(
@@ -651,15 +991,19 @@ fn migration_sigkill_recovery_and_v1_to_v2_orient_speedup_benchmark() -> TestRes
 
     let summary_line = format!(
         concat!(
-            "{{\"schema\":\"fss.migration_scale.v1\",\"record_type\":\"speedup_summary\",",
+            "{{\"schema\":\"fss.migration_scale.v2\",\"record_type\":\"speedup_summary\",",
             "\"sigkill_cuts_passed\":{},\"equivalence_verified\":true,",
             "\"migration_wall_ms\":{:.3},",
             "\"batches_migrated\":{},\"objects_migrated\":{},\"roots_migrated\":{},",
             "\"events_migrated\":{},\"holds_migrated\":{},\"masks_migrated\":{},\"tombstones_migrated\":{},",
-            "\"v1_full_orient\":{{\"p50_us\":{},\"p95_us\":{},\"p99_us\":{},\"mean_us\":{:.2}}},",
-            "\"v1_decoupled_orient\":{{\"p50_us\":{},\"p99_us\":{},\"mean_us\":{:.2}}},",
-            "\"v2_cold_open_orient\":{{\"p50_us\":{},\"p99_us\":{},\"mean_us\":{:.2}}},",
-            "\"v2_mvcc_orient\":{{\"p50_us\":{},\"p95_us\":{},\"p99_us\":{},\"mean_us\":{:.2}}},",
+            "\"receipt\":{},\"source_digest\":\"{}\",\"samples_digest\":\"{}\",",
+            "\"fresh_migration_standing\":\"unknown\",\"fresh_migration_fingerprint\":\"{}\",",
+            "\"timed_standing\":\"verified_empty\",\"standing_digest\":\"{}\",",
+            "\"v1_attention\":\"unreferenced_objects\",\"v2_attention\":null,",
+            "\"v1_full_orient\":{},\"v2_full_orient\":{},\"speedup_v2_full_vs_v1\":{:.6},",
+            "\"v2_mvcc_work\":\"warm_orient_summary_counters\",",
+            "\"v2_cold_work\":\"cold_open_and_orient_summary_counters\",",
+            "\"v1_decoupled_orient\":{},\"v2_cold_open_orient\":{},\"v2_mvcc_orient\":{},",
             "\"speedup_v2_mvcc_vs_v1\":{:.2},",
             "\"speedup_v2_cold_vs_v1\":{:.2},",
             "\"speedup_decoupled_vs_v1\":{:.2}}}"
@@ -673,20 +1017,17 @@ fn migration_sigkill_recovery_and_v1_to_v2_orient_speedup_benchmark() -> TestRes
         receipt.holds_migrated,
         receipt.masks_migrated,
         receipt.tombstones_migrated,
-        v1_p50,
-        v1_p95,
-        v1_p99,
-        v1_mean,
-        v1_decoupled_p50,
-        v1_decoupled_p99,
-        v1_decoupled_mean,
-        v2_cold_p50,
-        v2_cold_p99,
-        v2_cold_mean,
-        v2_mvcc_p50,
-        v2_mvcc_p95,
-        v2_mvcc_p99,
-        v2_mvcc_mean,
+        receipt.to_json(),
+        source,
+        samples_digest,
+        missing.capsule().decision_fingerprint()?,
+        standing,
+        v1.summary(),
+        v2.summary(),
+        full_ratio,
+        diagnostic(&v1_decoupled_ns),
+        diagnostic(&v2_cold_ns),
+        diagnostic(&v2_mvcc_ns),
         speedup_mvcc_vs_v1,
         speedup_v2_cold_vs_v1,
         speedup_decoupled_vs_v1,
@@ -696,12 +1037,16 @@ fn migration_sigkill_recovery_and_v1_to_v2_orient_speedup_benchmark() -> TestRes
     println!("{summary_line}");
 
     assert!(
-        speedup_mvcc_vs_v1 >= 5.0,
+        v1.total_ns() * v2_mvcc_ns.len() as u128 >= 5 * total_ns(&v2_mvcc_ns) * BENCH_ITERS as u128,
         "expected >= 5x v2 MVCC orient speedup over v1 full replay, observed {speedup_mvcc_vs_v1:.2}x"
     );
     assert!(
-        v2_mvcc_p99 < 10_000,
-        "v2 MVCC orient p99={v2_mvcc_p99}us exceeded 10ms budget"
+        v2_mvcc_p99 < 10_000_000,
+        "v2 MVCC orient p99={v2_mvcc_p99}ns exceeded 10ms budget"
+    );
+    assert!(
+        v1.total_ns() >= 5 * v2.total_ns() && full_p99 < 10_000_000,
+        "full V2 Brief needs >=5x and p99 <10ms, measured {full_ratio:.6}x and {full_p99} ns"
     );
 
     Ok(())

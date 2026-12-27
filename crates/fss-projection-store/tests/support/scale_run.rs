@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use fss_core::{ContentDigest, DigestAlgorithm, Sha256Hasher};
 
+#[derive(Clone)]
 pub struct Producer {
     binding: String,
     pub directory: PathBuf,
