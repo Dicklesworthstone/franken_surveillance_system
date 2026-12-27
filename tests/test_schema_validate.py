@@ -819,10 +819,12 @@ def assert_reviewed_inventory(test: unittest.TestCase, result: dict[str, Any]) -
     # RC-90 adds the inner record and outer frame domains to the 1567 prior declarations.
     # RC-102 adds the orientation guard, SCM graph and v2 receipt. Keep the historical v1 row.
     # RC-73 adds the stopped-daemon manifest, archived journals and archive heads.
-    test.assertEqual(result["digestDomainCount"], 1575)
+    # RC-194 binds the offline report destination and approval independently of
+    # original exports. RC-193 adds the linked advisory journal entry.
+    test.assertEqual(result["digestDomainCount"], 1578)
     test.assertEqual(
         inventory_digest(result["digestDomains"]),
-        "a47ec1007b0c985d64b85626f92f23ae24860043015838b7866d6b25e12a6d3f",
+        "4ee46c6b96d5e13898e5f3548e935101c580b07d98ab85caeb5448e2a450592a",
         "review the changed digest declarations before updating the inventory",
     )
     owners = sorted(

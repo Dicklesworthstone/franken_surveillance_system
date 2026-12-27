@@ -124,7 +124,7 @@
   "honesty_statement": "This snapshot records the exact output of fss capabilities --json from an unbound diagnostic build. The source digests below identify the inventory inputs. The counts describe implementation scope. Installed availability, device authorization and release qualification require separate evidence. Zero features are qualified.",
   "catalog_sources_sha256": {
     "crates/fss-cli/src/unified/domains.rs": "sha256:0598a681deed4f5c1275bb54e867519d96e5352458749efa21633df932d662e5",
-    "crates/fss-cli/src/fss_cmd.rs": "sha256:79ce5119b2017835ae3e46e0f2aad0d3d1a30ba6ff64c01a87d134fabdac395e",
+    "crates/fss-cli/src/fss_cmd.rs": "sha256:d211da2bd033a093e61d2aea96cde7bdc3fa86edbefc2778b0e86f2bc160987f",
     "crates/fss-cli/src/capabilities_witness.rs": "sha256:80209ef5e12150b6abb908fc5fce249c73919d69dd4e7100b01a1e728357dcfd",
     "architecture/graph_algorithms.json": "sha256:50b589202906dbbc05a3d9de2ca35bf7734a6b15a47e515d6014645949ad3741"
   }
