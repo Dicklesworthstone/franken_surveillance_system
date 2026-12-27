@@ -134,13 +134,11 @@ fn frozen_source_remains_degraded_despite_trained_model_scores() -> Result<()> {
     let json = String::from_utf8(bytes)?;
     let screen = json
         .lines()
-        .filter(|l| l.contains("\"kind\":\"source_screen\""))
-        .last()
+        .rfind(|l| l.contains("\"kind\":\"source_screen\""))
         .ok_or("screen missing")?;
     let tracking = json
         .lines()
-        .filter(|l| l.contains("\"kind\":\"tracking\""))
-        .last()
+        .rfind(|l| l.contains("\"kind\":\"tracking\""))
         .ok_or("tracking missing")?;
     assert!(screen.contains("\"health\":\"Degraded\""));
     assert!(tracking.contains("\"availability\":\"Disturbed\""));
