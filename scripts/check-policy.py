@@ -889,9 +889,7 @@ def main() -> int:
 
 
 def _check(args: argparse.Namespace, pool: ThreadPoolExecutor | None) -> int:
-    dependency_policy, policy_problems = dependency_authority.load_policy_document(
-        ROOT / "architecture/dependency_allowlist.toml", ROOT
-    )
+    dependency_policy, policy_problems = dependency_authority.load_policy_document(ROOT / "architecture/dependency_allowlist.toml", ROOT)
     dependency_policy = dependency_policy or {}
     cargo = pool.submit(_isolated_scan, dependency_policy) if pool else None
     domains = pool.submit(_isolated_scan, None) if pool else None

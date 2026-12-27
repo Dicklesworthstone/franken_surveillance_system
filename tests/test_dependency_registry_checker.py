@@ -1439,20 +1439,49 @@ class TestRoundTwoAuthorityHardening(AuthorityCase):
 
     def test_check_policy_has_no_plain_authority_reads(self) -> None:
         """Every dependency-authority input in check-policy goes through dependency_authority (finding b)."""
-        import ast
         source = (ROOT / "scripts/check-policy.py").read_text(encoding="utf-8")
+        self.assert_authority_calls(source)
+        self.assertNotIn("tomllib.loads(lock_path.read_text", source)
+
+    def assert_authority_calls(self, source: str) -> None:
+        import ast
+        # Match the calls themselves, including exact path and root arguments.
+        # Whitespace is immaterial. Comments and repeated reads cannot count.
+        expected = [
+            f'authority_json("{IMPORTS}")',
+            'authority_toml("architecture/local_qualification.toml")',
+            f'authority_json("{CJ}")',
+            f'dependency_authority.load_policy_document(ROOT / "{AL}", ROOT)',
+        ]
+        observed = []
         authority_inputs = {AL, IMPORTS, CJ, DJ, "architecture/local_qualification.toml", TS}
         plain = []
         for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Call):
+                name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", None)
+                if name in {"authority_json", "authority_toml", "load_policy_document"}:
+                    observed.append(ast.dump(node))
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("load_json", "load_toml"):
                 if node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value in authority_inputs:
                     plain.append((node.func.id, node.args[0].value, node.lineno))
         self.assertEqual(plain, [])
-        self.assertIn('authority_json("architecture/franken_imports.json")', source)
-        self.assertIn('authority_toml("architecture/local_qualification.toml")', source)
-        self.assertIn('authority_json("architecture/dependency_constitution.json")', source)
-        self.assertIn('dependency_authority.load_policy_document(ROOT / "architecture/dependency_allowlist.toml", ROOT)', source)
-        self.assertNotIn("tomllib.loads(lock_path.read_text", source)
+        self.assertCountEqual(observed, [ast.dump(ast.parse(call, mode="eval").body) for call in expected])
+
+    def test_policy_calls_are_independent_of_format_and_require_the_selected_authority(self) -> None:
+        prefix = (f'authority_json("{IMPORTS}")\n'
+                  'authority_toml("architecture/local_qualification.toml")\n'
+                  f'authority_json("{CJ}")\n')
+        call = f'dependency_authority.load_policy_document(ROOT / "{AL}", ROOT)'
+        self.assert_authority_calls(prefix + call)
+        self.assert_authority_calls(prefix + f'dependency_authority.load_policy_document(\n ROOT / "{AL}", ROOT,\n)')
+        for wrong in (
+            "# " + call, repr(call), call + "\n" + call,
+            call.replace(AL, DJ), call.replace(", ROOT)", ", other)"),
+            call.replace("dependency_authority.", "other."),
+            call + f'\nload_toml("{AL}")',
+        ):
+            with self.subTest(wrong=wrong), self.assertRaises(AssertionError):
+                self.assert_authority_calls(prefix + wrong)
 
     # d) DEP-AUD-045 keeps its original meaning; DEP-AUD-047 is the refusal
     def test_dep_aud_045_is_unchanged_and_047_is_the_refusal(self) -> None:

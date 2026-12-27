@@ -136,6 +136,7 @@ exit "$OVERALL_FAIL"
         # Stop at the matrix boundary even if the early refusal regresses.
         # A test timeout on the parent shell cannot supervise a nested build.
         src = (ROOT / "scripts/qualify.sh").read_text()
+        binding = src[src.index("bind_rust_source() {"):src.index("\n}", src.index("bind_rust_source() {")) + 2]
         dispatch = src[src.index("claim_lane() {"):src.index("\n}", src.index("claim_lane() {")) + 2]
         lane = (ROOT / "scripts/lanes/macos_parity.sh").read_text()
         preflight = lane[lane.index("export RCH_SHIM_LOCAL_IDE="):lane.index("\nMATRIX_FILE=")]
@@ -144,24 +145,41 @@ ROOT=$1
 RECEIPT_DIR=$2
 cd "$ROOT"
 LANE=macos-parity
+unbound_source=unbound
+entry_source=$unbound_source
 policy_lane() { test -d "$RECEIPT_DIR"; }
 run() {
+    if [[ "$1" == rust-source-binding ]]; then
+        shift
+        [[ "$*" == "python3 $ROOT/scripts/tree_admission_check.py --root $ROOT --emit-env" ]]
+        "$@" > "$RECEIPT_DIR/rust-source-binding.log"
+        return
+    fi
+    [[ "$FSS_BUILD_CLEAN_TREE" == false && "$FSS_BUILD_ADMISSION_DIGEST" == sha256:* ]]
+    [[ -z "${FSS_BUILD_GIT_COMMIT:-}" && -z "${FSS_BUILD_GIT_TREE:-}" ]]
     test "$1" = "$LANE"
     test "$2" = "$ROOT/scripts/lanes/macos_parity.sh"
     printf '%s\\n' "$FSS_MACOS_PARITY_BUNDLE_DIR"
 """ + preflight + """
 }
-""" + dispatch + "\nclaim_lane\n"
+""" + binding + "\n" + dispatch + "\nclaim_lane\n"
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
+            # Exercise the actual source binder in an unbound claim. A tiny
+            # manifest-free fixture keeps the checkout and build out of the test.
+            fixture = root / "unbound"
+            fixture.mkdir()
+            (fixture / "scripts").symlink_to(ROOT / "scripts", target_is_directory=True)
             selected = root / "lane-bundle-macos_parity"
             inherited = root / "other invocation"
             for output in (selected, inherited):
                 output.mkdir()
                 (output / "macos_parity_matrix.jsonl").write_bytes(b"old report\n")
             env = dict(os.environ, FSS_MACOS_PARITY_BUNDLE_DIR=str(inherited),
+                       FSS_BUILD_CLEAN_TREE="true", FSS_BUILD_GIT_COMMIT="stale", FSS_BUILD_GIT_TREE="stale",
+                       FSS_BUILD_ADMISSION_DIGEST="stale",
                        FSS_MACOS_PARITY_LOG_DIR=str(inherited), FSS_MACOS_PARITY_KEEP_WORK="1")
-            proc = subprocess.run(["bash", "-s", "--", str(ROOT), str(root)],
+            proc = subprocess.run(["bash", "-s", "--", str(fixture), str(root)],
                                   input=program, env=env, text=True, capture_output=True, timeout=15)
             self.assertEqual(proc.stdout.strip(), str(selected), proc.stderr)
             self.assertNotEqual(proc.returncode, 0)
