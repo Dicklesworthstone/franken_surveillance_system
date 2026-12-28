@@ -1801,6 +1801,44 @@ fn test_local_read_only_no_lock_created() -> TestResult {
 }
 
 #[test]
+fn content_projection_matches_inspection_without_claiming_a_clear_writer() -> TestResult {
+    use fss_publication::inspect_contents_with_io;
+    let root = fresh_root("content_projection")?;
+    let bounds = limits(8, 32);
+    let compare = |broken: bool| -> TestResult {
+        let before = tree_digest(&root)?;
+        let io = RecordingSpoolIo::new(Arc::new(HostSpoolIo));
+        let content = inspect_contents_with_io(&io, &root, bounds)?;
+        assert!(io.mutating_calls().is_empty());
+        assert_eq!(content.writer_state, WriterState::NotProbed);
+        assert!(content.possibly_stale && !content.is_clean());
+        assert_eq!(content.is_broken_slot(&slot("memory")?), broken);
+        let mut expected = inspect(&root, bounds)?;
+        // Only the three writer observations can differ on this fixture.
+        expected.writer_state = WriterState::NotProbed;
+        expected.possibly_stale = true;
+        expected.possibly_in_flight = !expected.redundant_temps.is_empty()
+            || !expected.report.spool.orphaned_staging.is_empty();
+        assert_eq!(content, expected);
+        assert_eq!(tree_digest(&root)?, before);
+        Ok(())
+    };
+    {
+        let mut live = LocalRootPublisher::open(&root, bounds)?;
+        publish(&mut live, "memory", b"retained record")?;
+        compare(false)?;
+        publish(&mut live, "unrelated", b"independent record")?;
+        assert!(inspect_contents_with_io(&HostSpoolIo, &root, limits(1, 32)).is_err());
+    }
+    compare(false)?;
+    fs::write(
+        root.join(LOCAL_ROOTS_DIR).join("memory.root"),
+        b"damaged root",
+    )?;
+    compare(true)
+}
+
+#[test]
 fn test_local_read_only_recording_io_proof() -> TestResult {
     let mut step = CapStep::new("local_read_only_recording_io_proof");
     let root = fresh_root("read_only_recording_io_proof")?;

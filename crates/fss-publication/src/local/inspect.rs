@@ -15,7 +15,7 @@ use super::fs_io::{compute_closure, directory_present, unreferenced_spool_object
 use super::{
     BlockReason, LOCAL_LOCK_FILE, LOCAL_ROOTS_DIR, LOCAL_SPOOL_DIR, LOCAL_TOMBSTONES_DIR,
     LocalInspection, LocalPublicationError, LocalPublicationLimits, LocalRecoveryReport,
-    LockTableSource, WriterDetectionOptions, detect_writers,
+    LockTableSource, WriterDetectionOptions, WriterState, detect_writers,
 };
 
 /// Read-only reference checks for inspection.
@@ -116,6 +116,31 @@ pub fn inspect_with_ledger_journal(
     lock_table: Option<&dyn LockTableSource>,
     options: WriterDetectionOptions,
 ) -> Result<LocalInspection, LocalPublicationError> {
+    let mut inspection = inspect_contents_with_io(io, root, limits)?;
+    let mut lock_paths = vec![
+        root.join(LOCAL_LOCK_FILE),
+        root.join(LOCAL_SPOOL_DIR).join(fss_object::SPOOL_LOCK_FILE),
+    ];
+    lock_paths.extend(ledger_journal.map(Path::to_path_buf));
+    let writer = detect_writers(io, &lock_paths, lock_table, options);
+    inspection.possibly_stale = writer.possibly_stale();
+    inspection.possibly_in_flight |= writer.is_held();
+    inspection.writer_state = writer;
+    Ok(inspection)
+}
+
+/// Classify every publication and spool object without observing host writers.
+///
+/// Use for a content projection that needs visible and broken slots but has
+/// no use for writer diagnostics. No lock table or shared probe is consulted.
+/// The result is always possibly stale and cannot certify a clean deployment,
+/// exclusive access, durability or safe recovery. Use [`inspect_with_io`] for
+/// writer observations and [`inspect_with_ledger_journal`] to include the ledger.
+pub fn inspect_contents_with_io(
+    io: &dyn SpoolIo,
+    root: &Path,
+    limits: LocalPublicationLimits,
+) -> Result<LocalInspection, LocalPublicationError> {
     let limits = limits.validate()?;
     let spool_root = root.join(LOCAL_SPOOL_DIR);
     let root_present = directory_present(io, root)?;
@@ -186,16 +211,8 @@ pub fn inspect_with_ledger_journal(
     }
     report.unreferenced_objects = unreferenced_spool_objects(&report.spool, &referenced);
 
-    let mut lock_paths = vec![
-        root.join(LOCAL_LOCK_FILE),
-        spool_root.join(fss_object::SPOOL_LOCK_FILE),
-    ];
-    lock_paths.extend(ledger_journal.map(Path::to_path_buf));
-    let writer_state = detect_writers(io, &lock_paths, lock_table, options);
-    let possibly_stale = writer_state.possibly_stale();
-    let possibly_in_flight = writer_state.is_held()
-        || !redundant_temps.is_empty()
-        || !report.spool.orphaned_staging.is_empty();
+    let possibly_in_flight =
+        !redundant_temps.is_empty() || !report.spool.orphaned_staging.is_empty();
 
     Ok(LocalInspection {
         report,
@@ -204,10 +221,10 @@ pub fn inspect_with_ledger_journal(
         holds_migration_pending: spool.holds_migration_pending,
         missing_layout: !root_present || !roots || !tombstones || spool.missing_layout,
         spool_over_capacity: spool.over_capacity,
-        writer_state,
+        writer_state: WriterState::NotProbed,
         root_closures,
         broken_slots,
-        possibly_stale,
+        possibly_stale: true,
         possibly_in_flight,
     })
 }

@@ -24,6 +24,8 @@ mod scenario1_lifecycle;
 mod scenario2_adversarial;
 #[path = "mcp_14_ops_adversarial_e2e/scenario3_concurrency.rs"]
 mod scenario3_concurrency;
+#[path = "mcp_14_ops_adversarial_e2e/timing.rs"]
+mod timing;
 
 /// Shared test result alias across the 14-operation MCP adversarial E2E suite.
 pub(crate) type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -37,8 +39,8 @@ where
     F: FnOnce() -> TestResult + UnwindSafe,
 {
     let _guard = SUITE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    // A latency assertion can unwind before the scenario returns a report.
-    // Record that failure, then let libtest see the original error or panic.
+    // Retain a completed workload even when its timing gate fails. An
+    // earlier failure must still appear in the combined verdict.
     let result = catch_unwind(body);
     let recorded = report::finish(case, matches!(result, Ok(Ok(()))));
     match result {
@@ -50,7 +52,14 @@ where
 #[test]
 fn scenario_1_full_14_tool_lifecycle_against_live_daemon() -> TestResult {
     with_serial_guard(report::Case::Lifecycle, || {
-        report::record_scenario_1(scenario1_lifecycle::run()?)
+        let report = scenario1_lifecycle::run()?;
+        let warm = report.warm_orient_latency.p99_ms;
+        report::record_scenario_1(report)?;
+        assert!(
+            warm < 10.0,
+            "warm session_orient p99 latency {warm:.3}ms >= 10.0ms budget",
+        );
+        Ok(())
     })
 }
 
@@ -64,6 +73,13 @@ fn scenario_2_adversarial_privacy_mask_capability_and_canary_gauntlet() -> TestR
 #[test]
 fn scenario_3_concurrent_4_agents_vs_live_8_camera_daemon_stress() -> TestResult {
     with_serial_guard(report::Case::Concurrency, || {
-        report::record_scenario_3(scenario3_concurrency::run()?)
+        let report = scenario3_concurrency::run()?;
+        let concurrent = report.orient_query_latency.p99_ms;
+        report::record_scenario_3(report)?;
+        assert!(
+            concurrent < 15.0,
+            "concurrent 4-agent orient/query p99 latency {concurrent:.3}ms >= 15.0ms budget",
+        );
+        Ok(())
     })
 }

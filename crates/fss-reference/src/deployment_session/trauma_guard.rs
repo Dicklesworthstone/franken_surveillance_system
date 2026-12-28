@@ -368,8 +368,14 @@ pub fn derive_trauma_guard_warnings(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(_) => return Err(invalid_memory("publication directory is unreadable")),
     }
-    let inspection = fss_publication::inspect(&directory, publication_limits())
-        .map_err(|_| invalid_memory("publication inspection failed"))?;
+    // Advisories consume verified content only. A host-wide writer observation
+    // is irrelevant to their scope and cannot establish absence or freshness.
+    let inspection = fss_publication::inspect_contents_with_io(
+        &fss_object::HostSpoolIo,
+        &directory,
+        publication_limits(),
+    )
+    .map_err(|_| invalid_memory("publication inspection failed"))?;
     let is_memory = |slot: &SlotName| {
         slot.as_str().starts_with("feedback-") || slot.as_str().starts_with("episode-")
     };

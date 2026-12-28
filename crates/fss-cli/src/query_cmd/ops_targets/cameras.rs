@@ -13,7 +13,9 @@ use fss_core::{
 };
 use fss_daemon::control::{DaemonRuntimeDescriptor, query_live_daemon_status};
 use fss_ipc::{ActiveScrubStatus, CameraLiveStatus, LiveDaemonStatus, RingWatermarkStatus};
-use fss_reference::agent_orient::{DeploymentSnapshot, OrientLimits, read_deployment_cancellable};
+use fss_reference::agent_orient::{
+    DeploymentHistory, DeploymentSnapshot, MetadataReadBudget, OrientLimits,
+};
 
 use super::{
     CAP_AGENT_QUERY, CAP_OBSERVE_STATUS, OpsEnvelopeParams, OpsError, ensure_deployment_root,
@@ -81,8 +83,16 @@ fn run<'a>(
     if cancelled() {
         return Err(OpsError::Cancelled);
     }
-    let snapshot = read_deployment_cancellable(&req.root, &OrientLimits::default(), cancelled)
-        .map_err(|err| OpsError::OperationFailed(format!("deployment snapshot failed: {err}")))?;
+    // Camera liveness and retained zone counts use committed metadata only.
+    // There is no spool health assertion or authority to hydrate source bytes.
+    let snapshot = DeploymentHistory::read_metadata_cancellable(
+        &req.root,
+        &OrientLimits::default(),
+        &MetadataReadBudget::default(),
+        cancelled,
+    )
+    .and_then(|history| history.snapshot_at_cancellable(history.head(), cancelled))
+    .map_err(|err| OpsError::OperationFailed(format!("deployment snapshot failed: {err}")))?;
     if cancelled() {
         return Err(OpsError::Cancelled);
     }
@@ -167,6 +177,11 @@ fn run<'a>(
             }
         };
 
+    let mut warnings = warnings;
+    warnings.push(
+        "Retained counts describe committed metadata. Spool health and media availability are unverified. Use fss doctor for a full check."
+            .to_owned(),
+    );
     Ok(OpsEnvelopeParams {
         operation: "query",
         principal: &req.principal,

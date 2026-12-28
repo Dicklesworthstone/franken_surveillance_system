@@ -349,7 +349,8 @@ pub fn run() -> TestResult<Scenario3Report> {
 
     // Start after vault setup. The duration of key derivation is not sensor traffic.
     let manifest = build_site_manifest(&ws.v2_root, &deploy_root, 8, 4 * 1024 * 1024, 65_536)?;
-    let daemon = LiveDaemonHandle::start(manifest, Duration::from_millis(12), true)?;
+    let tick_interval = Duration::from_millis(12);
+    let daemon = LiveDaemonHandle::start(manifest, tick_interval, true)?;
     let agent_count = 4_usize;
     let rounds_per_agent = 6_usize;
 
@@ -617,14 +618,24 @@ pub fn run() -> TestResult<Scenario3Report> {
     }
     assert_eq!(sensors.len(), 8);
     assert!(peak_ring > 0 && peak_ring < 4 * 1024 * 1024);
+    super::timing::concurrent(&all_tx, &all_orient_query_us, &all_h3_us)?;
+    eprintln!(
+        "METRIC mcp_integrity sensors={} tick_ms={} ring_cap={} hints={} active={} leaked={} locked={locked_errors} errors={protocol_errors} first={} reads={} h3={} h3_p99_ms={:.3} max_ms={:.3} fixture={import_hex}",
+        sensors.len(),
+        tick_interval.as_millis(),
+        4 * 1024 * 1024,
+        2 * agent_count,
+        shutdown.active_tasks,
+        shutdown.leaked_obligations,
+        agent_count,
+        orient_query_stats.count,
+        h3_stats.count,
+        h3_stats.p99_ms,
+        orient_query_stats.max_ms
+    );
     eprintln!(
         "METRIC mcp_stress rpcs={total_rpcs} peak_ring_bytes={peak_ring} verified_batches={} corroborated={} p99_ms={:.3}",
         shutdown.verified_batches, shutdown.corroborated_events, orient_query_stats.p99_ms
-    );
-    assert!(
-        orient_query_stats.p99_ms < 15.0,
-        "concurrent 4-agent orient/query p99 latency {:.3}ms >= 15.0ms budget",
-        orient_query_stats.p99_ms
     );
 
     Ok(Scenario3Report {

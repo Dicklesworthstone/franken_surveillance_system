@@ -172,7 +172,16 @@ pub fn run() -> TestResult<Scenario1Report> {
     );
 
     // Warmup + measure warm session_orient p99 latency across 20 warm iterations.
-    let _ = ops_mcp.call("session_orient", r#"{"view":"brief","budget_tokens":1600}"#)?;
+    let warmup = ops_mcp.call("session_orient", r#"{"view":"brief","budget_tokens":1600}"#)?;
+    assert!(!warmup.is_error);
+    let first_warm_id = u64::try_from(
+        super::harness::field(&warmup.wire, &["id"])?
+            .integer()
+            .ok_or("warmup id")?,
+    )?
+    .checked_add(1)
+    .ok_or("warmup id overflow")?;
+    drop(warmup);
     let mut warm_orient_us = Vec::with_capacity(20);
     for _ in 0..20 {
         let r = ops_mcp.call("session_orient", r#"{"view":"brief","budget_tokens":1600}"#)?;
@@ -847,10 +856,10 @@ pub fn run() -> TestResult<Scenario1Report> {
         .map(|(k, v)| (k.clone(), LatencyStats::from_micros(v)))
         .collect();
 
-    assert!(
-        warm_orient_stats.p99_ms < 10.0,
-        "warm session_orient p99 latency {:.3}ms >= 10.0ms budget",
-        warm_orient_stats.p99_ms
+    super::timing::warm(&all_tx, first_warm_id, &warm_orient_us)?;
+    eprintln!(
+        "METRIC mcp_warm count={} p99_ms={:.3} max_ms={:.3}",
+        warm_orient_stats.count, warm_orient_stats.p99_ms, warm_orient_stats.max_ms
     );
 
     Ok(Scenario1Report {

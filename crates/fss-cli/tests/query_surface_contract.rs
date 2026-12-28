@@ -546,6 +546,12 @@ fn event_metadata_at_head_and_history_survives_an_unavailable_recording() -> Tes
                 let (output, exit) = native_command(&fixture.root, operation, &args)?;
                 assert_eq!(exit, ExitIdentity::SUCCESS, "{operation}: {output}");
                 assert!(output.contains(event.as_str()));
+                if operation == "query" {
+                    // Neither a current page nor a historical page attests to
+                    // the readability of an archived recording.
+                    assert!(output.contains("full spool doctor was not run"));
+                    assert!(output.contains("no certified physical absence"));
+                }
                 answers.push(output);
             }
         }

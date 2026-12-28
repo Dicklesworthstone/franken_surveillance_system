@@ -121,9 +121,20 @@ static STATE: Mutex<CombinedState> = Mutex::new(CombinedState {
 });
 
 fn create_run_directory() -> TestResult<PathBuf> {
-    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join("target/test-logs/mcp-14-ops");
+    let root = if let Some(path) = std::env::var_os("FSS_MCP_READ_REPORTS") {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() || !path.symlink_metadata()?.is_dir() {
+            return Err("expected an absolute report directory".into());
+        }
+        eprintln!(
+            "MCP_READ_BUILD {}",
+            fss_core::build_provenance::BuildProvenance::current().to_json()
+        );
+        path
+    } else {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target")
+    };
+    let base = root.join("test-logs/mcp-14-ops");
     fs::create_dir_all(&base)?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let dir = base.join(format!("run-{}-{stamp}", std::process::id()));
@@ -146,18 +157,8 @@ fn latency_json(stats: &LatencyStats) -> String {
     ])
 }
 
-fn transcript_line(entry: &TranscriptEntry) -> String {
-    // Keep transcript compact and secret-free (truncate huge base64 JPEG echoes only in JSONL preview).
-    let resp_preview = if entry.response_json.len() > 2048 {
-        format!(
-            "{}...[redacted_large_payload_len={}]",
-            &entry.response_json[..entry.response_json.floor_char_boundary(512)],
-            entry.response_json.len()
-        )
-    } else {
-        entry.response_json.clone()
-    };
-    object(&[
+fn transcript_line(entry: &TranscriptEntry, study: bool) -> TestResult<String> {
+    let mut fields = vec![
         ("scenario", string(&entry.scenario)),
         ("client", string(&entry.client)),
         (
@@ -178,9 +179,44 @@ fn transcript_line(entry: &TranscriptEntry) -> String {
         ("isError", entry.is_error.to_string()),
         ("requestBytes", entry.request_json.len().to_string()),
         ("responseBytes", entry.response_json.len().to_string()),
+    ];
+    if study {
+        // No private request or reply previews in the study, including
+        // denials, short bodies and the earlier partial reports. Only the
+        // typed cursor varies across trials of the timed arguments.
+        let since =
+            if entry.scenario == "scenario_3" && entry.tool.as_deref() == Some("session_follow") {
+                let input = fss_core::json_input::parse_mcp_reply(&entry.request_json)?;
+                let value = super::harness::text(&input, &["params", "arguments", "since"])?;
+                let token = fss_reference::agent_follow::AnchorToken::parse(value)
+                    .ok_or("invalid timing cursor")?;
+                string(token.as_str())
+            } else {
+                "null".to_owned()
+            };
+        let digest = |wire: &str| string(&ContentDigest::sha256(wire.as_bytes()).to_text());
+        fields.extend([
+            ("requestDigest", digest(&entry.request_json)),
+            ("responseDigest", digest(&entry.response_json)),
+            ("since", since),
+        ]);
+        return Ok(object(&fields));
+    }
+    // Keep transcript compact and secret-free (truncate huge base64 JPEG echoes only in JSONL preview).
+    let resp_preview = if entry.response_json.len() > 2048 {
+        format!(
+            "{}...[redacted_large_payload_len={}]",
+            &entry.response_json[..entry.response_json.floor_char_boundary(512)],
+            entry.response_json.len()
+        )
+    } else {
+        entry.response_json.clone()
+    };
+    fields.extend([
         ("requestPreview", string(&entry.request_json)),
         ("responsePreview", string(&resp_preview)),
-    ])
+    ]);
+    Ok(object(&fields))
 }
 
 fn require_transcript(rows: &[TranscriptEntry], scenario: &str) -> TestResult {
@@ -195,7 +231,11 @@ fn flush_artifacts(state: &mut CombinedState) -> TestResult {
     let mut total_canary_leaks = 0_usize;
 
     let passed = |case| state.results.get(&case) == Some(&true);
-    let s1_json = if passed(Case::Lifecycle) {
+    // Distinguish a complete workload outside its timing budget from
+    // an interrupted one. The former retains all measured calls as FAIL.
+    let observed = |case, ready: bool| passed(case) || ready && state.results.contains_key(&case);
+    let status = |case| string(if passed(case) { "PASS" } else { "FAIL" });
+    let s1_json = if observed(Case::Lifecycle, state.s1.is_some()) {
         let s1 = state.s1.as_ref().ok_or("missing lifecycle report")?;
         require_transcript(&s1.transcript, "scenario_1")?;
         total_canary_leaks += s1.canary_leaks;
@@ -220,7 +260,7 @@ fn flush_artifacts(state: &mut CombinedState) -> TestResult {
             .collect();
         let tools_arr: Vec<String> = s1.tools_verified.iter().map(|t| string(t)).collect();
         object(&[
-            ("status", string("PASS")),
+            ("status", status(Case::Lifecycle)),
             ("toolsVerifiedCount", s1.tools_verified.len().to_string()),
             ("toolsVerified", array(&tools_arr)),
             ("warmOrientLatency", latency_json(&s1.warm_orient_latency)),
@@ -314,13 +354,13 @@ fn flush_artifacts(state: &mut CombinedState) -> TestResult {
         "null".to_owned()
     };
 
-    let s3_json = if passed(Case::Concurrency) {
+    let s3_json = if observed(Case::Concurrency, state.s3.is_some()) {
         let s3 = state.s3.as_ref().ok_or("missing concurrency report")?;
         require_transcript(&s3.transcript, "scenario_3")?;
         total_canary_leaks += s3.canary_leaks;
         all_transcript.extend(s3.transcript.iter().cloned());
         object(&[
-            ("status", string("PASS")),
+            ("status", status(Case::Concurrency)),
             ("cameraCount", s3.camera_count.to_string()),
             ("concurrentAgents", s3.agent_count.to_string()),
             ("totalRpcs", s3.total_rpcs.to_string()),
@@ -353,8 +393,9 @@ fn flush_artifacts(state: &mut CombinedState) -> TestResult {
     };
 
     let mut transcript_body = String::new();
+    let study = std::env::var_os("FSS_MCP_READ_REPORTS").is_some();
     for entry in &all_transcript {
-        transcript_body.push_str(&transcript_line(entry));
+        transcript_body.push_str(&transcript_line(entry, study)?);
         transcript_body.push('\n');
     }
     let digest = ContentDigest::sha256(transcript_body.as_bytes());
@@ -493,7 +534,17 @@ fn validate_transcript_before_publication() -> TestResult {
     let rows = std::slice::from_ref(&entry);
     assert!(require_transcript(rows, "scenario_2").is_err());
     require_transcript(rows, "scenario_1")?;
-    assert!(transcript_line(&entry).contains("...[redacted_large_payload_len=2563]"));
+    assert!(transcript_line(&entry, false)?.contains("...[redacted_large_payload_len=2563]"));
+    let mut private = entry;
+    private.request_json = "private-request".into();
+    private.response_json = "private-short-answer".into();
+    let record = transcript_line(&private, true)?;
+    assert!(!record.contains("private-") && !record.contains("Preview"));
+    assert!(record.contains(&ContentDigest::sha256(private.response_json.as_bytes()).to_text()));
+    private.scenario = "scenario_3".into();
+    private.tool = Some("session_follow".into());
+    private.request_json = r#"{"params":{"arguments":{"since":"not-an-anchor"}}}"#.into();
+    assert!(transcript_line(&private, true).is_err());
     Ok(())
 }
 

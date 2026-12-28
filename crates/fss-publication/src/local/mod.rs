@@ -96,8 +96,8 @@ pub use error::{
     SlotViolation,
 };
 pub use inspect::{
-    inspect, inspect_with_io, inspect_with_ledger_journal, inspect_with_options, read_verified,
-    read_verified_with_io,
+    inspect, inspect_contents_with_io, inspect_with_io, inspect_with_ledger_journal,
+    inspect_with_options, read_verified, read_verified_with_io,
 };
 pub use record::{
     LOCAL_ROOT_RECORD_DOMAIN, LOCAL_ROOT_RECORD_FORMAT_VERSION, LOCAL_TOMBSTONE_RECORD_DOMAIN,

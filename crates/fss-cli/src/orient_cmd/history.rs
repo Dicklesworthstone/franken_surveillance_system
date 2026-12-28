@@ -190,7 +190,7 @@ pub(crate) fn read_with_control(
         return Err(crate::request_control::cancelled_read(command, root));
     }
     let Some(at) = at else {
-        let snapshot = if command == "orient" {
+        let snapshot = if matches!(command, "orient" | "query") {
             let history = DeploymentHistory::read_orientation_cancellable(root, limits, &cancelled)
                 .map_err(refusal)?;
             history.snapshot_at_cancellable(history.head(), &cancelled)
@@ -203,7 +203,15 @@ pub(crate) fn read_with_control(
         }
         return Ok((snapshot, None));
     };
-    let history = DeploymentHistory::read_cancellable(root, limits, &cancelled).map_err(refusal)?;
+    // Event catalogue pages carry the same protected metadata context as
+    // orientation. A historical selector narrows the position, never the
+    // current deletion and privacy checks on the read.
+    let history = if command == "query" {
+        DeploymentHistory::read_orientation_cancellable(root, limits, &cancelled)
+    } else {
+        DeploymentHistory::read_cancellable(root, limits, &cancelled)
+    }
+    .map_err(refusal)?;
     if control.is_cancelled() {
         return Err(crate::request_control::cancelled_read(command, root));
     }

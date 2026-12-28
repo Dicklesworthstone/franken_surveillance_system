@@ -1181,6 +1181,15 @@ fn pure_mcp_operational_session_queries_probes_and_approval_gated_intents() -> T
     // Verify 11-15: cameras MVCC fallback, graph witness, fusion+ablation, holds, privacy-masks
     let (is_err, env) = extract_envelope(&p1[0])?;
     assert!(!is_err && !bool_field(field(&env, "payload")?, "daemonLive")?);
+    let warnings = field(&env, "warnings")?.array().ok_or("camera warnings")?;
+    assert!(
+        warnings
+            .iter()
+            .any(|item| item.text().is_some_and(|s| s.contains("not_observable")))
+    );
+    assert!(warnings.iter().any(|item| item.text().is_some_and(
+        |s| s.contains("committed metadata") && s.contains("media availability are unverified")
+    )));
     assert_eq!(
         text(field(&env, "payload")?, "fallbackMode")?,
         "readonly_mvcc_deployment_snapshot"

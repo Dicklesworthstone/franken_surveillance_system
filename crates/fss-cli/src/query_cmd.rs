@@ -764,6 +764,8 @@ fn query_response(
     // Keep verified warnings even when this page matches no events. Current deletion
     // denials and custody limits apply to historical metadata too.
     let mut warnings = orientation.warnings.clone();
+    let mut degradation = orientation.degradation.clone();
+    degradation.push("Query CPU, output tokens and elapsed latency are not metered. The native latency allowance is not a measurement or enforced deadline.".to_owned());
     warnings
         .push("Metadata-only query; no certified physical absence or effect authority.".to_owned());
     if let Some(scope) = historical {
@@ -788,7 +790,7 @@ fn query_response(
         completeness: Completeness::Bounded,
         warnings,
         contradictions: orientation.contradictions.clone(),
-        degradation: vec!["Query CPU, output tokens and elapsed latency are not metered. The native latency allowance is not a measurement or enforced deadline.".to_owned()],
+        degradation,
         budgets_json: agent_json::budget_summary(&orientation.requested, &orientation.consumed),
         proof_pointers: vec![query.plan.plan_digest().to_text(), query.admission.receipt_digest().to_text(),
             query.selection_witness.to_text(), query.page.page_digest.to_text(), frame_digest.to_text()],

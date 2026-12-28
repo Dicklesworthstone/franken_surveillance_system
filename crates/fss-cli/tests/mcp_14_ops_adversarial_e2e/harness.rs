@@ -24,6 +24,25 @@ use super::TestResult;
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
+/// The installed study pins one package before launch and checks it again after drain.
+/// An explicit directory never falls back to a Cargo companion.
+pub(super) fn program(name: &str) -> TestResult<std::path::PathBuf> {
+    if let Some(root) = std::env::var_os("FSS_MCP_READ_PACKAGE") {
+        let path = std::path::PathBuf::from(root).join(name);
+        if !path.is_absolute() || !path.symlink_metadata()?.is_file() {
+            return Err("expected an installed companion".into());
+        }
+        Ok(path)
+    } else if name == "fss-mcp" {
+        Ok(env!("CARGO_BIN_EXE_fss-mcp").into())
+    } else {
+        Ok(fss_cli::multicall::test_shim_path(
+            env!("CARGO_BIN_EXE_fss"),
+            name,
+        ))
+    }
+}
+
 pub const CORE_TOOL_NAMES: [&str; 14] = [
     "cancel",
     "commit",
@@ -214,7 +233,7 @@ impl McpClient {
         allow_visual_hydration: bool,
         capabilities: &[&str],
     ) -> TestResult<Self> {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fss-mcp"));
+        let mut cmd = Command::new(program("fss-mcp")?);
         cmd.arg("--root").arg(root).args(["--principal", principal]);
         if allow_visual_hydration {
             cmd.arg("--allow-visual-hydration");
