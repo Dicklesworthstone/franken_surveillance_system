@@ -2,7 +2,7 @@
 //! The owner of an operational quote must not need or open a writer.
 use super::{
     ALL_CAPS, CAP_AGENT_PLAN_PREPARE, ERR_APPROVAL_MISMATCH, OpsFixture, PRINCIPAL, ResponseStatus,
-    Test, checked_response, extract_envelope, field,
+    Test, checked_response, field,
     masks::{inventory_bytes, publish},
     text,
 };
@@ -34,10 +34,7 @@ fn approved(digest: &str) -> String {
 }
 
 fn mcp(site: &OpsFixture, method: &str, payload: String, failure: bool) -> Test<Value> {
-    let reply = site.run_mcp_session(ALL_CAPS, &[(2, method, payload)])?;
-    let (failed, body) = extract_envelope(&reply[0])?;
-    assert_eq!(failed, failure, "{method}: {:?}", field(&body, "errorId"));
-    Ok(body)
+    super::evidence::observed_mcp(site, ALL_CAPS, "preview-check", method, &payload, failure)
 }
 
 #[test]
@@ -185,6 +182,128 @@ use fss_reference::deletion::{
 };
 
 const NOW: i128 = 1_710_000_000_000_000_000;
+
+// A committed local intent has no reported outcome. The fixture never
+// submits it. Opening a normal writer would reclassify it on restart.
+fn pending_site(tag: &str) -> Test<OpsFixture> {
+    use fss_core::{EffectIntent, EffectState, IdempotencyKey, ObligationId, OperationId};
+    let site = OpsFixture::build(tag)?;
+    let (_, cx) = write_authority(&site.root)?;
+    let mut owner = ReferenceDeployment::open(&site.root, SITE, &cx)?;
+    let id = OperationId::parse("operation:awaiting-reply")?;
+    owner.effects_mut().prepare(
+        EffectIntent::new(
+            id.clone(),
+            IdempotencyKey::parse("idempotency:awaiting-reply")?,
+            "fixture:notification",
+            ContentDigest::sha256(b"unsettled sample"),
+            ContentDigest::sha256(b"approval"),
+        )?,
+        ObligationId::parse("obligation:observe-reply")?,
+        "fixture outcome observed",
+        TimestampNs(NOW),
+    )?;
+    owner.effects_mut().transition(
+        &id,
+        EffectState::Committed,
+        TimestampNs(NOW + 1),
+        None,
+        None,
+    )?;
+    drop(owner);
+    cx.drain_and_finalize();
+    Ok(site)
+}
+
+fn inspect_pending(site: &OpsFixture, recovered: bool) -> Test<ContentDigest> {
+    use fss_core::{EffectState, ObligationState};
+    let snapshot = super::read_deployment(&site.root, &super::OrientLimits::default())?;
+    let operation = snapshot
+        .operations
+        .iter()
+        .find(|op| op.intent.operation_id.as_str() == "operation:awaiting-reply")
+        .ok_or("missing pending operation")?;
+    let obligation = snapshot
+        .obligations
+        .iter()
+        .find(|item| item.operation_id == operation.intent.operation_id)
+        .ok_or("missing obligation")?;
+    let expected = if recovered {
+        (EffectState::Indeterminate, ObligationState::Indeterminate)
+    } else {
+        (EffectState::Committed, ObligationState::Pending)
+    };
+    assert_eq!((operation.state, obligation.state), expected);
+    assert_eq!(
+        obligation.obligation_id.as_str(),
+        "obligation:observe-reply"
+    );
+    if std::env::var_os("FSS_OPERATIONAL_PACKAGE").is_some() {
+        use fss_cli::json_output::{array, object, string};
+        let mut files = Vec::new();
+        for (path, digest) in inventory_bytes(&site.root)? {
+            let name = path
+                .strip_prefix(&site.root)?
+                .to_str()
+                .ok_or("fixture path")?;
+            files.push(array(&[
+                string(&ContentDigest::sha256(name.as_bytes()).to_text()),
+                string(&digest.to_text()),
+            ]));
+        }
+        eprintln!(
+            "FSS_PENDING {}",
+            object(&[
+                ("files", array(&files)),
+                ("evidence", string(&snapshot.ledger_root.to_text())),
+                ("effects", string(&snapshot.effect_journal_root.to_text())),
+                ("operation", string(&format!("{:?}", operation.state))),
+                ("obligation", string(&format!("{:?}", obligation.state))),
+            ])
+        );
+    }
+    Ok(snapshot.effect_journal_root)
+}
+
+#[test]
+fn previews_leave_unrelated_committed_operations_and_interrupted_layout_untouched() -> Test {
+    let site = pending_site("awaiting-reply")?;
+    let interrupted = site.root.join("LAYOUT.tmp.interrupted");
+    std::fs::write(&interrupted, b"interrupted publication")?;
+    let saved = inventory_bytes(&site.root)?;
+    let root = inspect_pending(&site, false)?;
+    let wrong = ContentDigest::sha256(b"unrelated approval");
+    for body in [
+        MASK.to_owned(),
+        hold_message(&site, true),
+        policy_message(NOW, None),
+    ] {
+        let plan = mcp(&site, "plan", body.clone(), false)?;
+        assert_ne!(
+            text(field(&plan, "payload")?, "approvalDigest")?,
+            wrong.to_text()
+        );
+        assert_eq!(saved, inventory_bytes(&site.root)?);
+        let rejected = mcp(&site, "commit", authorized(&body, wrong), true)?;
+        assert_eq!(text(&rejected, "errorId")?, ERR_APPROVAL_MISMATCH);
+        assert_eq!(inspect_pending(&site, false)?, root);
+        assert_eq!(saved, inventory_bytes(&site.root)?);
+    }
+    // Prove the same observer detects real reconciliation on a separate
+    // site, even though that does not require publishing an event.
+    let control = pending_site("recovery-control")?;
+    let before = inventory_bytes(&control.root)?;
+    let old = inspect_pending(&control, false)?;
+    let (_, cx) = write_authority(&control.root)?;
+    let owner = ReferenceDeployment::open(&control.root, SITE, &cx)?;
+    assert_eq!(owner.restart_reclassified().len(), 1);
+    drop(owner);
+    cx.drain_and_finalize();
+    assert_ne!(inspect_pending(&control, true)?, old);
+    assert_ne!(before, inventory_bytes(&control.root)?);
+    Ok(())
+}
+
 fn hold_message(site: &OpsFixture, active: bool) -> String {
     let import = site.import_id.to_text();
     let action = if active { "place" } else { "release" };

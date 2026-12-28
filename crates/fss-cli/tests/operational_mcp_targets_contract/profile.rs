@@ -18,7 +18,6 @@ use fss_core::contract_basis::operations::{REQUEST_SCHEMA, operational_contract_
 use fss_core::json_input::{Value, parse};
 use fss_core::{AgentOperation as Op, ContentDigest, PrincipalId, reference_contract_basis};
 use std::collections::BTreeMap;
-use std::process::Command;
 
 type Object = BTreeMap<String, Value>;
 const MASKS: &str = r#"{"target":"privacy-masks"}"#;
@@ -50,7 +49,7 @@ fn inventory(fixture: &OpsFixture, granted: bool) -> Test<[Value; 4]> {
     let calls = fixture.run_mcp_session(caps, &[(2, "query", MASKS.to_owned())])?;
     let (failed, mcp) = extract_envelope(&calls[0])?;
     assert_eq!(failed, !granted);
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss"));
+    let mut command = super::evidence::cli();
     command
         .args([
             "query",

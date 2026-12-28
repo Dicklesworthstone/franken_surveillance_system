@@ -95,6 +95,33 @@ fn argv(op: Op, input: &Value, grants: &[&str], site: &OpsFixture) -> Test<Vec<S
     Ok(args)
 }
 
+pub(super) fn observed_mcp(
+    site: &OpsFixture,
+    grants: &[&str],
+    case: &str,
+    tool: &str,
+    raw: &str,
+    refused: bool,
+) -> Test<Value> {
+    let start = Instant::now();
+    let calls = site.run_mcp_session(grants, &[(2, tool, raw.into())])?;
+    let result = field(&calls[0], "result")?;
+    let parts = field(result, "content")?.array().ok_or("content")?;
+    assert_eq!(parts.len(), 1);
+    let (failed, reply) = extract_envelope(&calls[0])?;
+    sample(
+        case,
+        "mcp",
+        raw,
+        start,
+        text(&parts[0], "text")?,
+        i32::from(failed),
+        None,
+    );
+    assert_eq!(failed, refused, "{tool}: {:?}", field(&reply, "errorId"));
+    Ok(reply)
+}
+
 fn compare(site: &OpsFixture, case: &str, op: Op, raw: &str, granted: bool) -> Test<Value> {
     let grants = if granted { ALL_CAPS } else { &[] };
     let mut input = parse(raw)?;
@@ -147,22 +174,14 @@ fn compare(site: &OpsFixture, case: &str, op: Op, raw: &str, granted: bool) -> T
     );
     let observed = checked_cli(&output)?;
 
-    let start = Instant::now();
-    let calls = site.run_mcp_session(grants, &[(2, op.name(), raw.into())])?;
-    let result = field(&calls[0], "result")?;
-    let parts = field(result, "content")?.array().ok_or("content")?;
-    assert_eq!(parts.len(), 1);
-    let (failed, mcp_answer) = extract_envelope(&calls[0])?;
-    sample(
+    let mcp_answer = observed_mcp(
+        site,
+        grants,
         case,
-        "mcp",
+        op.name(),
         raw,
-        start,
-        text(&parts[0], "text")?,
-        i32::from(failed),
-        None,
-    );
-    assert_eq!(failed, text(&observed, "outcome")? != "ok");
+        text(&observed, "outcome")? != "ok",
+    )?;
     assert_eq!(observed, mcp_answer, "MCP {case}");
 
     let Value::Object(values) = &mut input else {

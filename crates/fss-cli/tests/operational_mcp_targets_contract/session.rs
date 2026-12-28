@@ -1,13 +1,14 @@
 #![forbid(unsafe_code)]
 //! The same operational read must satisfy both the caller's grants and
 //! the named session at disclosure, including through the short CLI verbs.
+use super::evidence::sample;
 use super::{
     ALL_CAPS, CAP_AGENT_QUERY, CAP_RETENTION_PREPARE, ERR_CAPABILITY_DENIED, OpsFixture, PRINCIPAL,
-    ResponseStatus, Test, checked_cli, checked_response, extract_envelope, field,
-    masks::inventory_bytes, text,
+    ResponseStatus, Test, checked_cli, checked_response, field, masks::inventory_bytes, text,
 };
 use fss_cli::envelope_dispatch::{DispatchAuthority, RequestEnvelopeSpec, dispatch_envelope_json};
 use fss_cli::error::ExitIdentity;
+use fss_cli::json_output::{object, string, strings};
 use fss_cli::query_cmd::ops_targets::{
     OpsDispatch, execute_with_control, holds_masks::HoldsQueryRequest,
 };
@@ -21,7 +22,7 @@ use fss_reference::deployment_session::{
 use fss_reference::ingest::privacy_mask::PrivacyMaskPolicy;
 use std::cell::Cell;
 use std::path::Path;
-use std::process::Command;
+use std::time::Instant;
 
 const MASK: &str = r#"{"intent":"privacy-mask","sensor":"sensor:driveway-cam","resolution":[96,64],"rectangles":[[10,8,30,20]]}"#;
 const HOLDS: &str = r#"{"target":"holds"}"#;
@@ -49,9 +50,8 @@ fn with_session(input: &str, id: &str) -> String {
 }
 
 fn mcp(site: &OpsFixture, grants: &[&str], tool: &str, input: String, denied: bool) -> Test<Value> {
-    let messages = site.run_mcp_session(grants, &[(2, tool, input)])?;
-    let (failed, response) = extract_envelope(&messages[0])?;
-    assert_eq!(failed, denied, "{tool} {:?}", field(&response, "errorId")?);
+    let response =
+        super::evidence::observed_mcp(site, grants, "session-check", tool, &input, denied)?;
     if denied {
         withheld(&response)?;
     }
@@ -59,6 +59,16 @@ fn mcp(site: &OpsFixture, grants: &[&str], tool: &str, input: String, denied: bo
 }
 
 fn direct(site: &OpsFixture, session_id: Option<SessionId>, owner: PrincipalId) -> Test<Value> {
+    let request = object(&[
+        ("target", string("holds")),
+        ("principal", string(owner.as_str())),
+        (
+            "session",
+            session_id
+                .as_ref()
+                .map_or_else(|| "null".into(), |sid| string(sid.as_str())),
+        ),
+    ]);
     let dispatch = OpsDispatch::Holds(HoldsQueryRequest {
         root: site.root.clone(),
         principal: owner,
@@ -67,7 +77,17 @@ fn direct(site: &OpsFixture, session_id: Option<SessionId>, owner: PrincipalId) 
         attested_now_ns: None,
         granted_capabilities: [CAP_AGENT_QUERY.to_owned(), CAP_RETENTION_PREPARE.to_owned()].into(),
     });
+    let started = Instant::now();
     let (answer, exit) = execute_with_control(&dispatch, &RequestControl::uncancelled());
+    sample(
+        "session-check",
+        "direct",
+        &request,
+        started,
+        &answer,
+        exit.code.into(),
+        None,
+    );
     checked_response(&answer, ResponseStatus::Identity(exit))
 }
 
@@ -77,7 +97,7 @@ fn supplying_a_session_requires_an_existing_journal_on_every_surface() -> Test {
     let id = SessionId::parse("session:missing")?;
     let before = inventory_bytes(&site.root)?;
     let caps = &[CAP_AGENT_QUERY, CAP_RETENTION_PREPARE];
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fss"));
+    let mut command = super::evidence::cli();
     command
         .args([
             "query",
@@ -104,7 +124,19 @@ fn supplying_a_session_requires_an_existing_journal_on_every_surface() -> Test {
         if let Some(owner) = &session {
             command.args(["--session", owner.as_str()]);
         }
-        let cli = checked_cli(&command.output()?)?;
+        let args = strings(command.get_args().map(|v| v.to_string_lossy()));
+        let started = Instant::now();
+        let output = command.output()?;
+        sample(
+            "session-check",
+            "cli",
+            &args,
+            started,
+            std::str::from_utf8(&output.stdout)?,
+            output.status.code().ok_or("signal")?,
+            None,
+        );
+        let cli = checked_cli(&output)?;
         let local = direct(&site, session.clone(), principal()?)?;
         let input = session.as_ref().map_or_else(
             || HOLDS.to_owned(),
@@ -112,7 +144,18 @@ fn supplying_a_session_requires_an_existing_journal_on_every_surface() -> Test {
         );
         let transport = mcp(&site, caps, "query", input, session.is_some())?;
         spec.session_id = session.clone();
-        let reply = dispatch_envelope_json(&auth, &spec.to_json());
+        let wire = spec.to_json();
+        let started = Instant::now();
+        let reply = dispatch_envelope_json(&auth, &wire);
+        sample(
+            "session-check",
+            "universal",
+            &wire,
+            started,
+            &reply.response_json,
+            reply.exit_identity.code.into(),
+            Some(&reply),
+        );
         let universal = checked_response(
             &reply.response_json,
             ResponseStatus::Identity(reply.exit_identity),
@@ -294,22 +337,16 @@ fn the_final_clock_can_withhold_every_alias_and_settle_expiry() -> Test {
             &request()?,
         )?;
         let root = site.root.to_str().ok_or("fixture path")?;
-        let command = || {
-            parse_fss_args(
-                args.iter()
-                    .copied()
-                    .chain([
-                        "--root",
-                        root,
-                        "--principal",
-                        PRINCIPAL,
-                        "--session",
-                        opened.session.session_id.as_str(),
-                        "--json",
-                    ])
-                    .map(Into::into),
-            )
-        };
+        let argv = args.iter().copied().chain([
+            "--root",
+            root,
+            "--principal",
+            PRINCIPAL,
+            "--session",
+            opened.session.session_id.as_str(),
+            "--json",
+        ]);
+        let command = || parse_fss_args(argv.clone().map(Into::into));
         let pin = site.root.join(SESSIONS_RELPATH).join(SESSION_ROOT_PIN_FILE);
         let before = std::fs::read(&pin)?;
         let count = Cell::new(0);
@@ -325,7 +362,19 @@ fn the_final_clock_can_withhold_every_alias_and_settle_expiry() -> Test {
             }
             Ok(TimestampNs(NOW))
         });
-        let (reply, exit) = execute_fss_with_time(command()?, &clock);
+        let request = strings(argv.clone());
+        let parsed = command()?;
+        let started = Instant::now();
+        let (reply, exit) = execute_fss_with_time(parsed, &clock);
+        sample(
+            &format!("clock-{fault}"),
+            "clock",
+            &request,
+            started,
+            &reply,
+            exit.code.into(),
+            None,
+        );
         assert_eq!(count.get(), 2, "{args:?} {reply}");
         assert_eq!(exit, ExitIdentity::AGENT_REFUSED, "{args:?} {reply}");
         withheld(&checked_response(&reply, ResponseStatus::Identity(exit))?)?;

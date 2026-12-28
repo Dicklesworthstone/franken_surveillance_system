@@ -109,7 +109,7 @@ fn assert_inventory(
         &["query", "--target", "privacy-masks"][..],
         &["privacy", "list"][..],
     ] {
-        let result = Command::new(env!("CARGO_BIN_EXE_fss"))
+        let result = super::evidence::cli()
             .args(args)
             .args([
                 "--sensor",

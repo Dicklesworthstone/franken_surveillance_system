@@ -228,7 +228,17 @@ The CLI and MCP server run from the installation. The Rust API, cancellation
 and universal requests run inside the test executable. The independent
 reader checks the original bytes, a reordered copy, the profile, charges,
 dispatch receipts and reopened session and mask state. It must reject
-changes to otherwise valid envelopes. The report keeps digests, grant IDs,
+changes to otherwise valid envelopes.
+
+The preview checks keep one synthetic effect committed with its reply
+outstanding. They compare the files and obligation after each mask, hold
+and retention preview and refused approval. On a separate site a normal
+writer reclassifies the same pending state as indeterminate. The reader
+must see that change. Session checks include the final clock observation,
+expiry, an advancing workspace, a damaged journal pin, and an uncertain
+clock. The clock tests run in process with an explicit time source.
+
+The report keeps digests, grant IDs,
 budgets and results. Child streams stay in memory. A queued scrub proves
 admission only. This local check does not qualify a release.
 

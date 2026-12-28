@@ -16,7 +16,7 @@ use std::error::Error;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -624,7 +624,7 @@ fn live_mask_inventory_matches_across_mcp_query_and_privacy_list() -> Test {
         ][..],
         &["privacy", "list"],
     ] {
-        let reply = Command::new(env!("CARGO_BIN_EXE_fss"))
+        let reply = evidence::cli()
             .args(args)
             .arg("--root")
             .arg(&fixture.root)
@@ -963,7 +963,7 @@ fn migrated_mask_inventory_matches_both_transports_and_refuses_lost_custody() ->
             &["query", "--target", "privacy-masks"][..],
             &["privacy", "list"][..],
         ] {
-            let output = Command::new(env!("CARGO_BIN_EXE_fss"))
+            let output = evidence::cli()
                 .args(args)
                 .args([
                     "--sensor",
@@ -1063,7 +1063,7 @@ fn mask_inventory_refuses_damaged_current_policy_without_leaking_filtered_sensor
         &["query", "--target", "privacy-masks"][..],
         &["privacy", "list"][..],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_fss"))
+        let output = evidence::cli()
             .args(args)
             .args([
                 "--json",

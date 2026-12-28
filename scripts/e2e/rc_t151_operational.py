@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import time
+from collections import Counter
 from copy import deepcopy
 from pathlib import Path
 
@@ -326,13 +327,113 @@ def swapped_answers(reader, rows, replies):
     return len(swaps)
 
 
-def compare(reader, data, observations):
+def pending_snapshot(row):
+    require(row.keys() == {"evidence", "effects", "files", "operation", "obligation"}, "invalid custody row")
+    digest(row["evidence"])
+    digest(row["effects"])
+    names = set()
+    for name, value in row["files"]:
+        names.add(digest(name))
+        digest(value)
+    require(len(names) == len(row["files"]) > 2, "missing or duplicate path")
+    return dict(evidence=row["evidence"], effects=row["effects"], count=len(names),
+                tree=sha256(wire.media_json(sorted(row["files"])).encode()),
+                operation=row["operation"], obligation=row["obligation"])
+
+
+def check_pending(checks):
+    require(len(checks) == 6, "incomplete pending-effect proof")
+    first, mask, hold, policy, control, recovery = map(pending_snapshot, checks)
+    require(first == mask == hold == policy, "preview or denied approval changed the deployment")
+    for view in (first, control):
+        require((view["operation"], view["obligation"]) == ("Committed", "Pending"),
+                "missing unresolved obligation")
+    require((recovery["operation"], recovery["obligation"]) == ("Indeterminate", "Indeterminate")
+            and recovery["evidence"] == control["evidence"] and recovery["effects"] != control["effects"]
+            and recovery["tree"] != control["tree"], "no independent reconciliation detected")
+    return dict(preview=first, completedChecks=3, control=control, recovery=recovery)
+
+
+def verify_outstanding(checks):
+    evidence = check_pending(checks)
+    for defect in ("byte", "extra", "terminal", "recovery"):
+        changed = [deepcopy(row) for row in checks]
+        if defect == "byte":
+            value = changed[1]["files"][0][1]
+            changed[1]["files"][0][1] = value[:-2] + ("01" if value.endswith("00") else "00")
+        elif defect == "extra":
+            changed[2]["files"].append([sha256(b"extra"), sha256(b"")])
+        elif defect == "terminal":
+            changed[3]["obligation"] = "Satisfied"
+        else:
+            changed[5] = changed[4]
+        try:
+            check_pending(changed)
+        except Rejected:
+            continue
+        raise Rejected("reader missed a changed file, obligation or control")
+    return dict(evidence, rejected=4)
+
+
+def verify_challenges(rows, replies):
+    denied = "ERR-CAPABILITY-DENIED-001"
+    clock = {"clock-expired": (denied, 3), "clock-storage": ("ERR-AGENT-SESSION-STORE-INVALID-001", 1),
+             "clock-moved": ("ERR-AGENT-CONTEXT-INCOMPLETE-001", 1),
+             "clock-uncertain": ("ERR-CLOCK-UNCERTAIN-001", 2)}
+    clocks, sessions, previews = Counter(), Counter(), Counter()
+    for key, row in rows.items():
+        reply = replies[key]
+        error, op = reply["errorId"], reply["operationId"]
+        case, via = row["case"], row["via"]
+        request = strict_json(row["request"].encode())
+        if error:
+            require(reply["outcome"] == "refused" and reply["payload"] is None
+                    and not reply["effectiveCapabilities"], "refusal disclosed an answer or an effective grant")
+        if case == "preview-check":
+            expected = "AOP-008" if "approval_digest" in request else "AOP-007"
+            require(via == "mcp" and op == expected, "approval changed meaning")
+            if not error:
+                payload = reply["payload"]
+                require(request["intent"] == payload["intent"]
+                        and (payload["intent"] == "privacy-mask" or payload["deletionPerformed"] is False)
+                        and (op != "AOP-007" or not payload["authorityChanged"]), "incorrect proposal")
+            previews[request["intent"], op, error] += 1
+        elif case == "session-check":
+            require(error in (None, denied), "unexpected session result")
+            sessions[via, op, error] += 1
+        else:
+            require(case in clock and via == "clock" and error == clock[case][0], "wrong final checkpoint")
+            clocks[case] += 1
+    require(clocks == {name: expected[1] for name, expected in clock.items()}, "missing final clock")
+    expected = Counter()
+    for intent, counts in (("evidence-hold", (6, 6, 4)), ("privacy-mask", (5, 2, 2)),
+                           ("retention-policy", (7, 2, 6))):
+        expected[intent, "AOP-007", None], expected[intent, "AOP-008", None] = counts[:2]
+        expected[intent, "AOP-008", "ERR-APPROVAL-MISMATCH-001"] = counts[2]
+        expected[intent, "AOP-008", "ERR-AGENT-CONTEXT-INCOMPLETE-001"] = 1
+    require(previews == expected, "missing proposal, stale approval, replay or unavailable writer")
+    required = Counter()
+    for via, ok, rejected in (("direct", 2, 3), ("cli", 1, 1), ("mcp", 4, 6), ("universal", 1, 1)):
+        required[via, "AOP-005", None], required[via, "AOP-005", denied] = ok, rejected
+    required["mcp", "AOP-001", None] = required["mcp", "AOP-006", denied] = 1
+    for op in ("AOP-007", "AOP-008"):
+        required["mcp", op, None] = required["mcp", op, denied] = 1
+    require(sessions == required, "incomplete session controls")
+    return dict(quotedOrRetried=previews.total(), session=sessions.total(), finalClock=clocks.total())
+
+
+def compare(reader, data, observations, outstanding):
     expected = {(name + suffix, via) for name in CASES for suffix in ("", "-denied") for via in ROUTES}
     expected.update((name, "boundary") for name in BOUNDARIES)
-    rows = {(row["case"], row["via"]): row for row in data}
+    challenges = [(i, row) for i, row in enumerate(data) if row["case"] in ("preview-check", "session-check")
+                  or row["case"].startswith("clock-")]
+    normal = [row for row in data if (row["case"], row["via"]) in expected]
+    rows = {(row["case"], row["via"]): row for row in normal}
     sites = {s["case"]: s for s in observations}
-    require(len(data) == len(rows) and rows.keys() == expected and len(sites) == len(observations),
+    require(len(data) == len(rows) + len(challenges) and rows.keys() == expected and len(sites) == len(observations),
             "missing or repeated response")
+    extra = {(row["case"] + "/" + str(i), row["via"]): row for i, row in challenges}
+    rows.update(extra)
     replies, results = {}, []
     checked = 0
     for pair, row in rows.items():
@@ -367,6 +468,7 @@ def compare(reader, data, observations):
     check_boundary(rows, replies, sites)
     check_surfaces(reader, rows, replies)
     return dict(samples=results, sites=observations, rejected=checked,
+                custody=verify_outstanding(outstanding), checks=verify_challenges(extra, replies),
                 sharedSwapsRejected=swapped_answers(reader, rows, replies))
 
 
@@ -393,11 +495,12 @@ def collect(suite, installed, suite_sha):
     reader = wire.Reader(raw, sha256(raw)[7:])
     require(reader.catalog.operational, "missing operational registry")
     out, err = checked_run([*env, "FSS_OPERATIONAL_PACKAGE=" + str(installed), str(suite),
-                            "--test-threads=1", "--nocapture", "evidence::", "dispatch_boundary::"],
+                            "--test-threads=1", "--nocapture", "evidence::", "dispatch_boundary::",
+                            "preview::", "session::"],
                            ROOT / "crates/fss-cli", 180)
-    require(b"test result: ok. 7 passed; 0 failed; 0 ignored;" in out, "unexpected suite coverage")
+    require(b"test result: ok. 18 passed; 0 failed; 0 ignored;" in out, "unexpected suite coverage")
     lines = err.splitlines()
-    require(all(line.startswith((b"FSS_BUILD ", b"FSS_OPS ", b"FSS_SITE ")) for line in lines),
+    require(all(line.startswith((b"FSS_BUILD ", b"FSS_OPS ", b"FSS_SITE ", b"FSS_PENDING ")) for line in lines),
             "unexpected harness diagnostic")
 
     def parse(prefix):
@@ -408,7 +511,7 @@ def collect(suite, installed, suite_sha):
     require(pins == [package.fingerprint(path) for path in paths]
             and digests == [package.digest(path) for path in paths], "executable changed")
     start = time.monotonic_ns()
-    verified = compare(reader, parse(b"FSS_OPS "), parse(b"FSS_SITE "))
+    verified = compare(reader, parse(b"FSS_OPS "), parse(b"FSS_SITE "), parse(b"FSS_PENDING "))
     verified.update(readerNs=time.monotonic_ns() - start, bundle=sha256(raw),
                     owners=dict(zip(owners, digests, strict=True)), provenance=identity)
     package.assert_unchanged_clean_tree(ROOT, admission)
