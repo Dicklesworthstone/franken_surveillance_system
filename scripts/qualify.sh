@@ -447,6 +447,7 @@ policy_lane() {
   run agent-abstraction-checker-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_agent_abstraction_checker.py
   run agent-hydration-profile-checker python3 scripts/agent_hydration_profile_checker.py
   run agent-hydration-profile-checker-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_agent_hydration_profile_checker.py
+  run media-hydration-profile-checker-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_media_hydration_profile_checker.py
   run agent-operation-registry-checker python3 scripts/agent_operation_registry_checker.py
   run agent-operation-registry-checker-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_agent_operation_registry_checker.py
   run capability-registry-checker python3 scripts/capability_registry_checker.py
@@ -563,6 +564,7 @@ policy_lane() {
     scripts/no_zero_cargo_theater_checker.py scripts/ql_formal_lane.py \
     scripts/rust_qual_exec.py scripts/secret_leak_scan.py \
     scripts/agent_abstraction_checker.py scripts/agent_hydration_profile_checker.py \
+    scripts/media_hydration_profile_checker.py \
     scripts/agent_operation_registry_checker.py scripts/capability_registry_checker.py \
     scripts/dependency_registry_checker.py scripts/device_adapter_checker.py \
     scripts/evidence_label_validator.py scripts/frozen_registry_checker.py \
@@ -578,6 +580,7 @@ policy_lane() {
     tests/test_e2e_cap_ingest_mjpeg.py tests/test_e2e_cap_inspect.py \
     tests/test_e2e_cap_twin_localization.py \
     tests/test_agent_abstraction_checker.py tests/test_agent_hydration_profile_checker.py \
+    tests/test_media_hydration_profile_checker.py \
     tests/test_agent_operation_registry_checker.py tests/test_capability_registry_checker.py \
     tests/test_claims_table_consistency.py tests/test_contributing_contract.py \
     tests/test_dependency_registry_checker.py tests/test_device_adapter_checker.py \

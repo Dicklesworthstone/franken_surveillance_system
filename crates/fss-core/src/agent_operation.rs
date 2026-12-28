@@ -38,6 +38,7 @@ use crate::agent::{
 use crate::canonical::{CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder};
 use crate::continuation::{ContinuationCursor, ContinuationError, ContinuationScope};
 use crate::contract::ContractError;
+use crate::contract_basis::media_hydration::{self, MediaRoute};
 use crate::contract_basis::operations as operational;
 use crate::contract_basis::{
     CompatibilityResult, ContractBasisError, check_compatibility, reference_contract_basis,
@@ -592,6 +593,8 @@ impl AgentOperation {
     pub fn request_payload_schema_for_basis(self, basis: &ContractBasis) -> Option<&'static str> {
         if self.generation_for_basis(basis)? == operational::GENERATION {
             Some(operational::REQUEST_SCHEMA)
+        } else if MediaRoute::for_basis(basis).is_some() {
+            Some(media_hydration::REQUEST_SCHEMA)
         } else {
             Some(self.request_payload_schema())
         }
@@ -665,6 +668,9 @@ impl AgentOperation {
         let generation = self.generation_for_basis(basis)?;
         if generation == operational::GENERATION {
             return operational::schemas(self);
+        }
+        if let Some(route) = MediaRoute::for_basis(basis) {
+            return Some(route.schemas());
         }
         if generation == crate::contract_basis::HYDRATION_OPERATION_REGISTRY_GENERATION
             && self == Self::Query
@@ -821,7 +827,9 @@ impl AgentOperation {
     /// Explicit profile mode; legacy `mode()` and canonical row bytes remain frozen.
     #[must_use]
     pub fn mode_for_basis(self, basis: &ContractBasis) -> Option<OperationMode> {
-        if self.generation_for_basis(basis)? == operational::GENERATION && self == Self::Investigate
+        if (self.generation_for_basis(basis)? == operational::GENERATION
+            && self == Self::Investigate)
+            || MediaRoute::for_basis(basis).is_some()
         {
             return Some(OperationMode::ReadCompute);
         }
@@ -848,6 +856,9 @@ impl AgentOperation {
         {
             return Some(&["CAP-AGENT-INVESTIGATE-001"]);
         }
+        if let Some(route) = MediaRoute::for_basis(basis) {
+            return Some(route.capabilities());
+        }
         Some(
             if self == Self::Query && crate::contract_basis::is_hydration_contract_basis(basis) {
                 &["CAP-AGENT-QUERY-001", "CAP-AGENT-EVIDENCE-HYDRATE-001"]
@@ -862,6 +873,12 @@ impl AgentOperation {
     pub fn retry_classes_for_basis(self, basis: &ContractBasis) -> Option<RetryClassList> {
         if self.generation_for_basis(basis)? == operational::GENERATION {
             return operational::retries(self);
+        }
+        if MediaRoute::for_basis(basis).is_some() {
+            return Some(&[
+                OperationRetryClass::SafeReadRetry,
+                OperationRetryClass::OperatorActionRequired,
+            ]);
         }
         Some(
             if self == Self::Query && crate::contract_basis::is_hydration_contract_basis(basis) {
@@ -890,6 +907,7 @@ impl AgentOperation {
         // The paid hydration profile has an independent recovery vocabulary.
         // Do not inherit free read retries or duplicate its explicit classes.
         let explicit = operational::is_operational_contract_basis(basis)
+            || MediaRoute::for_basis(basis).is_some()
             || (self == Self::Query && crate::contract_basis::is_hydration_contract_basis(basis));
         let additions = RESPONSE_RECOVERY_ADDITIONS
             .iter()
@@ -930,6 +948,9 @@ impl AgentOperation {
     /// Explicit registry selection preserves the original reference universe and row bytes.
     #[must_use]
     pub fn generation_for_basis(self, basis: &ContractBasis) -> Option<&'static str> {
+        if let Some(route) = MediaRoute::for_basis(basis) {
+            return (self == Self::Query).then_some(route.generation());
+        }
         if operational::is_operational_contract_basis(basis) {
             return operational::schemas(self).map(|_| operational::GENERATION);
         }
@@ -1008,6 +1029,9 @@ impl AgentOperation {
         let generation = self.generation_for_basis(basis)?;
         if generation == operational::GENERATION {
             return operational::row(self);
+        }
+        if let Some(route) = MediaRoute::for_basis(basis) {
+            return Some(route.row());
         }
         if generation == crate::contract_basis::HYDRATION_OPERATION_REGISTRY_GENERATION
             && self == Self::Query

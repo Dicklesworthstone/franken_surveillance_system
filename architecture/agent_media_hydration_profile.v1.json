@@ -1,0 +1,121 @@
+{
+  "schema": "fss.agent_media_hydration_profile.v1",
+  "semanticProtocol": "fss/1",
+  "base": "gen:fss1:reference-v4",
+  "capabilityRegistry": "architecture/media_hydration_capabilities.v1.json",
+  "capabilityRegistryDigest": "sha256:f4568060cd8b10d20578f5177b816db1347dedcc55c6a5984824aa48e08504b6",
+  "requestDocument": "schemas/agent_media_hydration_request.v1.json",
+  "responseDocument": "schemas/agent_media_hydration_payload.v1.json",
+  "requestPayloadSchema": "fss.agent_media_hydration_request.v1",
+  "operation": "AOP-005",
+  "mode": "read_compute",
+  "view": "AVIEW-004",
+  "durable": false,
+  "effectful": false,
+  "success": [
+    "ok",
+    "safe_read_retry",
+    "yes_same_request"
+  ],
+  "refusal": [
+    "refused",
+    "operator_action_required",
+    "no"
+  ],
+  "refusalRedactions": [
+    "all-requested-hydration-data"
+  ],
+  "refusalErrors": [
+    "ERR-AGENT-CONTEXT-INCOMPLETE-001",
+    "ERR-AGENT-EVENT-NOT-FOUND-001",
+    "ERR-AGENT-RESNAPSHOT-001",
+    "ERR-CAPABILITY-DENIED-001",
+    "ERR-CLI-MALFORMED-VALUE-001",
+    "ERR-DECODE-001",
+    "ERR-HYDRATION-BOUNDS-001",
+    "ERR-EVIDENCE-DELETED-001",
+    "ERR-PRIVACY-MASK-001",
+    "ERR-PRIVACY-MASK-POLICY-001",
+    "ERR-PRIVACY-MASK-RESOLUTION-001",
+    "ERR-PRIVACY-UNMASKED-ACCESS-REFUSED-001"
+  ],
+  "pricing": {
+    "profile": "payload_and_retained_bytes_v3",
+    "bytesPerToken": 4,
+    "maxReadBytes": 134217728,
+    "maxReadAttempts": 65536,
+    "nonzeroRequestBytes": "cap_each_wire_message_and_sum_of_retained_reads_and_delivered_payload",
+    "deniedPayloadTokens": 0
+  },
+  "routes": [
+    {
+      "name": "recorded_h2",
+      "level": "H2",
+      "generation": "gen:fss1:media-recorded-h2-v1",
+      "nativeEvent": false,
+      "launcherVisualConsent": false,
+      "capability": "CAP-AGENT-HYDRATE-H2-001",
+      "payload": "fss.agent_hydration_h2.v1",
+      "receiptDomain": "fss.hydration.h2_receipt.v1",
+      "allowed": [
+        "retained-track-trajectories-and-boxes",
+        "retained-model-receipt-metadata",
+        "failure-domain-support-and-graph-neighborhood"
+      ],
+      "redacted": [
+        "raw-media-bytes",
+        "unredacted-frame-pixels",
+        "operator-notes"
+      ],
+      "maxResponseBytes": 262144,
+      "privacyExposure": 0.25,
+      "canonicalRow": "AOP-005|query|read_compute|fss-query-plan|AVIEW-004|fss.agent_media_hydration_request.v1|fss.agent_hydration_h2.v1|fss.agent_request_envelope.v1|fss.agent_response_envelope.v1|0|0|QL-AGENT-001|CAP-AGENT-HYDRATE-H2-001|safe_read_retry;operator_action_required"
+    },
+    {
+      "name": "native_h2",
+      "level": "H2",
+      "generation": "gen:fss1:media-native-h2-v1",
+      "nativeEvent": true,
+      "launcherVisualConsent": false,
+      "capability": "CAP-AGENT-HYDRATE-H2-001",
+      "payload": "fss.agent_hydration_h2.v2",
+      "receiptDomain": "fss.hydration.native_h2_receipt.v1",
+      "allowed": [
+        "privacy-verified-native-observations",
+        "replayed-live-fusion-and-counterfactuals",
+        "current-event-and-producing-revision",
+        "historical-score-calibration-inputs",
+        "certified-graph-neighborhood"
+      ],
+      "redacted": [
+        "raw-media-bytes",
+        "unredacted-frame-pixels",
+        "operator-notes"
+      ],
+      "maxResponseBytes": 262144,
+      "privacyExposure": 0.25,
+      "canonicalRow": "AOP-005|query|read_compute|fss-query-plan|AVIEW-004|fss.agent_media_hydration_request.v1|fss.agent_hydration_h2.v2|fss.agent_request_envelope.v1|fss.agent_response_envelope.v1|0|0|QL-AGENT-001|CAP-AGENT-HYDRATE-H2-001|safe_read_retry;operator_action_required"
+    },
+    {
+      "name": "visual_h3",
+      "level": "H3",
+      "generation": "gen:fss1:media-visual-h3-v1",
+      "nativeEvent": false,
+      "launcherVisualConsent": true,
+      "capability": "CAP-AGENT-HYDRATE-H3-001",
+      "payload": "fss.agent_hydration_h3.v1",
+      "receiptDomain": "fss.hydration.h3_receipt.v1",
+      "allowed": [
+        "policy-checked-jpeg-derivatives",
+        "h3-frame-redaction-receipts"
+      ],
+      "redacted": [
+        "pixels-protected-by-active-sensor-masks",
+        "raw-retained-bitstreams"
+      ],
+      "maxResponseBytes": 1048576,
+      "privacyExposure": 0.5,
+      "canonicalRow": "AOP-005|query|read_compute|fss-query-plan|AVIEW-004|fss.agent_media_hydration_request.v1|fss.agent_hydration_h3.v1|fss.agent_request_envelope.v1|fss.agent_response_envelope.v1|0|0|QL-AGENT-001|CAP-AGENT-HYDRATE-H3-001|safe_read_retry;operator_action_required"
+    }
+  ]
+}

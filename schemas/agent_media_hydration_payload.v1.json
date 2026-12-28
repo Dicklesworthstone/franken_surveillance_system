@@ -1,0 +1,1106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://franken-surveillance-system.invalid/schemas/agent_media_hydration_payload.v1.json",
+  "title": "AOP-005 analytic and visual evidence projections",
+  "description": "Use the named definition selected by the exact media contract basis. Refused requests carry null in the outer envelope. A valid projection grants no permissions.",
+  "type": "object",
+  "anyOf": [
+    {"$ref":"#/$defs/fss.agent_hydration_h2.v1"},
+    {"$ref":"#/$defs/fss.agent_hydration_h2.v2"},
+    {"$ref":"#/$defs/fss.agent_hydration_h3.v1"}
+  ],
+  "$defs": {
+    "fss.agent_hydration_h2.v1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "level",
+        "anchorToken",
+        "target",
+        "zoneIds",
+        "declaredTrackIds",
+        "independentSupportingClusters",
+        "corroborationSatisfied",
+        "calibrated",
+        "graphNeighborhood",
+        "budget",
+        "rawMediaDisclosed",
+        "effectAuthority",
+        "trackTrajectories",
+        "modelReceipts",
+        "failureDomains",
+        "importPrivacyBinding",
+        "receipt"
+      ],
+      "properties": {
+        "schema": {"const":"fss.agent_hydration_h2.v1"},
+        "level": {"const":"H2"},
+        "anchorToken": {"$ref":"#/$defs/id"},
+        "target": {"type":"string","minLength":1,"maxLength":1024},
+        "zoneIds": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/id"}},
+        "declaredTrackIds": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/id"}},
+        "independentSupportingClusters": {"type":"integer","minimum":0},
+        "corroborationSatisfied": {"type":"boolean"},
+        "calibrated": {"type":"boolean"},
+        "graphNeighborhood": {"oneOf":[{"type":"null"},{"$ref":"#/$defs/graph"}]},
+        "budget": {"$ref":"#/$defs/quote"},
+        "rawMediaDisclosed": {"const":false},
+        "effectAuthority": {"const":false},
+        "trackTrajectories": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/track"}},
+        "modelReceipts": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/modelReceipt"}},
+        "failureDomains": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/domain"}},
+        "importPrivacyBinding": {"oneOf":[{"type":"null"},{"$ref":"#/$defs/id"}]},
+        "receipt": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schema",
+            "receiptDigest",
+            "projectionDigest",
+            "subgraphDigest",
+            "trackCount",
+            "observationCount",
+            "modelReceiptCount",
+            "failureDomainCount",
+            "calibrated",
+            "capability"
+          ],
+          "properties": {
+            "schema": {"const":"fss.hydration.h2_receipt.v1"},
+            "receiptDigest": {"$ref":"#/$defs/digest"},
+            "projectionDigest": {"$ref":"#/$defs/digest"},
+            "subgraphDigest": {"oneOf":[{"type":"null"},{"$ref":"#/$defs/digest"}]},
+            "trackCount": {"type":"integer","minimum":0},
+            "observationCount": {"type":"integer","minimum":0},
+            "modelReceiptCount": {"type":"integer","minimum":0},
+            "failureDomainCount": {"type":"integer","minimum":0},
+            "calibrated": {"type":"boolean"},
+            "capability": {"const":"CAP-AGENT-HYDRATE-H2-001"}
+          }
+        }
+      }
+    },
+    "fss.agent_hydration_h2.v2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "level",
+        "anchorToken",
+        "target",
+        "zoneIds",
+        "declaredTrackIds",
+        "independentSupportingClusters",
+        "corroborationSatisfied",
+        "calibrated",
+        "graphNeighborhood",
+        "budget",
+        "rawMediaDisclosed",
+        "effectAuthority",
+        "nativeExplanation",
+        "receipt"
+      ],
+      "properties": {
+        "schema": {"const":"fss.agent_hydration_h2.v2"},
+        "level": {"const":"H2"},
+        "anchorToken": {"$ref":"#/$defs/id"},
+        "target": {"type":"string","minLength":1,"maxLength":1024},
+        "zoneIds": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/id"}},
+        "declaredTrackIds": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/id"}},
+        "independentSupportingClusters": {"type":"integer","minimum":0},
+        "corroborationSatisfied": {"type":"boolean"},
+        "calibrated": {"type":"boolean"},
+        "graphNeighborhood": {"$ref":"#/$defs/graph"},
+        "budget": {"$ref":"#/$defs/quote"},
+        "rawMediaDisclosed": {"const":false},
+        "effectAuthority": {"const":false},
+        "nativeExplanation": {"$ref":"#/$defs/nativeExplanation"},
+        "receipt": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schema",
+            "receiptDigest",
+            "projectionDigest",
+            "subgraphDigest",
+            "trackCount",
+            "observationCount",
+            "modelReceiptCount",
+            "failureDomainCount",
+            "calibrated",
+            "capability",
+            "nativeProjectionDigest"
+          ],
+          "properties": {
+            "schema": {"const":"fss.hydration.native_h2_receipt.v1"},
+            "receiptDigest": {"$ref":"#/$defs/digest"},
+            "projectionDigest": {"$ref":"#/$defs/digest"},
+            "subgraphDigest": {"oneOf":[{"type":"null"},{"$ref":"#/$defs/digest"}]},
+            "trackCount": {"type":"integer","minimum":0},
+            "observationCount": {"type":"integer","minimum":0},
+            "modelReceiptCount": {"type":"integer","minimum":0},
+            "failureDomainCount": {"type":"integer","minimum":0},
+            "calibrated": {"type":"boolean"},
+            "capability": {"const":"CAP-AGENT-HYDRATE-H2-001"},
+            "nativeProjectionDigest": {"$ref":"#/$defs/digest"}
+          }
+        }
+      }
+    },
+    "id": {"type":"string","minLength":1,"maxLength":4096},
+    "digest": {"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},
+    "interval": {"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer"}},
+    "point": {"type":"array","minItems":2,"maxItems":2,"items":{"type":"number"}},
+    "vector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "latencyMs",
+        "tokens",
+        "bytes",
+        "modelCalls",
+        "cpuMillis",
+        "acceleratorMillis",
+        "energyMilliJoules",
+        "networkBytes",
+        "storageOperations",
+        "privacyExposure",
+        "operatorAttentionSeconds"
+      ],
+      "properties": {
+        "latencyMs": {"const":0},
+        "tokens": {"type":"integer","minimum":1,"maximum":262144},
+        "bytes": {"type":"integer","minimum":1,"maximum":135266304},
+        "modelCalls": {"const":0},
+        "cpuMillis": {"const":0},
+        "acceleratorMillis": {"const":0},
+        "energyMilliJoules": {"const":0},
+        "networkBytes": {"const":0},
+        "storageOperations": {"type":"integer","minimum":1,"maximum":65536},
+        "privacyExposure": {"enum":[0.25,0.5]},
+        "operatorAttentionSeconds": {"const":0}
+      }
+    },
+    "quote": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pricingProfile",
+        "serializedBytes",
+        "payloadTokens",
+        "retainedReadBytes",
+        "mediaBytesRead",
+        "storageOperations",
+        "decodeWorkUnits",
+        "encodeWorkUnits",
+        "budgetVector"
+      ],
+      "properties": {
+        "pricingProfile": {"const":"payload_and_retained_bytes_v3"},
+        "serializedBytes": {"type":"integer","minimum":1,"maximum":1048576},
+        "payloadTokens": {"type":"integer","minimum":1,"maximum":262144},
+        "retainedReadBytes": {"type":"integer","minimum":1,"maximum":134217728},
+        "mediaBytesRead": {"type":"integer","minimum":0,"maximum":134217728},
+        "storageOperations": {"type":"integer","minimum":1,"maximum":65536},
+        "decodeWorkUnits": {"type":"integer","minimum":0},
+        "encodeWorkUnits": {"type":"integer","minimum":0},
+        "budgetVector": {"$ref":"#/$defs/vector"}
+      }
+    },
+    "graph": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["centerEntityId","radiusHops","nodeCount","edgeCount","subgraphDigest","artifactDigest","maskedAttributes"],
+      "properties": {
+        "centerEntityId": {"$ref":"#/$defs/id"},
+        "radiusHops": {"type":"integer","minimum":0},
+        "nodeCount": {"type":"integer","minimum":0},
+        "edgeCount": {"type":"integer","minimum":0},
+        "subgraphDigest": {"$ref":"#/$defs/digest"},
+        "artifactDigest": {"$ref":"#/$defs/digest"},
+        "maskedAttributes": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/id"}}
+      }
+    },
+    "track": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["trackId","importIdentity","planDigest","observations"],
+      "properties": {
+        "trackId": {"type":"integer","minimum":0},
+        "importIdentity": {"$ref":"#/$defs/digest"},
+        "planDigest": {"$ref":"#/$defs/digest"},
+        "observations": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["segmentIndex","capsuleDigest","lumaDigest","bbox"],
+            "properties": {
+              "segmentIndex": {"type":"integer","minimum":0},
+              "capsuleDigest": {"$ref":"#/$defs/digest"},
+              "lumaDigest": {"$ref":"#/$defs/digest"},
+              "bbox": {"type":"array","minItems":4,"maxItems":4,"items":{"type":"integer","minimum":0}}
+            }
+          }
+        }
+      }
+    },
+    "modelReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "receiptDigest",
+        "modelId",
+        "modelGeneration",
+        "label",
+        "uncalibratedScorePpm",
+        "detectionBox",
+        "calibrated",
+        "scoreProvenance"
+      ],
+      "properties": {
+        "receiptDigest": {"$ref":"#/$defs/digest"},
+        "modelId": {"$ref":"#/$defs/id"},
+        "modelGeneration": {"$ref":"#/$defs/id"},
+        "label": {"oneOf":[{"type":"null"},{"$ref":"#/$defs/id"}]},
+        "uncalibratedScorePpm": {"oneOf":[{"type":"null"},{"type":"integer","minimum":0,"maximum":1000000}]},
+        "detectionBox": {"oneOf":[{"type":"null"},{"type":"array","minItems":4,"maxItems":4,"items":{"type":"integer","minimum":0}}]},
+        "calibrated": {"type":"boolean"},
+        "scoreProvenance": {"$ref":"#/$defs/id"}
+      }
+    },
+    "domain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "failureDomain",
+        "supportingEdges",
+        "contradictingEdges",
+        "derivedEdges",
+        "requiredByEdges",
+        "calibrated",
+        "llrMillibans",
+        "llrStatus",
+        "capsuleDigests"
+      ],
+      "properties": {
+        "failureDomain": {"$ref":"#/$defs/id"},
+        "supportingEdges": {"type":"integer","minimum":0},
+        "contradictingEdges": {"type":"integer","minimum":0},
+        "derivedEdges": {"type":"integer","minimum":0},
+        "requiredByEdges": {"type":"integer","minimum":0},
+        "calibrated": {"type":"boolean"},
+        "llrMillibans": {"oneOf":[{"type":"null"},{"$ref":"#/$defs/interval"}]},
+        "llrStatus": {"$ref":"#/$defs/id"},
+        "capsuleDigests": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/digest"}}
+      }
+    },
+    "nativeExplanation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "currentRevisionDigest",
+        "currentEventState",
+        "producingRevisionDigest",
+        "producingEventId",
+        "producingEventRevision",
+        "producingSupersedes",
+        "explanationDigest",
+        "projectionDigest",
+        "sequence",
+        "topologyDigest",
+        "matchingPolicy",
+        "matchMechanism",
+        "observations",
+        "clockReceipts",
+        "clockReceiptScope",
+        "observationClockReplayCertified",
+        "fusionQuery",
+        "fusionOutcome",
+        "currentPrivacyBindings",
+        "calibrationScope",
+        "currentCalibrationActivationCertified",
+        "trackIdentityScope",
+        "globalPhysicalIdentityEstablished",
+        "rawSourceCustodyVerified"
+      ],
+      "properties": {
+        "currentRevisionDigest": {"$ref":"#/$defs/digest"},
+        "currentEventState": {"$ref":"#/$defs/id"},
+        "producingRevisionDigest": {"$ref":"#/$defs/digest"},
+        "producingEventId": {"$ref":"#/$defs/id"},
+        "producingEventRevision": {"type":"integer","minimum":0},
+        "producingSupersedes": {"oneOf":[{"type":"null"},{"$ref":"#/$defs/digest"}]},
+        "explanationDigest": {"$ref":"#/$defs/digest"},
+        "projectionDigest": {"$ref":"#/$defs/digest"},
+        "sequence": {"type":"integer","minimum":0},
+        "topologyDigest": {"$ref":"#/$defs/digest"},
+        "matchingPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["maxClockUncertaintyNs","allowClassMismatch"],
+          "properties": {"maxClockUncertaintyNs":{"type":"integer","minimum":0},"allowClassMismatch":{"type":"boolean"}}
+        },
+        "matchMechanism": {"$ref":"#/$defs/mechanism"},
+        "observations": {"type":"array","minItems":1,"maxItems":4096,"items":{"$ref":"#/$defs/observation"}},
+        "clockReceipts": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/clock"}},
+        "clockReceiptScope": {"const":"latest_sensor_estimator_state_at_match"},
+        "observationClockReplayCertified": {"const":false},
+        "fusionQuery": {"$ref":"#/$defs/fusionQuery"},
+        "fusionOutcome": {"$ref":"#/$defs/fusionOutcome"},
+        "currentPrivacyBindings": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["sensorId","policyDigest","policyGeneration","bindingDigest"],
+            "properties": {
+              "sensorId": {"$ref":"#/$defs/id"},
+              "policyDigest": {"oneOf":[{"type":"null"},{"$ref":"#/$defs/digest"}]},
+              "policyGeneration": {"oneOf":[{"type":"null"},{"type":"integer","minimum":0}]},
+              "bindingDigest": {"$ref":"#/$defs/digest"}
+            }
+          }
+        },
+        "calibrationScope": {"const":"historical_score_table_replay"},
+        "currentCalibrationActivationCertified": {"const":false},
+        "trackIdentityScope": {"const":"camera_and_stream_local"},
+        "globalPhysicalIdentityEstablished": {"const":false},
+        "rawSourceCustodyVerified": {"const":false}
+      }
+    },
+    "observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "observationDigest",
+        "sensorId",
+        "streamId",
+        "cameraLocalTrackId",
+        "zoneId",
+        "classLabel",
+        "uncalibratedScorePpm",
+        "footpointPixels",
+        "sourceFrameDigest",
+        "modelReceiptDigest",
+        "cascadeReceiptDigest",
+        "boundedCapture",
+        "historicalScoreCalibration"
+      ],
+      "properties": {
+        "observationDigest": {"$ref":"#/$defs/digest"},
+        "sensorId": {"$ref":"#/$defs/id"},
+        "streamId": {"$ref":"#/$defs/id"},
+        "cameraLocalTrackId": {"type":"integer","minimum":0},
+        "zoneId": {"$ref":"#/$defs/id"},
+        "classLabel": {"$ref":"#/$defs/id"},
+        "uncalibratedScorePpm": {"type":"integer","minimum":0,"maximum":1000000},
+        "footpointPixels": {"oneOf":[{"type":"null"},{"$ref":"#/$defs/point"}]},
+        "sourceFrameDigest": {"$ref":"#/$defs/digest"},
+        "modelReceiptDigest": {"$ref":"#/$defs/digest"},
+        "cascadeReceiptDigest": {"$ref":"#/$defs/digest"},
+        "boundedCapture": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["earliestNs","latestNs","clockBasis","offsetUncertaintyNs"],
+          "properties": {
+            "earliestNs": {"type":"integer"},
+            "latestNs": {"type":"integer"},
+            "clockBasis": {"$ref":"#/$defs/id"},
+            "offsetUncertaintyNs": {"type":"integer","minimum":0}
+          }
+        },
+        "historicalScoreCalibration": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status","reason"],
+              "properties": {"status":{"const":"uncalibrated"},"reason":{"const":"no_historical_score_calibration_table"}}
+            },
+            {"$ref":"#/$defs/scoreTable"}
+          ]
+        }
+      }
+    },
+    "scoreTable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status","generation","tableDigest","positives","negatives","priorMillibans","bins","appliedCalibration"],
+      "properties": {
+        "status": {"const":"verified_historical_counts"},
+        "generation": {"$ref":"#/$defs/id"},
+        "tableDigest": {"$ref":"#/$defs/digest"},
+        "positives": {"type":"integer","minimum":0},
+        "negatives": {"type":"integer","minimum":0},
+        "priorMillibans": {"$ref":"#/$defs/interval"},
+        "bins": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["lowerScorePpm","upperScorePpm","positives","negatives","llrMillibans"],
+            "properties": {
+              "lowerScorePpm": {"type":"integer","minimum":0},
+              "upperScorePpm": {"type":"integer","minimum":0},
+              "positives": {"type":"integer","minimum":0},
+              "negatives": {"type":"integer","minimum":0},
+              "llrMillibans": {"$ref":"#/$defs/interval"}
+            }
+          }
+        },
+        "appliedCalibration": {"$ref":"#/$defs/calibration"}
+      }
+    },
+    "calibration": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status","generation","llrMillibans"],
+          "properties": {"status":{"const":"calibrated"},"generation":{"$ref":"#/$defs/id"},"llrMillibans":{"$ref":"#/$defs/interval"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status","reason"],
+          "properties": {"status":{"const":"uncalibrated"},"reason":{"$ref":"#/$defs/id"}}
+        }
+      ]
+    },
+    "mechanism": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind","zoneId","distance","distanceGate","groundA","groundB","maxSeparationNs"],
+          "properties": {
+            "kind": {"const":"ground_homography"},
+            "zoneId": {"$ref":"#/$defs/id"},
+            "distance": {"type":"number"},
+            "distanceGate": {"type":"number"},
+            "groundA": {"$ref":"#/$defs/point"},
+            "groundB": {"$ref":"#/$defs/point"},
+            "maxSeparationNs": {"type":"integer","minimum":0}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind","zoneId","maxSeparationNs"],
+          "properties": {"kind":{"const":"shared_zone"},"zoneId":{"$ref":"#/$defs/id"},"maxSeparationNs":{"type":"integer","minimum":0}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind","corridorId","fromCamera","fromZone","toCamera","toZone","minElapsedNs","maxElapsedNs"],
+          "properties": {
+            "kind": {"const":"transit_corridor"},
+            "corridorId": {"$ref":"#/$defs/id"},
+            "fromCamera": {"$ref":"#/$defs/id"},
+            "fromZone": {"$ref":"#/$defs/id"},
+            "toCamera": {"$ref":"#/$defs/id"},
+            "toZone": {"$ref":"#/$defs/id"},
+            "minElapsedNs": {"type":"integer","minimum":0},
+            "maxElapsedNs": {"type":"integer","minimum":0}
+          }
+        }
+      ]
+    },
+    "clock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["receiptDigest","sensorId","clockBasis","sampleCount","minOffsetNs","maxOffsetNs","offsetUncertaintyNs","anomalies"],
+      "properties": {
+        "receiptDigest": {"$ref":"#/$defs/digest"},
+        "sensorId": {"$ref":"#/$defs/id"},
+        "clockBasis": {"$ref":"#/$defs/id"},
+        "sampleCount": {"type":"integer","minimum":0},
+        "minOffsetNs": {"type":"integer"},
+        "maxOffsetNs": {"type":"integer"},
+        "offsetUncertaintyNs": {"type":"integer","minimum":0},
+        "anomalies": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 4096,
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind","previousOffsetNs","observedOffsetNs","jumpMagnitudeNs"],
+                "properties": {
+                  "kind": {"const":"clock_step_jump"},
+                  "previousOffsetNs": {"type":"integer"},
+                  "observedOffsetNs": {"type":"integer"},
+                  "jumpMagnitudeNs": {"type":"integer","minimum":0}
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind","previousPtsNs","observedPtsNs"],
+                "properties": {"kind":{"const":"non_monotonic_media_pts"},"previousPtsNs":{"type":"integer"},"observedPtsNs":{"type":"integer"}}
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind","previousHostNs","observedHostNs"],
+                "properties": {
+                  "kind": {"const":"non_monotonic_host_receive"},
+                  "previousHostNs": {"type":"integer"},
+                  "observedHostNs": {"type":"integer"}
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "fusionQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "queryDigest",
+        "hypothesis",
+        "kind",
+        "priorMillibans",
+        "evidence",
+        "coverage",
+        "opportunities",
+        "probes",
+        "looks",
+        "evidenceClockNs",
+        "severity",
+        "policy"
+      ],
+      "properties": {
+        "queryDigest": {"$ref":"#/$defs/digest"},
+        "hypothesis": {"$ref":"#/$defs/id"},
+        "kind": {"$ref":"#/$defs/id"},
+        "priorMillibans": {"$ref":"#/$defs/interval"},
+        "evidence": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id","sensorId","failureDomains","calibration","observability"],
+            "properties": {
+              "id": {"$ref":"#/$defs/id"},
+              "sensorId": {"$ref":"#/$defs/id"},
+              "failureDomains": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/id"}},
+              "calibration": {"$ref":"#/$defs/calibration"},
+              "observability": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["state"],
+                    "properties": {"state":{"enum":["observed","stale","redacted"]}}
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["state","reason"],
+                    "properties": {"state":{"const":"not_observable"},"reason":{"$ref":"#/$defs/id"}}
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "coverage": {
+          "oneOf": [
+            {"type":"object","additionalProperties":false,"required":["state"],"properties":{"state":{"const":"complete"}}},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state","reason"],
+              "properties": {"state":{"enum":["gap","degraded"]},"reason":{"$ref":"#/$defs/id"}}
+            }
+          ]
+        },
+        "opportunities": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id","sensorId","failureDomains","windowStartNs","windowEndNs","positiveLlrMillibans","negativeLlrMillibans"],
+            "properties": {
+              "id": {"$ref":"#/$defs/id"},
+              "sensorId": {"$ref":"#/$defs/id"},
+              "failureDomains": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/id"}},
+              "windowStartNs": {"type":"integer"},
+              "windowEndNs": {"type":"integer"},
+              "positiveLlrMillibans": {"$ref":"#/$defs/interval"},
+              "negativeLlrMillibans": {"$ref":"#/$defs/interval"}
+            }
+          }
+        },
+        "probes": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id","kind","failureDomains","cost","latencyNs","positiveLlrMillibans","negativeLlrMillibans"],
+            "properties": {
+              "id": {"$ref":"#/$defs/id"},
+              "kind": {"$ref":"#/$defs/id"},
+              "failureDomains": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/id"}},
+              "cost": {"type":"integer","minimum":0},
+              "latencyNs": {"type":"integer","minimum":0},
+              "positiveLlrMillibans": {"$ref":"#/$defs/interval"},
+              "negativeLlrMillibans": {"$ref":"#/$defs/interval"}
+            }
+          }
+        },
+        "looks": {"type":"integer","minimum":0},
+        "evidenceClockNs": {"type":"integer"},
+        "severity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["expectedHarm","falseAlertCost","delayCostPerSecond","reversible"],
+          "properties": {
+            "expectedHarm": {"type":"integer","minimum":0},
+            "falseAlertCost": {"type":"integer","minimum":0},
+            "delayCostPerSecond": {"type":"integer","minimum":0},
+            "reversible": {"type":"boolean"}
+          }
+        },
+        "policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "generation",
+            "alertThresholdMillibans",
+            "retainThresholdMillibans",
+            "rejectThresholdMillibans",
+            "minIndependentSupport",
+            "urgentSingleDomainThresholdMillibans",
+            "maxWaitNs",
+            "lookPenaltyPerDoublingMillibans",
+            "operatorConfirmationAvailable"
+          ],
+          "properties": {
+            "generation": {"$ref":"#/$defs/id"},
+            "alertThresholdMillibans": {"type":"integer"},
+            "retainThresholdMillibans": {"type":"integer"},
+            "rejectThresholdMillibans": {"type":"integer"},
+            "minIndependentSupport": {"type":"integer","minimum":0},
+            "urgentSingleDomainThresholdMillibans": {"oneOf":[{"type":"null"},{"type":"integer"}]},
+            "maxWaitNs": {"type":"integer","minimum":0},
+            "lookPenaltyPerDoublingMillibans": {"type":"integer"},
+            "operatorConfirmationAvailable": {"type":"boolean"}
+          }
+        }
+      }
+    },
+    "decision": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind","opportunity","deadlineNs","valueBound"],
+          "properties": {
+            "kind": {"const":"wait_for_corroboration"},
+            "opportunity": {"$ref":"#/$defs/id"},
+            "deadlineNs": {"type":"integer"},
+            "valueBound": {"type":"integer"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind","probe","valueBound"],
+          "properties": {"kind":{"const":"request_observation"},"probe":{"$ref":"#/$defs/id"},"valueBound":{"type":"integer"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": {
+              "enum": [
+                "alert",
+                "alert_degraded_coverage",
+                "alert_single_domain_unconfirmed",
+                "request_operator_confirmation",
+                "retain_silently",
+                "reject",
+                "hold_indeterminate"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "fusionOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "decisionDigest",
+        "queryDigest",
+        "policyGeneration",
+        "clusters",
+        "excluded",
+        "uncalibrated",
+        "posteriorMillibans",
+        "probabilityPpm",
+        "supportingClusters",
+        "contradictingClusters",
+        "knowledgeState",
+        "sequentialAlertThresholdMillibans",
+        "decision",
+        "reasons",
+        "whatWouldChangeDecision",
+        "counterfactuals",
+        "counterfactualBasis"
+      ],
+      "properties": {
+        "decisionDigest": {"$ref":"#/$defs/digest"},
+        "queryDigest": {"$ref":"#/$defs/digest"},
+        "policyGeneration": {"$ref":"#/$defs/id"},
+        "clusters": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["label","members","failureDomains","llrMillibans","direction"],
+            "properties": {
+              "label": {"type":"integer","minimum":0},
+              "members": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/id"}},
+              "failureDomains": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/id"}},
+              "llrMillibans": {"$ref":"#/$defs/interval"},
+              "direction": {"$ref":"#/$defs/id"}
+            }
+          }
+        },
+        "excluded": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id","reason"],
+            "properties": {"id":{"$ref":"#/$defs/id"},"reason":{"$ref":"#/$defs/id"}}
+          }
+        },
+        "uncalibrated": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/id"}},
+        "posteriorMillibans": {"$ref":"#/$defs/interval"},
+        "probabilityPpm": {"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":0,"maximum":1000000}},
+        "supportingClusters": {"type":"integer","minimum":0},
+        "contradictingClusters": {"type":"integer","minimum":0},
+        "knowledgeState": {"$ref":"#/$defs/id"},
+        "sequentialAlertThresholdMillibans": {"type":"integer"},
+        "decision": {"$ref":"#/$defs/decision"},
+        "reasons": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/id"}},
+        "whatWouldChangeDecision": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["additionalIndependentSupportToAlertMillibans","upperBoundReductionToRetainMillibans","conditions"],
+          "properties": {
+            "additionalIndependentSupportToAlertMillibans": {"oneOf":[{"type":"null"},{"type":"integer"}]},
+            "upperBoundReductionToRetainMillibans": {"oneOf":[{"type":"null"},{"type":"integer"}]},
+            "conditions": {"$ref":"#/$defs/id"}
+          }
+        },
+        "counterfactuals": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["removedCluster","posteriorMillibans","decision"],
+            "properties": {
+              "removedCluster": {"type":"integer","minimum":0},
+              "posteriorMillibans": {"$ref":"#/$defs/interval"},
+              "decision": {"$ref":"#/$defs/decision"}
+            }
+          }
+        },
+        "counterfactualBasis": {"const":"recomputed_removal_of_each_common_cause_cluster"}
+      }
+    },
+    "fss.agent_hydration_h3.v1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "level",
+        "anchorToken",
+        "target",
+        "limits",
+        "totalOutputBytes",
+        "receiptDigest",
+        "frames",
+        "budget",
+        "unmaskedAccess",
+        "effectAuthority"
+      ],
+      "properties": {
+        "schema": {"const":"fss.agent_hydration_h3.v1"},
+        "level": {"const":"H3"},
+        "anchorToken": {"$ref":"#/$defs/id"},
+        "target": {"type":"string","minLength":1,"maxLength":1024},
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["maxH3Frames","maxH3Bytes","maxDimension"],
+          "properties": {
+            "maxH3Frames": {"type":"integer","minimum":1,"maximum":4},
+            "maxH3Bytes": {"type":"integer","minimum":1,"maximum":524288},
+            "maxDimension": {"type":"integer","minimum":64,"maximum":1280}
+          }
+        },
+        "totalOutputBytes": {"type":"integer","minimum":1,"maximum":524288},
+        "receiptDigest": {"$ref":"#/$defs/digest"},
+        "frames": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["segmentIndex","mimeType","jpegBase64","receipt"],
+            "properties": {
+              "segmentIndex": {"type":"integer","minimum":0},
+              "mimeType": {"const":"image/jpeg"},
+              "jpegBase64": {"type":"string","minLength":4,"maxLength":699052},
+              "receipt": {"$ref":"#/$defs/frameReceipt"}
+            }
+          }
+        },
+        "budget": {"$ref":"#/$defs/quote"},
+        "unmaskedAccess": {"const":"refused"},
+        "effectAuthority": {"const":false}
+      }
+    },
+    "frameReceipt": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "receiptDigest",
+            "segmentIndex",
+            "sourceImportId",
+            "sensorId",
+            "privacyMaskBinding",
+            "privacyMaskBindingDigest",
+            "privacyMaskPolicyDigest",
+            "privacyMaskGeneration",
+            "appliedRedactionTransform",
+            "unmaskedAccess",
+            "sourceDimensions",
+            "cropBox",
+            "width",
+            "height",
+            "outputBytes",
+            "outputJpegSha256",
+            "encoderReceiptDigest",
+            "schema",
+            "sourceCapsuleDigest"
+          ],
+          "properties": {
+            "receiptDigest": {"$ref":"#/$defs/digest"},
+            "segmentIndex": {"type":"integer","minimum":0},
+            "sourceImportId": {"$ref":"#/$defs/digest"},
+            "sensorId": {"$ref":"#/$defs/id"},
+            "privacyMaskBinding": {"enum":["sensor_policy","no_policy_declared"]},
+            "privacyMaskBindingDigest": {"$ref":"#/$defs/digest"},
+            "privacyMaskPolicyDigest": {"oneOf":[{"type":"null"},{"$ref":"#/$defs/digest"}]},
+            "privacyMaskGeneration": {"oneOf":[{"type":"null"},{"type":"integer","minimum":0}]},
+            "appliedRedactionTransform": {"enum":["transform:bounding_box_redact","none:no_policy_at_anchor"]},
+            "unmaskedAccess": {"const":"refused"},
+            "sourceDimensions": {"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1}},
+            "cropBox": {
+              "oneOf": [
+                {"type":"null"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["x","y","width","height"],
+                  "properties": {
+                    "x": {"type":"integer","minimum":0},
+                    "y": {"type":"integer","minimum":0},
+                    "width": {"type":"integer","minimum":1},
+                    "height": {"type":"integer","minimum":1}
+                  }
+                }
+              ]
+            },
+            "width": {"type":"integer","minimum":1,"maximum":1280},
+            "height": {"type":"integer","minimum":1,"maximum":1280},
+            "outputBytes": {"type":"integer","minimum":1,"maximum":524288},
+            "outputJpegSha256": {"$ref":"#/$defs/digest"},
+            "encoderReceiptDigest": {"$ref":"#/$defs/digest"},
+            "schema": {"const":"fss.hydration.h3_receipt.v1"},
+            "sourceCapsuleDigest": {"$ref":"#/$defs/digest"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "receiptDigest",
+            "segmentIndex",
+            "sourceImportId",
+            "sensorId",
+            "privacyMaskBinding",
+            "privacyMaskBindingDigest",
+            "privacyMaskPolicyDigest",
+            "privacyMaskGeneration",
+            "appliedRedactionTransform",
+            "unmaskedAccess",
+            "sourceDimensions",
+            "cropBox",
+            "width",
+            "height",
+            "outputBytes",
+            "outputJpegSha256",
+            "encoderReceiptDigest",
+            "schema",
+            "sourceCapsuleDigest",
+            "nativeSource"
+          ],
+          "properties": {
+            "receiptDigest": {"$ref":"#/$defs/digest"},
+            "segmentIndex": {"type":"integer","minimum":0},
+            "sourceImportId": {"$ref":"#/$defs/digest"},
+            "sensorId": {"$ref":"#/$defs/id"},
+            "privacyMaskBinding": {"enum":["sensor_policy","no_policy_declared"]},
+            "privacyMaskBindingDigest": {"$ref":"#/$defs/digest"},
+            "privacyMaskPolicyDigest": {"oneOf":[{"type":"null"},{"$ref":"#/$defs/digest"}]},
+            "privacyMaskGeneration": {"oneOf":[{"type":"null"},{"type":"integer","minimum":0}]},
+            "appliedRedactionTransform": {"enum":["transform:bounding_box_redact","none:no_policy_at_anchor"]},
+            "unmaskedAccess": {"const":"refused"},
+            "sourceDimensions": {"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1}},
+            "cropBox": {
+              "oneOf": [
+                {"type":"null"},
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["x","y","width","height"],
+                  "properties": {
+                    "x": {"type":"integer","minimum":0},
+                    "y": {"type":"integer","minimum":0},
+                    "width": {"type":"integer","minimum":1},
+                    "height": {"type":"integer","minimum":1}
+                  }
+                }
+              ]
+            },
+            "width": {"type":"integer","minimum":1,"maximum":1280},
+            "height": {"type":"integer","minimum":1,"maximum":1280},
+            "outputBytes": {"type":"integer","minimum":1,"maximum":524288},
+            "outputJpegSha256": {"$ref":"#/$defs/digest"},
+            "encoderReceiptDigest": {"$ref":"#/$defs/digest"},
+            "schema": {
+              "enum": ["fss.hydration.native_h3_receipt.v1","fss.hydration.native_h3_receipt.v2","fss.hydration.native_h3_receipt.v3"]
+            },
+            "sourceCapsuleDigest": {"const":null},
+            "nativeSource": {"$ref":"#/$defs/nativeSource"}
+          }
+        }
+      ]
+    },
+    "nativeSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rootId",
+        "rootRecordDigest",
+        "rootGeneration",
+        "mediaChunkDigest",
+        "importMetadataDigest",
+        "importCommitSequence",
+        "sensorId",
+        "streamId",
+        "streamGeneration",
+        "frameIndex",
+        "sequence",
+        "hostReceiveNs",
+        "clockBasis",
+        "sourceDigest",
+        "sourceBytes",
+        "codec",
+        "flags",
+        "decoderIdentity",
+        "maskedRgbSha256"
+      ],
+      "properties": {
+        "rootId": {"$ref":"#/$defs/id"},
+        "rootRecordDigest": {"$ref":"#/$defs/digest"},
+        "rootGeneration": {"type":"integer","minimum":0},
+        "mediaChunkDigest": {"$ref":"#/$defs/digest"},
+        "importMetadataDigest": {"$ref":"#/$defs/digest"},
+        "importCommitSequence": {"type":"integer","minimum":0},
+        "sensorId": {"$ref":"#/$defs/id"},
+        "streamId": {"$ref":"#/$defs/id"},
+        "streamGeneration": {"type":"integer","minimum":0},
+        "frameIndex": {"type":"integer","minimum":0},
+        "sequence": {"type":"integer","minimum":0},
+        "hostReceiveNs": {"type":"integer"},
+        "clockBasis": {"const":"host_monotonic"},
+        "sourceDigest": {"$ref":"#/$defs/digest"},
+        "sourceBytes": {"type":"integer","minimum":1},
+        "codec": {"enum":["mjpeg","h264","h265"]},
+        "flags": {"type":"integer","minimum":0},
+        "decoderIdentity": {"$ref":"#/$defs/digest"},
+        "maskedRgbSha256": {"$ref":"#/$defs/digest"},
+        "predictionStartFrameIndex": {"type":"integer","minimum":0},
+        "predictionChain": {"type":"array","minItems":1,"maxItems":4096,"items":{"$ref":"#/$defs/predictionChunk"}}
+      }
+    },
+    "predictionChunk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rootId",
+        "rootRecordDigest",
+        "rootGeneration",
+        "mediaChunkDigest",
+        "importMetadataDigest",
+        "importCommitSequence",
+        "firstFrameIndex",
+        "frameCount",
+        "firstSequence",
+        "lastSequence",
+        "sourceDigests",
+        "eventHoldProofs"
+      ],
+      "properties": {
+        "rootId": {"$ref":"#/$defs/id"},
+        "rootRecordDigest": {"$ref":"#/$defs/digest"},
+        "rootGeneration": {"type":"integer","minimum":0},
+        "mediaChunkDigest": {"$ref":"#/$defs/digest"},
+        "importMetadataDigest": {"$ref":"#/$defs/digest"},
+        "importCommitSequence": {"type":"integer","minimum":0},
+        "firstFrameIndex": {"type":"integer","minimum":0},
+        "frameCount": {"type":"integer","minimum":1},
+        "firstSequence": {"type":"integer","minimum":0},
+        "lastSequence": {"type":"integer","minimum":0},
+        "sourceDigests": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/digest"}},
+        "eventHoldProofs": {"type":"array","minItems":0,"maxItems":4096,"items":{"$ref":"#/$defs/digest"}}
+      }
+    }
+  }
+}

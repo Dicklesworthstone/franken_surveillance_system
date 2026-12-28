@@ -17,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from agent_hydration_profile_checker import basis_fixture  # noqa: E402
+from media_hydration_profile_checker import check as media_basis_fields  # noqa: E402
 from package_cli import (  # noqa: E402
     build_environment, check_provenance, companion_names, fingerprint, install, parse_args,
 )
@@ -215,7 +216,7 @@ class CliPackaging(unittest.TestCase):
 
 class OfflineReader(unittest.TestCase):
     def test_every_frozen_field_is_bound(self):
-        bases = frozen_bases()
+        bases = installed_bases()
         check_bases(bases[::-1])
         for index, row in enumerate(bases):
             for field in row:
@@ -225,7 +226,8 @@ class OfflineReader(unittest.TestCase):
                     with self.subTest(index=index, field=field), self.assertRaises(ValueError):
                         check_bases([*bases[:index], wrong, *bases[index + 1:]])
         mixed = dict(bases[1], schemaCatalogDigest=bases[0]["schemaCatalogDigest"])
-        for invalid in ([bases[0]] * 3, bases[:-1], [*bases, bases[0]], [bases[0], mixed, bases[2]]):
+        for invalid in ([bases[0]] * len(bases), bases[:3], bases[:-1], [*bases, bases[0]],
+                        [bases[0], mixed, *bases[2:]], [*bases[:-1], bases[3]]):
             with self.assertRaises(ValueError):
                 check_bases(invalid)
 
@@ -274,7 +276,7 @@ class OfflineReader(unittest.TestCase):
 
 
 def frozen_bases():
-    """Read the three current FSSBAS01 fixtures independently of the installed producer."""
+    """Read the three original FSSBAS01 fixtures independently of the installed producer."""
     def decode(filename):
         raw = (ROOT / "tests/fixtures" / filename).read_bytes()
         payload = raw[16:-32]
@@ -309,8 +311,13 @@ def frozen_bases():
                                       "contract_basis_event_hydration_v2.bin")]
 
 
+def installed_bases():
+    original = frozen_bases()
+    return original + [dict(original[0], **changes) for changes in media_basis_fields(ROOT)]
+
+
 def check_bases(bases):
-    expected = frozen_bases()
+    expected = installed_bases()
     if (not isinstance(bases, list) or len(bases) != len(expected)
             or any(bases.count(row) != 1 for row in expected)):
         raise ValueError("installed contract bases differ from frozen fixtures")
@@ -420,7 +427,7 @@ def check_installed(directory):
             raise ValueError("inconsistent installed schema exports")
         catalog = check_schema_bundle(strict_json(raw))
         print(f"{len(catalog.docs)} schemas, {len(catalog.edges)} references, "
-              f"3 frozen contract bases, bundle sha256 {hashlib.sha256(raw).hexdigest()}")
+              f"3 original and 3 media contract bases, bundle sha256 {hashlib.sha256(raw).hexdigest()}")
         # Exercise the installed parsers and commands with the same restricted
         # lookup path as the alias checks. These suites use only the standard
         # library, authored scene bytes and a local, unserved loopback listener.

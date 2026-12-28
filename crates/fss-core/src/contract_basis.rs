@@ -33,6 +33,7 @@ mod probe_profile_tests;
 
 mod hydration_profile;
 mod json_codec;
+pub mod media_hydration;
 pub mod operations;
 pub use hydration_profile::{
     HISTORICAL_HYDRATION_CONTRACT_BASIS_CANONICAL_DIGEST_V1,

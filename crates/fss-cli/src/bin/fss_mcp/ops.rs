@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
+use super::json::input_fields;
 use fss_cli::FssCommand;
 use fss_cli::envelope_dispatch::probe_input::parse_probe;
 use fss_cli::query_cmd::QueryArgs;
@@ -21,7 +22,6 @@ use fss_cli::query_cmd::ops_targets::graph::{
 };
 use fss_cli::query_cmd::ops_targets::holds_masks::{HoldsQueryRequest, PrivacyMasksQueryRequest};
 use fss_cli::query_cmd::ops_targets::intents::{OpsIntentKind, OpsIntentRequest};
-use fss_core::json_input::Value as Input;
 use fss_core::{ContentDigest, DigestAlgorithm, EventId, PrincipalId, SensorId, SessionId};
 use fss_ipc::BoundedControlOp;
 use fss_reference::agent_query::{DEFAULT_QUERY_ENTRIES, EventQueryFilter, EventQueryRequest};
@@ -150,25 +150,6 @@ pub(super) fn query_command(
     Ok(wrap_dispatch(root_path, principal_id, dispatch))
 }
 
-// The bounded MCP decoder rejects duplicate keys and excessive depth before
-// this conversion. Preserve the number lexeme for exact i128 validation.
-fn probe_value(value: &Value) -> Input {
-    match value {
-        Value::Null => Input::Null,
-        Value::Boolean(boolean) => Input::Bool(*boolean),
-        Value::Text(text) => Input::Text(text.clone()),
-        Value::Number(number) => Input::Number(number.clone()),
-        Value::Array(items) => Input::Array(items.iter().map(probe_value).collect()),
-        Value::Object(fields) => Input::Object(probe_fields(fields)),
-    }
-}
-
-fn probe_fields(args: &BTreeMap<String, Value>) -> BTreeMap<String, Input> {
-    args.iter()
-        .map(|(key, value)| (key.clone(), probe_value(value)))
-        .collect()
-}
-
 /// Translates an MCP `investigate` discriminating probe call into an admitted [`FssCommand`].
 pub(super) fn investigate_command(
     root: &OsStr,
@@ -179,7 +160,7 @@ pub(super) fn investigate_command(
     let root_path = PathBuf::from(root);
     let principal_id = parse_principal(principal)?;
     let grants: BTreeSet<String> = granted_capabilities.iter().cloned().collect();
-    let dispatch = parse_probe(&root_path, &principal_id, grants, &probe_fields(args))
+    let dispatch = parse_probe(&root_path, &principal_id, grants, &input_fields(args))
         .map_err(|detail| (-32602, detail))?;
     Ok(wrap_dispatch(root_path, principal_id, dispatch))
 }

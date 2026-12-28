@@ -27,6 +27,7 @@ use crate::query_cmd::hydration::{
 };
 use crate::token::ArgToken;
 
+pub mod input;
 mod render;
 mod wire;
 

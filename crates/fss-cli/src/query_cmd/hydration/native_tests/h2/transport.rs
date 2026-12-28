@@ -33,16 +33,25 @@ fn exact_request(fixture: &H2Fixture) -> Test<H2HydrationRequest> {
     Ok(request)
 }
 
+fn selector_json(fixture: &H2Fixture, request: &H2HydrationRequest) -> Test<String> {
+    Ok(format!(
+        r#"{{"target":"evidence-hydration","level":"H2","native_event":true,"event_id":"{}","revision_digest":"{}","anchor":"{}"}}"#,
+        fixture.event.event_id.as_str(),
+        fixture.event.revision_digest().to_text(),
+        request
+            .expected_anchor
+            .as_ref()
+            .ok_or("anchor missing")?
+            .as_str(),
+    ))
+}
+
 fn fields(
     fixture: &H2Fixture,
     request: &H2HydrationRequest,
 ) -> Test<BTreeMap<String, json::Value>> {
-    let value = json::parse(&format!(
-        r#"{{"target":"evidence-hydration","level":"H2","native_event":true,"event_id":"{}","revision_digest":"{}","anchor":"{}"}}"#,
-        fixture.event.event_id.as_str(),
-        fixture.event.revision_digest().to_text(),
-        request.expected_anchor.as_ref().ok_or("anchor missing")?.as_str(),
-    )).map_err(|()| "invalid fixture MCP fields")?;
+    let value = json::parse(&selector_json(fixture, request)?)
+        .map_err(|()| "invalid fixture MCP fields")?;
     let json::Value::Object(fields) = value else {
         return Err("wrong MCP shape".into());
     };
@@ -77,6 +86,112 @@ fn native_h2_refuses_translation_without_machine_output_mode() -> Test {
         parse_event_hydration_query_args(&tokenize_os_args(argv)?),
         Err(crate::error::CliError::MissingValue { option, .. }) if option == "--json"
     ));
+    Ok(())
+}
+
+#[test]
+fn native_h2_universal_dispatch_cannot_substitute_a_recorded_basis_or_session() -> Test {
+    use crate::{
+        DispatchAuthority, RequestControl, RequestEnvelopeSpec, dispatch_envelope_json_with_control,
+    };
+    use fss_core::{AgentOperation, contract_basis::media_hydration::MediaRoute};
+    let fixture = H2Fixture::new(false, true)?;
+    let request = exact_request(&fixture)?;
+    let before = files(&request.root)?;
+    let control = RequestControl::uncancelled();
+    let answer = hydrate_native_h2(&request, &|| false)?;
+    let anchor = answer.anchor.clone();
+    let baseline = execute_native_h2(&request, &control);
+    assert_eq!(baseline.1, ExitIdentity::SUCCESS);
+    crate::crosswalk::response::validate_live_response(
+        fss_core::json_input::parse_mcp_reply(&baseline.0)?
+            .object()
+            .ok_or("response")?,
+        Some(crate::crosswalk::response::ResponseStatus::Identity(
+            baseline.1,
+        )),
+    )?;
+    let owner = DispatchAuthority::with_capabilities(
+        request.root.clone(),
+        request.principal.clone(),
+        request.capabilities.granted_capabilities.clone(),
+    );
+    let mut spec = RequestEnvelopeSpec::for_operation(
+        AgentOperation::Query,
+        "request:verified-native",
+        request.principal.clone(),
+        selector_json(&fixture, &request)?,
+    );
+    spec.requested_privacy_projection.policy_generation_id =
+        format!("privacy-epoch:{}", anchor.privacy_epoch);
+    spec.input_anchor = Some(anchor);
+    assert_eq!(spec.contract_basis, MediaRoute::NativeH2.basis());
+    let dispatch = |s: &RequestEnvelopeSpec| {
+        dispatch_envelope_json_with_control(&owner, &s.to_json(), &control)
+    };
+    let result = dispatch(&spec);
+    assert_eq!(
+        result.receipt.outcome, "ok",
+        "{:?}",
+        result.receipt.error_id
+    );
+    assert_eq!(
+        result.receipt.contract_basis_digest,
+        spec.contract_basis.basis_digest()
+    );
+    assert!(result.outbound_json() == Some(baseline.0.as_str()));
+    assert!(!result.receipt.grants_effect_authority);
+    let mut bounded = spec.clone();
+    let bytes = answer.budget.vector.bytes;
+    assert!(bytes > result.response_json.len() as u64);
+    bounded.budget.bytes = bytes - 1;
+    let short = dispatch(&bounded);
+    assert_ne!(short.exit_identity, ExitIdentity::SUCCESS);
+    assert!(!short.response_json.contains("nativeExplanation"));
+    bounded.budget.bytes = bytes;
+    let exact = dispatch(&bounded);
+    assert_eq!(
+        exact.exit_identity,
+        ExitIdentity::SUCCESS,
+        "{:?}",
+        exact.receipt.error_id
+    );
+    // The envelope writer canonicalizes member order. Check the entire
+    // projection and the precise debits on the actual outbound wire.
+    use fss_core::json_input::{Value, parse_mcp_reply};
+    fn field<'a>(obj: &'a Value, name: &'static str) -> Result<&'a Value, &'static str> {
+        obj.object().and_then(|fields| fields.get(name)).ok_or(name)
+    }
+    let wire = parse_mcp_reply(exact.outbound_json().ok_or("missing native reply")?)?;
+    let payload = field(&wire, "payload")?;
+    assert!(payload == &parse_mcp_reply(&answer.to_json())?);
+    assert_eq!(
+        field(payload, "budget")?,
+        &parse_mcp_reply(&answer.budget.to_json())?
+    );
+    let budgets = field(&wire, "budgets")?;
+    for (entry, expected) in [("requested", bytes), ("consumed", bytes), ("remaining", 0)] {
+        assert_eq!(
+            field(field(budgets, entry)?, "bytes")?.integer(),
+            Some(i128::from(expected)),
+            "{entry}"
+        );
+    }
+    for route in [MediaRoute::RecordedH2, MediaRoute::VisualH3] {
+        let mut other = spec.clone();
+        other.contract_basis = route.basis();
+        let refused = dispatch(&other);
+        assert_ne!(refused.exit_identity, ExitIdentity::SUCCESS);
+        assert!(!refused.response_json.contains("nativeExplanation"));
+    }
+    let (body, exit) = execute_extended(&ExtendedHydrationRequest::H2(request.clone()), &control);
+    assert_ne!(exit, ExitIdentity::SUCCESS);
+    assert!(!body.contains("nativeExplanation"));
+    spec.session_id = Some(fss_core::SessionId::parse("session:unrelated")?);
+    let refused = dispatch(&spec);
+    assert_ne!(refused.exit_identity, ExitIdentity::SUCCESS);
+    assert!(!refused.response_json.contains("nativeExplanation"));
+    assert_eq!(files(&request.root)?, before);
     Ok(())
 }
 
@@ -337,8 +452,44 @@ fn legacy_session_and_descriptor_path_never_fabricates_native_session_authority(
         "descriptor_digest".to_owned(),
         json::Value::Text(fixture.event.revision_digest().to_text()),
     );
-    let args =
-        parse_event_hydration_query_args(&tokenize_os_args(arguments(&fixture, &ordinary)?)?)?;
+    // A sessionless recorded selector is already invalid at the transport
+    // boundary. Check the CLI owner independently as well.
+    assert!(matches!(
+        mcp_hydration::arguments(
+            &ordinary,
+            false,
+            &[CAP_AGENT_HYDRATE_H2.to_owned()],
+            base(&fixture.source.root)
+        ),
+        Err((-32602, _))
+    ));
+    let mut argv = base(&fixture.source.root);
+    argv.extend([
+        "--target=evidence-hydration".into(),
+        "--level=H2".into(),
+        format!("--event-id={}", fixture.event.event_id.as_str()).into(),
+        format!(
+            "--revision-digest={}",
+            fixture.event.revision_digest().to_text()
+        )
+        .into(),
+        format!(
+            "--descriptor-digest={}",
+            fixture.event.revision_digest().to_text()
+        )
+        .into(),
+        format!(
+            "--anchor={}",
+            request
+                .expected_anchor
+                .as_ref()
+                .ok_or("missing anchor")?
+                .as_str()
+        )
+        .into(),
+        format!("--capability={CAP_AGENT_HYDRATE_H2}").into(),
+    ]);
+    let args = parse_event_hydration_query_args(&tokenize_os_args(argv)?)?;
     assert!(!args.native_event_h2);
     let (response, exit) = execute_event_hydration_query(&args);
     assert_eq!(exit, ExitIdentity::AGENT_REFUSED);

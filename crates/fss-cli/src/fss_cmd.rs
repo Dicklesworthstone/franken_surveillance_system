@@ -1013,12 +1013,20 @@ fn export_schemas(control: &crate::RequestControl<'_>) -> (String, ExitIdentity)
             ("source", string(resource.source)),
         ]));
     }
+    // Preserve the three existing positions and bytes. Each media
+    // route negotiates its own generation, including native H2.
     let bases = [
         reference_contract_basis(),
         fss_core::contract_basis::probe_contract_basis(),
         hydration_contract_basis(),
     ]
-    .map(|basis| crate::agent_json::contract_basis(&basis));
+    .into_iter()
+    .map(|basis| crate::agent_json::contract_basis(&basis))
+    .chain(
+        fss_core::contract_basis::media_hydration::MediaRoute::ALL
+            .map(|route| crate::agent_json::contract_basis(&route.basis())),
+    )
+    .collect::<Vec<_>>();
     let registry = ContentDigest::sha256(schema_bundle::REGISTRY.as_bytes());
     let output = object(&[
         ("format", string("fss.offline-schema-bundle/1")),

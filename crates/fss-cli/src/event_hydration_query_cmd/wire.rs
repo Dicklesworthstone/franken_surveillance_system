@@ -9,7 +9,7 @@ use fss_core::{
     SemanticHandle, SessionId, TimestampNs,
 };
 
-use crate::agent_json;
+use crate::agent_json::{self, exact_anchor};
 use crate::json_input::{Value, parse};
 use crate::json_output::{object, string, strings};
 
@@ -31,15 +31,6 @@ fn optional_digest(value: Option<ContentDigest>) -> String {
 
 fn optional_cursor(value: Option<&ContinuationCursor>) -> String {
     value.map_or_else(|| "null".to_owned(), cursor)
-}
-
-fn exact_anchor(value: &LedgerAnchor) -> String {
-    // The ordinary presentation places this epoch in its privacy projection. Hydration
-    // interchange must carry it with the anchor to reproduce the native descriptor/cursor.
-    let mut output = agent_json::evidence_anchor(value);
-    output.pop();
-    output.push_str(&format!(",\"privacyEpoch\":{}}}", value.privacy_epoch));
-    output
 }
 
 pub(super) fn cursor(value: &ContinuationCursor) -> String {

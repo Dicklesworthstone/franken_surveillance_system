@@ -80,3 +80,23 @@ silently accepted: `negotiate_basis` returns `ERR-AGENT-PROTOCOL-001`
 `superseded_registry_digests()` returns the stale-basis refusal `ERR-AGENT-SESSION-STALE-001`
 (`TombstonedRegistryDigest { registry: "capability" }`). The client must re-read the registry and
 rebase onto the current basis.
+
+## Analytic and visual hydration
+
+The [media hydration registry](../architecture/media_hydration_capabilities.v1.json)
+is selected only by the [exact AOP-005 media profile](../architecture/agent_media_hydration_profile.v1.json).
+Its generation is `gen:fss1:media-hydration-capabilities-v1` and its canonical digest is
+`sha256:f4568060cd8b10d20578f5177b816db1347dedcc55c6a5984824aa48e08504b6`. The v4 reference basis, the probe
+profile and paid H0/H1 keep their own grants. No default role acquires either grant.
+
+| Level | Required grant | Scope | Additional condition |
+|---|---|---|---|
+| H2 | `CAP-AGENT-HYDRATE-H2-001` | Analytic explanation for one import or event revision | Native events require their exact anchor and an explicit grant |
+| H3 | `CAP-AGENT-HYDRATE-H3-001` | JPEG derivatives for one import or event revision | Separate launcher consent and current mask verification |
+
+With no declared mask a JPEG can show the entire scene. Verify the mask
+binding and transformation receipt for each frame before sharing it.
+
+A session or an H0 descriptor alone is insufficient. Any supplied session must still
+be readable at publication. A refusal delivers no payload. Review the grant, anchor,
+session and current privacy state before making a new request.

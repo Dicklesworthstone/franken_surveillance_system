@@ -4975,6 +4975,20 @@
       "schema": "fss.agent_meaningful_delta.v2"
     },
     {
+      "authority": "selected evidence projection",
+      "compatibilityRule": "Branch catalog sha256:c718b4f727b6c2d80376dfd30cb94059c69bcce72361ccb93fe6f3507ae4064f. The exact media basis selects one existing payload identity, its nested receipts and a complete v3 cost report. Refused requests deliver null.",
+      "file": "schemas/agent_media_hydration_payload.v1.json",
+      "id": "SCHEMA-AGENT-MEDIA-HYDRATION-PAYLOAD-001",
+      "schema": "fss.agent_media_hydration_payload.v1"
+    },
+    {
+      "authority": "selected analytic or visual request",
+      "compatibilityRule": "Branch catalog sha256:662f847ffce5ab162374dd3ce3b23dec4f17675d5496f5a168522a5846513904. AOP-005 selects recorded H2, exact native event H2 or H3 from architecture/agent_media_hydration_profile.v1.json. Consent is launcher-owned.",
+      "file": "schemas/agent_media_hydration_request.v1.json",
+      "id": "SCHEMA-AGENT-MEDIA-HYDRATION-REQUEST-001",
+      "schema": "fss.agent_media_hydration_request.v1"
+    },
+    {
       "authority": "mission/workspace",
       "compatibilityRule": "mission revisions preserve scope, constraints, budgets, capability projection, and terminal criteria",
       "file": "schemas/agent_mission.v1.json",

@@ -1350,6 +1350,8 @@ def registered_identity_error(doc: dict[str, Any], name: str, rule: str) -> tupl
     # entire parsed document, including all children, to its reviewed row.
     # The operation checker independently pins the original file bytes.
     catalogs = {
+        "fss.agent_media_hydration_request.v1": 3,
+        "fss.agent_media_hydration_payload.v1": 3,
         "fss.agent_operational_request.v1": 4,
         "fss.agent_operational_payload.v1": 9,
     }

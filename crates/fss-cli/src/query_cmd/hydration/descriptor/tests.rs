@@ -284,6 +284,7 @@ impl Drop for Fixture {
 
 fn scope(request: &H2HydrationRequest) -> DescriptorScope<'_> {
     DescriptorScope {
+        pins: None,
         principal: &request.principal,
         target: &request.target,
         expected_descriptor: request.expected_descriptor,

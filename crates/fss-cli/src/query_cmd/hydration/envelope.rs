@@ -19,6 +19,7 @@ use super::{
 use crate::agent_json;
 use crate::error::ExitIdentity;
 use crate::query_cmd::{privacy_projection_json, with_audit_requirement};
+use fss_core::contract_basis::media_hydration::MediaRoute;
 
 pub(super) fn render_h2_envelope(
     req: &H2HydrationRequest,
@@ -42,31 +43,19 @@ pub(super) fn render_h2_envelope(
             &error,
         );
     }
+    let route = if answer.native_explanation.is_some() {
+        MediaRoute::NativeH2
+    } else {
+        MediaRoute::RecordedH2
+    };
     let privacy = privacy_projection_json(
         &answer.anchor,
         "capability-gated H2 structured analytic hydration",
-        if answer.native_explanation.is_some() {
-            &[
-                "privacy-verified-native-observations",
-                "replayed-live-fusion-and-counterfactuals",
-                "current-event-and-producing-revision",
-                "historical-score-calibration-inputs",
-                "certified-graph-neighborhood",
-            ]
-        } else {
-            &[
-                "retained-track-trajectories-and-boxes",
-                "retained-model-receipt-metadata",
-                "failure-domain-support-and-graph-neighborhood",
-            ]
-        },
-        &[
-            "raw-media-bytes",
-            "unredacted-frame-pixels",
-            "operator-notes",
-        ],
+        route.allowed(),
+        route.redacted(),
     );
     let rendered = build_envelope(EnvelopeParams {
+        pins:meter.pins.as_ref(),
         principal: &req.principal,
         session_id: req.session_id.as_ref(),
         anchor: answer.anchor.clone(),
@@ -147,14 +136,12 @@ pub(super) fn render_h3_envelope(
     }
     let privacy = privacy_projection_json(
         &answer.anchor,
-        "dual-gated privacy-masked H3 visual keyframe hydration",
-        &[
-            "privacy-masked-jpeg-derivatives",
-            "h3-frame-redaction-receipts",
-        ],
-        &["unmasked-source-pixels", "raw-retained-bitstreams"],
+        "dual-gated privacy-checked H3 visual keyframe hydration",
+        MediaRoute::VisualH3.allowed(),
+        MediaRoute::VisualH3.redacted(),
     );
     let rendered = build_envelope(EnvelopeParams {
+        pins:meter.pins.as_ref(),
         principal: &req.principal,
         session_id: req.session_id.as_ref(),
         anchor: answer.anchor.clone(),
@@ -176,12 +163,12 @@ pub(super) fn render_h3_envelope(
                     .to_owned(),
             ],
             not_started: vec![
-                "No unmasked pixels were released, no deployment state was modified, and no external effect was executed."
+                "No raw source bytes were released, no deployment state was modified, and no external effect was executed."
                     .to_owned(),
             ],
             possibly_occurred: Vec::new(),
             preserved_truth: vec![
-                "Lossy JPEG derivatives remain derived artifacts; unmasked access is permanently refused."
+                "The frame receipt identifies any applied mask. A lossy JPEG alone does not imply redaction."
                     .to_owned(),
             ],
             invalidated: Vec::new(),
@@ -235,6 +222,7 @@ pub(super) fn render_refusal_envelope(
         &["all-requested-hydration-data"],
     );
     let rendered = build_envelope(EnvelopeParams {
+        pins: None,
         principal,
         session_id,
         anchor,
@@ -277,6 +265,7 @@ pub(super) fn render_refusal_envelope(
 }
 
 struct EnvelopeParams<'a> {
+    pins: Option<&'a super::ReadPins>,
     principal: &'a PrincipalId,
     session_id: Option<&'a SessionId>,
     anchor: LedgerAnchor,
@@ -297,21 +286,31 @@ struct EnvelopeParams<'a> {
 }
 
 fn build_envelope(params: EnvelopeParams<'_>) -> Result<String, HydrationError> {
-    let payload_digest = ContentDigest::sha256(params.payload_json.as_bytes());
+    let route = MediaRoute::for_payload(params.payload_schema)
+        .ok_or_else(|| HydrationError::CustodyFailure("unregistered media projection".into()))?;
+    let payload = fss_core::json_input::parse_mcp_reply(&params.payload_json)
+        .map_err(|_| HydrationError::CustodyFailure("malformed media projection".into()))?;
+    let canonical = crate::json_output::render_canonical_json_value(&payload);
+    if canonical.len() != params.payload_json.len() {
+        return Err(HydrationError::CustodyFailure(
+            "canonical media size disagrees with the quote".into(),
+        ));
+    }
+    let payload_digest = ContentDigest::sha256(canonical.as_bytes());
     let short = params.decision_fingerprint.to_text();
     let hex = short.strip_prefix("sha256:").unwrap_or(&short);
     let envelope = AgentResponseEnvelope::new(
-        fss_core::reference_contract_basis(),
+        route.basis(),
         "query",
         format!("request:query:{hex}"),
         1,
         params.principal.as_str(),
         params.session_id.map(|id| id.as_str().to_owned()),
-        None,
+        params.pins.and_then(|p|p.mission.as_ref()).map(|m|m.as_str().to_owned()),
         format!("trace:query:{hex}"),
         params.anchor,
         None,
-        None,
+        params.pins.and_then(|p|p.workspace_revision),
         params.view,
         params.capabilities,
         params.privacy_json,
@@ -320,7 +319,7 @@ fn build_envelope(params: EnvelopeParams<'_>) -> Result<String, HydrationError> 
         Some(ResponseTaskState::None),
         params.error_id.map(ToOwned::to_owned),
         params.payload_schema,
-        params.payload_json,
+        canonical,
         payload_digest,
         KnowledgeState::Unknown,
         params.completeness,

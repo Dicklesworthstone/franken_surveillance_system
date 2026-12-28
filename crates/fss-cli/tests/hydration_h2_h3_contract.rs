@@ -38,6 +38,9 @@ use fss_reference::ingest::recorded_watch::{
 };
 use fss_reference::{ADP_REPLAY_ROW_ID, ReferenceDeployment, ReplayCx, ReplayIoAuthority};
 
+#[path = "hydration_h2_h3_contract/profile.rs"]
+mod profile;
+
 type Test<T = ()> = Result<T, Box<dyn Error>>;
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -422,6 +425,7 @@ impl E2eFixture {
         // consumed/remaining budgets. Never print the image payload on a mismatch.
         assert!(expected == &library, "{level} library mismatch");
         assert!(expected == &other, "{level} transport mismatch");
+        profile::compare_universal(self, level, expected)?;
         Ok(())
     }
 
@@ -645,6 +649,66 @@ fn final_hydration_payload_must_fit_its_actual_token_quote() -> Test {
         problems.is_empty(),
         "incorrect final payload price {problems:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn analytic_and_visual_routes_must_negotiate_before_dispatch() -> Test {
+    let f = E2eFixture::build("negotiation", SessionClock::Evidence)?;
+    let before = authority_snapshot(&f.root)?;
+    let mut drifts = 0;
+    for (level, cap) in [("H2", CAP_AGENT_HYDRATE_H2), ("H3", CAP_AGENT_HYDRATE_H3)] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fss"));
+        command
+            .args([
+                "query",
+                "--json",
+                "--target",
+                "evidence-hydration",
+                "--principal",
+                PRINCIPAL,
+                "--root",
+            ])
+            .arg(&f.root)
+            .args([
+                "--import-id",
+                &f.import_id.to_text(),
+                "--level",
+                level,
+                "--capability",
+                cap,
+            ]);
+        if level == "H3" {
+            command.arg("--allow-visual-hydration");
+        }
+        let output = command.output()?;
+        assert!(
+            output.status.success(),
+            "fixture must yield a real {level} response"
+        );
+        let doc = parse_mcp_reply(std::str::from_utf8(&output.stdout)?)?;
+        let row = doc.object().ok_or("object")?;
+        let basis =
+            validate_live_response(row, Some(ResponseStatus::Process(output.status.code())))?;
+        let valid = fss_core::AgentOperation::Query
+            .response_payload_schemas_for_basis(&basis)
+            .is_some_and(|names| names.contains(&text(&doc, "payloadSchema").unwrap_or("")));
+        let mut changed = row.clone();
+        changed.insert("effectiveCapabilities".to_owned(), Value::Array(vec![]));
+        let grant_drift = validate_live_response(&changed, None).is_ok();
+        let agreed = basis != fss_core::reference_contract_basis() && valid && !grant_drift;
+        eprintln!(
+            "level={level} bytes={} sha={} basis={} registered={valid} accepts_missing_grant={grant_drift}",
+            output.stdout.len(),
+            ContentDigest::sha256(&output.stdout).to_text(),
+            basis.basis_digest().to_text()
+        );
+        if !agreed {
+            drifts += 1;
+        }
+    }
+    assert!(authority_snapshot(&f.root)? == before);
+    assert_eq!(drifts, 0, "live answers must be registered and scoped");
     Ok(())
 }
 

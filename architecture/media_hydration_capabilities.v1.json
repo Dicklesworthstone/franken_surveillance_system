@@ -1,0 +1,30 @@
+{
+  "schema": "fss.capability_registry.v1",
+  "asOf": "2026-12-28",
+  "semanticProtocol": "fss/1",
+  "generation": "gen:fss1:media-hydration-capabilities-v1",
+  "capabilities": [
+    {
+      "id": "CAP-AGENT-HYDRATE-H2-001",
+      "capability": "read a retained analytic explanation without source pixels",
+      "scope": "one import or exact event revision under H2 at a verified anchor",
+      "plane": "cognition read",
+      "defaultRole": "explicit analytic grant",
+      "denialReason": "ERR-CAPABILITY-DENIED-001: missing analytic hydration grant",
+      "safeAlternative": "request an H2 grant or use an independently authorized H0 descriptor",
+      "generation": "gen:fss1:media-hydration-capabilities-v1"
+    },
+    {
+      "id": "CAP-AGENT-HYDRATE-H3-001",
+      "capability": "read a bounded JPEG derivative with every active mask applied, possibly the full scene when no policy is declared",
+      "scope": "one import or exact event revision under H3 with launcher visual consent",
+      "plane": "cognition read",
+      "defaultRole": "explicit visual grant and separate launcher consent",
+      "denialReason": "ERR-CAPABILITY-DENIED-001: missing visual hydration grant or launcher consent",
+      "safeAlternative": "obtain separate consent or request an independently authorized analytic explanation",
+      "generation": "gen:fss1:media-hydration-capabilities-v1"
+    }
+  ],
+  "tombstones": [],
+  "registryDigest": "sha256:f4568060cd8b10d20578f5177b816db1347dedcc55c6a5984824aa48e08504b6"
+}

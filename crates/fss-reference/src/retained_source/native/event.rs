@@ -53,6 +53,23 @@ pub(super) struct NativeEventAdmission<'owner> {
     pub(super) declaration: EvidenceDelta,
 }
 
+/// Select the producer of a retained revision. The caller must still verify all
+/// source and hold pins before using it. Migrating a file event leaves it recorded.
+#[must_use]
+pub fn declares_native_event(
+    owner: &ImmutableRetainedSource<'_>,
+    retained: &RetainedEvent,
+) -> bool {
+    owner.ledger().batches().iter().any(|batch| {
+        batch.new_anchor.commit_sequence == retained.committed_sequence
+            && batch.deltas.iter().any(|delta| {
+                delta.family == FAMILY_EVENT_REVISION
+                    && delta.object_id.as_str().starts_with("obj:event:")
+                    && delta.witness_digest == Some(retained.revision_digest)
+            })
+    })
+}
+
 /// Share native event custody between metadata explanation and source-frame hydration.
 pub(super) fn admit_native_event<'owner>(
     owner: &'owner ImmutableRetainedSource<'_>,
@@ -75,15 +92,7 @@ pub(super) fn admit_native_event<'owner>(
     }
     // Native daemon publications use obj:event: and retain the FSPP event summary. Legacy
     // file events use object:event:; migration alone does not invent native source pins.
-    let declared_native = owner.ledger().batches().iter().any(|batch| {
-        batch.new_anchor.commit_sequence == retained.committed_sequence
-            && batch.deltas.iter().any(|delta| {
-                delta.family == FAMILY_EVENT_REVISION
-                    && delta.object_id.as_str().starts_with("obj:event:")
-                    && delta.witness_digest == Some(revision)
-            })
-    });
-    if !declared_native {
+    if !declares_native_event(owner, retained) {
         return Ok(None);
     }
     if !owner.history.has_native_packs() {

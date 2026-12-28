@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use fss_core::contract_basis::media_hydration::MediaRoute;
 use fss_core::contract_basis::operations::{OperationalReply, is_operational_contract_basis};
 use fss_core::contract_basis::{
     is_hydration_contract_basis, reference_contract_basis, registered_operation,
@@ -50,6 +51,8 @@ impl ResponseStatus {
 
 type Object = BTreeMap<String, Value>;
 
+mod media_hydration;
+pub use media_hydration::read_historical_media_receipt;
 mod withheld;
 
 fn field<'a>(root: &'a Object, key: &str) -> Option<&'a str> {
@@ -200,16 +203,10 @@ pub fn validate_live_response(
     }
     let payload = field(root, "payloadSchema").ok_or("missing payloadSchema")?;
     let operational = is_operational_contract_basis(&basis);
-    let legacy_media = basis == reference_contract_basis()
-        && operation == AgentOperation::Query
-        && matches!(
-            payload,
-            H2_PAYLOAD_SCHEMA | NATIVE_H2_PAYLOAD_SCHEMA | H3_PAYLOAD_SCHEMA
-        );
-    if !legacy_media
-        && !operation
-            .response_payload_schemas_for_basis(&basis)
-            .is_some_and(|allow| allow.contains(&payload))
+    let media = MediaRoute::for_basis(&basis);
+    if !operation
+        .response_payload_schemas_for_basis(&basis)
+        .is_some_and(|allow| allow.contains(&payload))
     {
         return Err("response payloadSchema is not registered for this operation and basis");
     }
@@ -244,7 +241,7 @@ pub fn validate_live_response(
     if dispatch {
         if !DISPATCH_RETRY.contains(&(recovery, retry))
             || operational
-            || legacy_media
+            || media.is_some()
             || error.is_none()
         {
             return Err("invalid dispatch refusal");
@@ -273,8 +270,8 @@ pub fn validate_live_response(
     if operation == AgentOperation::Wait && !dispatch {
         validate_wait(root, outcome, error, recovery, retry)?;
     }
-    if operational {
-        validate_operational(root, operation, error)?;
+    if operational || media.is_some() {
+        validate_operational(root, operation, error, media)?;
     }
     validate_exit(row, status, outcome, error, payload)?;
     Ok(basis)
@@ -284,6 +281,7 @@ fn validate_operational(
     root: &Object,
     operation: AgentOperation,
     error: Option<&str>,
+    media: Option<MediaRoute>,
 ) -> Result<(), &'static str> {
     let malformed = "incomplete operational response";
     let grants = root
@@ -331,11 +329,15 @@ fn validate_operational(
             _ => return Err(malformed),
         },
     };
-    if canonical.len() > 256 * 1024
+    if canonical.len() > media.map_or(256 * 1024, MediaRoute::max_bytes)
         || ContentDigest::sha256(canonical.as_bytes()).to_text()
             != field(root, "payloadDigest").ok_or(malformed)?
     {
         return Err("operational payload digest or size mismatch");
+    }
+    if let Some(route) = media {
+        return media_hydration::validate(root, route, &answer)
+            .ok_or("invalid media receipt, projection or cost");
     }
     if !answer.valid() {
         return Err("operational payload, recovery or scope mismatch");

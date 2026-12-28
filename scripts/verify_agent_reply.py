@@ -6,6 +6,7 @@ Use --compact for one stateless AOP-003 quote. With --hydrated, check its exact 
 Authority, current rights and evidence provenance need separate proof.
 """
 import argparse
+import base64
 import hashlib
 import json
 import math
@@ -24,9 +25,22 @@ COMPACT = "agent_response_compact_envelope.v1.json"
 WIRE_STOP = "ERR-AGENT-COMPACT-WIRE-OVER-BUDGET-001"
 # Frozen fss/1 stateless orientation views, in context tokens.
 VIEWS = {"AVIEW-001": (120, 300), "AVIEW-002": (800, 1600), "AVIEW-008": (1500, 3000)}
-# AOP-003 uses reference-v4. The other two advertised profiles belong to
-# different operations. Bundle order is immaterial.
+# AOP-003 uses reference-v4. Keep the three original bases independently
+# readable. A new media bundle carries all three additional bases together.
 ORIENT_BASIS = "sha256:0b7348151f7ce4ba48a08df561920f090060978d2fba00a9e41c23afc872dd5b"
+BASES = {ORIENT_BASIS,
+         "sha256:a9a5a9adc804d6eba70fb2e65321c4dd074b229fdde86cb4725625d0d2ae17fa",
+         "sha256:d7baa77c92610dcc4c659a7d46c6cf1cb14842568c17a94d4b42b9c0bb70d91f"}
+MEDIA = {
+    "fss.agent_hydration_h2.v1": ("sha256:7323c763dcbe321c1a76d2a1496d7e518300390c4cfb83a3427b7fe8deb43df7", "H2"),
+    "fss.agent_hydration_h2.v2": ("sha256:6eb8afa0b242c0fabf2457fe60b9070665c5a14f88f3dbb5a26b0cba4e4a7a6c", "H2"),
+    "fss.agent_hydration_h3.v1": ("sha256:af2001f486bf403ee8b15c9287120a83ff8fe62d76b080eecdbe2cf264a497da", "H3"),
+}
+MEDIA_PAYLOAD = "agent_media_hydration_payload.v1.json"
+MEDIA_FILES = {
+    "agent_media_hydration_request.v1.json": "sha256:6be6c1a541de078701aebcc44487525f61f45227f37247f5e32b9c65a0f4f07d",
+    MEDIA_PAYLOAD: "sha256:a5f14129a72cf9549b01f29ed0bab8c7361965ab4a5b8ab92c5ae03cdcb412c7",
+}
 OPERATIONS = {name: f"AOP-{index:03}" for index, name in enumerate((
     "session.open", "session.resume", "session.orient", "session.follow", "query",
     "investigate", "plan", "commit", "wait", "cancel", "explain", "handoff", "feedback", "doctor",
@@ -47,6 +61,15 @@ def require(ok, reason):
         raise Rejected(reason)
 
 
+class WireDecimal(Decimal):
+    """Preserve exponent and trailing zero spelling in native payload hashes."""
+
+    def __new__(cls, token):
+        value = super().__new__(cls, token)
+        value.token = token
+        return value
+
+
 def strict_json(raw):
     def unique(pairs):
         result = dict(pairs)
@@ -57,7 +80,7 @@ def strict_json(raw):
         require(math.isfinite(float(token)), "non-finite number")
         # A fractional token count must never round into an integer. Keep
         # integer tokens distinct from decimals, as the native reader does.
-        return Decimal(token)
+        return WireDecimal(token)
 
     try:
         obj = json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
@@ -117,7 +140,7 @@ class Catalog:
                 and isinstance(bundle["registryDigest"], str)
                 and re.fullmatch(r"sha256:[0-9a-f]{64}", bundle["registryDigest"]), "invalid bundle")
         self.bases = bundle["contractBases"]
-        require(isinstance(self.bases, list) and len(self.bases) == 3
+        require(isinstance(self.bases, list) and len(self.bases) in (3, 6)
                 and all(isinstance(b, dict) and b.get("schema") == "fss.agent_contract_basis.v1"
                         and self.bases.count(b) == 1 for b in self.bases), "invalid contract bases")
         rows = bundle["resources"]
@@ -151,6 +174,15 @@ class Catalog:
                 self.tags[tag["const"]] = name
 
         require(ENVELOPE in self.docs, "missing envelope")
+        media_files = self.docs.keys() & MEDIA_FILES.keys()
+        if media_files or len(self.bases) != 3:
+            require(len(self.bases) == 6 and media_files == MEDIA_FILES.keys(),
+                    "incomplete media catalog")
+            for row in rows:
+                if row["name"] in MEDIA_FILES:
+                    require(row["digest"] == MEDIA_FILES[row["name"]], "media schema drift")
+            require(not self.tags.keys() & MEDIA.keys(), "ambiguous media schema")
+            self.tags.update(dict.fromkeys(MEDIA, MEDIA_PAYLOAD))
         self.edges = []
         for name, doc in self.docs.items():
             for ref in references(doc):
@@ -341,6 +373,141 @@ def check_recovery(doc, offer, full, pulse):
                 "changed capsule or residual")
 
 
+def sha256(raw):
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def media_json(value):
+    """Render the native sorted payload, including the sender's exact numeric tokens."""
+    if isinstance(value, dict):
+        return "{" + ",".join(media_json(k) + ":" + media_json(value[k]) for k in sorted(value)) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(map(media_json, value)) + "]"
+    if isinstance(value, Decimal):
+        return getattr(value, "token", str(value))
+    text = json.dumps(value, ensure_ascii=False, allow_nan=False)
+    return re.sub(r"[\x7f-\x9f\u2028\u2029]", lambda m: "\\u%04x" % ord(m[0]), text)
+
+
+def media_cost(reply, size):
+    body = reply["payload"]
+    visual = MEDIA[reply["payloadSchema"]][1] == "H3"
+    limit = MIB if visual else MIB // 4
+    spent = reply["budgets"]["consumed"]
+    ask = reply["budgets"]["requested"]
+    left = reply["budgets"]["remaining"]
+    exposure = 0 if body is None else Decimal("0.5" if visual else "0.25")
+    for key in ("tokens", "bytes", "storageOperations"):
+        require(ask[key] == spent[key] + left[key], "unbalanced media budget")
+    for costs, privacy in ((ask, exposure), (spent, exposure), (left, 0)):
+        require(costs["privacyExposure"] == privacy and all(
+            not value for key, value in costs.items()
+            if key not in {"tokens", "bytes", "storageOperations", "privacyExposure"}),
+            "invalid media exposure or cost")
+    require(0 < ask["bytes"] <= 128 * MIB + limit and 0 < ask["storageOperations"] <= 65536,
+            "invalid retained read ceiling")
+    if body is None:
+        require(spent["tokens"] == 0 and spent["bytes"] <= 128 * MIB, "invalid refusal price")
+        return
+    cost = body["budget"]
+    require(cost["budgetVector"] == spent and size == cost["serializedBytes"] <= limit
+            and spent["bytes"] == cost["retainedReadBytes"] + size
+            and cost["mediaBytesRead"] <= cost["retainedReadBytes"] <= 128 * MIB
+            and cost["storageOperations"] == spent["storageOperations"]
+            and spent["tokens"] == cost["payloadTokens"] == (size + 3) // 4
+            and all((cost[key] > 0) == visual
+                    for key in ("decodeWorkUnits", "encodeWorkUnits", "mediaBytesRead")),
+            "incorrect media quote")
+
+
+def media_frames(reply):
+    body = reply["payload"]
+    missing = False
+    total = 0
+    proofs = set(reply["proofPointers"])
+    require(len(proofs) == len(reply["proofPointers"]), "duplicate frame proof")
+    for frame in body["frames"]:
+        r = frame["receipt"]
+        try:
+            jpeg = base64.b64decode(frame["jpegBase64"], validate=True)
+        except ValueError as exc:
+            raise Rejected("invalid frame bytes") from exc
+        total += len(jpeg)
+        require(total <= body["limits"]["maxH3Bytes"]
+                and len(jpeg) == r["outputBytes"] and jpeg.startswith(b"\xff\xd8") and jpeg.endswith(b"\xff\xd9")
+                and base64.b64encode(jpeg).decode("ascii") == frame["jpegBase64"]
+                and sha256(jpeg) == r["outputJpegSha256"] in proofs and r["receiptDigest"] in proofs
+                and frame["segmentIndex"] == r["segmentIndex"]
+                and (body["target"].startswith("event:") or body["target"] == "import:" + r["sourceImportId"]),
+                "inconsistent frame receipt")
+        if r["privacyMaskBinding"] == "sensor_policy":
+            require(r["privacyMaskPolicyDigest"] and r["privacyMaskGeneration"] is not None
+                    and r["appliedRedactionTransform"] == "transform:bounding_box_redact", "invalid mask")
+        else:
+            missing = True
+            require(r["privacyMaskBinding"] == "no_policy_declared" and r["privacyMaskPolicyDigest"] is None
+                    and r["privacyMaskGeneration"] is None and r["appliedRedactionTransform"] == "none:no_policy_at_anchor",
+                    "invalid missing mask")
+    warning = ("At least one frame has no declared privacy mask at this anchor. "
+               "Its JPEG can show the full visible scene. Check each frame receipt before sharing.")
+    require(missing == (warning in reply["warnings"]) and total == body["totalOutputBytes"],
+            "mask warning or image total disagrees with receipts")
+
+
+def media_bindings(reply):
+    """Cross-check the disclosure and the quote. No claim about current rights or source custody."""
+    tag = reply["payloadSchema"]
+    visual = MEDIA[tag][1] == "H3"
+    native = tag == "fss.agent_hydration_h2.v2"
+    body = reply["payload"]
+    projection = reply["effectivePrivacyProjection"]
+    anchor = reply["inputAnchor"]
+    require(isinstance(anchor, dict) and type(anchor.get("privacyEpoch")) is int
+            and projection["policyGenerationId"] == f'privacy-epoch:{anchor["privacyEpoch"]}'
+            and reply["completeness"] == ("bounded" if body is not None else "partial")
+            and reply["epistemicState"] == "unknown" and reply["taskState"] == "none"
+            and not reply["resnapshotRequired"] and not reply["affordances"]
+            and (not native or reply["sessionId"] is None)
+            and all(reply[k] is None for k in ("outputAnchor", "taskId", "continuation", "compressionReceiptId")),
+            "invalid media anchor or task")
+    raw = media_json(body).encode()
+    require(sha256(raw) == reply["payloadDigest"], "incorrect media payload digest")
+    media_cost(reply, len(raw))
+    if body is None:
+        domain = "h3" if visual else "native_h2" if native else "h2"
+        values = [f"fss.hydration.{domain}_receipt.v1", "refusal",
+                  reply["principalId"], reply["errorId"], *reply["warnings"]]
+        seal = b"".join(len(b).to_bytes(8, "big") + b for b in map(str.encode, values))
+        require(len(reply["warnings"]) == 1 and sha256(seal) == reply["decisionFingerprint"]
+                and anchor["deploymentId"] == "site:hydration-refusal" and anchor["capsuleSequence"] == 0
+                and projection["purpose"] == "payload-free fail-closed hydration refusal", "invalid refusal identity")
+        return
+    site = hashlib.sha256(anchor["deploymentId"].encode()).hexdigest()[:16]
+    prefix = f'anchor:{site}:{anchor["capsuleSequence"]}:'
+    require(re.fullmatch(prefix + r"(none|e0|e[1-9][0-9]{0,19}):[a-f0-9]{64}", body["anchorToken"]),
+            "inconsistent media position")
+    proofs = reply["proofPointers"]
+    receipt = body if visual else body["receipt"]
+    require(receipt["receiptDigest"] == reply["decisionFingerprint"] in proofs and len(proofs) <= 4096
+            and all(re.fullmatch(r"sha256:[0-9a-f]{64}", p) for p in proofs), "missing media proof")
+    if visual:
+        purpose = "dual-gated privacy-checked H3 visual keyframe hydration"
+        allowed = ["policy-checked-jpeg-derivatives", "h3-frame-redaction-receipts"]
+        redacted = ["pixels-protected-by-active-sensor-masks", "raw-retained-bitstreams"]
+        media_frames(reply)
+    else:
+        purpose = "capability-gated H2 structured analytic hydration"
+        allowed = (["privacy-verified-native-observations", "replayed-live-fusion-and-counterfactuals",
+                    "current-event-and-producing-revision", "historical-score-calibration-inputs",
+                    "certified-graph-neighborhood"] if native else
+                   ["retained-track-trajectories-and-boxes", "retained-model-receipt-metadata",
+                    "failure-domain-support-and-graph-neighborhood"])
+        redacted = ["raw-media-bytes", "unredacted-frame-pixels", "operator-notes"]
+        require(body["calibrated"] == receipt["calibrated"], "calibration disagreement")
+    require(projection["purpose"] == purpose and projection["allowedDomains"] == allowed
+            and projection["redactedDomains"] == redacted, "incorrect disclosure domains")
+
+
 class Reader:
     def __init__(self, raw, sha256):
         require(hashlib.sha256(raw).hexdigest() == sha256, "bundle pin mismatch")
@@ -362,6 +529,10 @@ class Reader:
                            for name, doc in catalog.docs.items()}
         basis = self.validators["agent_contract_basis.v1.json"]
         require(all(basis.is_valid(b) for b in catalog.bases), "invalid contract basis")
+        expected = BASES
+        if MEDIA_PAYLOAD in catalog.docs:
+            expected = expected | {pin for pin, _ in MEDIA.values()}
+        require({basis_digest(b) for b in catalog.bases} == expected, "contract basis drift")
 
     def verify(self, reply):
         require(self.validators[ENVELOPE].is_valid(reply), "invalid agent response envelope")
@@ -369,10 +540,31 @@ class Reader:
         tag = reply["payloadSchema"]
         require(tag in self.catalog.tags, "unknown payload schema")
         payload = reply["payload"]
+        pin = basis_digest(reply["contractBasis"])
+        if tag in MEDIA or pin not in BASES:
+            require(tag in MEDIA and MEDIA[tag][0] == pin
+                    and reply["operationId"] == "AOP-005" and reply["effectiveViewId"] == "AVIEW-004"
+                    and reply["idempotencyKey"] is None, "media selector drift")
+            projection = reply["effectivePrivacyProjection"]
+            if payload is None:
+                require(reply["outcome"] == "refused" and reply["errorId"] is not None
+                        and reply["effectiveCapabilities"] == [] and reply["proofPointers"] == []
+                        and projection["allowedDomains"] == []
+                        and projection["redactedDomains"] == ["all-requested-hydration-data"]
+                        and reply["safeRetry"] == "no" and reply["recoveryClass"] == "operator_action_required",
+                        "invalid media refusal")
+                media_bindings(reply)
+                return False
+            require(reply["effectiveCapabilities"] == [f"CAP-AGENT-HYDRATE-{MEDIA[tag][1]}-001"]
+                    and reply["outcome"] == "ok" and reply["errorId"] is None
+                    and reply["safeRetry"] == "yes_same_request" and reply["recoveryClass"] == "safe_read_retry",
+                    "invalid media grant or recovery")
         if payload is None:
             return False
         require(isinstance(payload, dict) and payload.get("schema") == tag, "inconsistent payload schema")
         require(self.validators[self.catalog.tags[tag]].is_valid(payload), "invalid payload")
+        if tag in MEDIA:
+            media_bindings(reply)
         return True
 
     def verify_compact(self, raw, principal, maximum, hydrated=None):

@@ -230,12 +230,13 @@ def parse_markdown_table_rows(text: str) -> list[list[str]]:
 
 
 def anchor_projection_errors(renderer: str, fields: list[Any]) -> list[tuple[int, str]]:
-    """Check the actual tuple for each field in the two supported anchor paths."""
+    """Check ordinary, search and exact hydration anchors on the selected paths."""
     rust = schema_validate.strip_rust_comments(renderer)
 
     def body(name: str) -> str:
         # The renderers are top-level functions. Keep quoted text exact across rustfmt.
-        matches = list(re.finditer(rf"^pub fn {name}\([^{{}}]*\{{", rust, re.MULTILINE))
+        visibility = r"pub\(crate\)" if name == "exact_anchor" else "pub"
+        matches = list(re.finditer(rf"^{visibility} fn {name}\([^{{}}]*\{{", rust, re.MULTILINE))
         if len(matches) != 1:
             return ""
         start = matches[0].end()
@@ -263,7 +264,14 @@ def anchor_projection_errors(renderer: str, fields: list[Any]) -> list[tuple[int
     anchor = bindings(delegated[len("object(&["):-2])
     envelope = body("response_envelope_with_search")
     envelope_fields = bindings(envelope.partition("Some(object(&[")[2].removesuffix("]))"))
-    search_input = "evidence_anchor_with_search(&value.input_anchor,search_generation)"
+    search_input = (
+        "iffss_core::contract_basis::media_hydration::MediaRoute::for_basis("
+        "&value.contract_basis,).is_some(){ifsearch_generation.is_some(){returnNone;}"
+        "exact_anchor(&value.input_anchor)}else{"
+        "evidence_anchor_with_search(&value.input_anchor,search_generation)}"
+    )
+    exact = (r'letmutoutput=evidence_anchor(value);output.pop();'
+             r'output.push_str(&format!(",\"privacyEpoch\":{}}}",value.privacy_epoch));output')
     ordinary_output = 'value.output_anchor.as_ref().map_or_else(||"null".to_owned(),evidence_anchor)'
     errors = []
     for index, field in enumerate(fields):
@@ -282,6 +290,7 @@ def anchor_projection_errors(renderer: str, fields: list[Any]) -> list[tuple[int
                 or body("optional_string") != 'value.map_or_else(||"null".to_owned(),string)'
                 or body("response_envelope") != "response_envelope_with_search(value,affordances,None)"
                 or envelope_fields.get('"inputAnchor"') != [search_input]
+                or body("exact_anchor") != exact
                 or envelope_fields.get('"outputAnchor"') != [ordinary_output]
             ):
                 errors.append((index, "searchGeneration must default to null and bind only the consumed input"))
@@ -1280,6 +1289,18 @@ def validate_consistency(repo_root: Path = ROOT) -> tuple[bool, list[Finding], d
         ):
             emit(ERR_CONTRADICTED_METADATA, ac_file, "#/evidenceAnchorProjection", "wrong renderer or public schema")
         anchor_schema = load_schema("schemas/evidence_anchor.v1.json")
+        exact = projection.get("exactHydrationInterchange")
+        if (not isinstance(exact, dict)
+                or exact.get("renderer") != "crates/fss-cli/src/agent_json.rs exact_anchor"
+                or exact.get("source") != "LedgerAnchor.privacy_epoch"
+                or exact.get("additionalField") != "privacyEpoch"
+                or exact.get("envelopeSelector") != "MediaRoute::for_basis"
+                or exact.get("carriers") != [
+                    "event_hydration_query_cmd/wire.rs", "RequestEnvelopeSpec.inputAnchor",
+                    "response_envelope_with_search.inputAnchor"]
+                or anchor_schema is None or "privacyEpoch" not in anchor_schema.get("properties", {})):
+            emit(ERR_CONTRADICTED_METADATA, ac_file, "#/evidenceAnchorProjection/exactHydrationInterchange",
+                 "hydration requires the ledger privacy epoch on the registered exact input anchors")
         fields = projection.get("fields")
         if not isinstance(fields, list):
             emit(ERR_CORRUPT_FILE, ac_file, "#/evidenceAnchorProjection/fields", "fields must be an array")

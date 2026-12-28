@@ -16,8 +16,7 @@ use fss_reference::ReplayCx;
 use fss_reference::agent_orient::MetadataReadBudget;
 
 use super::{
-    HydrationError, MAX_H2_OUTPUT_BYTES, MAX_H3_OUTPUT_BYTES, MAX_HYDRATION_READ_BYTES,
-    MAX_HYDRATION_READ_OBJECTS, read_limits,
+    HydrationError, MAX_H2_OUTPUT_BYTES, MAX_H3_OUTPUT_BYTES, MAX_HYDRATION_READ_BYTES, read_limits,
 };
 use crate::agent_json;
 use crate::json_output::{object, string};
@@ -194,6 +193,7 @@ fn priced(
 /// A clone of the allowance shares its counters and cannot replenish them.
 pub(super) struct Meter {
     pub(super) reads: MetadataReadBudget,
+    pub(super) pins: Option<super::ReadPins>,
     level: HydrationLevel,
     token_limit: Option<u64>,
     output_limit: usize,
@@ -206,6 +206,7 @@ impl Meter {
             level: HydrationLevel::H2,
             token_limit,
             output_limit: MAX_H2_OUTPUT_BYTES,
+            pins: None,
         }
     }
 
@@ -215,7 +216,38 @@ impl Meter {
             level: HydrationLevel::H3,
             token_limit,
             output_limit: MAX_H3_OUTPUT_BYTES,
+            pins: None,
         }
+    }
+
+    /// Applied once by the command owner, before admission or any retained read.
+    pub(super) fn constrained(mut self, pins: Option<&super::ReadPins>) -> Self {
+        self.pins = pins.cloned();
+        self.reads = self.limits().metadata_budget();
+        self
+    }
+
+    pub(super) fn limits(&self) -> fss_reference::retained_source::ImmutableRetainedReadLimits {
+        let mut limits = read_limits();
+        if let Some(pins) = &self.pins {
+            limits.max_read_objects = limits.max_read_objects.min(pins.max_reads);
+            if let Some(bytes) = pins.max_total_bytes {
+                limits.max_read_bytes = limits
+                    .max_read_bytes
+                    .min(usize::try_from(bytes).unwrap_or(usize::MAX));
+            }
+        }
+        limits
+    }
+
+    // Keep the individual read and wire limits. A caller may also
+    // constrain the sum of retained debits and the delivered payload.
+    fn total_bytes(&self) -> u64 {
+        let maximum = (MAX_HYDRATION_READ_BYTES + self.output_limit) as u64;
+        self.pins
+            .as_ref()
+            .and_then(|pins| pins.max_total_bytes)
+            .map_or(maximum, |bytes| bytes.min(maximum))
     }
 
     /// Renderers include exactly one unescaped budget object. Hold the other bytes
@@ -260,6 +292,12 @@ impl Meter {
                     )
                 })?;
             if next == inputs.serialized_bytes {
+                if report.vector.bytes > self.total_bytes() {
+                    return Err(HydrationError::BoundsExceeded(
+                        "retained reads and complete payload exceed the requested byte ceiling"
+                            .into(),
+                    ));
+                }
                 if let Some(limit) = self.token_limit
                     && report.payload_tokens > limit
                 {
@@ -295,8 +333,8 @@ impl Meter {
         };
         let requested = BudgetVector::builder()
             .tokens(self.token_limit.unwrap_or(consumed.tokens))
-            .bytes((MAX_HYDRATION_READ_BYTES + self.output_limit) as u64)
-            .storage_operations(MAX_HYDRATION_READ_OBJECTS as u64)
+            .bytes(self.total_bytes())
+            .storage_operations(self.limits().max_read_objects as u64)
             .privacy_exposure(consumed.privacy_exposure())
             .build()
             .map_err(invalid)?;

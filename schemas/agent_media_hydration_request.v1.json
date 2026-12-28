@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://franken-surveillance-system.invalid/schemas/agent_media_hydration_request.v1.json",
+  "title": "Media evidence request under AOP-005",
+  "description": "A distinct route for each projection. Session and anchor pins, numeric spelling, consent and grants are checked by the caller and the retained-source owner. A selector cannot authorize disclosure.",
+  "type": "object",
+  "required": ["target", "level"],
+  "additionalProperties": false,
+  "properties": {
+    "target": {"const":"evidence-hydration"},
+    "level": {"enum":["H2","H3"]},
+    "anchor": {"$ref":"#/$defs/recorded_h2/properties/anchor"},
+    "budget_tokens": {"$ref":"#/$defs/recorded_h2/properties/budget_tokens"},
+    "session": {"$ref":"#/$defs/recorded_h2/properties/session"},
+    "generation": {"$ref":"#/$defs/recorded_h2/properties/generation"},
+    "import_id": {"$ref":"#/$defs/identity"},
+    "event_id": {"$ref":"#/$defs/recorded_h2/properties/event_id"},
+    "revision_digest": {"$ref":"#/$defs/identity"},
+    "descriptor_digest": {"$ref":"#/$defs/identity"},
+    "native_event": {"const":true},
+    "segment_indices": {"$ref":"#/$defs/visual_h3/properties/segment_indices"},
+    "crop_box": {"$ref":"#/$defs/visual_h3/properties/crop_box"},
+    "max_h3_frames": {"$ref":"#/$defs/visual_h3/properties/max_h3_frames"},
+    "max_h3_bytes": {"$ref":"#/$defs/visual_h3/properties/max_h3_bytes"},
+    "max_dimension": {"$ref":"#/$defs/visual_h3/properties/max_dimension"}
+  },
+  "anyOf": [{"$ref":"#/$defs/recorded_h2"},{"$ref":"#/$defs/native_h2"},{"$ref":"#/$defs/visual_h3"}],
+  "$defs": {
+    "identity": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "not": {"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}
+    },
+    "recorded_h2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target","level"],
+      "properties": {
+        "target": {"const":"evidence-hydration"},
+        "level": {"const":"H2"},
+        "anchor": {"type":"string","minLength":1,"maxLength":256},
+        "budget_tokens": {"type":"integer","minimum":1,"maximum":1000000},
+        "session": {"type":"string","minLength":1,"maxLength":128},
+        "generation": {"type":"string","pattern":"^(0|[1-9][0-9]{0,19})$"},
+        "import_id": {"$ref":"#/$defs/identity"},
+        "event_id": {"type":"string","minLength":1,"maxLength":128},
+        "revision_digest": {"$ref":"#/$defs/identity"},
+        "descriptor_digest": {"$ref":"#/$defs/identity"}
+      },
+      "oneOf": [
+        {
+          "required": ["import_id"],
+          "not": {"anyOf":[{"required":["event_id"]},{"required":["revision_digest"]},{"required":["descriptor_digest"]}]}
+        },
+        {"required":["event_id","revision_digest","descriptor_digest","session"],"not":{"required":["import_id"]}}
+      ],
+      "if": {"required":["generation"]},
+      "then": {"required":["session"]}
+    },
+    "native_h2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target","level","native_event","anchor","event_id","revision_digest"],
+      "properties": {
+        "target": {"const":"evidence-hydration"},
+        "level": {"const":"H2"},
+        "anchor": {"type":"string","minLength":1,"maxLength":256},
+        "budget_tokens": {"type":"integer","minimum":1,"maximum":1000000},
+        "event_id": {"type":"string","minLength":1,"maxLength":128},
+        "revision_digest": {"$ref":"#/$defs/identity"},
+        "native_event": {"const":true}
+      }
+    },
+    "visual_h3": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target","level"],
+      "properties": {
+        "target": {"const":"evidence-hydration"},
+        "level": {"const":"H3"},
+        "anchor": {"type":"string","minLength":1,"maxLength":256},
+        "budget_tokens": {"type":"integer","minimum":1,"maximum":1000000},
+        "session": {"type":"string","minLength":1,"maxLength":128},
+        "generation": {"type":"string","pattern":"^(0|[1-9][0-9]{0,19})$"},
+        "import_id": {"$ref":"#/$defs/identity"},
+        "event_id": {"type":"string","minLength":1,"maxLength":128},
+        "revision_digest": {"$ref":"#/$defs/identity"},
+        "descriptor_digest": {"$ref":"#/$defs/identity"},
+        "segment_indices": {
+          "oneOf": [
+            {"type":"string","minLength":1,"maxLength":128},
+            {"type":"array","minItems":1,"maxItems":16,"items":{"type":"integer","minimum":0,"maximum":1000000}}
+          ]
+        },
+        "crop_box": {
+          "oneOf": [
+            {"type":"string","minLength":1,"maxLength":64},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["x","y","width","height"],
+              "properties": {
+                "x": {"type":"integer","minimum":0,"maximum":4294967295},
+                "y": {"type":"integer","minimum":0,"maximum":4294967295},
+                "width": {"type":"integer","minimum":1,"maximum":4294967295},
+                "height": {"type":"integer","minimum":1,"maximum":4294967295}
+              }
+            }
+          ]
+        },
+        "max_h3_frames": {"type":"integer","minimum":0,"maximum":1024},
+        "max_h3_bytes": {"type":"integer","minimum":0,"maximum":16777216},
+        "max_dimension": {"type":"integer","minimum":0,"maximum":4294967295}
+      },
+      "oneOf": [
+        {
+          "required": ["import_id"],
+          "not": {"anyOf":[{"required":["event_id"]},{"required":["revision_digest"]},{"required":["descriptor_digest"]}]}
+        },
+        {"required":["event_id","revision_digest","descriptor_digest","session"],"not":{"required":["import_id"]}}
+      ],
+      "if": {"required":["generation"]},
+      "then": {"required":["session"]}
+    }
+  }
+}

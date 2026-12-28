@@ -25,6 +25,7 @@ import dependency_registry_checker
 import device_adapter_checker
 import frozen_registry_checker
 import knowledge_state_checker
+import media_hydration_profile_checker
 import no_zero_cargo_theater_checker
 import provenance_registry_checker
 import robot_docs_checker
@@ -1314,6 +1315,9 @@ def _check(args: argparse.Namespace, pool: ThreadPoolExecutor | None) -> int:
     if not capability_registry_result.passed:
         for err in capability_registry_result.errors:
             fail(f"[{err.code}] {err.file_path} ({err.target}): {err.message}")
+
+    for error in media_hydration_profile_checker.validate_media_profile(ROOT):
+        fail(error)
 
     knowledge_state_registry_result = knowledge_state_checker.validate_knowledge_state_registry(ROOT)
     if not knowledge_state_registry_result.passed:

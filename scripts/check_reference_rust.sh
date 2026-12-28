@@ -58,6 +58,7 @@ run_hydration() {
   python3 scripts/agent_hydration_profile_checker.py || status=1
   python3 -m unittest discover -s tests -p test_json_instance_validate.py || status=1
   python3 -m unittest discover -s tests -p test_agent_hydration_profile_checker.py || status=1
+  python3 -m unittest discover -s tests -p test_media_hydration_profile_checker.py || status=1
   checked_reference_tests -p fss-core --lib -- contract_basis::hydration_profile_tests:: || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test agent_event_hydration_contract || status=1
   checked_reference_tests -p fss-reference --lib -- deployment_session::evidence_hydration::tests:: || status=1

@@ -336,7 +336,10 @@ impl HydrationError {
             Self::InvalidRequest(_) => crate::error::ERR_CLI_MALFORMED_VALUE,
             Self::AnchorMismatch(_) => "ERR-AGENT-RESNAPSHOT-001",
             Self::NotFound(_) => crate::orient_cmd::ERR_AGENT_EVENT_NOT_FOUND,
-            Self::PrivacyRefused { error_id, .. } => error_id,
+            Self::PrivacyRefused { error_id, .. } => match error_id.as_bytes() {
+                b"ERR-PRIVACY-MASK-UNAVAILABLE" => "ERR-PRIVACY-MASK-001",
+                _ => error_id,
+            },
             Self::EvidenceDeleted(_) => "ERR-EVIDENCE-DELETED-001",
             Self::CodecFailure(_) => "ERR-DECODE-001",
             Self::CustodyFailure(_) | Self::Cancelled => {
@@ -399,6 +402,19 @@ pub(crate) fn build_readonly_cx(
     })
 }
 
+/// Additional transport constraints for one explicitly negotiated read.
+/// There is no grant or consent here. The caller must separately authenticate both.
+#[derive(Clone, Debug)]
+pub(crate) struct ReadPins {
+    pub(crate) route: fss_core::contract_basis::media_hydration::MediaRoute,
+    pub(crate) anchor: Option<fss_core::LedgerAnchor>,
+    pub(crate) privacy_epoch: Option<u64>,
+    pub(crate) mission: Option<fss_core::MissionId>,
+    pub(crate) workspace_revision: Option<u64>,
+    pub(crate) max_reads: usize,
+    pub(crate) max_total_bytes: Option<u64>,
+}
+
 fn read_limits() -> ImmutableRetainedReadLimits {
     ImmutableRetainedReadLimits {
         snapshot: OrientLimits::default(),
@@ -414,25 +430,33 @@ pub(crate) fn open_readonly_source<'a>(
     cx: &'a ReplayCx,
     cancelled: &'a (dyn Fn() -> bool + Sync),
 ) -> Result<ImmutableRetainedSource<'a>, HydrationError> {
-    open_with_reads(root, cx, cancelled, read_limits().metadata_budget())
+    open_with_reads(
+        root,
+        cx,
+        cancelled,
+        read_limits(),
+        read_limits().metadata_budget(),
+    )
 }
 
 fn open_with_reads<'a>(
     root: &Path,
     cx: &'a ReplayCx,
     cancelled: &'a (dyn Fn() -> bool + Sync),
+    limits: ImmutableRetainedReadLimits,
     reads: fss_reference::agent_orient::MetadataReadBudget,
 ) -> Result<ImmutableRetainedSource<'a>, HydrationError> {
     if cancelled() {
         return Err(HydrationError::Cancelled);
     }
-    ImmutableRetainedSource::open_with_metadata_budget(root, read_limits(), cx, cancelled, reads)
-        .map_err(|error| match error {
+    ImmutableRetainedSource::open_with_metadata_budget(root, limits, cx, cancelled, reads).map_err(
+        |error| match error {
             fss_reference::ingest::FileIngestError::CancellationRequested { .. } => {
                 HydrationError::Cancelled
             }
             other => HydrationError::CustodyFailure(format!("retained source refused: {other}")),
-        })
+        },
+    )
 }
 
 /// Validates that a digest is a canonical nonzero SHA-256 digest.
@@ -449,8 +473,8 @@ pub fn execute_extended(
     let cancelled = || control.is_cancelled();
     match request {
         ExtendedHydrationRequest::H2(req) => {
-            let meter = budget::Meter::h2(req.budget_tokens);
-            match h2::hydrate_h2_mode(req, &cancelled, false, &meter) {
+            let meter = budget::Meter::h2(req.budget_tokens).constrained(control.media);
+            match h2::hydrate_h2_mode(req, &cancelled, h2::H2Source::Recorded, &meter) {
                 Ok(answer) => envelope::render_h2_envelope(req, &answer, &meter),
                 Err(error) => envelope::render_refusal_envelope(
                     &req.root,
@@ -464,7 +488,7 @@ pub fn execute_extended(
             }
         }
         ExtendedHydrationRequest::H3(req) => {
-            let meter = budget::Meter::h3(req.budget_tokens);
+            let meter = budget::Meter::h3(req.budget_tokens).constrained(control.media);
             match h3::hydrate_metered(req, &cancelled, &meter) {
                 Ok(answer) => envelope::render_h3_envelope(req, &answer, &meter),
                 Err(error) => envelope::render_refusal_envelope(
@@ -491,8 +515,8 @@ pub fn execute_native_h2(
     control: &crate::RequestControl<'_>,
 ) -> (String, ExitIdentity) {
     let cancelled = || control.is_cancelled();
-    let meter = budget::Meter::h2(request.budget_tokens);
-    match h2::hydrate_h2_mode(request, &cancelled, true, &meter) {
+    let meter = budget::Meter::h2(request.budget_tokens).constrained(control.media);
+    match h2::hydrate_h2_mode(request, &cancelled, h2::H2Source::Native, &meter) {
         Ok(answer) => envelope::render_h2_envelope(request, &answer, &meter),
         Err(error) => envelope::render_refusal_envelope(
             &request.root,

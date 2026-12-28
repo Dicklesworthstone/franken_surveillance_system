@@ -101,6 +101,15 @@ pub fn evidence_anchor(value: &LedgerAnchor) -> String {
     evidence_anchor_with_search(value, None)
 }
 
+/// Hydration interchange carries the privacy epoch inside the anchor so
+/// descriptor, continuation and explicit precondition checks can reproduce it.
+pub(crate) fn exact_anchor(value: &LedgerAnchor) -> String {
+    let mut output = evidence_anchor(value);
+    output.pop();
+    output.push_str(&format!(",\"privacyEpoch\":{}}}", value.privacy_epoch));
+    output
+}
+
 /// `LedgerAnchor` as `fss.evidence_anchor.v1`, optionally binding a schema-valid
 /// `searchGeneration` token (`RC-92`).
 #[must_use]
@@ -1628,7 +1637,18 @@ pub fn response_envelope_with_search(
         ("traceId", string(&value.trace_id)),
         (
             "inputAnchor",
-            evidence_anchor_with_search(&value.input_anchor, search_generation),
+            if fss_core::contract_basis::media_hydration::MediaRoute::for_basis(
+                &value.contract_basis,
+            )
+            .is_some()
+            {
+                if search_generation.is_some() {
+                    return None;
+                }
+                exact_anchor(&value.input_anchor)
+            } else {
+                evidence_anchor_with_search(&value.input_anchor, search_generation)
+            },
         ),
         (
             "outputAnchor",

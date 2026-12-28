@@ -827,13 +827,25 @@ def assert_reviewed_inventory(test: unittest.TestCase, result: dict[str, Any]) -
         "SCHEMA-DOMAIN-AGENT-OPERATIONAL-PROFILE-001",
         "SCHEMA-DOMAIN-AGENT-OPERATIONAL-SCHEMA-CATALOG-001",
     }
-    test.assertEqual(result["digestDomainCount"], 1580)
+    # RC-203 selects separate recorded, native analytic and consent-gated visual reads.
+    # The two domain declarations leave the entire operational inventory intact.
+    media = {
+        "SCHEMA-DOMAIN-AGENT-MEDIA-HYDRATION-PROFILE-001",
+        "SCHEMA-DOMAIN-AGENT-MEDIA-HYDRATION-CATALOG-001",
+    }
+    historical_domains = [d for d in result["digestDomains"] if d["stableId"] not in media]
+    test.assertEqual(result["digestDomainCount"], 1582)
+    test.assertEqual(len(historical_domains), 1580)
     test.assertEqual(
-        inventory_digest([d for d in result["digestDomains"] if d["stableId"] not in operational]),
+        inventory_digest(result["digestDomains"]),
+        "5850078c229745e1e693170c3201b657942f7310824d7e096490e90ee5545b4d",
+    )
+    test.assertEqual(
+        inventory_digest([d for d in historical_domains if d["stableId"] not in operational]),
         "4ee46c6b96d5e13898e5f3548e935101c580b07d98ab85caeb5448e2a450592a",
     )
     test.assertEqual(
-        inventory_digest(result["digestDomains"]),
+        inventory_digest(historical_domains),
         "8d6fd000dab37d883777700bb077913e17ac72467d18941ea5ffaf2aaf23073c",
         "review the changed digest declarations before updating the inventory",
     )
@@ -843,15 +855,24 @@ def assert_reviewed_inventory(test: unittest.TestCase, result: dict[str, Any]) -
     )
     # These eleven definitions were added together with their native reader.
     # An unrelated owner cannot disappear behind a matching net count.
-    previous = [row for row in owners if row[3] != "crates/fss-core/src/contract_basis/operations.rs"]
+    test.assertEqual(result["implementedCount"], 94)
+    test.assertEqual(
+        inventory_digest(owners),
+        "fc71bee0864a86e8aee090ecd1d179fe37025145adf3093f4640babe77c668be",
+    )
+    before_media = [row for row in owners if row[3] not in {
+        "crates/fss-core/src/contract_basis/media_hydration.rs",
+        "crates/fss-core/src/contract_basis/media_hydration/response.rs",
+    }]
+    previous = [row for row in before_media if row[3] != "crates/fss-core/src/contract_basis/operations.rs"]
     test.assertEqual(len(previous), 75)
-    test.assertEqual(result["implementedCount"], 86)
+    test.assertEqual(len(before_media), 86)
     test.assertEqual(
         inventory_digest(previous),
         "42405374346db8d908a6fa48abd404fed77705c5f1a0b98b7c79f1369a1c28eb",
     )
     test.assertEqual(
-        inventory_digest(owners),
+        inventory_digest(before_media),
         "2dbe985fa716aa9dbc983747172f022980158dab66b99e18bf21d1bbad5ba7a8",
         "review the changed schema owner mapping (source line numbers are excluded)",
     )
@@ -862,7 +883,10 @@ class TestSchemaConstitution(unittest.TestCase):
         validate = schema_validate.registered_identity_error
         rows = schema_validate.parse_schemas_md(ROOT / "registries/SCHEMAS.md")
         catalogs = [row for row in rows if row["rule"].startswith("Branch catalog")]
-        self.assertEqual(len(catalogs), 2)
+        self.assertCountEqual([row["schema"] for row in catalogs], [
+            "fss.agent_operational_request.v1", "fss.agent_operational_payload.v1",
+            "fss.agent_media_hydration_request.v1", "fss.agent_media_hydration_payload.v1",
+        ])
         for row in catalogs:
             name, rule = row["schema"], row["rule"]
             doc = json.loads((ROOT / row["file"]).read_bytes())

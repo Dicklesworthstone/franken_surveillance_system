@@ -10,7 +10,7 @@ use crate::agent_operation::{
 use crate::json_input::{self, Value};
 use std::collections::BTreeMap;
 
-mod shape;
+pub(super) mod shape;
 #[cfg(test)]
 mod tests;
 

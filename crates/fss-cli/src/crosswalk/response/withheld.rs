@@ -41,6 +41,14 @@ fn original(op: AgentOperation, basis: &ContractBasis, digest: &str) -> Option<C
     {
         return Some(operational);
     }
+    if op == AgentOperation::Query
+        && let Some(original) = super::MediaRoute::ALL
+            .into_iter()
+            .map(super::MediaRoute::basis)
+            .find(|candidate| candidate.basis_digest().to_text() == digest)
+    {
+        return Some(original);
+    }
     let selected = match op {
         AgentOperation::Query => hydration_contract_basis(),
         AgentOperation::Investigate => probe_contract_basis(),

@@ -183,6 +183,27 @@ impl AgentRequestEnvelope {
                 ContractError::InvalidIdentifier,
             ));
         }
+        if let Some(route) =
+            crate::contract_basis::media_hydration::MediaRoute::for_basis(&params.contract_basis)
+            && (params.idempotency_key.is_some()
+                || !route.admits(
+                    view,
+                    params.max_hydration_level,
+                    &params.privacy.allowed_domains,
+                    &params.privacy.redacted_domains,
+                )
+                || !crate::json_input::parse(&params.payload_json).is_ok_and(|payload| {
+                    route.valid_request(&payload)
+                        && payload
+                            .object()
+                            .and_then(|obj| obj.get("session"))
+                            .is_none_or(|s| s.text() == Some(params.session_id.as_str()))
+                }))
+        {
+            return Err(ContractBasisError::Contract(
+                ContractError::InvalidIdentifier,
+            ));
+        }
         if params.target_uris.len() > 256
             || params.taint.sources.len() > 128
             || params.privacy.allowed_domains.len() > 256

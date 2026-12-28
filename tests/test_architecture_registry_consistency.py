@@ -127,9 +127,12 @@ class TestLiveRepoConsistency(unittest.TestCase):
         # RC-95, RC-104 and RC-97 add review, declaration and authoring receipts.
         # RC-182/183 split supervision and policy refusals and unified validation.
         # RC-184 registers the standalone fss-daemon error already on the wire.
-        self.assertEqual(summary["schemas_count"], 272)
+        # RC-203 adds one input selector and one output document for three media profiles.
+        self.assertEqual(summary["schemas_count"], 274)
         rows = parse_markdown_table_rows((ROOT / "registries/SCHEMAS.md").read_text())
         for registry_id, name in [
+            ("SCHEMA-AGENT-MEDIA-HYDRATION-REQUEST-001", "agent_media_hydration_request.v1"),
+            ("SCHEMA-AGENT-MEDIA-HYDRATION-PAYLOAD-001", "agent_media_hydration_payload.v1"),
             ("SCHEMA-DAEMON-ERROR-001", "daemon_error.v1"),
             ("SCHEMA-SITE-DAEMON-DIAGNOSTIC-001", "site_daemon_diagnostic.v1"),
             ("SCHEMA-SITE-POLICY-DIAGNOSTIC-001", "site_policy_diagnostic.v1"),
@@ -1059,6 +1062,19 @@ class TestAgentContractDriftRecords(unittest.TestCase):
             self.assertFalse(is_valid)
             self.assertTrue(any(f.code == ERR_CONTRADICTED_METADATA and f.location.startswith("#/evidenceAnchorProjection/fields/") for f in findings))
 
+    def test_hydration_epoch_cannot_be_taken_from_the_policy_epoch(self) -> None:
+        def mutate(raw) -> None:
+            raw["evidenceAnchorProjection"]["exactHydrationInterchange"]["source"] = "LedgerAnchor.policy_epoch"
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = create_mock_repo(Path(td))
+            self._write_agent_contracts(repo, mutate)
+            valid, findings, _ = validate_consistency(repo)
+            self.assertFalse(valid)
+            self.assertTrue(any(f.code == ERR_CONTRADICTED_METADATA
+                                and f.location == "#/evidenceAnchorProjection/exactHydrationInterchange"
+                                for f in findings))
+
     def test_anchor_projection_checks_each_tuple_and_the_actual_search_route(self) -> None:
         renderer = (ROOT / "crates/fss-cli/src/agent_json.rs").read_text(encoding="utf-8")
         contracts = json.loads((ROOT / "architecture/agent_contracts.json").read_text(encoding="utf-8"))
@@ -1077,6 +1093,12 @@ class TestAgentContractDriftRecords(unittest.TestCase):
             ("searchGeneration", "evidence_anchor_with_search(value, None)", 'evidence_anchor_with_search(value, Some("forced"))'),
             ("searchGeneration", "evidence_anchor_with_search(value, None)", "other_anchor(value)"),
             ("searchGeneration", "optional_string(search_generation)", '"null".to_owned()'),
+            ("searchGeneration", "exact_anchor(&value.input_anchor)", "evidence_anchor(&value.input_anchor)"),
+            ("searchGeneration", "let mut output = evidence_anchor(value);",
+             'let mut output = evidence_anchor_with_search(value, Some("forced"));'),
+            ("searchGeneration", r'\"privacyEpoch\":{}}}", value.privacy_epoch',
+             r'\"privacyEpoch\":{}}}", value.policy_epoch'),
+            ("searchGeneration", "if search_generation.is_some() {", "if false {"),
             ("searchGeneration", "evidence_anchor_with_search(&value.input_anchor, search_generation)",
              "evidence_anchor(&value.input_anchor)"),
             ("searchGeneration", "response_envelope_with_search(value, affordances, None)",

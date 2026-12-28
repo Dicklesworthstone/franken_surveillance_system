@@ -245,7 +245,17 @@ impl H2HydrationAnswer {
     }
 }
 
-/// Executes fail-closed H2 structured analytic hydration.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum H2Source {
+    /// Only the low-level, sessionless typed reader can inspect either producer.
+    FromProducer,
+    Recorded,
+    Native,
+}
+
+/// Executes fail-closed H2 structured analytic hydration. Sessionless callers
+/// can inspect either producer in the typed result. Wire callers must instead
+/// select the producer before opening the evidence owner.
 pub fn hydrate_h2(
     request: &H2HydrationRequest,
     cancelled: &(dyn Fn() -> bool + Sync),
@@ -253,7 +263,11 @@ pub fn hydrate_h2(
     hydrate_h2_mode(
         request,
         cancelled,
-        false,
+        if request.session_id.is_some() || request.expected_descriptor.is_some() {
+            H2Source::Recorded
+        } else {
+            H2Source::FromProducer
+        },
         &super::budget::Meter::h2(request.budget_tokens),
     )
 }
@@ -270,7 +284,7 @@ pub fn hydrate_native_h2(
     hydrate_h2_mode(
         request,
         cancelled,
-        true,
+        H2Source::Native,
         &super::budget::Meter::h2(request.budget_tokens),
     )
 }
@@ -278,9 +292,10 @@ pub fn hydrate_native_h2(
 pub(super) fn hydrate_h2_mode(
     request: &H2HydrationRequest,
     cancelled: &(dyn Fn() -> bool + Sync),
-    native_only: bool,
+    mode: H2Source,
     meter: &super::budget::Meter,
 ) -> Result<H2HydrationAnswer, HydrationError> {
+    let native_only = mode == H2Source::Native;
     if native_only
         && (!matches!(&request.target, HydrationTarget::Event { .. })
             || request.expected_anchor.is_none()
@@ -306,7 +321,13 @@ pub(super) fn hydrate_h2_mode(
         &request.principal,
         &request.capabilities.granted_capabilities,
     )?;
-    let owner = open_with_reads(&request.root, &cx, cancelled, meter.reads.clone())?;
+    let owner = open_with_reads(
+        &request.root,
+        &cx,
+        cancelled,
+        meter.limits(),
+        meter.reads.clone(),
+    )?;
     let snapshot = owner.snapshot();
     let anchor_token = snapshot_anchor_token(snapshot);
     if let Some(expected) = &request.expected_anchor
@@ -320,6 +341,7 @@ pub(super) fn hydrate_h2_mode(
     let descriptor = descriptor::admit(
         &owner,
         DescriptorScope {
+            pins: meter.pins.as_ref(),
             principal: &request.principal,
             target: &request.target,
             expected_descriptor: request.expected_descriptor,
@@ -356,6 +378,16 @@ pub(super) fn hydrate_h2_mode(
             {
                 return Err(HydrationError::EvidenceDeleted(
                     "event revision metadata is covered by a committed deletion".into(),
+                ));
+            }
+            if mode != H2Source::FromProducer
+                && native_only
+                    != fss_reference::retained_source::native::declares_native_event(
+                        &owner, retained,
+                    )
+            {
+                return Err(HydrationError::InvalidRequest(
+                    "the event producer does not match the selected H2 representation".into(),
                 ));
             }
             build_event_h2(&owner, request, retained, &anchor_token, native_only)?

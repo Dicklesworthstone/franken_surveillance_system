@@ -673,10 +673,12 @@
     ],
     "nullRule": "model, calibration, graph, and search generations are null when the answer consumed none (the schema's explicit null form).",
     "exactHydrationInterchange": {
-      "renderer": "crates/fss-cli/src/event_hydration_query_cmd/wire.rs",
+      "renderer": "crates/fss-cli/src/agent_json.rs exact_anchor",
+      "carriers": ["event_hydration_query_cmd/wire.rs", "RequestEnvelopeSpec.inputAnchor", "response_envelope_with_search.inputAnchor"],
+      "envelopeSelector": "MediaRoute::for_basis",
       "additionalField": "privacyEpoch",
       "source": "LedgerAnchor.privacy_epoch",
-      "rule": "The optional evidence_anchor.v1 field is always emitted and required inside hydration descriptor/request/receipt/cursor anchors, so their complete native digests round-trip without guessing privacy state. Existing ordinary presentation remains unchanged."
+      "rule": "Carry the exact privacy epoch inside hydration descriptor, request, receipt and cursor anchors. For the three media profiles also carry it in every supplied input anchor and require agreement with the privacy projection. These reads consume no search generation. Other envelopes retain the ordinary projection."
     }
   },
   "consequenceSeverityScale": {

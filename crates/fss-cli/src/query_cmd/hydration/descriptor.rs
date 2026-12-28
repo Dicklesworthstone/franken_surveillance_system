@@ -19,6 +19,7 @@ use super::{HydrationError, HydrationTarget, is_valid_sha256};
 
 /// Borrowed request scope; caller-provided session identifiers grant no authority.
 pub(super) struct DescriptorScope<'a> {
+    pub(super) pins: Option<&'a super::ReadPins>,
     pub(super) principal: &'a PrincipalId,
     pub(super) target: &'a HydrationTarget,
     pub(super) expected_descriptor: Option<ContentDigest>,
@@ -103,6 +104,25 @@ pub(super) fn admit(
     owner: &ImmutableRetainedSource<'_>,
     scope: DescriptorScope<'_>,
 ) -> Result<DescriptorGuard, HydrationError> {
+    if let Some(pins) = scope.pins {
+        let actual = &owner.snapshot().anchor;
+        if pins.anchor.as_ref().is_some_and(|a| a != actual)
+            || pins
+                .privacy_epoch
+                .is_some_and(|epoch| epoch != actual.privacy_epoch)
+        {
+            return Err(HydrationError::AnchorMismatch(
+                "the requested evidence or privacy epoch moved".into(),
+            ));
+        }
+        if scope.session_id.is_none()
+            && (pins.workspace_revision.is_some() || pins.mission.is_some())
+        {
+            return Err(HydrationError::InvalidRequest(
+                "a workspace or mission precondition requires its retained session".into(),
+            ));
+        }
+    }
     if scope.session_id.is_none() && scope.session_generation.is_some() {
         return Err(HydrationError::InvalidRequest(
             "session_generation requires an existing session_id".into(),
@@ -138,8 +158,30 @@ pub(super) fn admit(
         return Ok(DescriptorGuard { session: None });
     };
     let observed = owner
-        .observe_session_metadata(scope.principal, session_id)
-        .map_err(|_| session_refusal())?;
+        .observe_session_metadata_at_revision(
+            scope.principal,
+            session_id,
+            scope.pins.and_then(|p| p.workspace_revision),
+        )
+        .map_err(|e| match e {
+            fss_reference::deployment_session::DeploymentSessionError::SessionStale(_)
+                if scope.pins.is_some_and(|p| p.workspace_revision.is_some()) =>
+            {
+                HydrationError::AnchorMismatch(
+                    "the retained workspace revision could not be verified".into(),
+                )
+            }
+            _ => session_refusal(),
+        })?;
+    if scope
+        .pins
+        .and_then(|pins| pins.mission.as_ref())
+        .is_some_and(|mission| mission != &observed.session.mission_id)
+    {
+        return Err(HydrationError::CapabilityDenied(
+            "the session is bound to a different mission".into(),
+        ));
+    }
     if scope
         .session_generation
         .is_some_and(|generation| generation != observed.session.symbol_table_generation)

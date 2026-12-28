@@ -37,7 +37,12 @@ pub(super) fn valid_request(operation: &str, data: &Value) -> bool {
     valid_in(REQUEST, super::REQUEST_SCHEMA, operation, data)
 }
 
-fn valid_in(source: &str, identity: &str, schema: &str, data: &Value) -> bool {
+pub(in crate::contract_basis) fn valid_in(
+    source: &str,
+    identity: &str,
+    schema: &str,
+    data: &Value,
+) -> bool {
     let Ok(doc) = json_input::parse(source) else {
         return false;
     };

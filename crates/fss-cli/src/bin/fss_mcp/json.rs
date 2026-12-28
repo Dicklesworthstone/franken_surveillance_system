@@ -2,6 +2,7 @@
 //! Bounded JSON decoding for the local MCP wire boundary, not a durable format.
 //! Unknown values are validated, not interpreted. Duplicate decoded keys are rejected.
 
+use fss_core::json_input::Value as Input;
 use std::collections::BTreeMap;
 
 pub(super) const MAX_FRAME_BYTES: usize = 64 * 1024;
@@ -34,6 +35,25 @@ impl Value {
             _ => None,
         }
     }
+}
+
+fn input_value(value: &Value) -> Input {
+    match value {
+        Value::Null => Input::Null,
+        Value::Boolean(b) => Input::Bool(*b),
+        Value::Text(text) => Input::Text(text.clone()),
+        Value::Number(n) => Input::Number(n.clone()),
+        Value::Array(items) => Input::Array(items.iter().map(input_value).collect()),
+        Value::Object(fields) => Input::Object(input_fields(fields)),
+    }
+}
+
+/// Transport decoding has already enforced duplicate keys and input bounds.
+pub(super) fn input_fields(fields: &BTreeMap<String, Value>) -> BTreeMap<String, Input> {
+    fields
+        .iter()
+        .map(|(k, v)| (k.clone(), input_value(v)))
+        .collect()
 }
 
 pub(super) fn parse(text: &str) -> Result<Value, ()> {

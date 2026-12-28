@@ -205,6 +205,13 @@ privacy projection's `policyGenerationId` (`privacy-epoch:<n>`).
 `evidence_anchor` passes `None` to `evidence_anchor_with_search`. When an answer uses
 the search index, `response_envelope_with_search` forwards the supplied generation
 to `inputAnchor.searchGeneration`. The output anchor still uses the ordinary renderer.
+
+`agent_json::exact_anchor` adds the committed `privacyEpoch` to the ordinary anchor
+for hydration descriptors, requests, receipts and cursors. The three
+[media profiles](../architecture/agent_media_hydration_profile.v1.json) also use
+this form for input anchors on the universal request and its media reply.
+The epoch must match the requested privacy projection. A media response
+with a consumed search generation is invalid.
 The generation describes the index used for that read. It does not establish that
 the index was current or complete.
 

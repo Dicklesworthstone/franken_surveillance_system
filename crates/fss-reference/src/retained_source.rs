@@ -544,6 +544,17 @@ impl<'a> ImmutableRetainedSource<'a> {
         principal: &fss_core::PrincipalId,
         session_id: &fss_core::SessionId,
     ) -> Result<RetainedSessionObservation, crate::deployment_session::DeploymentSessionError> {
+        self.observe_session_metadata_at_revision(principal, session_id, None)
+    }
+
+    /// Apply an optional workspace precondition under the same retained lock
+    /// and cumulative I/O budget that supplies the session and workspace digest.
+    pub fn observe_session_metadata_at_revision(
+        &self,
+        principal: &fss_core::PrincipalId,
+        session_id: &fss_core::SessionId,
+        expected_revision: Option<u64>,
+    ) -> Result<RetainedSessionObservation, crate::deployment_session::DeploymentSessionError> {
         use crate::deployment_session::{DeploymentSessionError, SessionTimeError};
         if self.cx.checkpoint(STAGE).is_err() {
             self.budget.fail();
@@ -555,7 +566,10 @@ impl<'a> ImmutableRetainedSource<'a> {
             )
         })?;
         let observed = crate::deployment_session::orient::observe_session_metadata(
-            self, principal, session_id,
+            self,
+            principal,
+            session_id,
+            expected_revision,
         );
         if observed.is_err() {
             self.budget.fail();

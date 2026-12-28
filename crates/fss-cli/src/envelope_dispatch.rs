@@ -37,6 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use fss_core::contract_basis::media_hydration::MediaRoute;
 use fss_core::contract_basis::operations::{
     self, is_operational_contract_basis, operational_contract_basis,
 };
@@ -138,6 +139,7 @@ const DISPATCH_RECEIPT_HASH_TAG: &str = "envelope-dispatch-receipt-v1";
 const DISPATCH_REFUSAL_HASH_TAG: &str = "envelope-dispatch-refusal-v1";
 
 pub(crate) mod after_dispatch;
+mod media_hydration;
 
 /// Keys that request payloads may NEVER supply because deployment scope and authority are
 /// launcher-owned.
@@ -267,7 +269,9 @@ pub struct RequestEnvelopeSpec {
 
 impl RequestEnvelopeSpec {
     /// Builds a request for the reference profile or, only for a registered
-    /// operational selector, the corresponding operational projection.
+    /// operational or media selector, the corresponding explicit projection.
+    /// For media the initial policy generation is pinned. Supply the current
+    /// privacy epoch from orientation if the site has advanced.
     /// Requested capabilities never change the launcher's grant set.
     #[must_use]
     pub fn for_operation(
@@ -281,8 +285,9 @@ impl RequestEnvelopeSpec {
         let mut idempotency_key = operation
             .effectful()
             .then(|| format!("idem:{}:default", operation.name()));
-        let selected = operations::schemas(operation).and_then(|_| {
-            let value = fss_core::json_input::parse(&payload_json).ok()?;
+        let parsed = operations::schemas(operation)
+            .and_then(|_| fss_core::json_input::parse(&payload_json).ok());
+        let selected = parsed.as_ref().and_then(|value| {
             let payload = value.object()?;
             let grants = operations::requested_grants(operation, payload)?;
             if operation == AgentOperation::Commit {
@@ -307,7 +312,7 @@ impl RequestEnvelopeSpec {
         let schema = operation
             .request_payload_schema_for_basis(&contract_basis)
             .unwrap_or_else(|| operation.request_payload_schema());
-        Self {
+        let mut spec = Self {
             contract_basis,
             operation,
             request_id: request_id.into(),
@@ -339,16 +344,25 @@ impl RequestEnvelopeSpec {
                 sources: Vec::new(),
             },
             created_at_ns: 1_700_000_000_000_000_000,
+        };
+        if let Some(selector) = parsed.as_ref()
+            && operation == AgentOperation::Query
+        {
+            media_hydration::select(&mut spec, selector);
         }
+        spec
     }
 
     /// Renders this specification as canonical `fss.agent_request_envelope.v1` JSON.
     #[must_use]
     pub fn to_json(&self) -> String {
-        let input_anchor = self
-            .input_anchor
-            .as_ref()
-            .map_or_else(|| "null".to_owned(), agent_json::evidence_anchor);
+        let input_anchor = match self.input_anchor.as_ref() {
+            Some(anchor) if MediaRoute::for_basis(&self.contract_basis).is_some() => {
+                agent_json::exact_anchor(anchor)
+            }
+            Some(anchor) => agent_json::evidence_anchor(anchor),
+            None => "null".to_owned(),
+        };
         let expected_workspace_revision = self
             .expected_workspace_revision
             .map_or_else(|| "null".to_owned(), |r| r.to_string());
@@ -562,6 +576,7 @@ struct RefusalSpec {
 /// Parsed and registry-validated `AgentRequestEnvelope` ready to compile into [`FssCommand`].
 #[derive(Clone, Debug)]
 struct ValidatedRequest {
+    media: Option<crate::query_cmd::hydration::ReadPins>,
     effective_basis: ContractBasis,
     idempotency_key: Option<String>,
     operation: AgentOperation,
@@ -937,6 +952,27 @@ pub fn dispatch_envelope_json_with_control(
     raw_request_json: &str,
     control: &RequestControl<'_>,
 ) -> DispatchOutcome {
+    dispatch_from_launcher(authority, raw_request_json, control, false)
+}
+
+/// Dispatch on a launcher that explicitly permits visual hydration.
+/// H3 still requires its own exact capability and current owner admission.
+/// Never derive this choice from request fields or session state.
+#[must_use]
+pub fn dispatch_envelope_json_with_visual_hydration(
+    authority: &DispatchAuthority,
+    raw_request_json: &str,
+    control: &RequestControl<'_>,
+) -> DispatchOutcome {
+    dispatch_from_launcher(authority, raw_request_json, control, true)
+}
+
+fn dispatch_from_launcher(
+    authority: &DispatchAuthority,
+    raw_request_json: &str,
+    control: &RequestControl<'_>,
+    visual_consent: bool,
+) -> DispatchOutcome {
     let raw_digest = ContentDigest::sha256(raw_request_json.as_bytes());
 
     if control.is_cancelled() {
@@ -1008,7 +1044,13 @@ pub fn dispatch_envelope_json_with_control(
     // Explicit zero selects the server default. Missing, malformed or
     // ambiguous budget data admits no transmission at all.
     let limit = declared.map_or(0, |bytes| after_dispatch::response_limit(authority, bytes));
-    let mut outcome = match validate_document(authority, raw_request_json, raw_digest, document) {
+    let mut outcome = match validate_document(
+        authority,
+        raw_request_json,
+        raw_digest,
+        document,
+        visual_consent,
+    ) {
         Ok(request) => dispatch_validated(authority, request, control, limit),
         Err(refusal) => build_refusal_outcome(authority, *refusal),
     };
@@ -1048,7 +1090,10 @@ fn dispatch_validated(
     }
 
     // Check pinned inputAnchor freshness against the live deployment head BEFORE executing.
-    if let Some(ref pinned_anchor) = validated.input_anchor {
+    // A media owner compares the pin inside its single metered, immutable read.
+    if validated.media.is_none()
+        && let Some(ref pinned_anchor) = validated.input_anchor
+    {
         match read_deployment(&authority.root, &OrientLimits::default()) {
             Ok(snapshot) => {
                 if refuse_stale_anchor(pinned_anchor, &snapshot.anchor).is_err() {
@@ -1126,7 +1171,9 @@ fn dispatch_validated(
     if let Some(refusal) = after_dispatch::preflight(&validated, &command, limit) {
         return build_refusal_outcome(authority, refusal);
     }
-    let native = execute_live_fss_with_control(command, &control.requiring(workspace));
+    let mut bounded = control.requiring(workspace);
+    bounded.media = validated.media.as_ref();
+    let native = execute_live_fss_with_control(command, &bounded);
     // The receipt poll is admitted only after verifying the initial snapshot.
     // Match the exact local cancellation diagnostic and its exit. A later
     // cancellation cannot overwrite a completed answer or its receipt.
@@ -1251,7 +1298,7 @@ fn verify_workspace_and_decision_preconditions(
     let need_rev = validated.expected_workspace_revision.is_some();
     let need_pre_fp =
         validated.expected_decision_fingerprint.is_some() && !is_readonly_operation(validated);
-    if !need_rev && !need_pre_fp {
+    if validated.media.is_some() || (!need_rev && !need_pre_fp) {
         return Ok(None);
     }
 
@@ -1681,6 +1728,7 @@ fn parse_and_validate_request(
         raw_request_json,
         raw_digest,
         parse_mcp_reply(raw_request_json.trim()),
+        false,
     )
 }
 
@@ -1689,6 +1737,7 @@ fn validate_document(
     raw_request_json: &str,
     raw_digest: ContentDigest,
     document: Result<Value, fss_core::json_input::JsonError>,
+    visual_consent: bool,
 ) -> Result<ValidatedRequest, Box<RefusalSpec>> {
     let proto_err = |op: AgentOperation,
                      req_id: String,
@@ -1890,6 +1939,8 @@ fn validate_document(
     let expected_basis = if authority.server_basis == reference_contract_basis()
         && ((operation == AgentOperation::Investigate && is_probe_contract_basis(&client_basis))
             || (operation == AgentOperation::Query && is_hydration_contract_basis(&client_basis))
+            || (operation == AgentOperation::Query
+                && MediaRoute::for_basis(&client_basis).is_some())
             || (operations::schemas(operation).is_some()
                 && is_operational_contract_basis(&client_basis)))
     {
@@ -2235,19 +2286,22 @@ fn validate_document(
     // Preserve the owner's existing error identity for a missing target
     // prerequisite (e.g. hold inspection). Reject it at the launcher ceiling,
     // before opening the site. Unrelated or expanded requests remain auth errors.
+    let media_route = MediaRoute::for_basis(&effective_basis);
     let target_grants = is_operational_contract_basis(&effective_basis)
         .then(|| {
             root.get("payload")
                 .and_then(Value::object)
                 .and_then(|args| operations::requested_grants(operation, args))
         })
-        .flatten();
+        .flatten()
+        .or_else(|| media_route.map(media_hydration::grant_names));
     for req_cap in &requested_capabilities {
         if !authority.granted_capabilities.contains(req_cap) {
             let required_target_grant = target_grants.as_ref().is_some_and(|grants| {
                 grants.len() == requested_capabilities.len()
                     && grants.iter().all(|g| requested_capabilities.contains(g))
-                    && grants.iter().skip(1).any(|grant| grant == req_cap)
+                    && (media_route.is_some()
+                        || grants.iter().skip(1).any(|grant| grant == req_cap))
             });
             return Err(Box::new(RefusalSpec {
                 operation,
@@ -2482,6 +2536,76 @@ fn validate_document(
         }
     }
 
+    let is_media = operation == AgentOperation::Query
+        && payload_obj.get("target").and_then(Value::text) == Some("evidence-hydration")
+        && matches!(
+            payload_obj.get("level").and_then(Value::text),
+            Some("H2" | "H3")
+        );
+    if is_media != media_route.is_some() {
+        return Err(proto_err(
+            operation,
+            request_id,
+            payload_schema,
+            "Media selector and contract basis disagree.".to_owned(),
+            "Choose the exact H2 or H3 contract for this representation.",
+        ));
+    }
+    let media = if let Some(route) = media_route {
+        let denial = |error: &'static str, message: &str| {
+            let mut issue = proto_err(
+                operation,
+                request_id.clone(),
+                payload_schema.clone(),
+                message.to_owned(),
+                "Rebuild the read with the registered selector, current permissions and sufficient budget.",
+            );
+            issue.error_id = error;
+            if error == ERR_AUTH_DENIED
+                || error == crate::query_cmd::ops_targets::ERR_CAPABILITY_DENIED
+            {
+                issue.completeness = Completeness::Unauthorized;
+                issue.recovery_class = "operator_action_required";
+            }
+            issue
+        };
+        if let Some(anchor) = &input_anchor
+            && fss_core::json_input::parse(&agent_json::exact_anchor(anchor))
+                .ok()
+                .as_ref()
+                != root.get("inputAnchor")
+        {
+            return Err(denial(
+                ERR_AGENT_PROTOCOL,
+                "Supply the exact deployment anchor including its privacy epoch.",
+            ));
+        }
+        if idempotency_key.is_some() || continuation.is_some() || !target_uris.is_empty() {
+            return Err(denial(
+                ERR_AGENT_PROTOCOL,
+                "Media hydration accepts no effect key, continuation or additional targets.",
+            ));
+        }
+        Some(
+            media_hydration::Admission {
+                route,
+                visual_consent,
+                payload: payload_val,
+                view,
+                level: max_hydration_level,
+                session: session_id.as_ref(),
+                mission: mission_id.as_ref(),
+                workspace_revision: expected_workspace_revision,
+                anchor: input_anchor.as_ref(),
+                privacy: &privacy,
+                budget: &budget,
+            }
+            .validate()
+            .map_err(|(code, why)| denial(code, why))?,
+        )
+    } else {
+        None
+    };
     let contract = operational_query_contract(operation, &payload_obj);
     let selected = operations::selected_schema(operation, &payload_obj);
     if contract.as_ref().map(|item| item.payload_schema) != selected
@@ -2674,6 +2798,7 @@ fn validate_document(
     };
 
     Ok(ValidatedRequest {
+        media,
         effective_basis,
         idempotency_key,
         operation,
@@ -3327,6 +3452,10 @@ where
 {
     let args = &req.payload_obj;
     let target = args.get("target").and_then(Value::text).unwrap_or("events");
+
+    if let Some(pins) = &req.media {
+        return media_hydration::compile(authority, req, pins).map_err(bad_payload);
+    }
 
     // Operational read targets (`cameras`, `graph`, `fusion`, `holds`, `privacy-masks`).
     if matches!(
@@ -4396,6 +4525,7 @@ fn build_dispatch_issue(
     let basis = if observed.is_some()
         || is_operational_contract_basis(&authority.server_basis)
         || is_hydration_contract_basis(&authority.server_basis)
+        || MediaRoute::for_basis(&authority.server_basis).is_some()
     {
         reference_contract_basis()
     } else {

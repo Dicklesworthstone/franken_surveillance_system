@@ -241,7 +241,13 @@ pub(super) fn hydrate_metered(
         &request.principal,
         &request.capabilities.granted_capabilities,
     )?;
-    let owner = open_with_reads(&request.root, &cx, cancelled, meter.reads.clone())?;
+    let owner = open_with_reads(
+        &request.root,
+        &cx,
+        cancelled,
+        meter.limits(),
+        meter.reads.clone(),
+    )?;
     let snapshot = owner.snapshot();
     let anchor_token = snapshot_anchor_token(snapshot);
     if let Some(expected) = &request.expected_anchor
@@ -255,6 +261,7 @@ pub(super) fn hydrate_metered(
     let descriptor = descriptor::admit(
         &owner,
         DescriptorScope {
+            pins: meter.pins.as_ref(),
             principal: &request.principal,
             target: &request.target,
             expected_descriptor: request.expected_descriptor,
@@ -599,6 +606,14 @@ pub(super) fn hydrate_metered(
             frame_count: frames.len(),
         },
     )?;
+    let mask_notice = if frames
+        .iter()
+        .any(|f| f.receipt.privacy_mask_policy_digest.is_none())
+    {
+        fss_core::contract_basis::media_hydration::NO_MASK_NOTICE
+    } else {
+        "The active sensor mask was applied before cropping, downscaling and JPEG encoding."
+    };
     let mut answer = H3HydrationAnswer {
         anchor: snapshot.anchor.clone(),
         anchor_token,
@@ -611,10 +626,8 @@ pub(super) fn hydrate_metered(
         budget: placeholder_budget,
         proof_pointers,
         warnings: vec![
-            "H3 visual derivatives are privacy-masked BEFORE cropping, downscaling, and lossy baseline JPEG encoding."
-                .to_owned(),
-            "Unmasked pixel access is permanently refused; visual derivatives grant no identity or effect authority."
-                .to_owned(),
+            mask_notice.to_owned(),
+            "This visual derivative confers no identity or effect authority.".to_owned(),
         ],
     };
 

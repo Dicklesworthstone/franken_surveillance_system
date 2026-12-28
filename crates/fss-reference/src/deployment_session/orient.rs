@@ -359,6 +359,7 @@ pub(crate) fn observe_session_metadata(
     source: &ImmutableRetainedSource<'_>,
     principal: &PrincipalId,
     session_id: &SessionId,
+    expected_revision: Option<u64>,
 ) -> Result<crate::retained_source::RetainedSessionObservation, DeploymentSessionError> {
     let budget = source.metadata_budget();
     let cancelled = &|| source.context_cancelled();
@@ -379,6 +380,13 @@ pub(crate) fn observe_session_metadata(
             if read.head.ledger_tail_uncommitted || read.head.effect_tail_uncommitted {
                 return Err(DeploymentSessionError::StoreInvalid(
                     "hydration session metadata has an uncommitted authority or effect tail".into(),
+                ));
+            }
+            if expected_revision
+                .is_some_and(|expected| expected != read.revision.capsule().revision)
+            {
+                return Err(DeploymentSessionError::SessionStale(
+                    "retained workspace revision changed".to_owned(),
                 ));
             }
             // Descriptor compilation needs the complete canonical basis, not unrelated

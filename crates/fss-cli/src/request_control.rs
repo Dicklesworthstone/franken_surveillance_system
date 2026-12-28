@@ -13,6 +13,7 @@ use fss_reference::deployment_session::orient::WorkspacePrecondition;
 pub struct RequestControl<'a> {
     cancelled: &'a (dyn Fn() -> bool + Sync),
     pub(crate) workspace: Option<WorkspacePrecondition>,
+    pub(crate) media: Option<&'a crate::query_cmd::hydration::ReadPins>,
 }
 
 impl<'a> RequestControl<'a> {
@@ -22,6 +23,7 @@ impl<'a> RequestControl<'a> {
         Self {
             cancelled,
             workspace: None,
+            media: None,
         }
     }
 

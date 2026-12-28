@@ -540,23 +540,31 @@ impl AgentResponseEnvelope {
     }
 
     fn validate_operational_profile(&self) -> Result<(), ContractError> {
-        if !operations::is_operational_contract_basis(&self.contract_basis) {
-            if operations::OperationalReply::PAYLOADS
-                .iter()
-                .any(|(_, schemas)| schemas.contains(&self.payload_schema.as_str()))
+        use crate::contract_basis::media_hydration::MediaRoute;
+        let media = MediaRoute::for_basis(&self.contract_basis);
+        if media.is_none() && !operations::is_operational_contract_basis(&self.contract_basis) {
+            if MediaRoute::for_payload(&self.payload_schema).is_some()
+                || operations::OperationalReply::PAYLOADS
+                    .iter()
+                    .any(|(_, schemas)| schemas.contains(&self.payload_schema.as_str()))
             {
                 return Err(ContractError::InvalidIdentifier);
             }
             return Ok(());
         }
-        if self.payload_json.len() > 256 * 1024
+        if self.payload_json.len() > media.map_or(256 * 1024, MediaRoute::max_bytes)
             || ContentDigest::sha256(self.payload_json.as_bytes()) != self.payload_digest
             || self.effective_capabilities.len() > 2
             || self.proof_pointers.len() > 4096
         {
             return Err(ContractError::InvalidIdentifier);
         }
-        let payload = parse(&self.payload_json).map_err(|_| ContractError::InvalidIdentifier)?;
+        let payload = if media.is_some() {
+            crate::json_input::parse_mcp_reply(&self.payload_json)
+        } else {
+            parse(&self.payload_json)
+        }
+        .map_err(|_| ContractError::InvalidIdentifier)?;
         let privacy = parse(&self.effective_privacy_projection_json)
             .map_err(|_| ContractError::InvalidIdentifier)?;
         let grants = self
@@ -587,7 +595,23 @@ impl AgentResponseEnvelope {
             grants: &grants,
             key: self.idempotency_key.as_deref(),
         };
-        if !answer.valid() {
+        let valid = match media {
+            Some(route) => route.valid_reply(
+                &answer,
+                &crate::contract_basis::media_hydration::MediaIdentity {
+                    view: self.effective_view,
+                    anchor: &self.input_anchor,
+                    fingerprint: &self.decision_fingerprint.to_text(),
+                    principal: &self.principal_id,
+                    refusal_reason: match self.warnings.as_slice() {
+                        [reason] => Some(reason.as_str()),
+                        _ => None,
+                    },
+                },
+            ),
+            None => answer.valid(),
+        };
+        if !valid {
             return Err(ContractError::InvalidIdentifier);
         }
         Ok(())
