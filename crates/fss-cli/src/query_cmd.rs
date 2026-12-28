@@ -92,6 +92,7 @@ pub fn parse_query_args(tokens: &[ArgToken]) -> Result<QueryArgs, CliError> {
             "--root",
             "--principal",
             "--event-id",
+            "--evidence-sensor",
             "--kind",
             "--zone",
             "--state",
@@ -117,6 +118,18 @@ pub fn parse_query_args(tokens: &[ArgToken]) -> Result<QueryArgs, CliError> {
         .map(|(_, value, index)| {
             EventId::parse(value.clone())
                 .map_err(|_| malformed("--event-id", value, "invalid event identity", *index))
+        })
+        .transpose()?;
+    let evidence_sensor = take(&values, "--evidence-sensor")
+        .map(|(_, value, index)| {
+            fss_core::SensorId::parse(value.clone()).map_err(|_| {
+                malformed(
+                    "--evidence-sensor",
+                    "[redacted]",
+                    "invalid sensor identity",
+                    *index,
+                )
+            })
         })
         .transpose()?;
     let kind = take(&values, "--kind")
@@ -168,6 +181,7 @@ pub fn parse_query_args(tokens: &[ArgToken]) -> Result<QueryArgs, CliError> {
     let request = EventQueryRequest {
         filter: EventQueryFilter {
             event_id,
+            evidence_sensor,
             kind,
             state,
             zone: take(&values, "--zone").map(|(_, value, _)| value.clone()),
@@ -618,7 +632,7 @@ fn parse_ops_query_args(target: &'static str, tokens: &[ArgToken]) -> Result<Que
 impl QueryArgs {
     /// Carry the same typed owner through command dispatch for queries,
     /// probes, previews and commits. Never reinterpret it as an event read.
-    pub(crate) fn operational(
+    pub fn operational(
         root: PathBuf,
         principal: fss_core::PrincipalId,
         dispatch: ops_targets::OpsDispatch,
@@ -627,14 +641,7 @@ impl QueryArgs {
             root,
             at: None,
             request: EventQueryRequest {
-                filter: EventQueryFilter {
-                    event_id: None,
-                    kind: None,
-                    state: None,
-                    zone: None,
-                    from_ns: None,
-                    through_ns: None,
-                },
+                filter: EventQueryFilter::default(),
                 principal,
                 max_entries: DEFAULT_QUERY_ENTRIES,
                 expected_anchor: None,

@@ -30,6 +30,8 @@ fn exact_predicates_are_native_and_conjunctive() -> TestResult {
     let parsed = parse(&[
         "--event-id",
         "event:query:1",
+        "--evidence-sensor",
+        "sensor:door",
         "--kind",
         "unknown_presence",
         "--state",
@@ -50,6 +52,25 @@ fn exact_predicates_are_native_and_conjunctive() -> TestResult {
         Some("event:query:1")
     );
     assert_eq!(parsed.request.filter.kind, Some(EventKind::UnknownPresence));
+    assert_eq!(
+        parsed
+            .request
+            .filter
+            .evidence_sensor
+            .as_ref()
+            .map(fss_core::SensorId::as_str),
+        Some("sensor:door")
+    );
+    assert!(
+        parse(&[
+            "--evidence-sensor",
+            "sensor:door",
+            "--evidence-sensor",
+            "sensor:other"
+        ])
+        .is_err()
+    );
+    assert!(parse(&["--evidence-sensor", "bad id"]).is_err());
     assert_eq!(parsed.request.filter.state, Some(EventState::Indeterminate));
     assert_eq!(parsed.request.filter.zone.as_deref(), Some("door"));
     assert_eq!(parsed.request.filter.from_ns, Some(-10));
@@ -231,6 +252,7 @@ fn cancelled_query_identity_keeps_filters_page_and_history_preconditions() -> Te
     assert_eq!(original.1, ExitIdentity::AGENT_REFUSED);
     for extra in [
         vec!["--zone", "door"],
+        vec!["--evidence-sensor", "sensor:door"],
         vec!["--max-entries", "1"],
         vec!["--from-ns", "1"],
         vec!["--through-ns", "2"],

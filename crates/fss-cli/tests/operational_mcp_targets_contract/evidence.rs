@@ -16,26 +16,19 @@ use fss_cli::{
 use fss_core::contract_basis::operations::operational_contract_basis;
 use fss_core::json_input::{Value, parse};
 use fss_core::{AgentOperation as Op, ContentDigest, PrincipalId, SessionId};
-use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
 
-fn installed() -> Option<PathBuf> {
-    std::env::var_os("FSS_OPERATIONAL_PACKAGE").map(PathBuf::from)
-}
+#[path = "../support/operational_package.rs"]
+mod operational_package;
+use operational_package::{command, installed};
 
 pub(super) fn mcp() -> Command {
-    Command::new(installed().map_or_else(
-        || PathBuf::from(env!("CARGO_BIN_EXE_fss-mcp")),
-        |dir| dir.join("fss-mcp"),
-    ))
+    command("fss-mcp")
 }
 
 pub(super) fn cli() -> Command {
-    Command::new(installed().map_or_else(
-        || PathBuf::from(env!("CARGO_BIN_EXE_fss")),
-        |dir| dir.join("fss"),
-    ))
+    command("fss")
 }
 
 pub(super) fn sample(

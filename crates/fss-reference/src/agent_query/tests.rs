@@ -220,6 +220,62 @@ fn filters_are_conjunctive_exact_and_closed_interval_overlap() -> TestResult {
 }
 
 #[test]
+fn evidence_sensor_requires_both_digests_on_one_edge_and_binds_the_cursor() -> TestResult {
+    let (_directory, mut snapshot) = fixture("evidence-sensor", 4)?;
+    let sensor = fss_core::SensorId::parse("sensor:front")?;
+    let identity = ContentDigest::sha256(sensor.as_str().as_bytes());
+    let other = ContentDigest::sha256(b"sensor:back");
+    for (index, row) in snapshot.events.iter_mut().enumerate() {
+        let edge = |n: u8, id: Option<ContentDigest>, has_capsule: bool| EventEvidence {
+            digest: ContentDigest::sha256(&[n]),
+            class: EvidenceClass::Derived,
+            failure_domain: "sensor:front".into(),
+            supports: false,
+            relation: EvidenceEdgeRelation::DerivedFrom,
+            identity_digest: id,
+            capsule_digest: has_capsule.then_some(ContentDigest::sha256(b"source")),
+        };
+        row.event.evidence = match index {
+            0 | 1 => vec![edge(0, Some(identity), true)],
+            2 => vec![edge(0, Some(identity), false), edge(1, Some(other), true)],
+            _ => vec![edge(0, None, true)],
+        };
+        row.event.verify()?;
+        row.revision_digest = row.event.canonical_digest(EventHypothesis::SCHEMA);
+        row.revisions = vec![row.event.clone()];
+    }
+
+    let mut page = request(1)?;
+    let legacy = query_deployment(&snapshot, &page)?;
+    assert_eq!(legacy.matched_events, 4);
+    let mut encoder = CanonicalEncoder::new();
+    page.filter.encode_canonical(&mut encoder);
+    assert_eq!(encoder.finish(), [0; 6]);
+    page.filter.evidence_sensor = Some(sensor);
+    let first = query_deployment(&snapshot, &page)?;
+    assert_eq!(first.matched_events, 2);
+    assert_ne!(first.request_digest, legacy.request_digest);
+    assert_ne!(first.selection_witness, legacy.selection_witness);
+    assert!(first.filter.matches(&snapshot.events[0].event));
+    assert!(!first.filter.matches(&snapshot.events[2].event));
+    page.continuation = Some(next(&legacy)?);
+    assert!(query_deployment(&snapshot, &page).is_err());
+    page.continuation = Some(next(&first)?);
+    let second = query_deployment(&snapshot, &page)?;
+    assert_eq!(
+        second.events[0].event.event_id,
+        snapshot.events[1].event.event_id
+    );
+    page.filter.evidence_sensor = Some(fss_core::SensorId::parse("sensor:back")?);
+    assert!(query_deployment(&snapshot, &page).is_err());
+    page.continuation = None;
+    assert_eq!(query_deployment(&snapshot, &page)?.matched_events, 1);
+    page.filter.zone = Some("absent".to_owned());
+    assert_eq!(query_deployment(&snapshot, &page)?.matched_events, 0);
+    Ok(())
+}
+
+#[test]
 fn filter_time_comparisons_do_not_overflow_at_i128_extremes() -> TestResult {
     let mut row = record(0)?;
     row.event.interval = CaptureInterval::new(TimestampNs(i128::MIN), TimestampNs(i128::MAX))?;

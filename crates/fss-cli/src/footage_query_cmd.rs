@@ -118,6 +118,7 @@ pub(crate) fn parse_query_command(tokens: &[ArgToken]) -> Result<FssCommand, Cli
             "--root",
             "--principal",
             "--event-id",
+            "--evidence-sensor",
             "--kind",
             "--zone",
             "--state",

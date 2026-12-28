@@ -24,7 +24,6 @@ use fss_cli::query_cmd::ops_targets::holds_masks::{HoldsQueryRequest, PrivacyMas
 use fss_cli::query_cmd::ops_targets::intents::{OpsIntentKind, OpsIntentRequest};
 use fss_core::{ContentDigest, DigestAlgorithm, EventId, PrincipalId, SensorId, SessionId};
 use fss_ipc::BoundedControlOp;
-use fss_reference::agent_query::{DEFAULT_QUERY_ENTRIES, EventQueryFilter, EventQueryRequest};
 
 use super::json::Value;
 
@@ -226,25 +225,7 @@ pub(super) fn control_command(
 }
 
 fn wrap_dispatch(root: PathBuf, principal: PrincipalId, dispatch: OpsDispatch) -> FssCommand {
-    FssCommand::Query(QueryArgs {
-        root,
-        at: None,
-        request: EventQueryRequest {
-            filter: EventQueryFilter {
-                event_id: None,
-                kind: None,
-                state: None,
-                zone: None,
-                from_ns: None,
-                through_ns: None,
-            },
-            principal,
-            max_entries: DEFAULT_QUERY_ENTRIES,
-            expected_anchor: None,
-            continuation: None,
-        },
-        ops: Some(dispatch),
-    })
+    FssCommand::Query(QueryArgs::operational(root, principal, dispatch))
 }
 
 fn parse_fusion_query(

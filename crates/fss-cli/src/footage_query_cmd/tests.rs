@@ -68,6 +68,7 @@ fn footage_grammar_refuses_wrong_targets_cross_target_options_and_ambiguous_numb
         vec!["--target", "footage", "--target", "events"],
         vec!["--target", "footage", "--target=footage"],
         vec!["--target", "footage", "--event-id", "event:1"],
+        vec!["--target", "footage", "--evidence-sensor", "sensor:1"],
         vec!["--target", "footage", "--kind", "unknown_presence"],
         vec!["--target", "footage", "--state", "hypothesized"],
         vec!["--target", "footage", "--zone", "door"],

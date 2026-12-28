@@ -554,6 +554,9 @@ pub struct CompilationReceipt {
 /// Full output of [`compile_natural_language_request`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompilationResult {
+    /// Principal whose projections were used during resolution. The live
+    /// launcher supplies its own principal and rechecks all grants.
+    pub principal_id: PrincipalId,
     /// Explicit compilation disposition.
     pub disposition: CompilationDisposition,
     /// Registered error identity when non-`Selected` (`ERR-AGENT-AMBIGUOUS-001`,
@@ -576,6 +579,9 @@ pub struct CompilationResult {
     pub interpretations: Vec<CompiledInterpretation>,
     /// Selected interpretation ID when resolved.
     pub selected_interpretation_id: Option<String>,
+    /// Projected kinds for resolved symbols. IDs are opaque, including
+    /// local zone names that have no type prefix.
+    pub symbol_kinds: BTreeMap<String, SymbolKind>,
     /// Resolved registered `fss://` resource URIs with exact source spans.
     pub resolved_uris: Vec<ResolvedResourceUri>,
     /// Optional extracted temporal window text (`timeDomain`).
@@ -617,16 +623,143 @@ impl CompilationResult {
         false
     }
 
-    /// Returns the selected [`CompiledInterpretation`] when `disposition == Selected`.
+    /// Returns the selected read only while its public fields agree with the
+    /// canonical plan and compilation receipt. This checks consistency, not
+    /// current authorization. The live owner still has to admit the request.
     #[must_use]
     pub fn selected_compiled(&self) -> Option<&CompiledInterpretation> {
-        if self.disposition != CompilationDisposition::Selected {
+        let plan = self.query_plan.as_ref()?;
+        let receipt = &self.receipt;
+        if self.disposition != CompilationDisposition::Selected
+            || self.error_id.is_some()
+            || self.prepared_intent_draft_id.is_some()
+            || !self.missing_capabilities.is_empty()
+            || receipt.disposition != self.disposition
+            || receipt.error_id.is_some()
+            || receipt.prepared_intent_draft_id.is_some()
+            || receipt.grants_effect_authority
+            || receipt.epistemic_state != self.epistemic_state
+            || receipt.completeness != self.completeness
+            || receipt.original_text_digest != self.original_text_digest
+            || receipt.original_text_digest != plan.original_text_digest()
+            || receipt.contract_basis_digest != self.effective_basis.basis_digest()
+            || receipt.basis_anchor_root != plan.basis_anchor().state_root
+            || receipt.plan_digest != Some(plan.plan_digest())
+            || receipt.receipt_digest != receipt.digest()
+            || plan.taint_sources() != self.taint.taint_sources
+            || plan.output_view() != self.output_view
+            || plan.estimated_cost() != self.estimated_cost
+            || self.time_domain.as_ref().is_some_and(|s| s.len() > 2048)
+            || self.spatial_domain.as_ref().is_some_and(|s| s.len() > 2048)
+            || self.freshness_requirement.len() > 1024
+            || plan.capability_projection() != self.capability_projection
+            || plan.privacy_projection() != self.privacy_projection
+            || !plan
+                .privacy_projection()
+                .contains(&receipt.policy_generation_id)
+        {
             return None;
         }
         let sel = self.selected_interpretation_id.as_deref()?;
-        self.interpretations
+        let selected = self
+            .interpretations
             .iter()
-            .find(|ci| ci.interpretation.interpretation_id == sel)
+            .find(|ci| ci.interpretation.interpretation_id == sel)?;
+        if plan.selected_interpretation() != sel
+            || !plan.interpretations().contains(&selected.interpretation)
+            || plan.operation() != selected.operation
+            || plan.output_view() != selected.output_view
+            || !self.matches_selected_scope(plan, selected)
+            || self.query_plan_json.as_ref()?
+                != &render_agent_query_plan_json(
+                    plan,
+                    self.time_domain.as_deref(),
+                    self.spatial_domain.as_deref(),
+                    Some(&self.freshness_requirement),
+                    None,
+                )?
+        {
+            return None;
+        }
+        // Re-rendering the optional JSON fields alone cannot detect a caller
+        // editing both views. Check the binding in the binary plan too.
+        self.binding_matches(plan, selected).then_some(selected)
+    }
+
+    fn binding_matches(&self, plan: &AgentQueryPlan, selected: &CompiledInterpretation) -> bool {
+        if selected
+            .explain_question
+            .as_ref()
+            .is_some_and(|q| q.len() > 64)
+            || selected.required_capabilities.len() > 128
+            || selected
+                .required_capabilities
+                .iter()
+                .any(|cap| !self.capability_projection.contains(cap))
+        {
+            return false;
+        }
+        let binding = read_binding(
+            &self.principal_id,
+            selected,
+            &self.symbol_kinds,
+            self.time_domain.as_deref(),
+            self.spatial_domain.as_deref(),
+            &self.freshness_requirement,
+            &self.taint,
+        );
+        plan.query_plan_id().ends_with(&binding)
+    }
+
+    /// Return a consistent selection only to the principal it was compiled for.
+    #[must_use]
+    pub fn selected_for(&self, principal: &PrincipalId) -> Option<&CompiledInterpretation> {
+        if principal != &self.principal_id {
+            return None;
+        }
+        self.selected_compiled()
+    }
+
+    fn matches_selected_scope(
+        &self,
+        plan: &AgentQueryPlan,
+        selected: &CompiledInterpretation,
+    ) -> bool {
+        let domain = match selected.query_target.as_deref() {
+            Some(target) => format!("target:{target}"),
+            None if selected.operation == AgentOperation::Query => return false,
+            None => format!("operation:{}", selected.operation.name()),
+        };
+        if !plan.domains().contains(&domain) {
+            return false;
+        }
+        // A missing filter can turn an individual read into a site inventory.
+        // Compare in both directions, including the compiler's no-target row.
+        if selected.target_ids.len() > plan.resolved_targets().len()
+            || self.symbol_kinds.len() > selected.target_ids.len()
+            || self
+                .symbol_kinds
+                .keys()
+                .any(|id| !selected.target_ids.contains(id))
+            || self.resolved_uris.len() > plan.resolved_targets().len()
+            || selected
+                .target_ids
+                .windows(2)
+                .any(|pair| pair[0] >= pair[1])
+        {
+            return false;
+        }
+        let mut targets: BTreeSet<_> = selected.target_ids.iter().cloned().collect();
+        for uri in &self.resolved_uris {
+            targets.insert(uri.uri.clone());
+        }
+        if targets.is_empty() {
+            targets.insert(match &selected.query_target {
+                Some(target) => format!("query:{target}"),
+                None => format!("operation:{}", selected.operation.id()),
+            });
+        }
+        targets.iter().eq(plan.resolved_targets())
     }
 }
 
@@ -947,6 +1080,24 @@ pub fn compile_natural_language_request(
     }
 
     // Stage 3: Capability-first & privacy-first symbol projection + registered fss:// URI parsing.
+    let Some(privacy_projection) = project_privacy(ctx) else {
+        return build_failure(
+            ctx,
+            effective_basis,
+            original_text_digest,
+            taint,
+            CompilationDisposition::Refused,
+            ERR_AGENT_PROTOCOL,
+            KnowledgeState::Unknown,
+            Completeness::Unknown,
+            Vec::new(),
+            vec![
+                "The complete privacy projection cannot be represented in this query plan."
+                    .to_owned(),
+            ],
+            "Use a representable policy with at most 128 entries including its ID. Preserve every restriction.",
+        );
+    };
     let visible_symbols = ctx.symbols.project_authorized(
         &ctx.granted_capabilities,
         &ctx.allowed_domains,
@@ -954,6 +1105,23 @@ pub fn compile_natural_language_request(
     );
 
     let (resolved_uris, invalid_uris) = extract_registered_uris(segments);
+    if resolved_uris.len() > MAX_RESOURCE_URIS {
+        return build_failure(
+            ctx,
+            effective_basis,
+            original_text_digest,
+            taint,
+            CompilationDisposition::Refused,
+            ERR_AGENT_PROTOCOL,
+            KnowledgeState::Unknown,
+            Completeness::Unknown,
+            Vec::new(),
+            vec![format!(
+                "More than {MAX_RESOURCE_URIS} distinct resource URIs in one request."
+            )],
+            "Split the request into smaller explicit scopes. No resource was selected.",
+        );
+    }
     if !invalid_uris.is_empty() {
         let mut warnings = Vec::with_capacity(invalid_uris.len() + 1);
         warnings.push(
@@ -1027,6 +1195,7 @@ pub fn compile_natural_language_request(
 
     // Match user tokens against ONLY capability+privacy pre-filtered visible symbols!
     let symbol_matches = match_visible_symbols(&user_tokens, &visible_symbols);
+    let unresolved_filter = unresolved_filter(&user_tokens, &symbol_matches);
     let mut ambiguous_symbol_groups: Vec<(String, Vec<&SymbolEntry>, TextSpan)> = Vec::new();
     let mut resolved_symbol_entries: Vec<(&SymbolEntry, TextSpan)> = Vec::new();
     let mut seen_sym_ids = BTreeSet::new();
@@ -1063,7 +1232,7 @@ pub fn compile_natural_language_request(
     }
 
     // Extract temporal, spatial, view, completeness, and freshness modifiers from USER tokens only.
-    let time_domain = extract_time_domain(&user_tokens).map(|s| truncate_utf8_bytes(&s, 2048));
+    let (time_domain, unclear_window) = extract_time_domain(&user_tokens);
     let explicit_view = extract_requested_view(&user_tokens);
     let completeness_requested = extract_completeness(&user_tokens);
     let freshness_requirement = truncate_utf8_bytes(&extract_freshness(&user_tokens), 1024);
@@ -1134,7 +1303,8 @@ pub fn compile_natural_language_request(
             });
         }
     }
-    candidates.truncate(16);
+    // The plan owner enforces counts. Never shorten the candidate or scope
+    // lists to make a partial interpretation look like a complete plan.
 
     // Determine primary candidate & ambiguity / effect-downgrade status.
     let material_count = candidates
@@ -1144,7 +1314,8 @@ pub fn compile_natural_language_request(
     let has_safe_read_default = candidates
         .iter()
         .any(|c| c.interpretation.safe_read_default && !c.effectful_intent_downgraded);
-    let dangerous_ambiguity = !ambiguous_symbol_groups.is_empty()
+    let dangerous_ambiguity = unclear_window
+        || !ambiguous_symbol_groups.is_empty()
         || (material_count >= 2 && (has_effectful_intent || !has_safe_read_default))
         || (candidates.len() == 1
             && candidates[0]
@@ -1170,22 +1341,20 @@ pub fn compile_natural_language_request(
         );
     };
     let selected_id = primary.interpretation.interpretation_id.clone();
+    let needs_location = unresolved_filter
+        && !has_effectful_intent
+        && resolved_uris.is_empty()
+        && primary.operation == AgentOperation::Query;
 
     // Compute resolved_targets, domains, capabilityProjection, privacyProjection.
     let mut resolved_targets_set = BTreeSet::new();
     for uri in &resolved_uris {
-        if is_schema_token(&uri.uri) {
-            resolved_targets_set.insert(uri.uri.clone());
-        }
+        resolved_targets_set.insert(uri.uri.clone());
     }
     for (sym, _) in &resolved_symbol_entries {
         resolved_targets_set.insert(sym.canonical_id.clone());
     }
-    for tid in &primary.target_ids {
-        if is_schema_token(tid) {
-            resolved_targets_set.insert(tid.clone());
-        }
-    }
+    resolved_targets_set.extend(primary.target_ids.iter().cloned());
     if resolved_targets_set.is_empty() {
         if let Some(ref qt) = primary.query_target {
             resolved_targets_set.insert(format!("query:{qt}"));
@@ -1193,7 +1362,7 @@ pub fn compile_natural_language_request(
             resolved_targets_set.insert(format!("operation:{}", primary.operation.id()));
         }
     }
-    let resolved_targets: Vec<String> = resolved_targets_set.into_iter().take(128).collect();
+    let resolved_targets: Vec<String> = resolved_targets_set.into_iter().collect();
 
     let mut domains_set = BTreeSet::new();
     if let Some(ref qt) = primary.query_target {
@@ -1204,11 +1373,18 @@ pub fn compile_natural_language_request(
     for (sym, _) in &resolved_symbol_entries {
         domains_set.insert(sym.privacy_domain.clone());
     }
-    let domains: Vec<String> = domains_set.into_iter().take(128).collect();
+    let domains: Vec<String> = domains_set.into_iter().collect();
 
     // Capability projection preview: intersect required capabilities with granted capabilities.
     let mut required_caps: BTreeSet<String> =
         primary.required_capabilities.iter().cloned().collect();
+    // Naming the alias also used a grant. Revalidate it even when the
+    // eventual record owner needs a different, smaller grant set.
+    required_caps.extend(
+        resolved_symbol_entries
+            .iter()
+            .map(|(sym, _)| sym.required_capability.clone()),
+    );
     for cap in primary.operation.required_capabilities() {
         required_caps.insert((*cap).to_owned());
     }
@@ -1225,20 +1401,6 @@ pub fn compile_natural_language_request(
         .filter(|cap| ctx.granted_capabilities.contains(*cap))
         .cloned()
         .collect();
-
-    let mut privacy_projection_set = BTreeSet::new();
-    privacy_projection_set.insert(ctx.policy_generation_id.clone());
-    for d in &ctx.allowed_domains {
-        if is_schema_token(d) {
-            privacy_projection_set.insert(format!("allow:{d}"));
-        }
-    }
-    for d in &ctx.redacted_domains {
-        if is_schema_token(d) {
-            privacy_projection_set.insert(format!("redact:{d}"));
-        }
-    }
-    let privacy_projection: Vec<String> = privacy_projection_set.into_iter().take(128).collect();
 
     // Determine orthogonal epistemic state (NEVER collapse redacted / not_observable / unknown).
     let mut any_sym_gap = uri_not_observable;
@@ -1272,7 +1434,10 @@ pub fn compile_natural_language_request(
         KnowledgeState::Redacted
     } else if any_sym_gap {
         KnowledgeState::NotObservable
-    } else if any_sym_unknown || dangerous_ambiguity {
+    } else if any_sym_unknown
+        || dangerous_ambiguity
+        || (needs_location && resolved_symbol_entries.is_empty())
+    {
         KnowledgeState::Unknown
     } else {
         KnowledgeState::Known
@@ -1321,13 +1486,26 @@ pub fn compile_natural_language_request(
     };
 
     // Build deterministic queryPlanId bound to basis, anchor, world_envelope, generations, and text.
-    let query_plan_id = compute_query_plan_id(
+    let mut query_plan_id = compute_query_plan_id(
         ctx,
         &effective_basis,
         original_text_digest,
         primary.operation,
         &selected_id,
     );
+    let symbol_kinds = resolved_symbol_entries
+        .iter()
+        .map(|(entry, _)| (entry.canonical_id.clone(), entry.kind))
+        .collect();
+    query_plan_id.push_str(&read_binding(
+        &ctx.principal_id,
+        primary,
+        &symbol_kinds,
+        time_domain.as_deref(),
+        spatial_domain.as_deref(),
+        &freshness_requirement,
+        &taint,
+    ));
 
     // Build sanitized objective summary (control-free, <= 8192 bytes).
     let objective = build_clean_objective(segments);
@@ -1397,6 +1575,12 @@ pub fn compile_natural_language_request(
     // 4. Downgraded effectful intent -> PreparedDraftOnly (no execution authority!)
     // 5. Provably safe read-only interpretation -> Selected!
     let mut clarifications: Vec<String> = Vec::new();
+    if needs_location {
+        clarifications.push("Specify an available camera, event, stream or zone for each filter, or explicitly ask for a site-wide read.".to_owned());
+    }
+    if unclear_window {
+        clarifications.push("Specify one complete time window for this read.".to_owned());
+    }
     for (phrase, entries, span) in &ambiguous_symbol_groups {
         let opts: Vec<&str> = entries.iter().map(|e| e.canonical_id.as_str()).collect();
         clarifications.push(format!(
@@ -1443,7 +1627,7 @@ pub fn compile_natural_language_request(
                 "Select a smaller view (e.g., AVIEW-001 pulse or AVIEW-002 brief), use bounded completeness, or raise budget.{dim}."
             ),
         )
-    } else if dangerous_ambiguity {
+    } else if dangerous_ambiguity || needs_location {
         (
             CompilationDisposition::ClarificationRequired,
             Some(ERR_AGENT_AMBIGUOUS),
@@ -1503,6 +1687,7 @@ pub fn compile_natural_language_request(
     );
 
     CompilationResult {
+        principal_id: ctx.principal_id.clone(),
         disposition,
         error_id,
         original_text_digest,
@@ -1512,6 +1697,7 @@ pub fn compile_natural_language_request(
         query_plan_json,
         interpretations: candidates,
         selected_interpretation_id: Some(selected_id),
+        symbol_kinds,
         resolved_uris,
         time_domain,
         spatial_domain,
@@ -1567,10 +1753,6 @@ fn tokenize_with_spans(segments: &[UtteranceSegment]) -> Vec<NormToken> {
                 {
                     i += 1;
                 }
-                // Trim trailing sentence period/question mark on a URI.
-                while i > start && matches!(bytes[i - 1], b'.' | b'?' | b'!') {
-                    i -= 1;
-                }
             } else {
                 while i < bytes.len()
                     && !bytes[i].is_ascii_whitespace()
@@ -1581,21 +1763,21 @@ fn tokenize_with_spans(segments: &[UtteranceSegment]) -> Vec<NormToken> {
                 {
                     i += 1;
                 }
-                while i > start && bytes[i - 1] == b'.' {
-                    i -= 1;
-                }
             }
-            if i > start {
-                let raw_tok = &text[start..i];
+            // Exclude sentence punctuation from the span, never rewind the
+            // scanner. A trailing dot (or an ellipsis alone) must advance.
+            let raw_tok = text[start..i].trim_end_matches(['.', '?', '!']);
+            if !raw_tok.is_empty() {
+                let end = start + raw_tok.len();
                 let norm = raw_tok.to_ascii_lowercase();
                 out.push(NormToken {
                     norm,
                     span: TextSpan {
                         segment_index: seg_idx,
                         start_byte: start,
-                        end_byte: i,
+                        end_byte: end,
                         global_start_byte: global_offset + start,
-                        global_end_byte: global_offset + i,
+                        global_end_byte: global_offset + end,
                     },
                     provenance: seg.provenance,
                 });
@@ -1983,8 +2165,13 @@ fn extract_registered_uris(
                         raw_uri.to_owned()
                     };
                     if let Some(resolved) = parse_registered_resource_uri(&canonical_uri, span) {
-                        if out.len() < MAX_RESOURCE_URIS && seen.insert(canonical_uri) {
+                        if seen.insert(canonical_uri) {
                             out.push(resolved);
+                            // Keep a single overflow witness. Repeated references
+                            // to the same identity do not consume a new slot.
+                            if out.len() > MAX_RESOURCE_URIS {
+                                return (out, invalid);
+                            }
                         }
                     } else if invalid.len() < MAX_RESOURCE_URIS {
                         invalid.push((raw_uri.to_owned(), span));
@@ -2252,40 +2439,134 @@ fn normalize_phrase(raw: &str) -> String {
 // Stage 3b: Modifier extraction (time, view, completeness, freshness)
 // ---------------------------------------------------------------------------
 
+// Resolve explicit filter phrases only against the already visible symbol
+// matches. Looking back at the unprojected table to decide when to ask for
+// clarification would disclose whether a hidden camera exists.
+fn unresolved_filter(tokens: &[&NormToken], matches: &[SymbolMatch<'_>]) -> bool {
+    let spans: BTreeMap<_, _> = matches
+        .iter()
+        .map(|item| (item.span.global_start_byte, item.span.global_end_byte))
+        .collect();
+    let mut covered_until = 0;
+    for (index, token) in tokens.iter().enumerate() {
+        if token.span.global_start_byte < covered_until {
+            continue;
+        }
+        if let Some(&end) = spans.get(&token.span.global_start_byte) {
+            covered_until = end;
+            continue;
+        }
+        let word = token.norm.as_str();
+        // This owner can intersect positive filters. A union, exclusion
+        // or unsupported range must never collapse to an inclusive read.
+        if matches!(
+            word,
+            "or" | "except"
+                | "excluding"
+                | "without"
+                | "not"
+                | "before"
+                | "after"
+                | "ago"
+                | "between"
+                | "during"
+                | "until"
+                | "through"
+                | "earlier"
+                | "later"
+                | "tomorrow"
+        ) {
+            return true;
+        }
+        if ["event:", "evt:", "sensor:", "stream:", "zone:"]
+            .iter()
+            .any(|prefix| word.starts_with(prefix))
+        {
+            return true;
+        }
+        let after_symbol = index.checked_sub(1).is_some_and(|prior| {
+            same_segment(tokens, prior, index)
+                && covered_until == tokens[prior].span.global_end_byte
+        });
+        if !(matches!(word, "from" | "at" | "in" | "on" | "for" | "near" | "by")
+            || after_symbol && word == "and")
+        {
+            continue;
+        }
+        let mut next = index + 1;
+        if tokens.get(next).is_some_and(|item| {
+            item.norm == "the"
+                && same_segment(tokens, index, next)
+                && !spans.contains_key(&item.span.global_start_byte)
+        }) {
+            next += 1;
+        }
+        let Some(item) = tokens.get(next) else {
+            return true;
+        };
+        if !same_segment(tokens, index, next) {
+            return true;
+        }
+        if spans.contains_key(&item.span.global_start_byte)
+            || matches!(
+                item.norm.as_str(),
+                "last" | "past" | "since" | "today" | "yesterday" | "tonight"
+            )
+            || (word == "in"
+                && extract_requested_view(&tokens[next..(next + 2).min(tokens.len())]).is_some())
+        {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
 fn same_segment(tokens: &[&NormToken], a: usize, b: usize) -> bool {
     tokens[a].span.segment_index == tokens[b].span.segment_index
 }
 
-fn extract_time_domain(user_tokens: &[&NormToken]) -> Option<String> {
-    let words: Vec<&str> = user_tokens.iter().map(|t| t.norm.as_str()).collect();
-    for i in 0..words.len() {
-        if matches!(words[i], "last" | "past") {
-            if i + 2 < words.len()
-                && same_segment(user_tokens, i, i + 1)
-                && same_segment(user_tokens, i, i + 2)
-                && words[i + 1].bytes().all(|b| b.is_ascii_digit())
-                && matches!(
-                    words[i + 2],
-                    "second" | "seconds" | "minute" | "minutes" | "hour" | "hours" | "day" | "days"
-                )
-            {
-                return Some(format!("{} {} {}", words[i], words[i + 1], words[i + 2]));
+// Retain one complete window. Two different windows or an incomplete
+// time expression must not devolve into the first window or a site scan.
+fn extract_time_domain(tokens: &[&NormToken]) -> (Option<String>, bool) {
+    let mut window = None;
+    for (index, token) in tokens.iter().enumerate() {
+        let word = token.norm.as_str();
+        let next = |offset: usize| {
+            tokens
+                .get(index + offset)
+                .filter(|item| item.span.segment_index == token.span.segment_index)
+                .map(|item| item.norm.as_str())
+        };
+        let phrase = match word {
+            "today" | "yesterday" | "tonight" => word.to_owned(),
+            "last" | "past" => match (next(1), next(2)) {
+                (
+                    Some(count),
+                    Some(
+                        unit @ ("second" | "seconds" | "minute" | "minutes" | "hour" | "hours"
+                        | "day" | "days"),
+                    ),
+                ) if count.bytes().all(|b| b.is_ascii_digit()) => format!("{word} {count} {unit}"),
+                (Some(unit @ ("second" | "minute" | "hour" | "day" | "night")), _) => {
+                    format!("{word} {unit}")
+                }
+                _ => return (None, true),
+            },
+            "since" => {
+                let Some(start) = next(1) else {
+                    return (None, true);
+                };
+                format!("since {start}")
             }
-            if i + 1 < words.len()
-                && same_segment(user_tokens, i, i + 1)
-                && matches!(words[i + 1], "minute" | "hour" | "day" | "night")
-            {
-                return Some(format!("{} {}", words[i], words[i + 1]));
-            }
+            _ => continue,
+        };
+        if phrase.len() > 2048 || window.as_ref().is_some_and(|prior| prior != &phrase) {
+            return (None, true);
         }
-        if matches!(words[i], "today" | "yesterday" | "tonight") {
-            return Some(words[i].to_owned());
-        }
-        if words[i] == "since" && i + 1 < words.len() && same_segment(user_tokens, i, i + 1) {
-            return Some(format!("since {}", words[i + 1]));
-        }
+        window = Some(phrase);
     }
-    None
+    (window, false)
 }
 
 fn extract_requested_view(user_tokens: &[&NormToken]) -> Option<AgentView> {
@@ -2322,6 +2603,9 @@ fn extract_requested_view(user_tokens: &[&NormToken]) -> Option<AgentView> {
 
 fn extract_completeness(user_tokens: &[&NormToken]) -> QueryCompletenessRequested {
     let words: Vec<&str> = user_tokens.iter().map(|t| t.norm.as_str()).collect();
+    // A speed preference cannot waive a later demand for negative
+    // evidence. Keep the strongest request independent of word order.
+    let mut requested = QueryCompletenessRequested::Bounded;
     for i in 0..words.len() {
         if words[i] == "certified_absence"
             || (matches!(words[i], "certify" | "confirm" | "prove")
@@ -2336,13 +2620,14 @@ fn extract_completeness(user_tokens: &[&NormToken]) -> QueryCompletenessRequeste
             return QueryCompletenessRequested::CertifiedAbsence;
         }
         if words[i] == "decision_complete" || (words[i] == "exhaustive" || words[i] == "complete") {
-            return QueryCompletenessRequested::DecisionComplete;
-        }
-        if words[i] == "best_effort" || words[i] == "quick" {
-            return QueryCompletenessRequested::BestEffort;
+            requested = QueryCompletenessRequested::DecisionComplete;
+        } else if requested == QueryCompletenessRequested::Bounded
+            && matches!(words[i], "best_effort" | "quick")
+        {
+            requested = QueryCompletenessRequested::BestEffort;
         }
     }
-    QueryCompletenessRequested::Bounded
+    requested
 }
 
 fn extract_freshness(user_tokens: &[&NormToken]) -> String {
@@ -3189,6 +3474,51 @@ fn check_budget_exceeded(budget: &BudgetVector, est: &BudgetVector) -> Option<&'
 // Stage 6: Deterministic IDs, Schema-Exact JSON, & Cryptographic Receipts
 // ---------------------------------------------------------------------------
 
+// Keep the original plan-ID prefix. The suffix identifies the requesting
+// principal and parameters outside the core plan's binary fields. Old plans
+// remain readable but must be recompiled for this dispatch path.
+fn read_binding(
+    principal: &PrincipalId,
+    selected: &CompiledInterpretation,
+    kinds: &BTreeMap<String, SymbolKind>,
+    time: Option<&str>,
+    spatial: Option<&str>,
+    freshness: &str,
+    taint: &TaintSummary,
+) -> String {
+    let mut encoder = CanonicalEncoder::new();
+    encoder.text("fss.nl_query.dispatch.v1");
+    principal.encode_canonical(&mut encoder);
+    encoder.bool(taint.contains_untrusted_control_text);
+    encoder.u64(kinds.len() as u64);
+    for (id, kind) in kinds {
+        encoder.text(id);
+        encoder.text(kind.as_str());
+    }
+    encoder.text(freshness);
+    for text in [
+        time,
+        spatial,
+        selected.query_target.as_deref(),
+        selected.explain_question.as_deref(),
+    ] {
+        encoder.bool(text.is_some());
+        if let Some(value) = text {
+            encoder.text(value);
+        }
+    }
+    for entries in [&selected.target_ids, &selected.required_capabilities] {
+        encoder.u64(entries.len() as u64);
+        for entry in entries {
+            encoder.text(entry);
+        }
+    }
+    format!(
+        ":read:{}",
+        ContentDigest::sha256(&encoder.finish()).to_text()
+    )
+}
+
 fn compute_query_plan_id(
     ctx: &CompilerContext,
     basis: &ContractBasis,
@@ -3427,64 +3757,10 @@ fn build_compilation_receipt(
     completeness: Completeness,
     prepared_intent_draft_id: Option<String>,
 ) -> CompilationReceipt {
-    let basis_digest = basis.basis_digest();
-    let mut enc = CanonicalEncoder::new();
-    enc.text(NL_COMPILATION_RECEIPT_TAG);
-    enc.digest(original_text_digest);
-    match plan_digest {
-        Some(pd) => {
-            enc.bool(true);
-            enc.digest(pd);
-        }
-        None => enc.bool(false),
-    }
-    enc.digest(basis_digest);
-    enc.digest(ctx.basis_anchor.state_root);
-    match ctx.world_envelope_digest {
-        Some(we) => {
-            enc.bool(true);
-            enc.digest(we);
-        }
-        None => enc.bool(false),
-    }
-    enc.text(&ctx.policy_generation_id);
-    match &ctx.model_generation_id {
-        Some(mg) => {
-            enc.bool(true);
-            enc.text(mg);
-        }
-        None => enc.bool(false),
-    }
-    match &ctx.calibration_generation_id {
-        Some(cg) => {
-            enc.bool(true);
-            enc.text(cg);
-        }
-        None => enc.bool(false),
-    }
-    enc.text(disposition.as_str());
-    match error_id {
-        Some(eid) => {
-            enc.bool(true);
-            enc.text(eid);
-        }
-        None => enc.bool(false),
-    }
-    enc.text(epistemic_state.as_str());
-    enc.text(completeness.as_str());
-    match &prepared_intent_draft_id {
-        Some(pid) => {
-            enc.bool(true);
-            enc.text(pid);
-        }
-        None => enc.bool(false),
-    }
-    enc.bool(false); // grants_effect_authority is ALWAYS false
-    let receipt_digest = ContentDigest::sha256(&enc.finish());
-    CompilationReceipt {
+    let mut receipt = CompilationReceipt {
         original_text_digest,
         plan_digest,
-        contract_basis_digest: basis_digest,
+        contract_basis_digest: basis.basis_digest(),
         basis_anchor_root: ctx.basis_anchor.state_root,
         world_envelope_digest: ctx.world_envelope_digest,
         policy_generation_id: ctx.policy_generation_id.clone(),
@@ -3496,7 +3772,47 @@ fn build_compilation_receipt(
         completeness,
         prepared_intent_draft_id,
         grants_effect_authority: false,
-        receipt_digest,
+        receipt_digest: ContentDigest::sha256(b""),
+    };
+    receipt.receipt_digest = receipt.digest();
+    receipt
+}
+
+impl CompilationReceipt {
+    fn digest(&self) -> ContentDigest {
+        let mut enc = CanonicalEncoder::new();
+        enc.text(NL_COMPILATION_RECEIPT_TAG);
+        enc.digest(self.original_text_digest);
+        enc.bool(self.plan_digest.is_some());
+        if let Some(plan) = self.plan_digest {
+            enc.digest(plan);
+        }
+        enc.digest(self.contract_basis_digest);
+        enc.digest(self.basis_anchor_root);
+        enc.bool(self.world_envelope_digest.is_some());
+        if let Some(world) = self.world_envelope_digest {
+            enc.digest(world);
+        }
+        enc.text(&self.policy_generation_id);
+        for generation in [&self.model_generation_id, &self.calibration_generation_id] {
+            enc.bool(generation.is_some());
+            if let Some(id) = generation {
+                enc.text(id);
+            }
+        }
+        enc.text(self.disposition.as_str());
+        enc.bool(self.error_id.is_some());
+        if let Some(id) = &self.error_id {
+            enc.text(id);
+        }
+        enc.text(self.epistemic_state.as_str());
+        enc.text(self.completeness.as_str());
+        enc.bool(self.prepared_intent_draft_id.is_some());
+        if let Some(id) = &self.prepared_intent_draft_id {
+            enc.text(id);
+        }
+        enc.bool(self.grants_effect_authority);
+        ContentDigest::sha256(&enc.finish())
     }
 }
 
@@ -3526,6 +3842,7 @@ fn build_failure(
         None,
     );
     CompilationResult {
+        principal_id: ctx.principal_id.clone(),
         disposition,
         error_id: Some(error_id),
         original_text_digest,
@@ -3535,6 +3852,7 @@ fn build_failure(
         query_plan_json: None,
         interpretations: Vec::new(),
         selected_interpretation_id: None,
+        symbol_kinds: BTreeMap::new(),
         resolved_uris: Vec::new(),
         time_domain: None,
         spatial_domain: None,
@@ -3552,6 +3870,34 @@ fn build_failure(
         remediation: remediation.to_owned(),
         receipt,
     }
+}
+
+/// Include the policy ID and every allow/redact entry exactly once. A
+/// collision with the policy ID would erase the entry during dispatch.
+fn project_privacy(ctx: &CompilerContext) -> Option<Vec<String>> {
+    if ctx
+        .allowed_domains
+        .len()
+        .saturating_add(ctx.redacted_domains.len())
+        >= 128
+    {
+        return None;
+    }
+    let mut entries = BTreeSet::from([ctx.policy_generation_id.clone()]);
+    for (prefix, domains) in [
+        ("allow:", &ctx.allowed_domains),
+        ("redact:", &ctx.redacted_domains),
+    ] {
+        for domain in domains {
+            if !is_schema_token(domain)
+                || prefix.len() + domain.len() > 256
+                || !entries.insert(format!("{prefix}{domain}"))
+            {
+                return None;
+            }
+        }
+    }
+    Some(entries.into_iter().collect())
 }
 
 fn is_schema_token(s: &str) -> bool {
@@ -3714,6 +4060,76 @@ mod tests {
     }
 
     #[test]
+    fn a_selected_plan_preserves_every_domain_and_every_distinct_resource() -> TestResult {
+        let mut ctx = base_context()?;
+        let request = [UtteranceSegment::user(
+            "u1",
+            "Check camera liveness for front door",
+        )];
+        let check = |ctx: &CompilerContext| {
+            let result = compile_natural_language_request(ctx, &request);
+            assert_eq!(result.disposition, CompilationDisposition::Refused);
+            assert_eq!(result.error_id, Some(ERR_AGENT_PROTOCOL));
+            assert!(result.query_plan.is_none() && result.receipt.plan_digest.is_none());
+            assert!(!result.receipt.grants_effect_authority);
+        };
+        ctx.redacted_domains = (0..124).map(|i| format!("a-{i:03}")).collect();
+        ctx.redacted_domains
+            .insert("retained-sensor-liveness".into());
+        let exact = compile_natural_language_request(&ctx, &request);
+        assert!(exact.selected_compiled().is_some());
+        assert_eq!(exact.privacy_projection.len(), 128);
+        assert!(
+            exact
+                .privacy_projection
+                .iter()
+                .any(|p| p == "redact:retained-sensor-liveness")
+        );
+        ctx.redacted_domains.insert("a-124".into());
+        check(&ctx);
+        ctx.redacted_domains = BTreeSet::from(["d".repeat(249)]);
+        ctx.allowed_domains.insert("x".repeat(250));
+        assert!(
+            compile_natural_language_request(&ctx, &request)
+                .selected_compiled()
+                .is_some()
+        );
+        ctx.allowed_domains.insert("y".repeat(251));
+        check(&ctx);
+        ctx.allowed_domains.clear();
+        ctx.policy_generation_id = "redact:metadata".into();
+        ctx.redacted_domains = BTreeSet::from(["metadata".into()]);
+        check(&ctx);
+
+        let ctx = base_context()?;
+        let ids = (0..=MAX_RESOURCE_URIS)
+            .map(|i| format!("fss://deployment/site:a/sensor/sensor:cam-{i}"))
+            .collect::<Vec<_>>();
+        let compile = |words: String| {
+            compile_natural_language_request(&ctx, &[UtteranceSegment::user("u1", words)])
+        };
+        let sixteen = compile(ids[..16].join(" "));
+        assert_eq!(sixteen.interpretations.len(), 16);
+        assert_eq!(
+            sixteen.disposition,
+            CompilationDisposition::ClarificationRequired
+        );
+        for n in [17, MAX_RESOURCE_URIS, MAX_RESOURCE_URIS + 1] {
+            let result = compile(ids[..n].join(" "));
+            assert_eq!(result.disposition, CompilationDisposition::Refused);
+            assert!(result.query_plan.is_none());
+            assert!(!result.receipt.grants_effect_authority);
+        }
+        assert_eq!(
+            compile(vec![ids[0].clone(); 65].join(" "))
+                .resolved_uris
+                .len(),
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
     fn prompt_injection_and_indirect_control_text_fail_closed_with_exact_spans() -> TestResult {
         let ctx = base_context()?;
 
@@ -3786,6 +4202,114 @@ mod tests {
     }
 
     #[test]
+    fn sentence_periods_advance_once_and_preserve_source_byte_offsets() -> TestResult {
+        let input = [
+            UtteranceSegment::user("u1", "Show events from front door."),
+            UtteranceSegment::user("u2", "...  Last 10 minutes...   ."),
+            UtteranceSegment::user("u3", "é. fss://sensor/cam.01.?!"),
+        ];
+        let tokens = tokenize_with_spans(&input);
+        let text = input
+            .iter()
+            .map(|seg| seg.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut words = Vec::new();
+        let mut cursor = 0;
+        for token in tokens {
+            let span = token.span;
+            let word = &input[span.segment_index].text[span.start_byte..span.end_byte];
+            assert!(
+                cursor <= span.global_start_byte && span.global_start_byte < span.global_end_byte
+            );
+            assert_eq!(&text[span.global_start_byte..span.global_end_byte], word);
+            assert_eq!(token.norm, word.to_ascii_lowercase());
+            cursor = span.global_end_byte;
+            words.push(word);
+        }
+        assert_eq!(
+            words,
+            [
+                "Show",
+                "events",
+                "from",
+                "front",
+                "door",
+                "Last",
+                "10",
+                "minutes",
+                "é",
+                "fss://sensor/cam.01"
+            ]
+        );
+        let ctx = base_context()?;
+        let compiled = compile_natural_language_request(&ctx, &input[..2]);
+        assert_eq!(compiled.time_domain.as_deref(), Some("last 10 minutes"));
+        assert_eq!(
+            compiled
+                .selected_compiled()
+                .ok_or("missing read")?
+                .target_ids,
+            ["sensor:cam-front-door"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_unresolved_filter_never_defaults_to_the_site() -> TestResult {
+        let mut ctx = base_context()?;
+        let hidden = |ctx: &CompilerContext, words: &str| {
+            compile_natural_language_request(ctx, &[UtteranceSegment::user("u1", words)])
+        };
+        // A grant loss before resolution must be indistinguishable from an
+        // absent alias. Both require a clarification, never a site inventory.
+        let words = "Show activity events from workshop";
+        let absent = hidden(&ctx, words);
+        ctx.symbols.insert(SymbolEntry {
+            canonical_id: "sensor:private-id".into(),
+            kind: SymbolKind::Sensor,
+            aliases: BTreeSet::from(["workshop".into()]),
+            required_capability: "CAP-UNAVAILABLE-001".into(),
+            privacy_domain: "exterior".into(),
+            observability: SymbolObservability::Observed,
+            coverage_note: None,
+        })?;
+        assert_eq!(absent, hidden(&ctx, words));
+        for question in [
+            words,
+            "Show events from front door and workshop",
+            "Show activity events in unknown room",
+            "Show events from sensor:unknown",
+            "Show activity events at 09:00",
+            "Check camera liveness for workshop",
+            "Show events before noon",
+            "Show activity events after midnight",
+            "Show activity events 10 minutes ago",
+            "Show activity events between Monday and Friday",
+            "Show events excluding front door",
+            "Show events not from front door",
+            "Show events from front door or driveway",
+            "Show events from workshop or front door",
+        ] {
+            let result = hidden(&ctx, question);
+            assert_eq!(
+                result.disposition,
+                CompilationDisposition::ClarificationRequired,
+                "{question}"
+            );
+            assert_eq!(result.error_id, Some(ERR_AGENT_AMBIGUOUS));
+            assert!(result.selected_compiled().is_none());
+            assert!(
+                result
+                    .clarifications
+                    .iter()
+                    .all(|info| !info.contains("workshop") && !info.contains("private-id"))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn dangerous_ambiguity_returns_err_agent_ambiguous_with_competing_interpretations() -> TestResult
     {
         let mut ctx = base_context()?;
@@ -3851,6 +4375,23 @@ mod tests {
         assert_eq!(res_gap.disposition, CompilationDisposition::Selected);
         assert_eq!(res_gap.epistemic_state, KnowledgeState::NotObservable);
         assert_eq!(res_gap.completeness, Completeness::NotObservable);
+        for words in [
+            "Quick confirm no person was in driveway today",
+            "Exhaustive confirm no person was in driveway today",
+            "Confirm no person was in driveway today best_effort",
+        ] {
+            let result =
+                compile_natural_language_request(&ctx, &[UtteranceSegment::user("u1", words)]);
+            assert_eq!(result.completeness, Completeness::NotObservable, "{words}");
+            assert_eq!(
+                result
+                    .query_plan
+                    .as_ref()
+                    .ok_or("missing plan")?
+                    .completeness_requested(),
+                QueryCompletenessRequested::CertifiedAbsence
+            );
+        }
         assert!(
             res_gap
                 .warnings

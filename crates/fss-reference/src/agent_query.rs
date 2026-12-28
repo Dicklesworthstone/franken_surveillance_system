@@ -42,6 +42,9 @@ pub const QUERY_CURSOR_LIFETIME_NS: i128 = 3_600_000_000_000;
 pub struct EventQueryFilter {
     /// Exact event identity; no substring matching.
     pub event_id: Option<EventId>,
+    /// Require one evidence edge with a capsule and the digest of this exact
+    /// sensor identifier. No inference from track names or failure domains.
+    pub evidence_sensor: Option<fss_core::SensorId>,
     /// Recorded hypothesis class, not a verified physical classification.
     pub kind: Option<EventKind>,
     /// Recorded lifecycle state, not an effect outcome.
@@ -77,6 +80,20 @@ impl EventQueryFilter {
     /// Tests declared record metadata only; endpoints are compared without arithmetic.
     #[must_use]
     pub fn matches(&self, event: &EventHypothesis) -> bool {
+        self.matches_with_identity(event, self.evidence_identity())
+    }
+
+    fn evidence_identity(&self) -> Option<ContentDigest> {
+        self.evidence_sensor
+            .as_ref()
+            .map(|sensor| ContentDigest::sha256(sensor.as_str().as_bytes()))
+    }
+
+    fn matches_with_identity(
+        &self,
+        event: &EventHypothesis,
+        identity: Option<ContentDigest>,
+    ) -> bool {
         self.event_id
             .as_ref()
             .is_none_or(|id| id == &event.event_id)
@@ -92,12 +109,18 @@ impl EventQueryFilter {
             && self
                 .through_ns
                 .is_none_or(|through| event.interval.earliest.0 <= through)
+            && identity.is_none_or(|id| {
+                event
+                    .evidence
+                    .iter()
+                    .any(|edge| edge.capsule_digest.is_some() && edge.identity_digest == Some(id))
+            })
     }
 
     /// Human-inspectable, literal interpretation of the typed filters.
     #[must_use]
     pub fn description(&self) -> String {
-        format!(
+        let mut description = format!(
             "Latest committed event records; all predicates are ANDed: event_id={:?}, \
              kind={:?}, state={:?}, exact_zone={:?}, declared_interval_from_ns={:?}, \
              declared_interval_through_ns={:?}. Missing predicates mean no restriction; \
@@ -108,12 +131,26 @@ impl EventQueryFilter {
             self.zone,
             self.from_ns,
             self.through_ns,
-        )
+        );
+        if let Some(sensor) = &self.evidence_sensor {
+            description.push_str(&format!(
+                " Require a capsule and the identity digest for {} on the same evidence edge. Records without this link are outside the selection.",
+                sensor.as_str()
+            ));
+        }
+        description
     }
 }
 
 impl CanonicalEncode for EventQueryFilter {
     fn encode_canonical(&self, encoder: &mut CanonicalEncoder) {
+        // Legacy filters start with an event-ID presence byte (0 or 1).
+        // Keep their full encoding unchanged and reserve a disjoint prefix
+        // for this additional conjunct, including in continuation scopes.
+        if let Some(sensor) = &self.evidence_sensor {
+            encoder.u8(2);
+            sensor.encode_canonical(encoder);
+        }
         for text in [
             self.event_id.as_ref().map(EventId::as_str),
             self.kind.map(EventKind::as_str),
@@ -448,10 +485,11 @@ pub fn query_deployment(
             return Err(QueryError::InvalidRecord);
         }
     }
+    let identity = request.filter.evidence_identity();
     let selected: Vec<&RetainedEvent> = ordered
         .iter()
         .copied()
-        .filter(|row| request.filter.matches(&row.event))
+        .filter(|row| request.filter.matches_with_identity(&row.event, identity))
         .collect();
     let basis = reference_contract_basis();
     let mut encoder = CanonicalEncoder::new();

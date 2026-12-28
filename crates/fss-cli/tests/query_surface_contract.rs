@@ -10,6 +10,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+#[path = "support/operational_package.rs"]
+mod operational_package;
+
 use fss_cli::{ExitIdentity, escape_json_str, execute_fss_with_exit, parse_fss_args};
 use fss_core::{
     BudgetVector, CaptureInterval, ContentDigest, ContextAuthority, DecisionPath, EventEvidence,
@@ -211,29 +214,26 @@ impl Fixture {
             .directory
             .join(format!("{}.mjpeg", sensor.replace(':', "-")));
         fs::write(&input, recording)?;
-        let imported = Command::new(fss_cli::multicall::test_shim_path(
-            env!("CARGO_BIN_EXE_fss"),
-            "fss-file",
-        ))
-        .args(["import", "--root"])
-        .arg(&self.root)
-        .args(["--site", SITE, "--input"])
-        .arg(&input)
-        .args(["--sensor", sensor, "--stream", &format!("stream:{sensor}")])
-        .args([
-            "--media-format",
-            "mjpeg",
-            "--receive-time-ns",
-            "10000000000000",
-        ])
-        .args([
-            "--capture-start-ns",
-            "1000000000",
-            "--capture-uncertainty-ns",
-            "1000000",
-        ])
-        .args(["--assumed-fps", "10"])
-        .output()?;
+        let imported = operational_package::command("fss-file")
+            .args(["import", "--root"])
+            .arg(&self.root)
+            .args(["--site", SITE, "--input"])
+            .arg(&input)
+            .args(["--sensor", sensor, "--stream", &format!("stream:{sensor}")])
+            .args([
+                "--media-format",
+                "mjpeg",
+                "--receive-time-ns",
+                "10000000000000",
+            ])
+            .args([
+                "--capture-start-ns",
+                "1000000000",
+                "--capture-uncertainty-ns",
+                "1000000",
+            ])
+            .args(["--assumed-fps", "10"])
+            .output()?;
         success(&imported);
         let imported = String::from_utf8(imported.stdout)?;
         let identity = imported
@@ -241,10 +241,7 @@ impl Fixture {
             .find_map(|line| line.strip_prefix("import_identity="))
             .ok_or("missing import identity")?;
         let watch = |approval: Option<&str>| -> TestResult<Output> {
-            let mut command = Command::new(fss_cli::multicall::test_shim_path(
-                env!("CARGO_BIN_EXE_fss"),
-                "fss-event",
-            ));
+            let mut command = operational_package::command("fss-event");
             command
                 .args(["watch", "--root"])
                 .arg(&self.root)
@@ -348,9 +345,7 @@ fn native_command(
     ];
     args.extend(extra.iter().map(OsString::from));
     let expected = execute_fss_with_exit(parse_fss_args(args.clone())?);
-    let output = Command::new(env!("CARGO_BIN_EXE_fss"))
-        .args(args)
-        .output()?;
+    let output = operational_package::command("fss").args(args).output()?;
     assert_eq!(output.status.code(), Some(i32::from(expected.1.code)));
     assert_eq!(
         String::from_utf8(output.stdout)?,
@@ -374,7 +369,7 @@ fn mcp_tool(
         r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":{},"arguments":{arguments}}}}}"#,
         quote(name)
     );
-    let mut process = Command::new(env!("CARGO_BIN_EXE_fss-mcp"))
+    let mut process = operational_package::command("fss-mcp")
         .arg("--root")
         .arg(root)
         .stdin(Stdio::piped())
@@ -465,6 +460,62 @@ fn published_recordings_query_exactly_and_paginate_without_changing_custody() ->
     conforms(&fixture, &page_one.0)?;
     mcp(&fixture.root, r#"{"max_entries":1}"#, &page_one)?;
     let cursor = quoted_field(&page_one.0, "continuation")?;
+    for (sensor, expected) in [
+        ("sensor:query-east", Some(&first_id)),
+        ("sensor:query-west", Some(&second_id)),
+        ("sensor:query-unrelated", None),
+    ] {
+        let filtered = query(
+            &fixture.root,
+            &["--evidence-sensor", sensor, "--zone", "door"],
+        )?;
+        assert_eq!(filtered.1, ExitIdentity::SUCCESS);
+        let args = format!(
+            r#"{{"target":"events","evidence_sensor":{},"zone":"door"}}"#,
+            quote(sensor)
+        );
+        mcp(&fixture.root, &args, &filtered)?;
+        conforms(&fixture, &filtered.0)?;
+        for id in [&first_id, &second_id] {
+            assert_eq!(
+                filtered.0.contains(&format!("\"id\":{}", quote(id))),
+                expected == Some(id)
+            );
+        }
+        assert!(
+            filtered
+                .0
+                .contains(&format!("; {} match;", usize::from(expected.is_some())))
+        );
+        assert!(filtered.0.contains("claim:query:physical-absence"));
+        eprintln!(
+            "RC-T204 sensor={} rows={} answer={}",
+            sensor,
+            usize::from(expected.is_some()),
+            ContentDigest::sha256(filtered.0.as_bytes()).to_text()
+        );
+    }
+    let narrower = query(
+        &fixture.root,
+        &[
+            "--evidence-sensor",
+            "sensor:query-east",
+            "--max-entries",
+            "1",
+            "--continuation",
+            &cursor,
+        ],
+    )?;
+    assert_eq!(narrower.1, ExitIdentity::AGENT_REFUSED);
+    mcp(
+        &fixture.root,
+        &format!(
+            r#"{{"evidence_sensor":"sensor:query-east","max_entries":1,"continuation":{}}}"#,
+            quote(&cursor)
+        ),
+        &narrower,
+    )?;
+    assert_eq!(tree(&fixture.root)?, before);
     let page_two = query(
         &fixture.root,
         &["--max-entries", "1", "--continuation", &cursor],
@@ -793,26 +844,20 @@ fn historical_reads_keep_current_deletion_denials_and_never_restore_evidence() -
     let fixture = Fixture::new("history-deletion")?;
     let (event, import) = fixture.publish_recording("sensor:historical-deletion")?;
     let at = snapshot_anchor_token(&read_deployment(&fixture.root, &OrientLimits::default())?);
-    let planned = Command::new(fss_cli::multicall::test_shim_path(
-        env!("CARGO_BIN_EXE_fss"),
-        "fss-event",
-    ))
-    .args(["delete", "plan", "--root"])
-    .arg(&fixture.root)
-    .args(["--site", SITE, "--import-id", &import])
-    .output()?;
+    let planned = operational_package::command("fss-event")
+        .args(["delete", "plan", "--root"])
+        .arg(&fixture.root)
+        .args(["--site", SITE, "--import-id", &import])
+        .output()?;
     success(&planned);
     let planned = String::from_utf8(planned.stdout)?;
     let plan = quoted_field(&planned, "plan_digest")?;
     let approval = quoted_field(&planned, "approval_digest")?;
-    let deleted = Command::new(fss_cli::multicall::test_shim_path(
-        env!("CARGO_BIN_EXE_fss"),
-        "fss-event",
-    ))
-    .args(["delete", "commit", "--root"])
-    .arg(&fixture.root)
-    .args(["--site", SITE, "--plan", &plan, "--approve", &approval])
-    .output()?;
+    let deleted = operational_package::command("fss-event")
+        .args(["delete", "commit", "--root"])
+        .arg(&fixture.root)
+        .args(["--site", SITE, "--plan", &plan, "--approve", &approval])
+        .output()?;
     success(&deleted);
     let before = tree(&fixture.root)?;
 
@@ -1062,26 +1107,20 @@ fn current_deletion_blocks_support_outside_an_intact_historical_metadata_closure
     );
     assert!(unchecked.0.contains("all_verified=true"));
 
-    let planned = Command::new(fss_cli::multicall::test_shim_path(
-        env!("CARGO_BIN_EXE_fss"),
-        "fss-event",
-    ))
-    .args(["delete", "plan", "--root"])
-    .arg(&fixture.root)
-    .args(["--site", SITE, "--import-id", &import])
-    .output()?;
+    let planned = operational_package::command("fss-event")
+        .args(["delete", "plan", "--root"])
+        .arg(&fixture.root)
+        .args(["--site", SITE, "--import-id", &import])
+        .output()?;
     success(&planned);
     let planned = String::from_utf8(planned.stdout)?;
     let plan = quoted_field(&planned, "plan_digest")?;
     let approval = quoted_field(&planned, "approval_digest")?;
-    let deleted = Command::new(fss_cli::multicall::test_shim_path(
-        env!("CARGO_BIN_EXE_fss"),
-        "fss-event",
-    ))
-    .args(["delete", "commit", "--root"])
-    .arg(&fixture.root)
-    .args(["--site", SITE, "--plan", &plan, "--approve", &approval])
-    .output()?;
+    let deleted = operational_package::command("fss-event")
+        .args(["delete", "commit", "--root"])
+        .arg(&fixture.root)
+        .args(["--site", SITE, "--plan", &plan, "--approve", &approval])
+        .output()?;
     success(&deleted);
     let after_delete = tree(&fixture.root)?;
     for historical in [None, Some(at.as_str())] {

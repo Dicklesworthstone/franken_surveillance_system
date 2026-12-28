@@ -695,6 +695,7 @@
     "crates/fss-cli/src/envelope_dispatch.rs": "cognition",
     "crates/fss-cli/src/envelope_dispatch/after_dispatch.rs": "cognition",
     "crates/fss-cli/src/envelope_dispatch/media_hydration.rs": "cognition",
+    "crates/fss-cli/src/envelope_dispatch/nl_scope.rs": "cognition",
     "crates/fss-cli/src/envelope_dispatch/probe_input.rs": "support",
     "crates/fss-cli/src/episode_cmd.rs": "support",
     "crates/fss-cli/src/error.rs": "support",

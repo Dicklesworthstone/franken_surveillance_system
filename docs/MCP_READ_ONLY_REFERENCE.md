@@ -50,7 +50,7 @@ Typical client configuration:
 | `session_resume` (AOP-002) | `fss session resume` | Required published `handoff` ID |
 | `session_orient` (AOP-003) | `fss session orient` | Optional `session`, `view` (`pulse`, `brief`, `epistemic_map`) and response `budget_tokens` (1..4096, subject to the view limit) |
 | `session_follow` (AOP-004) | `fss session follow` | Required `since`; optional `view`, `max_entries`, `continuation` or `wait_ms`; durable mode adds `session`, `subscription`, and optional exact `acknowledge` receipt |
-| `query` (AOP-005) | `fss query` | Exact event, kind, state, zone and time filters; bounded pages with optional anchor and continuation |
+| `query` (AOP-005) | `fss query` | Exact event, evidence sensor, kind, state, zone and time filters with bounded pages and optional anchor and continuation |
 | `investigate` (AOP-006) | `fss investigate` | Required `session`; eleven case, twelve work-claim and three finding transitions; native revision, lease and publication-retry fences |
 | `plan` (AOP-007) | `fss plan` | `intent: alert` publishes a witnessed plan and optionally prepares it under exact approval; `intent: close` records its terminal episode |
 | `commit` (AOP-008) | `fss commit` | `intent: dispatch` requires the exact prepared approval; `intent: reconcile` previews or records an approved owner attestation |
@@ -71,6 +71,16 @@ limits what can be concluded. The CLI's older `--envelope` option wraps the
 legacy report and is distinct from `--agent`. A nonzero
 native CLI exit sets MCP `isError: true` while preserving the native error,
 partial results, proof handles, recovery guidance and uncertainty.
+
+To filter the latest committed event revisions by source, send
+`{"target":"events","evidence_sensor":"sensor:front"}` or run
+`fss query --json --root <dir> --evidence-sensor sensor:front`.
+The same evidence edge must contain a capsule digest and the digest
+of the exact sensor ID. The owner checks recorded metadata only.
+Failure domains and track names cannot supply a missing identity.
+An empty page leaves activity without that link unresolved. The
+filter combines with zone, event and time predicates. Changing or
+removing it invalidates the cursor. Footage keeps its own `sensor` filter.
 
 The `query` tool publishes a Draft 2020-12 input schema. Its `$defs` contains the
 nine registered query selector documents and the ONVIF zone policy. Resolve

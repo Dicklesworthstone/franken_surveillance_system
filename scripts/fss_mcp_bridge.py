@@ -124,6 +124,7 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "description": "Read an exact bounded committed event-record page. An empty result never proves physical absence.",
         "properties": {
             "event_id": _text(), "kind": _text(128), "state": _text(128),
+            "evidence_sensor": _text(128, pattern=r"^[A-Za-z0-9._:-]+$"),
             "zone": _text(),
             # Decimal strings preserve the full signed i128 range in JS clients.
             "from_ns": _text(40, pattern=r"^(0|-?[1-9][0-9]*)$"),
@@ -582,7 +583,7 @@ class Server:
             return
         self.request_count += 1
         if not modern:
-            self.seen.add(identity)
+            self.seen.add(identity)  # ubs:ignore — in-memory Python set of JSON-RPC request IDs, no directory service
         try:
             result = await self._dispatch(identity, method, params, modern)
         except RpcFault as exc:

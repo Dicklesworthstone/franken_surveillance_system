@@ -57,6 +57,16 @@ class ParsingTests(unittest.TestCase):
         with self.assertRaises(bridge.InvalidArguments):
             bridge.validate_arguments("query", {"from_ns": "2", "through_ns": "1"})
 
+    def test_event_evidence_sensor_uses_the_native_id_alphabet(self):
+        for sensor in ("sensor:door", "a" * 128):
+            args = {"evidence_sensor": sensor, "zone": "entry"}
+            self.assertEqual(bridge.validate_arguments("query", args), args)
+        for invalid in ("", "sensor/door", "bad id", "x" * 129, 3, None):
+            with self.subTest(value=invalid), self.assertRaises(bridge.InvalidArguments):
+                bridge.validate_arguments("query", {"evidence_sensor": invalid})
+        with self.assertRaises(bridge.InvalidArguments):
+            bridge.validate_arguments("query", {"sensor": "sensor:door"})
+
     def test_utf8_budget_and_surrogates(self):
         for value in ("é" * 600, "\ud800", "x" * 1025, "x\0y", "x\x7fy"):
             with self.subTest(), self.assertRaises(bridge.InvalidArguments):
@@ -92,6 +102,12 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         args = result["structuredContent"]["argv"]
         self.assertIn("--since=fss:anchor:abc/==", args)
         self.assertIn("--continuation=cursor:ABC_-./=", args)
+
+    async def test_event_sensor_is_forwarded_together_with_the_interval(self):
+        result = await bridge.run_cli(self.config(), "query", {
+            "evidence_sensor": "sensor:door", "from_ns": "-5", "through_ns": "11"})
+        self.assertEqual(result["structuredContent"]["argv"][-3:], [
+            "--evidence-sensor=sensor:door", "--from-ns=-5", "--through-ns=11"])
 
     async def test_original_envelope_and_typed_error_are_preserved(self):
         raw = '{ "schema": "fss/1", "error": "ERR-AGENT-RESNAPSHOT-001", "coverage": "not_observable" }'

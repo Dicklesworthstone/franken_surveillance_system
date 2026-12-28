@@ -36,7 +36,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
+#[path = "support/operational_package.rs"]
+mod operational_package;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -220,28 +222,25 @@ fn seed_deployment(scratch: &Path, dep_root: &Path) -> TestResult<(LedgerAnchor,
     ] {
         let mjpeg_path = scratch.join(format!("{label}.mjpeg"));
         fs::write(&mjpeg_path, encode_corroboration_mjpeg(rightward)?)?;
-        let out = Command::new(fss_cli::multicall::test_shim_path(
-            env!("CARGO_BIN_EXE_fss"),
-            "fss-file",
-        ))
-        .args(["import", "--root"])
-        .arg(dep_root)
-        .args(["--site", SITE_ID, "--input"])
-        .arg(&mjpeg_path)
-        .args(["--sensor", sensor, "--stream", &format!("stream:{label}")])
-        .args([
-            "--media-format",
-            "mjpeg",
-            "--receive-time-ns",
-            &now.to_string(),
-            "--capture-start-ns",
-            &capture_start.to_string(),
-            "--capture-uncertainty-ns",
-            "1000000",
-            "--assumed-fps",
-            "10",
-        ])
-        .output()?;
+        let out = operational_package::command("fss-file")
+            .args(["import", "--root"])
+            .arg(dep_root)
+            .args(["--site", SITE_ID, "--input"])
+            .arg(&mjpeg_path)
+            .args(["--sensor", sensor, "--stream", &format!("stream:{label}")])
+            .args([
+                "--media-format",
+                "mjpeg",
+                "--receive-time-ns",
+                &now.to_string(),
+                "--capture-start-ns",
+                &capture_start.to_string(),
+                "--capture-uncertainty-ns",
+                "1000000",
+                "--assumed-fps",
+                "10",
+            ])
+            .output()?;
         assert_bin_ok(&out, "fss-file import")?;
         let import_id = kv_field(&out, "import_identity")?;
         cam_args.push(format!("{label}:{import_id}"));
@@ -272,12 +271,9 @@ fn seed_deployment(scratch: &Path, dep_root: &Path) -> TestResult<(LedgerAnchor,
             "16",
         ];
         args.extend_from_slice(extra);
-        Ok(Command::new(fss_cli::multicall::test_shim_path(
-            env!("CARGO_BIN_EXE_fss"),
-            "fss-event",
-        ))
-        .args(args)
-        .output()?)
+        Ok(operational_package::command("fss-event")
+            .args(args)
+            .output()?)
     };
     let preview = run_corr(&[])?;
     assert_bin_ok(&preview, "fss-event corroborate preview")?;
@@ -498,6 +494,32 @@ fn doc_033_live_read_only_nl_compile_and_dispatch_end_to_end() -> TestResult {
             out.exit_identity, out.response_json
         );
         assert!(!out.receipt.grants_effect_authority, "{tag}");
+        let profile = match *tag {
+            "query-cameras" => Some("fss.agent_ops_cameras.v1"),
+            "query-graph" => Some("fss.agent_ops_graph.v1"),
+            "query-holds" => Some("fss.agent_ops_holds.v1"),
+            "query-privacy-masks" => Some("fss.agent_ops_privacy_masks.v1"),
+            _ => None,
+        };
+        if let Some(expected) = profile {
+            use fss_core::contract_basis::operations::{
+                REQUEST_SCHEMA, operational_contract_basis,
+            };
+            assert_eq!(
+                compiled.receipt.contract_basis_digest,
+                reference_contract_basis().basis_digest()
+            );
+            assert_eq!(out.receipt.request_payload_schema, REQUEST_SCHEMA, "{tag}");
+            assert_eq!(
+                out.receipt.response_payload_schema.as_deref(),
+                Some(expected),
+                "{tag}"
+            );
+            assert_eq!(
+                out.receipt.contract_basis_digest,
+                operational_contract_basis().basis_digest()
+            );
+        }
         let resp_val = parse_mcp_reply(&out.response_json)?;
         assert!(resp_val.object().is_some(), "{tag}");
         executed += 1;
@@ -535,6 +557,346 @@ fn doc_033_live_read_only_nl_compile_and_dispatch_end_to_end() -> TestResult {
             ("grantsEffectAuthority", "false".to_owned()),
         ])
     );
+    Ok(())
+}
+
+#[test]
+fn plan_limits_refuse_loss_of_a_late_redaction_or_resource() -> TestResult {
+    let tmp = TempDir::new("projection")?;
+    let dep = tmp.path.join("dep");
+    let (anchor, event_id) = seed_deployment(&tmp.path, &dep)?;
+    let auth = DispatchAuthority::owner_standard(dep.clone(), PrincipalId::parse(PRINCIPAL)?);
+    let mut ctx = build_context(anchor, &event_id, &auth, 0)?;
+    let words = [UtteranceSegment::user(
+        "u1",
+        "Check camera liveness for front door",
+    )];
+    let before = snapshot_tree(&dep)?;
+    let check = |input: &fss_reference::nl_query_compiler::CompilationResult| {
+        dispatch_compiled_nl_query_with_control(
+            &auth,
+            "req:doc033:bounded",
+            input,
+            &RequestControl::uncancelled(),
+        )
+    };
+    // One policy, two allowed domains, 124 earlier redactions and this last domain.
+    let protected = "retained-sensor-liveness";
+    ctx.redacted_domains = (0..124).map(|i| format!("a-{i:03}")).collect();
+    ctx.redacted_domains.insert(protected.into());
+    let exact = compile_natural_language_request(&ctx, &words);
+    assert_eq!(exact.disposition, CompilationDisposition::Selected);
+    assert_eq!(exact.privacy_projection.len(), 128);
+    assert_eq!(
+        exact.privacy_projection.last(),
+        Some(&format!("redact:{protected}"))
+    );
+    assert_eq!(
+        check(&exact).receipt.error_id.as_deref(),
+        Some(ERR_AUTH_DENIED)
+    );
+    ctx.redacted_domains.insert("a-124".into());
+    let refuse = |res: &fss_reference::nl_query_compiler::CompilationResult| -> TestResult {
+        let answer = check(res);
+        assert_eq!(
+            res.disposition,
+            CompilationDisposition::Refused,
+            "owner outcome {}, last domain retained {}",
+            answer.receipt.outcome,
+            res.privacy_projection
+                .iter()
+                .any(|d| d.ends_with(protected))
+        );
+        assert!(res.query_plan.is_none() && res.query_plan_json.is_none());
+        assert!(res.selected_compiled().is_none() && res.receipt.plan_digest.is_none());
+        assert!(!res.receipt.grants_effect_authority && !answer.receipt.grants_effect_authority);
+        assert_eq!(answer.receipt.error_id.as_deref(), res.error_id);
+        let body = parse_mcp_reply(&answer.response_json)?;
+        assert!(matches!(
+            body.object().and_then(|o| o.get("payload")),
+            Some(fss_core::json_input::Value::Null)
+        ));
+        Ok(())
+    };
+    let over = compile_natural_language_request(&ctx, &words);
+    refuse(&over)?;
+    assert_eq!(over.error_id, Some(ERR_AGENT_PROTOCOL));
+    ctx.redacted_domains.clear();
+    for invalid in ["lost domain".to_owned(), "x".repeat(250), String::new()] {
+        ctx.redacted_domains = BTreeSet::from([invalid]);
+        refuse(&compile_natural_language_request(&ctx, &words))?;
+    }
+    ctx.redacted_domains.clear();
+    let uri = "fss://deployment/site:a/sensor/sensor:cam-front-door";
+    let repeated = UtteranceSegment::user("u1", vec![uri; 65].join(" "));
+    assert_eq!(
+        compile_natural_language_request(&ctx, &[repeated])
+            .resolved_uris
+            .len(),
+        1
+    );
+    let resources = (0..65)
+        .map(|i| format!("fss://deployment/site:a/sensor/sensor:cam-{i}"))
+        .collect::<Vec<_>>();
+    let lots = UtteranceSegment::user("u1", resources.join(" "));
+    refuse(&compile_natural_language_request(&ctx, &[lots]))?;
+    assert_eq!(snapshot_tree(&dep)?, before);
+    Ok(())
+}
+
+#[test]
+fn a_scope_reaches_the_committed_selection_instead_of_only_the_plan() -> TestResult {
+    let temp = TempDir::new("nl-selection")?;
+    let root = temp.path.join("dep");
+    let (anchor, event_id) = seed_deployment(&temp.path, &root)?;
+    let auth = DispatchAuthority::owner_standard(root.clone(), PrincipalId::parse(PRINCIPAL)?);
+    let mut ctx = build_context(anchor, &event_id, &auth, 0)?;
+    ctx.symbols.insert(SymbolEntry {
+        canonical_id: "sensor:garage".to_owned(),
+        kind: SymbolKind::Sensor,
+        aliases: BTreeSet::from(["garage door".to_owned()]),
+        required_capability: "CAP-OBSERVE-STATUS-001".to_owned(),
+        privacy_domain: "exterior".to_owned(),
+        observability: SymbolObservability::Observed,
+        coverage_note: None,
+    })?;
+    ctx.symbols.insert(SymbolEntry {
+        canonical_id: "door".to_owned(),
+        kind: SymbolKind::Zone,
+        aliases: BTreeSet::from(["threshold".to_owned()]),
+        required_capability: "CAP-AGENT-QUERY-001".to_owned(),
+        privacy_domain: "exterior".to_owned(),
+        observability: SymbolObservability::Observed,
+        coverage_note: None,
+    })?;
+    let before = snapshot_tree(&root)?;
+    let snapshot = read_deployment(&root, &OrientLimits::default())?;
+    let [entry] = snapshot.events.as_slice() else {
+        return Err("expected one two-camera event".into());
+    };
+    let interval = entry.event.interval;
+    let pinned = interval.latest.0;
+    let compiled = |question: &str, time| {
+        let mut context = ctx.clone();
+        context.created_at_ns = time;
+        compile_natural_language_request(&context, &[UtteranceSegment::user("u1", question)])
+    };
+    let run = |owner: &DispatchAuthority,
+               plan: &fss_reference::nl_query_compiler::CompilationResult| {
+        dispatch_compiled_nl_query_with_control(
+            owner,
+            "req:selection",
+            plan,
+            &RequestControl::uncancelled(),
+        )
+    };
+    let minute = 60_000_000_000i128;
+    let mut requests = BTreeSet::new();
+    let mut answers = BTreeSet::new();
+    for (question, time, expected) in [
+        ("Show activity events", pinned, 1),
+        ("Show activity events from front door", pinned, 1),
+        ("Show activity events from garage door", pinned, 0),
+        ("Show activity events in threshold.", pinned, 1),
+        (
+            "Show activity events from garage door in threshold.",
+            pinned,
+            0,
+        ),
+        (
+            "Show activity events last minute",
+            interval.earliest.0 - 1,
+            0,
+        ),
+        ("Show activity events last minute", interval.earliest.0, 1),
+        ("Show activity events last minute", pinned + minute, 1),
+        ("Show activity events last minute", pinned + minute + 1, 0),
+        ("Show events from garage door last 10 minutes", pinned, 0),
+        ("Show events from front door last 10 minutes", pinned, 1),
+    ] {
+        let plan = compiled(question, time);
+        let out = run(&auth, &plan);
+        assert_eq!(
+            out.exit_identity,
+            ExitIdentity::SUCCESS,
+            "{question}: {:?}",
+            out.receipt.error_id
+        );
+        assert!(requests.insert(out.receipt.request_digest), "{question}");
+        assert!(answers.insert(out.receipt.response_digest), "{question}");
+        let parsed = parse_mcp_reply(&out.response_json)?;
+        let handles = parsed
+            .object()
+            .and_then(|o| o.get("payload"))
+            .and_then(|v| v.object())
+            .and_then(|o| o.get("evidenceHandles"))
+            .and_then(|v| v.array())
+            .ok_or("missing evidence handles")?;
+        assert_eq!(handles.len(), expected, "{question}");
+        if let [handle] = handles {
+            assert_eq!(
+                handle
+                    .object()
+                    .and_then(|o| o.get("objectDigest"))
+                    .and_then(|v| v.text()),
+                Some(entry.event_root.to_text().as_str())
+            );
+        }
+        assert!(out.response_json.contains(&format!("; {expected} match;")));
+        assert!(out.response_json.contains("claim:query:physical-absence"));
+        assert!(!out.receipt.grants_effect_authority);
+        eprintln!(
+            "RC-T204 source={} text={} plan={} request={} answer={} rows={expected}",
+            entry.event_root.to_text(),
+            plan.original_text_digest.to_text(),
+            plan.query_plan
+                .as_ref()
+                .ok_or("missing plan")?
+                .plan_digest()
+                .to_text(),
+            out.receipt.request_digest.to_text(),
+            out.receipt.response_digest.to_text(),
+        );
+    }
+
+    let refused = |out: fss_cli::DispatchOutcome, error: &str| -> TestResult {
+        assert_eq!(out.receipt.error_id.as_deref(), Some(error));
+        let answer = parse_mcp_reply(&out.response_json)?;
+        assert!(matches!(
+            answer.object().and_then(|o| o.get("payload")),
+            Some(fss_core::json_input::Value::Null)
+        ));
+        assert!(!out.receipt.grants_effect_authority);
+        eprintln!(
+            "RC-T204 refusal={error} request={} answer={}",
+            out.receipt.request_digest.to_text(),
+            out.receipt.response_digest.to_text()
+        );
+        Ok(())
+    };
+    for question in [
+        "Show activity events yesterday",
+        "Show activity events excluding front door.",
+        "Show activity events from workshop.",
+        "Show activity events before noon.",
+        "Show activity events last 10 minutes and past hour",
+        "Show activity events last 0 hours",
+        "Check camera liveness for front door and garage door",
+        "Show activity events from front door and garage door",
+    ] {
+        refused(run(&auth, &compiled(question, pinned)), ERR_AGENT_AMBIGUOUS)?;
+    }
+    let plan = compiled(
+        "Show activity events from garage door last 10 minutes",
+        pinned,
+    );
+    let mut stranger = auth.clone();
+    stranger.principal = PrincipalId::parse("principal:other")?;
+    refused(run(&stranger, &plan), ERR_AGENT_PROTOCOL)?;
+    let mut withdrawn = auth.clone();
+    assert!(
+        withdrawn
+            .granted_capabilities
+            .remove("CAP-OBSERVE-STATUS-001")
+    );
+    refused(run(&withdrawn, &plan), ERR_AUTH_DENIED)?;
+    let cancelled = || true;
+    refused(
+        dispatch_compiled_nl_query_with_control(
+            &auth,
+            "req:cancel",
+            &plan,
+            &RequestControl::new(&cancelled),
+        ),
+        ERR_CLI_READ_CANCELLED,
+    )?;
+
+    // Both mutable views agree after this edit. Only the original binary
+    // plan still knows the window that was authorized.
+    let mut changed = plan.clone();
+    changed.time_domain = Some("last 11 minutes".to_owned());
+    changed.query_plan_json = changed.query_plan_json.map(|json| {
+        json.replace(
+            "\"timeDomain\":\"last 10 minutes\"",
+            "\"timeDomain\":\"last 11 minutes\"",
+        )
+    });
+    assert_ne!(plan.query_plan_json, changed.query_plan_json);
+    assert!(changed.selected_compiled().is_none());
+    refused(run(&auth, &changed), ERR_AGENT_PROTOCOL)?;
+    let mut wrong_kind = plan.clone();
+    wrong_kind
+        .symbol_kinds
+        .insert("sensor:garage".into(), SymbolKind::Zone);
+    refused(run(&auth, &wrong_kind), ERR_AGENT_PROTOCOL)?;
+    let mut relabeled = plan;
+    relabeled.principal_id = stranger.principal.clone();
+    refused(run(&stranger, &relabeled), ERR_AGENT_PROTOCOL)?;
+    assert_eq!(before, snapshot_tree(&root)?);
+    Ok(())
+}
+
+#[test]
+fn operational_translation_cannot_broaden_a_compiled_read() -> TestResult {
+    let tmp = TempDir::new("scope")?;
+    let dep = tmp.path.join("dep");
+    let (anchor, event_id) = seed_deployment(&tmp.path, &dep)?;
+    let mut auth = DispatchAuthority::owner_standard(dep.clone(), PrincipalId::parse(PRINCIPAL)?);
+    let mut ctx = build_context(anchor, &event_id, &auth, 0)?;
+    let words = [UtteranceSegment::user(
+        "u1",
+        "Check camera liveness for front door",
+    )];
+    let before = snapshot_tree(&dep)?;
+    let actual = compile_natural_language_request(&ctx, &words);
+    let run = |auth: &DispatchAuthority,
+               input: &fss_reference::nl_query_compiler::CompilationResult| {
+        dispatch_compiled_nl_query_with_control(
+            auth,
+            "req:doc033:scope",
+            input,
+            &RequestControl::uncancelled(),
+        )
+    };
+    let check = |out: fss_cli::DispatchOutcome, error: &str| -> TestResult {
+        assert_eq!(out.receipt.error_id.as_deref(), Some(error));
+        assert!(!out.receipt.grants_effect_authority);
+        let answer = parse_mcp_reply(&out.response_json)?;
+        assert!(matches!(
+            answer.object().and_then(|o| o.get("payload")),
+            Some(fss_core::json_input::Value::Null)
+        ));
+        Ok(())
+    };
+    assert_eq!(run(&auth, &actual).exit_identity, ExitIdentity::SUCCESS);
+    for case in 0..14 {
+        let mut changed = actual.clone();
+        match case {
+            0 => changed.receipt.plan_digest = None,
+            1 => changed.effective_basis = fss_core::contract_basis::probe_contract_basis(),
+            2 => changed.privacy_projection.clear(),
+            3 => changed.capability_projection.clear(),
+            4 => changed.interpretations[0].target_ids.clear(),
+            5 => changed.interpretations[0].query_target = Some("holds".to_owned()),
+            6 => changed.interpretations[0].query_target = Some("events".to_owned()),
+            7 => changed.interpretations[0].query_target = None,
+            8 => changed.interpretations[0].operation = AgentOperation::Doctor,
+            9 => changed.receipt.receipt_digest = ContentDigest::sha256(b"different"),
+            10 => changed.query_plan = None,
+            11 => changed.taint.taint_sources.clear(),
+            12 => changed.receipt.policy_generation_id = "allow:metadata".to_owned(),
+            _ => changed.receipt.disposition = CompilationDisposition::Blocked,
+        }
+        check(run(&auth, &changed), ERR_AGENT_PROTOCOL)?;
+    }
+    ctx.redacted_domains
+        .insert("retained-sensor-liveness".into());
+    let withheld = compile_natural_language_request(&ctx, &words);
+    assert_eq!(withheld.disposition, CompilationDisposition::Selected);
+    check(run(&auth, &withheld), ERR_AUTH_DENIED)?;
+    assert!(auth.granted_capabilities.remove("CAP-OBSERVE-STATUS-001"));
+    check(run(&auth, &actual), "ERR-CAPABILITY-DENIED-001")?;
+    assert_eq!(snapshot_tree(&dep)?, before);
     Ok(())
 }
 
@@ -961,7 +1323,7 @@ fn doc_033_fresh_eyes_hardening_regression_contract() -> TestResult {
         Some(ERR_CLI_READ_CANCELLED)
     );
 
-    // 3. Target-specific filter forwarding: `events` (`zone` without forbidden `--sensor`),
+    // 3. Target-specific filter forwarding: `events` (`zone` and `--evidence-sensor`),
     //    `footage`/`holds` (`sensor`), and `Explain` (`forensic` view) all dispatch cleanly!
     let multi_target_compiled = compile_natural_language_request(
         &ctx,

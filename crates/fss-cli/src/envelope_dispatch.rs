@@ -140,6 +140,7 @@ const DISPATCH_REFUSAL_HASH_TAG: &str = "envelope-dispatch-refusal-v1";
 
 pub(crate) mod after_dispatch;
 mod media_hydration;
+mod nl_scope;
 
 /// Keys that request payloads may NEVER supply because deployment scope and authority are
 /// launcher-owned.
@@ -751,7 +752,7 @@ pub fn dispatch_compiled_nl_query_with_control(
         );
     }
 
-    let Some(selected) = compiled.selected_compiled() else {
+    let Some(selected) = compiled.selected_for(&authority.principal) else {
         return build_refusal_outcome(
             authority,
             RefusalSpec {
@@ -766,7 +767,9 @@ pub fn dispatch_compiled_nl_query_with_control(
                 recovery_class: "never_unchanged",
                 safe_retry: ResponseSafeRetry::No,
                 resnapshot_required: false,
-                detail: "Compiled result lacked a selected interpretation.".to_owned(),
+                detail:
+                    "The principal, selected interpretation, scope, plan and receipt must agree."
+                        .to_owned(),
                 remediation: "Recompile natural-language query.".to_owned(),
                 request_payload_schema: AgentOperation::Query.request_payload_schema().to_owned(),
                 request_digest: raw_digest,
@@ -812,102 +815,65 @@ pub fn dispatch_compiled_nl_query_with_control(
         );
     }
 
-    let payload_json = match selected.operation {
-        AgentOperation::Doctor => "{}".to_owned(),
-        AgentOperation::SessionOrient => {
-            let view_name = match selected.output_view {
-                AgentView::Pulse => "pulse",
-                AgentView::EpistemicMap => "epistemic_map",
-                _ => "brief",
-            };
-            object(&[("view", string(view_name))])
-        }
-        AgentOperation::Query => {
-            let target = selected.query_target.as_deref().unwrap_or("events");
-            let mut fields = vec![("target", string(target))];
-            match target {
-                "cameras" => {
-                    if let Some(cam) = selected
-                        .target_ids
-                        .iter()
-                        .find(|t| t.starts_with("sensor:"))
-                        .or_else(|| selected.target_ids.first())
-                    {
-                        fields.push(("camera_id", string(cam)));
-                    }
-                }
-                "events" => {
-                    if let Some(zone) = selected.target_ids.iter().find(|t| t.starts_with("zone:"))
-                    {
-                        fields.push(("zone", string(zone)));
-                    }
-                    if let Some(ev) = selected
-                        .target_ids
-                        .iter()
-                        .find(|t| t.starts_with("event:") || t.starts_with("evt:"))
-                    {
-                        fields.push(("event_id", string(ev)));
-                    }
-                }
-                "footage" | "holds" | "privacy-masks" => {
-                    if let Some(sensor) = selected
-                        .target_ids
-                        .iter()
-                        .find(|t| t.starts_with("sensor:"))
-                    {
-                        fields.push(("sensor", string(sensor)));
-                    }
-                }
-                _ => {}
-            }
-            object(&fields)
-        }
-        AgentOperation::Explain => {
-            let q = selected.explain_question.as_deref().unwrap_or("why");
-            let mut fields = vec![("question", string(q))];
-            if let Some(ev) = selected.target_ids.first() {
-                fields.push(("event_id", string(ev)));
-            }
-            match selected.output_view {
-                AgentView::Forensic => fields.push(("view", string("forensic"))),
-                AgentView::DecisionDiff => fields.push(("view", string("decision_diff"))),
-                _ => {}
-            }
-            object(&fields)
-        }
-        _ => {
-            return build_refusal_outcome(
-                authority,
-                RefusalSpec {
-                    operation: selected.operation,
-                    request_id: request_id.to_owned(),
-                    session_id: compiled
-                        .query_plan
-                        .as_ref()
-                        .map(|p| p.session_id().as_str().to_owned()),
-                    mission_id: compiled
-                        .query_plan
-                        .as_ref()
-                        .map(|p| p.mission_id().as_str().to_owned()),
-                    view: selected.output_view,
-                    error_id: ERR_AGENT_PROTOCOL,
-                    outcome: ResponseOutcome::Refused,
-                    completeness: Completeness::Partial,
-                    recovery_class: "operator_action_required",
-                    safe_retry: ResponseSafeRetry::No,
-                    resnapshot_required: false,
-                    detail: format!(
-                        "Compiled operation {} ({}) requires explicit cursor/operation parameters before live dispatch.",
-                        selected.operation.id(),
-                        selected.operation.name()
-                    ),
-                    remediation: "Supply explicit since-anchor or operation_id in the typed AgentRequestEnvelope.".to_owned(),
-                    request_payload_schema: selected.operation.request_payload_schema().to_owned(),
-                    request_digest: raw_digest,
-                    tainted,
-                },
-            );
-        }
+    let refuse_scope = |problem| {
+        use nl_scope::Refusal;
+        let (error_id, completeness, detail, remediation) = match problem {
+            Refusal::Redacted => (
+                ERR_AUTH_DENIED,
+                Completeness::Unauthorized,
+                "The compiled read requires unavailable authority or withheld data.",
+                "Request a permitted scope under the current grants.",
+            ),
+            Refusal::Incomplete => (
+                crate::orient_cmd::ERR_AGENT_CONTEXT_INCOMPLETE,
+                Completeness::NotObservable,
+                "A metadata read cannot certify the requested coverage or completeness.",
+                "Inspect the coverage witnesses and unresolved gaps before making a decision.",
+            ),
+            Refusal::Ambiguous => (
+                ERR_AGENT_AMBIGUOUS,
+                Completeness::Partial,
+                "The selected read needs one exact value for each filter.",
+                "Name one target per filter and one explicit interval or request separate reads.",
+            ),
+            Refusal::Unsupported => (
+                ERR_AGENT_PROTOCOL,
+                Completeness::Partial,
+                "The read owner cannot represent all requested selectors together.",
+                "Supply the complete resource coordinates to a compatible typed owner.",
+            ),
+        };
+        build_refusal_outcome(
+            authority,
+            RefusalSpec {
+                operation: selected.operation,
+                request_id: request_id.to_owned(),
+                session_id: compiled
+                    .query_plan
+                    .as_ref()
+                    .map(|p| p.session_id().as_str().to_owned()),
+                mission_id: compiled
+                    .query_plan
+                    .as_ref()
+                    .map(|p| p.mission_id().as_str().to_owned()),
+                view: selected.output_view,
+                error_id,
+                outcome: ResponseOutcome::Refused,
+                completeness,
+                recovery_class: "operator_action_required",
+                safe_retry: ResponseSafeRetry::No,
+                resnapshot_required: false,
+                detail: detail.to_owned(),
+                remediation: remediation.to_owned(),
+                request_payload_schema: selected.operation.request_payload_schema().to_owned(),
+                request_digest: raw_digest,
+                tainted,
+            },
+        )
+    };
+    let payload_json = match nl_scope::payload(compiled, selected) {
+        Ok(value) => value,
+        Err(problem) => return refuse_scope(problem),
     };
 
     let mut spec = RequestEnvelopeSpec::for_operation(
@@ -916,13 +882,30 @@ pub fn dispatch_compiled_nl_query_with_control(
         authority.principal.clone(),
         payload_json,
     );
-    spec.contract_basis = compiled.effective_basis.clone();
+    // Only the reference compiler can be translated to a more specific
+    // operational selector. Keep the schema and basis chosen together by
+    // for_operation. Every other basis still requires exact negotiation.
+    if compiled.effective_basis != reference_contract_basis() {
+        spec.contract_basis = compiled.effective_basis.clone();
+    }
     spec.view = selected.output_view;
     if let Some(ref plan) = compiled.query_plan {
+        spec.created_at_ns = plan.created_at_ns();
         let anchor = plan.basis_anchor();
         spec.input_anchor = Some(anchor.clone());
         spec.requested_privacy_projection.policy_generation_id =
-            format!("privacy-epoch:{}", anchor.privacy_epoch);
+            compiled.receipt.policy_generation_id.clone();
+        let domains = |prefix: &str| {
+            plan.privacy_projection()
+                .iter()
+                .filter(|entry| **entry != compiled.receipt.policy_generation_id)
+                .filter_map(|entry| entry.strip_prefix(prefix).map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        spec.requested_privacy_projection.allowed_domains = domains("allow:");
+        spec.requested_privacy_projection
+            .redacted_domains
+            .extend(domains("redact:"));
         if plan.budget() != BudgetVector::ZERO {
             spec.budget = plan.budget();
         }
@@ -932,7 +915,20 @@ pub fn dispatch_compiled_nl_query_with_control(
         .iter()
         .map(|u| u.uri.clone())
         .collect();
-    spec.requested_capabilities = compiled.capability_projection.clone();
+    // Symbol lookup may have required additional grants. Check those again
+    // here. The owner receives only its own registered capabilities and
+    // retains its own denial identity for a missing operation grant.
+    if spec
+        .requested_capabilities
+        .iter()
+        .any(|cap| !compiled.capability_projection.contains(cap))
+        || compiled.capability_projection.iter().any(|cap| {
+            !spec.requested_capabilities.contains(cap)
+                && !authority.granted_capabilities.contains(cap)
+        })
+    {
+        return refuse_scope(nl_scope::Refusal::Redacted);
+    }
     spec.taint = RequestTaint {
         contains_untrusted_control_text: tainted,
         sources: compiled.taint.taint_sources.clone(),
@@ -3656,6 +3652,7 @@ where
                     "sensor",
                     "stream",
                     "event_id",
+                    "evidence_sensor",
                     "kind",
                     "state",
                     "zone",
@@ -3673,6 +3670,7 @@ where
                 ("sensor", "sensor", 128),
                 ("stream", "stream", 128),
                 ("event_id", "event-id", 128),
+                ("evidence_sensor", "evidence-sensor", 128),
                 ("kind", "kind", 64),
                 ("state", "state", 64),
                 ("zone", "zone", 64),

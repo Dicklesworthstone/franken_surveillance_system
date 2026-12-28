@@ -613,6 +613,39 @@ The compiler emits:
 - safe read plan or prepared effect draft;
 - original text hash and taint provenance.
 
+The reference plan receipt remains bound to its original compiler basis.
+When a selected read names a camera, graph, hold or privacy inventory,
+the universal dispatcher pairs the request schema with the registered
+operational profile in `architecture/agent_operational_profile.v1.json`.
+Check the dispatch receipt for that second basis and the exact reply
+selector. A changed plan, missing grant or redacted output domain stops
+the read before the owner opens the deployment. Neither receipt grants
+authority to act.
+
+The compiler refuses a plan that cannot retain its whole scope. Its
+128 privacy slots include the policy ID and one entry per allowed or
+redacted domain, including the `allow:` or `redact:` prefix in the 256-byte
+token limit. A collision with the policy ID is invalid. The compiler
+recognizes up to 64 distinct resource URIs and preserves at most 16
+interpretations in a plan. Repeated uses of one URI count once. When
+these bounds prevent compilation, narrow the question and keep every
+privacy restriction in force.
+
+For an event read, `last 10 minutes` means the closed interval from
+`createdAtNs - 600000000000` to `createdAtNs` on the plan's declared
+clock. The event interval must overlap that window. Seconds, minutes,
+hours and 24-hour days work with `last` or `past`. Calendar words such
+as `yesterday` need an explicit interval. A metadata page cannot certify
+physical absence. Inspect coverage separately.
+
+Review the selected IDs before dispatch. This is a bounded vocabulary.
+The dispatcher requires an exact translation for each selected ID, one
+per filter. For two cameras make separate reads. Use a typed resource
+reader when the question names a resource URI. The read binding in new
+plan IDs covers the principal, filters, taint and required capabilities.
+Existing v1 plans remain readable. Recompile an older plan before
+dispatching it.
+
 ### 10.1 Ambiguity protocol
 
 Material ambiguity never silently becomes an effect. The compiler may:
