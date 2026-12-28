@@ -43,16 +43,17 @@ def _alive(pgid: int) -> bool:
     return True
 
 
-def _finish(proc: subprocess.Popen, record: dict) -> None:
+def _finish(proc: subprocess.Popen, record: dict, stopped: list) -> None:
     """Bound cleanup even after a capture failure or a successful launcher exit."""
     start = time.monotonic()
     try:
-        for sig, grace in ((signal.SIGTERM, .2), (signal.SIGKILL, .4)):
+        for sig, grace in ((signal.SIGTERM, .2), (signal.SIGKILL, 3.0)):
             proc.poll()
             if not _alive(proc.pid):
                 break
             try:
                 os.killpg(proc.pid, sig)
+                record.setdefault("drainAfter", record.get("reason"))
                 record["signals"].append(sig.name)
             except ProcessLookupError:
                 break
@@ -61,12 +62,19 @@ def _finish(proc: subprocess.Popen, record: dict) -> None:
                 proc.poll()
                 if not _alive(proc.pid):
                     break
+                # A dead compiler can remain in the group until its new
+                # parent collects it. After KILL only observe and reap.
+                # An outer cancellation still has to fit the enclosing
+                # supervisor's one-second grace, even if it arrives here.
+                if stopped and time.monotonic() - start >= .6:
+                    break
                 time.sleep(.005)
         record["childExit"] = proc.poll()
         record["groupEmpty"] = not _alive(proc.pid)
         if proc.returncode is None or not record["groupEmpty"]:
             record["reason"] = "surviving_work"
     except OSError:
+        record.setdefault("drainAfter", record.get("reason"))
         record["reason"] = "termination_failed"
     finally:
         for stream in (proc.stdout, proc.stderr):
@@ -147,7 +155,7 @@ def _supervise(argv: list[str], root: Path, deadline: float, record: dict) -> di
         except (OSError, ValueError):
             record["reason"] = "capture_failed"
         finally:
-            _finish(proc, record)
+            _finish(proc, record, stopped)
     finally:
         for sig, original in originals.items():
             signal.signal(sig, original)
@@ -277,7 +285,7 @@ def _proof(record: dict, args: list, identity: dict, basis: str) -> bool:
         and record.get("contractBasisDigest") == basis and SHA.fullmatch(basis)
         and count("exitCode", 0, 0) and count("childExit", 0, 0) and record.get("groupEmpty") is True
         and count("groupId", 1) and count("callerGroup", 1) and record["groupId"] != record["callerGroup"]
-        and record.get("signals") == [] and "cancelSignal" not in record
+        and record.get("signals") == [] and "cancelSignal" not in record and "drainAfter" not in record
         and count("budgetMs", 300000, 300000) and count("durationMs", 0, 299999)
         and count("userUs") and count("systemUs")
         and count("drainMs", 0, record["durationMs"]) and count("stderrBytes", 1, MAX_STREAM)

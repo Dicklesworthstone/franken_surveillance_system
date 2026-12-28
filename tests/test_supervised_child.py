@@ -112,6 +112,7 @@ subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
 """
             record = self.launch(source, root=root)
             self.assertEqual(record["reason"], "surviving_descendant", record)
+            self.assertEqual(record["drainAfter"], "surviving_descendant")
             self.assertEqual(record["childExit"], 0)
             self.assertTrue(record["groupEmpty"])
             self.assertEqual(record["signals"][0], "SIGTERM")
@@ -140,6 +141,47 @@ time.sleep(5)
             control.stdin.close()
             control.wait(timeout=5)
         self.assertEqual(control.returncode, 0)
+
+    def test_slow_reaping_preserves_the_timeout_and_waits_for_the_group(self):
+        # Reproduce a busy host reaper without relying on its PID 1 or
+        # changing the caller's process group. Only the worker joins the
+        # supervised group. Its parent stays outside and owns wait().
+        reaper = """
+import subprocess, sys, time
+from pathlib import Path
+limit = time.monotonic() + 4
+while not Path("ready").exists():
+    if time.monotonic() > limit:
+        sys.exit(2)
+    time.sleep(.01)
+group = int(Path("group").read_text())
+with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"],
+                      stdout=subprocess.PIPE, process_group=group) as worker:
+    worker.stdout.read(1)  # EOF on termination, before wait().
+    time.sleep(.85)
+    print(worker.wait(timeout=3))
+"""
+        leader = """
+import os, time
+from pathlib import Path
+Path("group").write_text(str(os.getpgrp()))
+Path("ready").touch()
+time.sleep(5)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            with subprocess.Popen([sys.executable, "-B", "-c", reaper], cwd=td,
+                                  stdout=subprocess.PIPE, text=True) as parent:
+                record = self.launch(leader, deadline=1.5, root=Path(td))
+                with self.assertRaises(ProcessLookupError):
+                    os.killpg(record["groupId"], 0)
+                output, _ = parent.communicate(timeout=5)
+            self.assertEqual(parent.returncode, 0)
+            self.assertEqual(int(output), -signal.SIGTERM)
+            self.assertEqual(record["drainAfter"], "timeout")
+            self.assertEqual(record["reason"], "timeout", record)
+            self.assertEqual(record["childExit"], -signal.SIGTERM)
+            self.assertTrue(record["groupEmpty"])
+            self.assertGreaterEqual(record["drainMs"], 800)
 
     def test_expired_unavailable_nonzero_and_capped_binary_capture(self):
         expired = self.launch("print('late')", deadline=0)
@@ -177,6 +219,7 @@ rust_qual_exec._supervise([sys.executable, "-c", "import time; print(1, flush=Tr
             self.assertEqual(inner["callerGroup"], outer["child_pid"])
             self.assertEqual(inner["stdoutBytes"], 2)
             self.assertEqual(inner["reason"], "cancelled")
+            self.assertEqual(inner["drainAfter"], "cancelled")
             self.assertTrue(inner["groupEmpty"])
             self.assertEqual(inner["signals"], ["SIGTERM"])
 
