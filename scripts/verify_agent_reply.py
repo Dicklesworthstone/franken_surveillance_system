@@ -37,6 +37,14 @@ MEDIA = {
     "fss.agent_hydration_h3.v1": ("sha256:af2001f486bf403ee8b15c9287120a83ff8fe62d76b080eecdbe2cf264a497da", "H3"),
 }
 MEDIA_PAYLOAD = "agent_media_hydration_payload.v1.json"
+OPS_PIN = "sha256:09aabc98aa41ba37788a50af9f9c1f09b54c4c8a2bd7a69699d7481044a695e9"
+REGISTRY_PINS = {
+    "agentOperations": "sha256:965d3176f2f9b952b046688b01cafd0a617f02a04583672e2874a97343a321f3",
+    "operationCrosswalk": "sha256:1700e6359749ecbcd35c14c0c7ed687b2f972f5d345d5ac797ca26aed8385881",
+}
+OPS_PAYLOAD = "agent_operational_payload.v1.json"
+OPS_FILES = (OPS_PAYLOAD, "agent_operational_request.v1.json", "daemon_control_outcome.v1.json",
+             "evidence_anchor.v1.json", "graph_algorithm_witness.v1.json")
 MEDIA_FILES = {
     "agent_media_hydration_request.v1.json": "sha256:6be6c1a541de078701aebcc44487525f61f45227f37247f5e32b9c65a0f4f07d",
     MEDIA_PAYLOAD: "sha256:a5f14129a72cf9549b01f29ed0bab8c7361965ab4a5b8ab92c5ae03cdcb412c7",
@@ -130,17 +138,50 @@ def references(doc):
             todo.extend((item, depth + 1) for item in value.values())
 
 
+def read_registry(bundle, name):
+    raw = bundle[name]
+    require(isinstance(raw, str) and sha256(raw.encode()) == REGISTRY_PINS[name], "registry drift")
+    return strict_json(raw.encode())
+
+
+def operational_profile(raw, bases, resources):
+    """Rebuild the selector digest and the ordered closure of all five schemas."""
+    def string(s):
+        data = s.encode("utf-8")
+        return len(data).to_bytes(8, "big") + data
+
+    def digest(s):
+        require(re.fullmatch(r"sha256:[0-9a-f]{64}", s), "invalid operational digest")
+        return b"\x01" + bytes.fromhex(s[7:])
+
+    require(isinstance(raw, str) and 0 < len(raw.encode()) <= 65536, "invalid operational profile")
+    reference = [b for b in bases if basis_digest(b) == ORIENT_BASIS]
+    require(len(reference) == 1, "missing operational base")
+    base = reference[0]
+    hashes = {r["name"]: r["digest"] for r in resources}
+    require(all(name in hashes for name in OPS_FILES), "incomplete operational catalog")
+    operations = (string("fss.agent_operational_profile.v1") + digest(base["operationRegistryDigest"])
+                  + digest(sha256(raw.encode())))
+    catalog = (string("fss.agent_operational_schema_catalog.v1") + digest(base["schemaCatalogDigest"])
+               + b"".join(string("schemas/" + n) + digest(hashes[n]) for n in OPS_FILES))
+    profile = dict(base, operationRegistryDigest=sha256(operations), schemaCatalogDigest=sha256(catalog))
+    require(profile in bases and basis_digest(profile) == OPS_PIN, "operational registry drift")
+    return strict_json(raw.encode())
+
+
 class Catalog:
     """Check every local edge once, including edges unused by the supplied replies."""
 
     def __init__(self, bundle):
+        fields = {"format", "registryDigest", "contractBases", "resources"}
         require(isinstance(bundle, dict)
-                and set(bundle) == {"format", "registryDigest", "contractBases", "resources"}
+                and set(bundle) in (fields, fields | {"agentOperations", "operationCrosswalk", "operationalProfile"})
                 and bundle["format"] == "fss.offline-schema-bundle/1"
                 and isinstance(bundle["registryDigest"], str)
                 and re.fullmatch(r"sha256:[0-9a-f]{64}", bundle["registryDigest"]), "invalid bundle")
         self.bases = bundle["contractBases"]
-        require(isinstance(self.bases, list) and len(self.bases) in (3, 6)
+        require(isinstance(self.bases, list) and len(self.bases) in (3, 6, 7)
+                and (len(self.bases) == 7) == ("operationalProfile" in bundle)
                 and all(isinstance(b, dict) and b.get("schema") == "fss.agent_contract_basis.v1"
                         and self.bases.count(b) == 1 for b in self.bases), "invalid contract bases")
         rows = bundle["resources"]
@@ -176,13 +217,25 @@ class Catalog:
         require(ENVELOPE in self.docs, "missing envelope")
         media_files = self.docs.keys() & MEDIA_FILES.keys()
         if media_files or len(self.bases) != 3:
-            require(len(self.bases) == 6 and media_files == MEDIA_FILES.keys(),
+            require(len(self.bases) in (6, 7) and media_files == MEDIA_FILES.keys(),
                     "incomplete media catalog")
             for row in rows:
                 if row["name"] in MEDIA_FILES:
                     require(row["digest"] == MEDIA_FILES[row["name"]], "media schema drift")
             require(not self.tags.keys() & MEDIA.keys(), "ambiguous media schema")
             self.tags.update(dict.fromkeys(MEDIA, MEDIA_PAYLOAD))
+        self.operations = {}
+        self.crosswalk = None
+        self.operational = None
+        if "operationalProfile" in bundle:
+            self.crosswalk = read_registry(bundle, "operationCrosswalk")
+            rows_by_id = read_registry(bundle, "agentOperations")["operations"]
+            self.operations = {row["id"]: row for row in rows_by_id}
+            self.operational = operational_profile(bundle["operationalProfile"], self.bases, rows)
+            tags = {target["payload"] for row in self.operational["operations"]
+                    for target in row["targets"].values()}
+            require(not self.tags.keys() & tags, "ambiguous operational schema")
+            self.tags.update(dict.fromkeys(tags, OPS_PAYLOAD))
         self.edges = []
         for name, doc in self.docs.items():
             for ref in references(doc):
@@ -222,8 +275,8 @@ def exact_end_anchors(resources):
             todo.extend(resource.subresources())
 
 
-def basis_digest(basis):
-    """Reproduce ContractBasis::encode_canonical independently of the sender."""
+def basis_bytes(basis):
+    """Canonical embedded fields, without a top-level document header."""
     def text(value):
         data = value.encode("utf-8")
         return len(data).to_bytes(8, "big") + data
@@ -234,13 +287,19 @@ def basis_digest(basis):
         return b"\x01" + bytes.fromhex(value[7:])
 
     nightly = basis["acceptedNightly"]
-    payload = (text("fss.canonical.v1") + text(basis["schema"]) + text(basis["semanticProtocol"])
+    return (text(basis["semanticProtocol"])
                + digest("schemaCatalogDigest") + text(basis["ontologyGenerationId"])
                + b"".join(digest(prefix + "RegistryDigest")
                           for prefix in ("operation", "view", "capability", "error", "cost"))
                + text(basis["producerReleaseId"])
                + (b"\x00" if nightly is None else b"\x01" + text(nightly)))
-    return "sha256:" + hashlib.sha256(payload).hexdigest()
+
+
+def basis_digest(basis):
+    """Reproduce the top-level basis digest independently of the sender."""
+    header = b"".join(len(s).to_bytes(8, "big") + s
+                      for s in (b"fss.canonical.v1", basis["schema"].encode()))
+    return sha256(header + basis_bytes(basis))
 
 
 def native_bytes(raw):
@@ -508,6 +567,205 @@ def media_bindings(reply):
             and projection["redactedDomains"] == redacted, "incorrect disclosure domains")
 
 
+def projected_cost(reply, size, rules):
+    priced = reply["outcome"] == "ok"
+    limit = rules["maxResponseBytes"] if priced else 0
+    used = size if priced else 0
+    charge = rules["projectionCost"]
+    tokens = (used + charge["tokenDivisor"] - 1) // charge["tokenDivisor"]
+    wanted = max(tokens, charge["minimumRequestedTokens"]) if priced else 0
+    for kind, nbytes, ntokens in (("requested", limit, wanted), ("consumed", used, tokens),
+                                   ("remaining", limit - used, wanted - tokens)):
+        amounts = reply["budgets"][kind]
+        require(all(type(v) is int and v == {"bytes": nbytes, "tokens": ntokens}.get(k, 0)
+                    for k, v in amounts.items()), "invalid operational projection cost")
+
+
+def operational_proof(reply, profile):
+    payload = reply["payload"]
+    anchor = reply["inputAnchor"]
+    proof = reply["proofPointers"]
+    require(0 < len(proof) <= 4096 and all(re.fullmatch(r"sha256:[0-9a-f]{64}", s) for s in proof)
+            and payload.get("siteLineage", anchor["deploymentId"]) == anchor["deploymentId"],
+            "invalid operational proof")
+    if "intent" in payload:
+        require(payload["status"] != "indeterminate" and reply["idempotencyKey"] == payload["idempotencyKey"]
+                and all(payload[k] in proof for k in profile["proof"]["intent"]), "invalid intent proof")
+        return
+    require(reply["idempotencyKey"] is None and anchor["authorityRoot"] == proof[0],
+            "operational read root drift")
+    for field in ("witnessDigest", "importId", "residentDigest", "proposalDigest", "topologyDigest"):
+        if payload.get(field) is not None:
+            require(payload[field] in proof, "missing operational proof")
+    for count, rows in (("sensorCount", "masks"), ("totalHoldCount", "holds"),
+                        ("retentionPolicyCount", "retentionPolicies"), ("framesEvaluated", "proposals"),
+                        ("decisionCount", "decisions")):
+        if rows in payload:
+            require(payload[count] == len(payload[rows]), "operational count mismatch")
+    if "holds" in payload:
+        require(payload["activeHoldCount"] == sum(h["active"] for h in payload["holds"]),
+                "invalid active hold count")
+    if "masks" in payload:
+        masks = payload["masks"]
+        require(len({r["sensorId"] for r in masks}) == len(masks)
+                and proof[1:] == [r["mask"]["policy_digest"] for r in masks if r["mask"]["policy_digest"]],
+                "invalid mask proof")
+        for entry in masks:
+            impact = entry["coverageImpact"]
+            if impact.get("framePixels") is not None:
+                require(impact["maskedPixels"] + impact["outsideMaskPixels"] == impact["framePixels"]
+                        == math.prod(entry["mask"]["stream_resolution"]), "invalid mask extent")
+    if isinstance(payload.get("witness"), dict):
+        require(all(payload[k] == payload["witness"][k] for k in ("algorithmId", "projectionId")),
+                "graph witness mismatch")
+
+
+def verify_operational(reply, profile):
+    """Resolve a reply under its own row. A refusal names a payload but returns no body."""
+    rows = [r for r in profile["operations"] if r["id"] == reply["operationId"]]
+    require(len(rows) == 1, "unknown operational row")
+    row = rows[0]
+    tag = reply["payloadSchema"]
+    targets = {k: v for k, v in row["targets"].items() if v["payload"] == tag}
+    recovery = reply["recoveryClass"]
+    retry = reply["safeRetry"]
+    privacy = reply["effectivePrivacyProjection"]
+    payload = reply["payload"]
+    canonical = media_json(payload).encode()
+    require(targets and recovery in row["retryClasses"] and len(canonical) <= profile["maxResponseBytes"]
+            and sha256(canonical) == reply["payloadDigest"] and 0 < len(privacy["purpose"]) <= 1024
+            and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9:._+/-]{0,255}", privacy["policyGenerationId"]),
+            "operational selector or payload drift")
+    projected_cost(reply, len(canonical), profile)
+    error = reply["errorId"]
+    if reply["outcome"] == "ok":
+        require(payload is not None and error is None and [recovery, retry] == row["success"],
+                "unregistered operational success")
+        selected = (targets.get(payload.get("intent")) if row["selector"] == "intent"
+                    else next(iter(targets.values())))
+        require(selected and reply["effectiveCapabilities"] == row["requiredCapabilities"] + selected["additional"]
+                and privacy["allowedDomains"] == selected["allowed"] and privacy["redactedDomains"] == selected["redacted"],
+                "invalid operational grant or disclosure")
+        operational_proof(reply, profile)
+        return
+    require(error and not reply["effectiveCapabilities"] and not reply["proofPointers"]
+            and not privacy["allowedDomains"] and privacy["redactedDomains"] == ["all-requested-operational-data"],
+            "operational refusal disclosed authority")
+    uncertain = profile["indeterminate"]
+    if reply["outcome"] == "indeterminate":
+        require(row["id"] == uncertain["operation"] and payload is not None
+                and error == "ERR-EFFECT-INDETERMINATE-001" and payload["intent"] == uncertain["intent"]
+                and payload["status"] == "indeterminate" and reply["idempotencyKey"] == payload["idempotencyKey"]
+                and [recovery, retry] == uncertain["recovery"], "invalid uncertain intent")
+    else:
+        require(reply["outcome"] == "refused" and error != "ERR-EFFECT-INDETERMINATE-001"
+                and payload is None and reply["idempotencyKey"] is None
+                and retry in profile["refusal"].get(recovery, ()), "invalid operational refusal")
+
+
+PROBE_PIN = "sha256:a9a5a9adc804d6eba70fb2e65321c4dd074b229fdde86cb4725625d0d2ae17fa"
+PAID_PIN = "sha256:d7baa77c92610dcc4c659a7d46c6cf1cb14842568c17a94d4b42b9c0bb70d91f"
+RECONCILE = ("Do not replay. Inspect the journal or receipt for this request and reconcile "
+             "any pending work with its owner.")
+
+
+def dispatch_issues(catalog, reply, pin, operation, trace, errors):
+    def texts(*values):
+        return b"".join(len(v.encode()).to_bytes(8, "big") + v.encode() for v in values)
+
+    def digest(s):
+        return bool(re.fullmatch(r"sha256:[0-9a-f]{64}", s))
+
+    op, name = operation["id"], operation["name"]
+    boundary = reply["executionBoundary"]
+    error = reply["errorId"]
+    witness = reply["proofPointers"]
+    key = reply["idempotencyKey"]
+    require(pin in (ORIENT_BASIS, PROBE_PIN) and reply["payloadSchema"] == operation["responsePayloadSchemas"][0]
+            and error and reply["payload"] is None and reply["payloadDigest"] == sha256(b"null")
+            and reply["outputAnchor"] is None and not reply["effectiveCapabilities"] and not reply["affordances"]
+            and not boundary["invalidated"] and reply["epistemicState"] == "unknown"
+            and reply["effectivePrivacyProjection"]["allowedDomains"] == [], "invalid dispatch diagnostic")
+    if trace.startswith("trace:dispatch-refusal:"):
+        rule = catalog.crosswalk["dispatch_refusal"]
+        request = trace.removeprefix("trace:dispatch-refusal:")
+        require(digest(request) and (error in errors or error in rule["error_identities"])
+                and rule["retry"].get(reply["recoveryClass"]) == reply["safeRetry"]
+                and not boundary["completed"] and not boundary["possiblyOccurred"]
+                and boundary["notStarted"] == [name] and not witness and key is None
+                and reply["outcome"] in ("refused", "cancelled") and reply["taskState"] == "none"
+                and all(v == 0 for vector in reply["budgets"].values() for v in vector.values()),
+                "invalid preflight refusal")
+        encoded = texts("envelope-dispatch-refusal-v1", op, error) + b"\x01" + bytes.fromhex(request[7:])
+    else:
+        rule = catalog.crosswalk["dispatch_withheld"]
+        require(pin == ORIENT_BASIS and len(witness) == 5 and all(map(digest, witness[:3]))
+                and trace == rule["trace_prefix"] + witness[1] and error in rule["error_identities"]
+                and reply["recoveryClass"] == rule["recovery_class"] and reply["safeRetry"] == rule["safe_retry"]
+                and reply["resnapshotRequired"] and reply["degradation"] == [RECONCILE]
+                and re.fullmatch(r"bytes:(0|[1-9][0-9]{0,18})", witness[3])
+                and re.fullmatch(r"limit:(0|[1-9][0-9]{0,6})", witness[4]), "invalid withheld reply proof")
+        original = witness[0]
+        durable = operation["durable"] and name not in ("doctor", "wait")
+        if original == OPS_PIN:
+            selected = [row for row in catalog.operational["operations"] if row["id"] == op]
+            require(len(selected) == 1, "unknown withheld operational row")
+            durable = selected[0]["durable"]
+        elif name == "query" and original == PAID_PIN:
+            durable = True
+        elif name == "query" and original in {p for p, _ in MEDIA.values()}:
+            durable = False
+        else:
+            require(original == ORIENT_BASIS or (original == PROBE_PIN and name == "investigate"),
+                    "invalid withheld profile")
+        kind = rule["potential_write" if durable else "read"]
+        size, maximum = int(witness[3][6:]), int(witness[4][6:])
+        require(maximum <= 4 * MIB and (size > maximum) == (error == "ERR-BUDGET-EXHAUSTED-001")
+                and reply["budgets"]["consumed"]["bytes"] == size
+                and (key or not operation["effectful"])
+                and kind["outcome"] == reply["outcome"] and kind["task_state"] == reply["taskState"]
+                and boundary["completed"] == ["native_dispatch"] and not boundary["notStarted"]
+                and boundary["possiblyOccurred"] == ([name] if durable else []), "invalid dispatch outcome")
+        # Rebuild the native anchor in its specified field order, independent of wire key order.
+        fields = ("schema", "deploymentId", "observationEpoch", "capsuleSequence", "authorityRoot",
+                  "deviceGeneration", "streamGeneration", "schemaEpoch", "policyEpoch", "adapterEpoch",
+                  "modelGeneration", "calibrationGeneration", "graphGeneration", "searchGeneration")
+        anchor = reply["inputAnchor"]
+        require(set(anchor) == set(fields), "unexpected dispatch anchor")
+        raw = "{" + ",".join(media_json(k) + ":" + media_json(anchor[k]) for k in fields) + "}"
+        session = ["session", reply["sessionId"]] if reply["sessionId"] is not None else []
+        encoded = texts("envelope-dispatch-withheld-v1", op, error, raw, key or "", *session, *witness)
+    require(sha256(encoded) == reply["decisionFingerprint"], "dispatch fingerprint mismatch")
+
+
+def verify_route(catalog, reply, pin):
+    op = reply["operationId"]
+    operation = catalog.operations.get(op)
+    require(operation is not None, "unregistered operation")
+    errors = next(row["error_identities"] for row in catalog.crosswalk["crosswalk"] if row["operation_id"] == op)
+    trace = reply["traceId"]
+    if (trace.startswith(("trace:dispatch-refusal:", "trace:dispatch-withheld:"))
+            or "native_dispatch" in reply["executionBoundary"]["completed"]):
+        dispatch_issues(catalog, reply, pin, operation, trace, errors)
+        return
+    error = reply["errorId"]
+    require(error is None or error in errors, "error belongs to another operation")
+    if pin == OPS_PIN:
+        verify_operational(reply, catalog.operational)
+        return
+    if pin in BASES:
+        tags = set(operation["responsePayloadSchemas"])
+        recovery = set(operation["retryClasses"])
+        if op == "AOP-006" and pin != PROBE_PIN:
+            tags.discard("fss.agent_cognitive_envelope.v2")
+        if op == "AOP-005" and pin == PAID_PIN:
+            tags.add("fss.agent_evidence_hydration.v1")
+            recovery = {"never_unchanged", "refresh_and_retry", "rebase_required", "backoff",
+                        "reconciliation_required", "operator_action_required", "resume_from_continuation"}
+        require(reply["payloadSchema"] in tags and reply["recoveryClass"] in recovery,
+                "profile does not admit payload or retry class")
+
+
 class Reader:
     def __init__(self, raw, sha256):
         require(hashlib.sha256(raw).hexdigest() == sha256, "bundle pin mismatch")
@@ -527,11 +785,21 @@ class Reader:
         exact_end_anchors(resources.values())
         self.validators = {name: Draft202012Validator(doc, registry=registry)
                            for name, doc in catalog.docs.items()}
+        # Intents carry the selector on the envelope only. The document
+        # union accepts either a preview or a commit, even when they are
+        # not interchangeable under the selected operation.
+        self.operational_payloads = {
+            tag: Draft202012Validator({"$ref": catalog.docs[name]["$id"] + "#/$defs/" + tag},
+                                      registry=registry)
+            for tag, name in catalog.tags.items() if name == OPS_PAYLOAD
+        }
         basis = self.validators["agent_contract_basis.v1.json"]
         require(all(basis.is_valid(b) for b in catalog.bases), "invalid contract basis")
         expected = BASES
         if MEDIA_PAYLOAD in catalog.docs:
             expected = expected | {pin for pin, _ in MEDIA.values()}
+        if catalog.operational is not None:
+            expected = expected | {OPS_PIN}
         require({basis_digest(b) for b in catalog.bases} == expected, "contract basis drift")
 
     def verify(self, reply):
@@ -541,6 +809,16 @@ class Reader:
         require(tag in self.catalog.tags, "unknown payload schema")
         payload = reply["payload"]
         pin = basis_digest(reply["contractBasis"])
+        if self.catalog.operational is not None:
+            try:
+                if payload is not None and pin == OPS_PIN:
+                    require(tag in self.operational_payloads
+                            and self.operational_payloads[tag].is_valid(payload), "invalid operational payload")
+                verify_route(self.catalog, reply, pin)
+            except (KeyError, TypeError, StopIteration, OverflowError) as exc:
+                raise Rejected("incomplete operation receipt") from exc
+            if pin == OPS_PIN:
+                return payload is not None
         if tag in MEDIA or pin not in BASES:
             require(tag in MEDIA and MEDIA[tag][0] == pin
                     and reply["operationId"] == "AOP-005" and reply["effectiveViewId"] == "AVIEW-004"

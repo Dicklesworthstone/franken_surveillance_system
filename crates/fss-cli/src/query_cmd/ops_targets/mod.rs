@@ -32,6 +32,7 @@ use crate::query_cmd::{MAX_QUERY_OUTPUT_BYTES, privacy_projection_json, with_aud
 pub mod cameras;
 /// CLI argument routing and parsing for operational `plan` and `commit` intent families.
 pub mod cli_intents;
+pub(crate) mod cli_probes;
 /// Read-only `fss-fusion` milliban LLR evaluation and sensor/domain counterfactual ablations.
 pub mod fusion;
 /// Certified Graph Atlas execution returning verified `GraphAlgorithmWitness` envelopes.
@@ -45,7 +46,7 @@ pub mod probes;
 mod session;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Capability required for read-only operational query targets.
 pub const CAP_AGENT_QUERY: &str = "CAP-AGENT-QUERY-001";

@@ -3421,25 +3421,11 @@ fn compile_operation_payload(
 }
 
 fn operational_command(authority: &DispatchAuthority, dispatch: OpsDispatch) -> FssCommand {
-    FssCommand::Query(QueryArgs {
-        root: authority.root.clone(),
-        at: None,
-        request: fss_reference::agent_query::EventQueryRequest {
-            filter: fss_reference::agent_query::EventQueryFilter {
-                event_id: None,
-                kind: None,
-                state: None,
-                zone: None,
-                from_ns: None,
-                through_ns: None,
-            },
-            principal: authority.principal.clone(),
-            max_entries: fss_reference::agent_query::DEFAULT_QUERY_ENTRIES,
-            expected_anchor: None,
-            continuation: None,
-        },
-        ops: Some(dispatch),
-    })
+    FssCommand::Query(QueryArgs::operational(
+        authority.root.clone(),
+        authority.principal.clone(),
+        dispatch,
+    ))
 }
 
 fn compile_query_payload<F>(
@@ -3544,12 +3530,7 @@ where
                     .transpose()?;
                 let evidence = match args.get("evidence") {
                     None => Vec::new(),
-                    Some(Value::Array(items)) if items.len() <= 32 => items
-                        .iter()
-                        .map(parse_fusion_evidence_item)
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(bad_payload)?,
-                    _ => return Err(bad_payload("evidence must be <=32 objects")),
+                    Some(items) => parse_fusion_evidence(items).map_err(bad_payload)?,
                 };
                 let prior_lo = optional_i64(args, "prior_lo", -100_000, 100_000)
                     .map_err(bad_payload)?
@@ -5293,6 +5274,16 @@ fn parse_optional_interval(
         (None, None) => Ok(None),
         _ => Err("supply both interval endpoints or neither"),
     }
+}
+
+pub(crate) fn parse_fusion_evidence(
+    value: &Value,
+) -> Result<Vec<FusionEvidenceInput>, &'static str> {
+    let entries = value
+        .array()
+        .filter(|items| items.len() <= 32)
+        .ok_or("evidence must be <=32 objects")?;
+    entries.iter().map(parse_fusion_evidence_item).collect()
 }
 
 fn parse_fusion_evidence_item(val: &Value) -> Result<FusionEvidenceInput, &'static str> {

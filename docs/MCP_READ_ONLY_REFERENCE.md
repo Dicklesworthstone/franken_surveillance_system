@@ -154,6 +154,74 @@ records or approval and key. Inventory results can be read back independently
 after restart. [Operational approvals](MCP_CONTROL_REFERENCE.md#operational-previews-and-approvals)
 describes when the native owner can accept a change.
 
+### Run operational probes from the CLI
+
+Use the same root, principal and current session as the MCP caller. The
+explicit grant and the session's own allowance must both cover the operation.
+For a generated import, the following read evaluates at most two frames.
+
+```bash
+fss investigate --json --root "$root" --principal "$principal" \
+  --session "$session" --capability CAP-AGENT-INVESTIGATE-001 \
+  --transition probe-detect --case-id case:lab --hypothesis-id hypothesis:lab \
+  --import-id "$import_digest" --max-frames 2
+```
+
+Supply an event with `--event-id` or an import with `--import-id`. The frame
+limit is 1 through 16. These proposals carry no authority to commit an action.
+For corroboration pass two to eight camera records and two to sixteen
+observation records. The example below uses synthetic inputs.
+
+```bash
+cameras='[{"sensor_id":"cam-a","zones":["driveway"],"failure_domains":["poe:a"]},{"sensor_id":"cam-b","zones":["driveway"],"failure_domains":["poe:b"]}]'
+observations='[{"sensor_id":"cam-a","zone_id":"driveway","track_id":1,"class_label":"person","score_ppm":930000,"earliest_ns":1000000000,"latest_ns":1050000000},{"sensor_id":"cam-b","zone_id":"driveway","track_id":2,"class_label":"person","score_ppm":940000,"earliest_ns":1010000000,"latest_ns":1060000000}]'
+fss investigate --json --root "$root" --principal "$principal" \
+  --session "$session" --capability CAP-AGENT-INVESTIGATE-001 \
+  --transition probe-corroborate --cameras "$cameras" --observations "$observations"
+```
+
+`--corridors` accepts up to eight records. Use positive integers for
+`--max-clock-uncertainty-ns` and `--shared-zone-max-separation-ns`.
+`--use-probe-calibration` accepts `true` or `false`. A shared failure domain
+can withhold corroboration even with two detections.
+
+To compare supplied evidence with an event-backed fusion query, make two
+separate reads. For the event-backed read replace the evidence option with
+`--event-id "$event"`. A nonempty evidence array supplies the inputs even
+if an event identifier is present. Up to 32 records fit the logical request.
+
+```bash
+evidence='[{"id":"e1","sensor":"sensor:cam-a","failure_domains":["poe:a"],"llr_lo":1300,"llr_hi":1500,"calibration_generation":"cal:v1"},{"id":"e2","sensor":"sensor:cam-b","failure_domains":["poe:b"],"llr_lo":1300,"llr_hi":1500,"calibration_generation":"cal:v1"}]'
+fss query --json --root "$root" --principal "$principal" --target fusion \
+  --capability CAP-AGENT-QUERY-001 --evidence "$evidence"
+```
+
+Each CLI argument must fit 4,096 bytes, including the option name if passed
+with `=`. Keep private or large inputs off the command line. The stdio tool
+accepts the registered JSON arrays directly under the same grants and
+record limits. Neither route sends an alert.
+
+### Verify an operational installation
+
+Use the same clean source and build identity for the installed owners and
+the Cargo test executable `operational_mcp_targets_contract`. Supply its
+independently retained SHA-256 as 64 hex digits. Use a fresh report path.
+
+```bash
+python3 -B scripts/e2e/rc_t151_operational.py \
+  --installed "$installed" --suite "$test_binary" --suite-sha256 "$test_sha256" \
+  --report "$output/operational.json"
+```
+
+The executable uses temporary generated sites and a local synthetic daemon.
+The CLI and MCP server run from the installation. The Rust API, cancellation
+and universal requests run inside the test executable. The independent
+reader checks the original bytes, a reordered copy, the profile, charges,
+dispatch receipts and reopened session and mask state. It must reject
+changes to otherwise valid envelopes. The report keeps digests, grant IDs,
+budgets and results. Child streams stay in memory. A queued scrub proves
+admission only. This local check does not qualify a release.
+
 ## Open, hand off and resume a mission
 
 After MCP initialization, open a session with literal mission and objective text:

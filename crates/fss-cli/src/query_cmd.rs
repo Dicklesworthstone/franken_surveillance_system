@@ -247,6 +247,7 @@ fn parse_ops_query_args(target: &'static str, tokens: &[ArgToken]) -> Result<Que
     let mut algorithm_raw: Option<String> = None;
     let mut root_node: Option<String> = None;
     let mut event_id_raw: Option<String> = None;
+    let mut evidence = None;
     let mut sensor_raw: Option<String> = None;
     let mut coverage_state: Option<String> = None;
     let mut prior_lo: Option<i64> = None;
@@ -365,6 +366,11 @@ fn parse_ops_query_args(target: &'static str, tokens: &[ArgToken]) -> Result<Que
             }
             "--event-id" if target == "fusion" => {
                 set_once(&mut event_id_raw, "--event-id", idx, val)?
+            }
+            "--evidence" if target == "fusion" => {
+                let entries = ops_targets::cli_probes::fusion_evidence(&val)
+                    .map_err(|reason| malformed(flag, "[redacted]", reason, idx))?;
+                set_once(&mut evidence, flag, idx, entries)?;
             }
             "--without-sensor" if target == "fusion" => {
                 if val.is_empty() || val.len() > 128 || val.chars().any(char::is_control) {
@@ -539,7 +545,7 @@ fn parse_ops_query_args(target: &'static str, tokens: &[ArgToken]) -> Result<Que
                         .map_err(|_| malformed("--event-id", "[redacted]", "invalid event id", 0))
                 })
                 .transpose()?,
-            evidence: Vec::new(),
+            evidence: evidence.unwrap_or_default(),
             prior,
             coverage_state,
             alert_threshold,
@@ -606,25 +612,37 @@ fn parse_ops_query_args(target: &'static str, tokens: &[ArgToken]) -> Result<Que
             ));
         }
     };
-    Ok(QueryArgs {
-        root,
-        at: None,
-        request: EventQueryRequest {
-            filter: EventQueryFilter {
-                event_id: None,
-                kind: None,
-                state: None,
-                zone: None,
-                from_ns: None,
-                through_ns: None,
+    Ok(QueryArgs::operational(root, principal_id, dispatch))
+}
+
+impl QueryArgs {
+    /// Carry the same typed owner through command dispatch for queries,
+    /// probes, previews and commits. Never reinterpret it as an event read.
+    pub(crate) fn operational(
+        root: PathBuf,
+        principal: fss_core::PrincipalId,
+        dispatch: ops_targets::OpsDispatch,
+    ) -> Self {
+        Self {
+            root,
+            at: None,
+            request: EventQueryRequest {
+                filter: EventQueryFilter {
+                    event_id: None,
+                    kind: None,
+                    state: None,
+                    zone: None,
+                    from_ns: None,
+                    through_ns: None,
+                },
+                principal,
+                max_entries: DEFAULT_QUERY_ENTRIES,
+                expected_anchor: None,
+                continuation: None,
             },
-            principal: principal_id,
-            max_entries: DEFAULT_QUERY_ENTRIES,
-            expected_anchor: None,
-            continuation: None,
-        },
-        ops: Some(dispatch),
-    })
+            ops: Some(dispatch),
+        }
+    }
 }
 
 fn query_response(

@@ -1070,14 +1070,30 @@ historical IDs used by the CLI and MCP. The ordinary capabilities reply stays sm
    payload against the named payload schema. For example, the envelope resolves a
    digest reference at an `.invalid` URI while the sensor schema declares a `.dev`
    ID. Both resolve locally to the same bytes.
+5. For an operational target, use the embedded `agentOperations`,
+   `operationCrosswalk` and `operationalProfile` registries. Check the operation,
+   target, grants, recovery and retry fields together. Select the named definition
+   in `agent_operational_payload.v1.json` using the outer `payloadSchema`. A
+   preview and a commit can have the same fields. Only the selected definition
+   establishes which result you received.
+
+An empty payload can mean that dispatch stopped before the owner ran or that
+the owner's answer could not be returned. Check `executionBoundary`. After a
+completed native dispatch with a withheld answer, inspect the stored result
+before doing anything else. Preserve the request ID and idempotency key.
+Do not repeat the operation automatically.
 
 The exporter checks up to 512 resources, 4 MiB of source and 16,384 references.
 It checks each edge without expanding cycles. A missing target, unknown ID scope,
 unsupported reference or invalid pointer stops export. Keep each bundle with its
 binary when upgrading or rolling back. The installed-program check above independently
 compares the embedded resources and URI bindings with the source registry. It checks
-all three advertised bases against the frozen binary fixtures and prints the
-SHA-256 after two byte-identical exports.
+the three original bases, three media profiles and operational profile, then
+prints the SHA-256 after two byte-identical exports. The reader also accepts
+the original three-basis and six-basis bundles for their own saved replies.
+Neither can establish an operational result. See the
+[installed checks](docs/MCP_READ_ONLY_REFERENCE.md#verify-an-operational-installation)
+for an end-to-end comparison.
 
 For a working example, copy [verify_agent_reply.py](scripts/verify_agent_reply.py)
 to a machine with Python 3, `jsonschema` and `referencing` already installed.

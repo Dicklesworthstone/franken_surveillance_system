@@ -11,7 +11,6 @@ use std::path::PathBuf;
 
 use fss_core::{ContentDigest, DigestAlgorithm, PrincipalId, SensorId, SessionId};
 use fss_ipc::BoundedControlOp;
-use fss_reference::agent_query::{DEFAULT_QUERY_ENTRIES, EventQueryFilter, EventQueryRequest};
 
 use crate::error::CliError;
 use crate::fss_cmd::FssCommand;
@@ -729,23 +728,7 @@ fn parse_cli_ops_intent(tokens: &[ArgToken], is_commit: bool) -> Result<FssComma
     } else {
         OpsDispatch::PlanIntent(req)
     };
-    Ok(FssCommand::Query(QueryArgs {
-        root,
-        at: None,
-        request: EventQueryRequest {
-            filter: EventQueryFilter {
-                event_id: None,
-                kind: None,
-                state: None,
-                zone: None,
-                from_ns: None,
-                through_ns: None,
-            },
-            principal,
-            max_entries: DEFAULT_QUERY_ENTRIES,
-            expected_anchor: None,
-            continuation: None,
-        },
-        ops: Some(dispatch),
-    }))
+    Ok(FssCommand::Query(QueryArgs::operational(
+        root, principal, dispatch,
+    )))
 }

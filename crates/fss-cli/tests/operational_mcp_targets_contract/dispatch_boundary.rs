@@ -19,7 +19,64 @@ use fss_reference::agent_session::checkpoint::journal::{
 use fss_reference::agent_session::work_claims::WorkClaimLimits;
 use fss_reference::deployment_session::{SESSION_JOURNAL_FILE, SESSIONS_RELPATH};
 use std::path::Path;
-use std::process::Command;
+use std::time::Instant;
+
+fn cold_read(site: &OpsFixture) -> Test<String> {
+    use fss_cli::json_output::{array, object, string};
+    let files = super::masks::inventory_bytes(&site.root)?;
+    let mut entries = Vec::new();
+    for (path, digest) in &files {
+        let name = path
+            .strip_prefix(&site.root)?
+            .to_str()
+            .ok_or("fixture name")?;
+        entries.push(array(&[string(name), string(&digest.to_text())]));
+    }
+    let (sequence, pixels) = inventory(&site.root)?;
+    let count = session_count(&site.root)?;
+    assert_eq!(files, super::masks::inventory_bytes(&site.root)?);
+    Ok(object(&[
+        ("files", files.len().to_string()),
+        (
+            "fingerprint",
+            string(&ContentDigest::sha256(array(&entries).as_bytes()).to_text()),
+        ),
+        ("sessions", count.to_string()),
+        ("sequence", sequence.to_string()),
+        ("maskedPixels", pixels.to_string()),
+    ]))
+}
+
+fn tracked(
+    case: &str,
+    site: &OpsFixture,
+    auth: &DispatchAuthority,
+    wire: &str,
+    changed: bool,
+) -> Test<DispatchOutcome> {
+    let before = cold_read(site)?;
+    let start = Instant::now();
+    let result = dispatch_envelope_json(auth, wire);
+    super::evidence::sample(
+        case,
+        "boundary",
+        wire,
+        start,
+        &result.response_json,
+        result.exit_identity.code.into(),
+        Some(&result),
+    );
+    let after = cold_read(site)?;
+    assert_eq!(before != after, changed, "{case}");
+    if std::env::var_os("FSS_OPERATIONAL_PACKAGE").is_some() {
+        use fss_cli::json_output::{object, string};
+        eprintln!(
+            "FSS_SITE {}",
+            object(&[("case", string(case)), ("before", before), ("after", after)])
+        );
+    }
+    Ok(result)
+}
 
 fn owner(site: &OpsFixture) -> Test<DispatchAuthority> {
     let mut auth =
@@ -123,7 +180,13 @@ fn reply_admission_precedes_journal_creation() -> Test {
         auth.max_response_bytes = ceiling;
         let wire = req.to_json();
         assert!((257..4096).contains(&wire.len()));
-        let out = dispatch_envelope_json(&auth, &wire);
+        let out = tracked(
+            &format!("open-{budget}-{ceiling}"),
+            &site,
+            &auth,
+            &wire,
+            false,
+        )?;
         preflight(&out, Op::SessionOpen)?;
         let limit = if budget == 0 {
             ceiling
@@ -145,7 +208,7 @@ fn reply_admission_precedes_journal_creation() -> Test {
     req.budget = BudgetVector::builder()
         .bytes(MAX_RESPONSE_ENVELOPE_BYTES as u64)
         .build()?;
-    let success = dispatch_envelope_json(&auth, &req.to_json());
+    let success = tracked("open-ok", &site, &auth, &req.to_json(), true)?;
     assert_eq!(success.receipt.outcome, "ok");
     assert_eq!(
         success.outbound_json(),
@@ -157,7 +220,7 @@ fn reply_admission_precedes_journal_creation() -> Test {
 }
 
 fn inventory(root: &Path) -> Test<(i128, i128)> {
-    let out = Command::new(env!("CARGO_BIN_EXE_fss"))
+    let out = super::evidence::cli()
         .args(["query", "--root"])
         .arg(root)
         .args([
@@ -209,7 +272,7 @@ fn below_the_commit_reply_bound_a_valid_approval_changes_nothing() -> Test {
     let body = r#"{"intent":"privacy-mask","sensor":"sensor:lab","resolution":[32,24],"rectangles":[[1,1,8,8]]}"#;
     let preview =
         RequestEnvelopeSpec::for_operation(Op::Plan, "req:preview", auth.principal.clone(), body);
-    let quote = dispatch_envelope_json(&auth, &preview.to_json());
+    let quote = tracked("preview-ok", &site, &auth, &preview.to_json(), false)?;
     assert_eq!(quote.receipt.outcome, "ok");
     let proof = parse_mcp_reply(&quote.response_json)?;
     let receipt = field(&proof, "payload")?;
@@ -227,14 +290,14 @@ fn below_the_commit_reply_bound_a_valid_approval_changes_nothing() -> Test {
         commit.budget = BudgetVector::builder().bytes(budget as u64).build()?;
         let wire = commit.to_json();
         assert!(wire.len() < budget);
-        let out = dispatch_envelope_json(&auth, &wire);
+        let out = tracked(&format!("commit-{budget}"), &site, &auth, &wire, false)?;
         preflight(&out, Op::Commit)?;
         assert_eq!(inventory(&site.root)?, before);
     }
     commit.budget = BudgetVector::builder()
         .bytes(MAX_QUERY_OUTPUT_BYTES as u64)
         .build()?;
-    let out = dispatch_envelope_json(&auth, &commit.to_json());
+    let out = tracked("commit-ok", &site, &auth, &commit.to_json(), true)?;
     assert_eq!(out.receipt.outcome, "ok");
     assert!(out.response_json.len() > 4096);
     assert_eq!(inventory(&site.root)?, (before.0 + 1, 64));
@@ -251,15 +314,15 @@ fn a_read_after_owner_dispatch_preserves_the_original_scope_and_cannot_offer_rep
         auth.principal.clone(),
         r#"{"target":"privacy-masks"}"#,
     );
-    let control = dispatch_envelope_json(&auth, &req.to_json());
+    let control = tracked("read-full", &site, &auth, &req.to_json(), false)?;
     assert_eq!(control.receipt.outcome, "ok");
     let full = control.response_json.len();
     auth.max_response_bytes = full;
-    let exact = dispatch_envelope_json(&auth, &req.to_json());
+    let exact = tracked("read-exact", &site, &auth, &req.to_json(), false)?;
     assert_eq!(exact.receipt.outcome, "ok");
     assert_eq!(exact.outbound_json(), Some(control.response_json.as_str()));
     auth.max_response_bytes = full - 1;
-    let short = dispatch_envelope_json(&auth, &req.to_json());
+    let short = tracked("read-short", &site, &auth, &req.to_json(), false)?;
     assert_eq!(
         short.receipt.error_id.as_deref(),
         Some(ERR_BUDGET_EXHAUSTED)
@@ -275,7 +338,7 @@ fn a_read_after_owner_dispatch_preserves_the_original_scope_and_cannot_offer_rep
             req.expected_decision_fingerprint = Some(ContentDigest::sha256(b"drift"));
         }
         let wire = req.to_json();
-        let out = dispatch_envelope_json(&auth, &wire);
+        let out = tracked(&format!("read-{limit}"), &site, &auth, &wire, false)?;
         let status = Some(ResponseStatus::Identity(out.exit_identity));
         assert_eq!(out.outbound_limit(), limit);
         assert_eq!(

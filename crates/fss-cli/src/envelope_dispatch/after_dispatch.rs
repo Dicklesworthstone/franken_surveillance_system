@@ -292,6 +292,66 @@ mod tests {
     }
 
     #[test]
+    fn lost_or_divergent_reply_after_one_real_session_open() -> Result<(), Box<dyn Error>> {
+        use super::super::dispatch_envelope_json;
+        use fss_reference::agent_session::checkpoint::journal::{
+            DurableSessionLimits, inspect_session_bytes,
+        };
+        use fss_reference::agent_session::work_claims::WorkClaimLimits;
+        use fss_reference::deployment_session::{SESSION_JOURNAL_FILE, SESSIONS_RELPATH};
+
+        let site = crate::query_cmd::ops_targets::tests::TempDeployment::create("lost-open")?;
+        let auth = DispatchAuthority::owner_standard(
+            site.0.clone(),
+            PrincipalId::parse("principal:fixture")?,
+        );
+        let wire = RequestEnvelopeSpec::for_operation(
+            AgentOperation::SessionOpen, "request:open",auth.principal.clone(),
+            r#"{"mission":"Check session custody","objective":"Record the initial receipt","view":"brief","budget_tokens":64000}"#,
+        ).to_json();
+        let valid =
+            parse_and_validate_request(&auth, &wire, ContentDigest::sha256(wire.as_bytes()))
+                .map_err(|r| r.detail)?;
+        let journal = site.0.join(SESSIONS_RELPATH).join(SESSION_JOURNAL_FILE);
+        assert!(!journal.try_exists()?);
+        let opened = dispatch_envelope_json(&auth, &wire);
+        assert_eq!(opened.exit_identity, ExitIdentity::SUCCESS);
+        let bytes = std::fs::read(&journal)?;
+        let state = inspect_session_bytes(
+            &bytes,
+            DurableSessionLimits::default(),
+            WorkClaimLimits::default(),
+        )?;
+        assert_eq!(state.sessions.len(), 1);
+        let raw = opened.response_json;
+        let altered = raw.replacen("fss.situation_capsule.v1", "fss.agent_control_plan.v1", 1);
+        assert_ne!(raw, altered);
+        // The owner has already returned. Inject transport loss at the
+        // final boundary, without relaxing the real launcher's preflight.
+        for (body, limit, error) in [
+            (raw, 4096, ERR_BUDGET_EXHAUSTED),
+            (
+                altered,
+                MAX_RESPONSE_ENVELOPE_BYTES,
+                ERR_AGENT_TRANSPORT_DIVERGED,
+            ),
+        ] {
+            let lost = finish_dispatch(&auth, valid.clone(), body, ExitIdentity::SUCCESS, limit);
+            assert_eq!(lost.receipt.outcome, "indeterminate");
+            assert_eq!(lost.receipt.error_id.as_deref(), Some(error));
+            assert!(!lost.receipt.grants_effect_authority);
+            let value = parse_mcp_reply(&lost.response_json)?;
+            let obj = value.object().ok_or("response")?;
+            validate_live_response(obj, Some(ResponseStatus::Identity(lost.exit_identity)))?;
+            assert_eq!(obj.get("safeRetry").and_then(Value::text), Some("no"));
+            assert_eq!(obj.get("payload"), Some(&Value::Null));
+            assert!(!lost.response_json.contains("Check session custody"));
+            assert_eq!(std::fs::read(&journal)?, bytes);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_returned_owner_cannot_be_reclassified_as_not_started() -> Result<(), Box<dyn Error>> {
         // Use the actual post-owner path. Neither a malformed reply nor
         // the untrusted parser diagnostic belongs in the public envelope.

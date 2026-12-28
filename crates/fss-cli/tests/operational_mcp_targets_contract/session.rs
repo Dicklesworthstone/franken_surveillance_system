@@ -245,6 +245,32 @@ fn advance(site: &OpsFixture) -> Test {
 #[test]
 fn the_final_clock_can_withhold_every_alias_and_settle_expiry() -> Test {
     for (args, fault) in [
+        (
+            &[
+                "investigate",
+                "--transition",
+                "probe-corroborate",
+                "--capability",
+                super::CAP_AGENT_INVESTIGATE,
+                "--cameras",
+                super::evidence::CAMERAS,
+                "--observations",
+                super::evidence::OBS,
+            ][..],
+            "expired",
+        ),
+        (
+            &[
+                "query",
+                "--target",
+                "fusion",
+                "--capability",
+                CAP_AGENT_QUERY,
+                "--evidence",
+                r#"[{"id":"e1","sensor":"sensor:cam-a","failure_domains":["poe:a"],"llr_lo":1300,"llr_hi":1500,"calibration_generation":"cal:v1"}]"#,
+            ][..],
+            "uncertain",
+        ),
         (&["hold", "list"][..], "expired"),
         (&["camera", "list"][..], "storage"),
         (&["graph", "coverage"][..], "moved"),

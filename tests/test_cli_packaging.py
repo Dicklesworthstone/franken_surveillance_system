@@ -16,7 +16,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from agent_hydration_profile_checker import basis_fixture  # noqa: E402
+from agent_hydration_profile_checker import (  # noqa: E402
+    basis_fixture, canonical_digest, canonical_text, sha,
+)
+from agent_operation_registry_checker import OPERATIONAL_PROFILE, OPERATIONAL_RESOURCES  # noqa: E402
 from media_hydration_profile_checker import check as media_basis_fields  # noqa: E402
 from package_cli import (  # noqa: E402
     build_environment, check_provenance, companion_names, fingerprint, install, parse_args,
@@ -313,7 +316,16 @@ def frozen_bases():
 
 def installed_bases():
     original = frozen_bases()
-    return original + [dict(original[0], **changes) for changes in media_basis_fields(ROOT)]
+    base = original[0]
+    catalog = sha(canonical_text("fss.agent_operational_schema_catalog.v1")
+                  + canonical_digest(base["schemaCatalogDigest"])
+                  + b"".join(canonical_text(name) + canonical_digest(sha((ROOT / name).read_bytes()))
+                             for name in OPERATIONAL_RESOURCES))
+    operations = sha(canonical_text("fss.agent_operational_profile.v1")
+                     + canonical_digest(base["operationRegistryDigest"])
+                     + canonical_digest(sha((ROOT / OPERATIONAL_PROFILE).read_bytes())))
+    return [*original, *(dict(base, **changes) for changes in media_basis_fields(ROOT)),
+            dict(base, schemaCatalogDigest=catalog, operationRegistryDigest=operations)]
 
 
 def check_bases(bases):
@@ -338,6 +350,11 @@ def check_schema_bundle(bundle):
             or [row["name"] for row in resources] != names):
         raise ValueError("installed schema registry mismatch")
     check_bases(bundle["contractBases"])
+    for key, path in [("agentOperations", "architecture/agent_operations.json"),
+                      ("operationCrosswalk", "architecture/operation_crosswalk.json"),
+                      ("operationalProfile", OPERATIONAL_PROFILE)]:
+        if bundle[key].encode() != (ROOT / path).read_bytes():
+            raise ValueError("installed operation registry mismatch")
     for row in resources:
         name = row["name"]
         raw = (ROOT / "schemas" / name).read_bytes()
@@ -427,7 +444,7 @@ def check_installed(directory):
             raise ValueError("inconsistent installed schema exports")
         catalog = check_schema_bundle(strict_json(raw))
         print(f"{len(catalog.docs)} schemas, {len(catalog.edges)} references, "
-              f"3 original and 3 media contract bases, bundle sha256 {hashlib.sha256(raw).hexdigest()}")
+              f"{len(catalog.bases)} contract bases, bundle sha256 {hashlib.sha256(raw).hexdigest()}")
         # Exercise the installed parsers and commands with the same restricted
         # lookup path as the alias checks. These suites use only the standard
         # library, authored scene bytes and a local, unserved loopback listener.

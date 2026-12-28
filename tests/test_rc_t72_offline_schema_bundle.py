@@ -482,6 +482,60 @@ class RcT72OfflineSchemaBundleTests(unittest.TestCase):
         self.assertEqual(len(ok_reader.catalog.docs), len(self.bundle_obj["resources"]))
 
 
+    def test_operational_negotiation_in_an_empty_directory(self):
+        """RC-T151. Independently pin selectors, shared registry and all contract generations."""
+        wire = self.verifier
+        site = str(self.root / "operational")
+        self._run_fss(["quickstart", "rtsp://127.0.0.1:8554/ops", "--root", site, "--json"], check=True)
+        command = ["query", "--target", "privacy-masks", "--principal", "principal:reader",
+                   "--json", "--root", site]
+        grant = "CAP-AGENT-QUERY-001"
+        answer = wire.strict_json(self._run_fss(command + ["--capability", grant], check=True).stdout)
+        denied = wire.strict_json(self._run_fss(command).stdout)
+        self.assertTrue(self.reader.verify(answer))
+        self.assertFalse(self.reader.verify(denied))
+        self.assertEqual(denied["errorId"], "ERR-CAPABILITY-DENIED-001")
+        self.assertEqual(answer["effectiveCapabilities"], [grant])
+        self.assertEqual(wire.basis_digest(answer["contractBasis"]), wire.OPS_PIN)
+        self.assertEqual(len(self.reader.catalog.bases), 7)
+        self.assertTrue(self.reader.verify(dict(reversed(answer.items()))))
+
+        def wrong(doc):
+            self.assertTrue(self.reader.validators[wire.ENVELOPE].is_valid(doc))
+            with self.assertRaises(wire.Rejected):
+                self.reader.verify(doc)
+
+        for reply in (answer, denied):
+            for basis in self.reader.catalog.bases:
+                if basis != reply["contractBasis"]:
+                    wrong(dict(reply, contractBasis=basis))
+            wrong(dict(reply, payloadSchema="fss.agent_cognitive_envelope.v1"))
+            wrong(dict(reply, recoveryClass="resume_from_continuation"))
+            for other in ("CAP-AGENT-HYDRATE-H3-001", "CAP-AGENT-PLAN-COMMIT-001"):
+                wrong(dict(reply, effectiveCapabilities=[grant, other]))
+        wrong(dict(denied, effectiveCapabilities=[grant]))
+        wrong(dict(answer, payloadSchema="fss.agent_ops_holds.v1"))
+
+        def open_bundle(bundle):
+            raw = json.dumps(bundle, separators=(",", ":")).encode()
+            return wire.Reader(raw, hashlib.sha256(raw).hexdigest())
+
+        # A fresh outer checksum cannot legitimize a different selector registry.
+        fields = ["agentOperations", "operationCrosswalk", "operationalProfile"]
+        for key in fields:
+            with self.assertRaises(wire.Rejected):
+                open_bundle(dict(self.bundle_obj, **{key: self.bundle_obj[key] + " "}))
+        # A six-basis export may include the schemas as ordinary resources.
+        # Possessing those documents grants no operational selector.
+        old = {key: value for key, value in self.bundle_obj.items() if key not in fields}
+        old["contractBases"] = [b for b in old["contractBases"] if wire.basis_digest(b) != wire.OPS_PIN]
+        previous = open_bundle(old)
+        orient = self._run_fss(["orient", "--root", site, "--json", "--view", "brief"], check=True)
+        self.assertTrue(previous.verify(wire.strict_json(orient.stdout)))
+        for reply in (answer, denied):
+            with self.assertRaises(wire.Rejected):
+                previous.verify(reply)
+
     def test_05_optional_intervention_branch_and_receipt(self):
         """Use only the relocated bundle. No model may imply an effect or revise an observation."""
         docs = self.reader.catalog.docs

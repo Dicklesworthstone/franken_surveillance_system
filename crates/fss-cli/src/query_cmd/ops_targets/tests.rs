@@ -32,10 +32,10 @@ use fss_core::json_input::{Value, parse_mcp_reply};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
-struct TempDeployment(PathBuf);
+pub(crate) struct TempDeployment(pub(crate) PathBuf);
 
 impl TempDeployment {
-    fn create(tag: &str) -> TestResult<Self> {
+    pub(crate) fn create(tag: &str) -> TestResult<Self> {
         let mut root = None;
         for attempt in 0..200 {
             let candidate = std::env::temp_dir().join(format!(

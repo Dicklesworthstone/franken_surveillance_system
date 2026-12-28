@@ -828,6 +828,7 @@
     "crates/fss-cli/src/query_cmd/hydration/tests/price.rs": "support",
     "crates/fss-cli/src/query_cmd/ops_targets/cameras.rs": "cognition",
     "crates/fss-cli/src/query_cmd/ops_targets/cli_intents.rs": "support",
+    "crates/fss-cli/src/query_cmd/ops_targets/cli_probes.rs": "support",
     "crates/fss-cli/src/query_cmd/ops_targets/fusion.rs": "cognition",
     "crates/fss-cli/src/query_cmd/ops_targets/graph.rs": "cognition",
     "crates/fss-cli/src/query_cmd/ops_targets/holds_masks.rs": "cognition",

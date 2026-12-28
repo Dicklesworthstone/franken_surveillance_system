@@ -57,6 +57,8 @@ use fss_reference::{
 type Test<T = ()> = Result<T, Box<dyn Error>>;
 #[path = "operational_mcp_targets_contract/dispatch_boundary.rs"]
 mod dispatch_boundary;
+#[path = "operational_mcp_targets_contract/evidence.rs"]
+mod evidence;
 #[path = "operational_mcp_targets_contract/masks.rs"]
 mod masks;
 #[path = "operational_mcp_targets_contract/preview.rs"]
@@ -239,7 +241,7 @@ impl OpsFixture {
     }
 
     fn run_mcp_session(&self, grants: &[&str], calls: &[(u64, &str, String)]) -> Test<Vec<Value>> {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fss-mcp"));
+        let mut cmd = evidence::mcp();
         cmd.arg("--root")
             .arg(&self.root)
             .arg("--principal")
