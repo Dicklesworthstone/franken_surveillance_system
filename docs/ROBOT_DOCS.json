@@ -4989,6 +4989,20 @@
       "schema": "fss.agent_objective_contract.v1"
     },
     {
+      "authority": "operational projections",
+      "compatibilityRule": "Branch catalog sha256:291928e841ef05f3b9c000316e334b61c81d1686853d8d7cab8eb00219246cd7. AOP-005 through AOP-008 select the exact definition named by payloadSchema via architecture/agent_operational_profile.v1.json. The profile binds all nine existing wire identities, their nested schema closure, grants, disclosure sets and recovery pairs.",
+      "file": "schemas/agent_operational_payload.v1.json",
+      "id": "SCHEMA-AGENT-OPERATIONAL-PAYLOAD-001",
+      "schema": "fss.agent_operational_payload.v1"
+    },
+    {
+      "authority": "operational request arguments",
+      "compatibilityRule": "Branch catalog sha256:f26104225340944e0e4a13ac0af301908fa928bace18ecc9eeaf059c2ca5510f. The registered operationId selects its closed input branch before compilation. Existing domain admission, capability, session, idempotency and explicit approval checks remain mandatory.",
+      "file": "schemas/agent_operational_request.v1.json",
+      "id": "SCHEMA-AGENT-OPERATIONAL-REQUEST-001",
+      "schema": "fss.agent_operational_request.v1"
+    },
+    {
       "authority": "agent operations",
       "compatibilityRule": "operation rows stay aligned with the frozen public registry, the markdown mirror, and the typed Rust table; effect authority is mode-typed and row statuses only move with a registry generation bump",
       "file": "schemas/agent_operations.v1.json",
