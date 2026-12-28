@@ -508,6 +508,147 @@ fn assert_masked_luma(jpeg_bytes: &[u8], expected_dims: [u32; 2], mask_w: usize,
 }
 
 #[test]
+fn final_hydration_payload_must_fit_its_actual_token_quote() -> Test {
+    let f = E2eFixture::build("complete-quote", SessionClock::Evidence)?;
+    let before = authority_snapshot(&f.root)?;
+    let mut problems = Vec::new();
+    for (level, cap) in [("H2", CAP_AGENT_HYDRATE_H2), ("H3", CAP_AGENT_HYDRATE_H3)] {
+        let fetch = |budget: Option<u64>| -> Test<(bool, Value)> {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_fss"));
+            cmd.args([
+                "query",
+                "--json",
+                "--target",
+                "evidence-hydration",
+                "--principal",
+                PRINCIPAL,
+                "--root",
+            ])
+            .arg(&f.root)
+            .args([
+                "--import-id",
+                &f.import_id.to_text(),
+                "--level",
+                level,
+                "--capability",
+                cap,
+            ]);
+            if level == "H3" {
+                cmd.args(["--allow-visual-hydration", "--max-h3-bytes", "4096"]);
+            }
+            if let Some(tokens) = budget {
+                cmd.arg(format!("--budget-tokens={tokens}"));
+            }
+            let output = cmd.output()?;
+            let doc = parse_mcp_reply(std::str::from_utf8(&output.stdout)?)?;
+            validate_live_response(
+                doc.object().ok_or("expected hydration envelope")?,
+                Some(ResponseStatus::Process(output.status.code())),
+            )?;
+            Ok((output.status.success(), doc))
+        };
+        let (ok, reply) = fetch(None)?;
+        assert!(ok, "unrestricted fixture failed for {level}");
+        let payload = field(&reply, "payload")?;
+        let bytes = fss_cli::json_output::render_canonical_json_value(payload).len();
+        let exact = u64::try_from(bytes.div_ceil(4))?;
+        let cost = field(payload, "budget")?;
+        let quoted = field(cost, "payloadTokens")?.integer();
+        let priced = field(cost, "serializedBytes")?.integer();
+        let summary = field(&reply, "budgets")?;
+        let consumed = field(summary, "consumed")?;
+        let requested = field(summary, "requested")?;
+        let (fits, admitted) = fetch(Some(exact))?;
+        let (under, refused) = fetch(Some(exact - 1))?;
+        let charge = field(consumed, "bytes")?.integer().ok_or("charge")?;
+        let allowance = field(requested, "bytes")?.integer().ok_or("allowance")?;
+        eprintln!(
+            "quote {level} payload={bytes} priced={priced:?} tokens={exact} quoted={quoted:?} one_short_accepted={under} charged_bytes={charge} allowed_bytes={allowance}"
+        );
+        assert!(fits && field(&admitted, "payload")? == payload);
+        if priced != Some(i128::try_from(bytes)?)
+            || quoted != Some(i128::from(exact))
+            || under
+            || charge > allowance
+        {
+            problems.push(level);
+            continue;
+        }
+        assert_eq!(text(&refused, "errorId")?, ERR_HYDRATION_BOUNDS);
+        assert!(matches!(field(&refused, "payload")?, Value::Null));
+        assert_eq!(field(consumed, "tokens")?.integer(), quoted);
+        assert_eq!(
+            text(cost, "pricingProfile")?,
+            "payload_and_retained_bytes_v3"
+        );
+        assert_eq!(field(cost, "budgetVector")?, consumed);
+        let retained = field(cost, "retainedReadBytes")?
+            .integer()
+            .ok_or("retained bytes")?;
+        let media = field(cost, "mediaBytesRead")?.integer().ok_or("media")?;
+        assert!(retained > media && media >= 0);
+        assert_eq!(retained + i128::try_from(bytes)?, charge);
+        let payload_limit = if level == "H3" { 1_048_576 } else { 262_144 };
+        assert_eq!(allowance, 134_217_728 + payload_limit);
+        let rest = field(summary, "remaining")?;
+        assert_eq!(field(rest, "bytes")?.integer(), Some(allowance - charge));
+        let operations = field(consumed, "storageOperations")?
+            .integer()
+            .ok_or("operations")?;
+        assert!(operations > 0);
+        assert_eq!(
+            field(cost, "storageOperations")?.integer(),
+            Some(operations)
+        );
+        assert_eq!(
+            field(rest, "storageOperations")?.integer(),
+            Some(65_536 - operations)
+        );
+        for name in ["decodeWorkUnits", "encodeWorkUnits", "mediaBytesRead"] {
+            assert_eq!(
+                field(cost, name)?.integer().ok_or("cost")? > 0,
+                level == "H3"
+            );
+        }
+        assert_eq!(
+            field(consumed, "privacyExposure")?,
+            field(requested, "privacyExposure")?
+        );
+        let as_number =
+            |v: &Value| fss_cli::json_output::render_canonical_json_value(v).parse::<f64>();
+        let exposure = if level == "H3" { 0.5 } else { 0.25 };
+        assert!((as_number(field(consumed, "privacyExposure")?)? - exposure).abs() < f64::EPSILON);
+        assert!(as_number(field(rest, "privacyExposure")?)?.abs() < f64::EPSILON);
+        let refusal = field(&refused, "budgets")?;
+        let spent = field(refusal, "consumed")?;
+        assert_eq!(field(spent, "tokens")?.integer(), Some(0));
+        assert_eq!(field(spent, "bytes")?.integer(), Some(retained));
+        assert_eq!(
+            field(spent, "storageOperations")?.integer(),
+            Some(operations)
+        );
+        assert_eq!(
+            field(field(refusal, "remaining")?, "tokens")?.integer(),
+            Some(i128::from(exact - 1))
+        );
+        assert!(as_number(field(spent, "privacyExposure")?)?.abs() < f64::EPSILON);
+        assert!(
+            !fss_cli::json_output::render_canonical_json_value(&refused).contains("jpegBase64")
+        );
+        assert_eq!(
+            field(field(field(&admitted, "budgets")?, "remaining")?, "tokens")?.integer(),
+            Some(0)
+        );
+    }
+    assert!(authority_snapshot(&f.root)? == before);
+    assert!(
+        problems.is_empty(),
+        "incorrect final payload price {problems:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn h2_and_h3_end_to_end_cli_mcp_and_adversarial_privacy_audit() -> Test {
     let f = E2eFixture::build("contract", SessionClock::Evidence)?;
     let descriptor = f.descriptor_digest.as_deref().ok_or("real H0 descriptor")?;

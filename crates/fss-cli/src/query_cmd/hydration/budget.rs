@@ -2,9 +2,9 @@
 //! Deterministic payload-proportional token, byte, and storage/decode-work pricing for H0..=H3.
 //!
 //! Legacy H0/H1 fixed quotes (`5_000` / `16_000` tokens) remain intact under [`PricingProfile::LegacyV1`]
-//! so existing pinned H0/H1 contracts stay byte-compatible. H2 and H3 (and opt-in v2 H0/H1) use
-//! [`PricingProfile::PayloadProportionalV2`], pricing tokens deterministically as
-//! `ceil(serialized_bytes / 4)` alongside explicit byte and storage-operation charges.
+//! so existing pinned H0/H1 contracts stay byte-compatible. Live H2 and H3 measure the
+//! completed payload, including this report, and the complete retained read allowance
+//! debited through revalidation. The v2 calculator remains available for historical inputs.
 
 use fss_core::{BudgetVector, HydrationLevel};
 use fss_reference::agent_event_hydration::{
@@ -12,9 +12,17 @@ use fss_reference::agent_event_hydration::{
     MAX_EVENT_HYDRATION_READ_OBJECTS,
 };
 
-use super::HydrationError;
+use fss_reference::ReplayCx;
+use fss_reference::agent_orient::MetadataReadBudget;
+
+use super::{
+    HydrationError, MAX_H2_OUTPUT_BYTES, MAX_H3_OUTPUT_BYTES, MAX_HYDRATION_READ_BYTES,
+    MAX_HYDRATION_READ_OBJECTS, read_limits,
+};
 use crate::agent_json;
 use crate::json_output::{object, string};
+
+const COMPLETE_PAYLOAD: &str = "payload_and_retained_bytes_v3";
 
 /// Pricing strategy applied to compute a hydration [`BudgetVector`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,7 +88,7 @@ impl HydrationBudgetReport {
     /// Renders this budget report as deterministic JSON.
     #[must_use]
     pub fn to_json(&self) -> String {
-        object(&[
+        let mut fields = vec![
             ("pricingProfile", string(self.pricing_profile)),
             ("serializedBytes", self.serialized_bytes.to_string()),
             ("payloadTokens", self.payload_tokens.to_string()),
@@ -89,7 +97,17 @@ impl HydrationBudgetReport {
             ("decodeWorkUnits", self.decode_work_units.to_string()),
             ("encodeWorkUnits", self.encode_work_units.to_string()),
             ("budgetVector", agent_json::budget(&self.vector)),
-        ])
+        ];
+        if self.pricing_profile == COMPLETE_PAYLOAD {
+            fields.push((
+                "retainedReadBytes",
+                self.vector
+                    .bytes
+                    .saturating_sub(self.serialized_bytes as u64)
+                    .to_string(),
+            ));
+        }
+        object(&fields)
     }
 }
 
@@ -103,6 +121,14 @@ pub const fn estimate_payload_tokens(serialized_bytes: usize) -> u64 {
 pub fn compute_budget(
     profile: PricingProfile,
     inputs: &HydrationCostInputs,
+) -> Result<HydrationBudgetReport, HydrationError> {
+    priced(profile, inputs, inputs.media_bytes_read)
+}
+
+fn priced(
+    profile: PricingProfile,
+    inputs: &HydrationCostInputs,
+    read_bytes: u64,
 ) -> Result<HydrationBudgetReport, HydrationError> {
     let effective_profile = match (profile, inputs.level) {
         (PricingProfile::LegacyV1, HydrationLevel::H0 | HydrationLevel::H1) => {
@@ -127,8 +153,11 @@ pub fn compute_budget(
         }
         PricingProfile::PayloadProportionalV2 => {
             let payload_tokens = estimate_payload_tokens(inputs.serialized_bytes);
-            let total_bytes =
-                (inputs.serialized_bytes as u64).saturating_add(inputs.media_bytes_read);
+            let total_bytes = (inputs.serialized_bytes as u64)
+                .checked_add(read_bytes)
+                .ok_or_else(|| {
+                    HydrationError::BoundsExceeded("hydration byte cost overflow".into())
+                })?;
             let privacy = match inputs.level {
                 HydrationLevel::H0 | HydrationLevel::H1 => 0.0,
                 HydrationLevel::H2 => 0.25,
@@ -159,4 +188,118 @@ pub fn compute_budget(
         encode_work_units: inputs.encode_work_units,
         vector,
     })
+}
+
+/// One retained allowance from open through final publication checks, including refusals.
+/// A clone of the allowance shares its counters and cannot replenish them.
+pub(super) struct Meter {
+    pub(super) reads: MetadataReadBudget,
+    level: HydrationLevel,
+    token_limit: Option<u64>,
+    output_limit: usize,
+}
+
+impl Meter {
+    pub(super) fn h2(token_limit: Option<u64>) -> Self {
+        Self {
+            reads: read_limits().metadata_budget(),
+            level: HydrationLevel::H2,
+            token_limit,
+            output_limit: MAX_H2_OUTPUT_BYTES,
+        }
+    }
+
+    pub(super) fn h3(token_limit: Option<u64>) -> Self {
+        Self {
+            reads: read_limits().metadata_budget(),
+            level: HydrationLevel::H3,
+            token_limit,
+            output_limit: MAX_H3_OUTPUT_BYTES,
+        }
+    }
+
+    /// Renderers include exactly one unescaped budget object. Hold the other bytes
+    /// constant and iterate only the small object. Starting at zero gives the least
+    /// fixed point even when adding a digit would yield another valid larger quote.
+    pub(super) fn finish(
+        &self,
+        preliminary_bytes: usize,
+        placeholder: &HydrationBudgetReport,
+        cx: &ReplayCx,
+    ) -> Result<HydrationBudgetReport, HydrationError> {
+        let fixed = preliminary_bytes
+            .checked_sub(placeholder.to_json().len())
+            .ok_or_else(|| {
+                HydrationError::BoundsExceeded("hydration budget missing from payload".into())
+            })?;
+        let (read_bytes, storage_reads) = self.reads.consumed();
+        let mut inputs = HydrationCostInputs {
+            level: self.level,
+            serialized_bytes: 0,
+            storage_reads,
+            media_bytes_read: placeholder.media_bytes_read,
+            decode_work_units: placeholder.decode_work_units,
+            encode_work_units: placeholder.encode_work_units,
+            frame_count: 0,
+        };
+        // Four counters depend on length. Under the 1 MiB ceiling they have at
+        // most 7, 6, 6 and 9 digits. Every nonfinal step after the first must
+        // increase at least one width. Fail closed if a future renderer diverges.
+        for _ in 0..30 {
+            if cx.is_cancelled() {
+                return Err(HydrationError::Cancelled);
+            }
+            let mut report = priced(PricingProfile::PayloadProportionalV2, &inputs, read_bytes)?;
+            report.pricing_profile = COMPLETE_PAYLOAD;
+            let next = fixed
+                .checked_add(report.to_json().len())
+                .filter(|&bytes| bytes <= self.output_limit)
+                .ok_or_else(|| {
+                    HydrationError::BoundsExceeded(
+                        "complete hydration payload exceeds output ceiling".into(),
+                    )
+                })?;
+            if next == inputs.serialized_bytes {
+                if let Some(limit) = self.token_limit
+                    && report.payload_tokens > limit
+                {
+                    return Err(HydrationError::BoundsExceeded(format!(
+                        "{:?} payload requires {} tokens, exceeding requested ceiling {limit}",
+                        self.level, report.payload_tokens
+                    )));
+                }
+                return Ok(report);
+            }
+            inputs.serialized_bytes = next;
+        }
+        Err(HydrationError::BoundsExceeded(
+            "hydration budget did not converge".into(),
+        ))
+    }
+
+    /// Only a delivered payload spends output tokens and disclosure allowance.
+    /// Retained reads stay charged even if a subsequent limit prevents delivery.
+    pub(super) fn summary(
+        &self,
+        delivered: Option<&HydrationBudgetReport>,
+    ) -> Result<String, HydrationError> {
+        let (bytes, attempts) = self.reads.consumed();
+        let invalid = |_| HydrationError::BoundsExceeded("invalid hydration cost vector".into());
+        let consumed = match delivered {
+            Some(report) => report.vector,
+            None => BudgetVector::builder()
+                .bytes(bytes)
+                .storage_operations(attempts)
+                .build()
+                .map_err(invalid)?,
+        };
+        let requested = BudgetVector::builder()
+            .tokens(self.token_limit.unwrap_or(consumed.tokens))
+            .bytes((MAX_HYDRATION_READ_BYTES + self.output_limit) as u64)
+            .storage_operations(MAX_HYDRATION_READ_OBJECTS as u64)
+            .privacy_exposure(consumed.privacy_exposure())
+            .build()
+            .map_err(invalid)?;
+        Ok(agent_json::budget_summary(&requested, &consumed))
+    }
 }

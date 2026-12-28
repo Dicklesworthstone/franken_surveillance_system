@@ -28,6 +28,8 @@ use super::{
 };
 use crate::error::ExitIdentity;
 
+mod price;
+
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 struct TempDir(PathBuf);
@@ -118,23 +120,33 @@ struct MaskedFixture {
 
 impl MaskedFixture {
     fn create(tag: &str, frame_count: u32) -> Self {
+        let mut mjpeg = Vec::new();
+        for i in 0..frame_count {
+            mjpeg.extend_from_slice(&encode_audit_jpeg(128, 96, i));
+        }
+        Self::recorded(tag, &mjpeg, None, [128, 96])
+    }
+
+    fn recorded(
+        tag: &str,
+        bytes: &[u8],
+        hint: Option<fss_reference::ingest::FileFormatHint>,
+        dimensions: [u32; 2],
+    ) -> Self {
         let tmp = TempDir::new(tag);
         let root = tmp.0.join("deployment");
         let cx = test_cx(&tmp.0.join("cx"));
         let mut deployment =
             ReferenceDeployment::open(&root, "site:hydration-unit", &cx).expect("open");
-        let mut mjpeg = Vec::new();
-        for i in 0..frame_count {
-            mjpeg.extend_from_slice(&encode_audit_jpeg(128, 96, i));
-        }
-        let mjpeg_path = tmp.0.join("recording.mjpeg");
-        fs::write(&mjpeg_path, &mjpeg).expect("write mjpeg");
+        let path = tmp.0.join("recording");
+        fs::write(&path, bytes).expect("write fixture");
         let sensor = SensorId::parse("sensor:front-door").expect("sensor");
         let stream = StreamId::parse("stream:main").expect("stream");
-        let req = FileIngestRequest::new(&mjpeg_path, sensor.clone(), stream)
+        let mut req = FileIngestRequest::new(&path, sensor.clone(), stream)
             .with_receive_time(TimestampNs(1_700_000_000_000_000_000));
+        req.format_hint = hint;
         let receipt = FileIngestAdapter::ingest(req, &cx, &mut deployment).expect("ingest");
-        let policy = PrivacyMaskPolicy::new(sensor, [128, 96], &[[0, 0, 64, 48]]).expect("policy");
+        let policy = PrivacyMaskPolicy::new(sensor, dimensions, &[[0, 0, 64, 48]]).expect("policy");
         let preview = preview_mask(&deployment, &policy).expect("preview");
         let declared = declare_mask(&mut deployment, &policy, preview.approval, &cx).expect("mask");
         Self {
@@ -199,6 +211,94 @@ fn assert_masked_rect_dark(luma: &[u8], width: usize, mask_w: usize, mask_h: usi
             );
         }
     }
+}
+
+#[test]
+fn recorded_video_prices_references_and_reopened_ranges() {
+    use fss_reference::ingest::FileFormatHint;
+    use fss_reference::ingest::recorded_decode::{h264, h265};
+    let avc = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fss-codec-h264/tests/fixtures/decode/p_qcif_ref3_p4x4.h264"
+    ));
+    let hevc = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fss-codec-h265/tests/fixtures/decode/f_qcif_default.h265"
+    ));
+    for (tag, bytes, format, unit) in [
+        (
+            "avc",
+            avc.as_slice(),
+            FileFormatHint::AnnexB,
+            u64::from(h264::DecoderLimits::default().max_macroblocks) * 256,
+        ),
+        (
+            "hevc",
+            hevc.as_slice(),
+            FileFormatHint::Hevc,
+            h265::DecoderLimits::default().max_luma_samples,
+        ),
+    ] {
+        let f = MaskedFixture::recorded(tag, bytes, Some(format), [176, 144]);
+        let read = |segments| {
+            let req = f.h3_req(
+                segments,
+                BTreeSet::from([CAP_AGENT_HYDRATE_H3.to_owned()]),
+                true,
+            );
+            let answer = hydrate_h3(&req, &|| false).expect("hydrate retained video");
+            assert_eq!(answer.to_json().len(), answer.budget.serialized_bytes);
+            assert!(answer.budget.encode_work_units > 0);
+            assert!(
+                answer.budget.vector.bytes
+                    >= answer.budget.media_bytes_read + answer.budget.serialized_bytes as u64
+            );
+            answer.budget
+        };
+        let first = read(vec![0]);
+        let second = read(vec![1]);
+        let both = read(vec![0, 1]);
+        assert!(first.decode_work_units > unit);
+        assert!(second.decode_work_units > unit * 2);
+        assert!(first.media_bytes_read >= bytes.len() as u64);
+        assert_eq!(
+            both.decode_work_units,
+            first.decode_work_units + second.decode_work_units
+        );
+        assert_eq!(
+            both.media_bytes_read,
+            first.media_bytes_read + second.media_bytes_read
+        );
+        assert_eq!(
+            both.encode_work_units,
+            first.encode_work_units + second.encode_work_units
+        );
+    }
+}
+
+#[test]
+fn recorded_mjpeg_charges_the_chunk_once_and_enforces_the_jpeg_limit_separately() {
+    let f = MaskedFixture::create("jpeg-budget", 2);
+    let mut req = f.h3_req(
+        vec![0, 1],
+        BTreeSet::from([CAP_AGENT_HYDRATE_H3.to_owned()]),
+        true,
+    );
+    let answer = hydrate_h3(&req, &|| false).expect("hydrate both frames");
+    assert_eq!(
+        answer.budget.media_bytes_read,
+        (encode_audit_jpeg(128, 96, 0).len() + encode_audit_jpeg(128, 96, 1).len()) as u64
+    );
+    assert!(answer.budget.decode_work_units > 0);
+    req.limits.max_h3_bytes = answer.total_output_bytes;
+    let exact = hydrate_h3(&req, &|| false).expect("exact jpeg budget");
+    assert_eq!(exact.receipt_digest, answer.receipt_digest);
+    assert_eq!(exact.to_json().len(), exact.budget.serialized_bytes);
+    req.limits.max_h3_bytes -= 1;
+    assert!(matches!(
+        hydrate_h3(&req, &|| false),
+        Err(HydrationError::BoundsExceeded(_))
+    ));
 }
 
 #[test]

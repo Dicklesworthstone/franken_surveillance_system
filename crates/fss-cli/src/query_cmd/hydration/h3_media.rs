@@ -13,6 +13,7 @@ use fss_reference::ingest::recorded_decode::h265::{
     DecoderLimits as H265DecoderLimits, RecordedH265Range, RecordedH265Request,
 };
 use fss_reference::ingest::recorded_decode::verify_custody;
+use fss_reference::ingest::recorded_decode::video_budget::RecordedVideoDecodeBudget;
 use fss_reference::ingest::{RetainedFileImport, RetainedReadLimits, VerifiedChunkCache};
 use fss_reference::retained_source::ImmutableRetainedSource;
 use fss_reference::retained_source::native::NativeFrameProvenance;
@@ -29,11 +30,14 @@ pub(super) fn decode_segment_rgb(
     expected_mask: &MaskBinding,
     read_limits: RetainedReadLimits,
     chunks: &mut VerifiedChunkCache,
+    video: &mut RecordedVideoDecodeBudget,
     cx: &ReplayCx,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<(Vec<u8>, [u32; 2], u64, u64), HydrationError> {
+    let prior = video.used();
     match retained.manifest().format.as_str() {
         "mjpeg" => {
+            let previous_bytes = chunks.chunk_bytes_read();
             let encoded = retained
                 .read_segment_cached(owner, seg_index, read_limits, cx, chunks)
                 .map_err(|err| native_h3_error(err.into()))?;
@@ -43,29 +47,33 @@ pub(super) fn decode_segment_rgb(
             let rgb_limits = RgbDecodeLimits::default();
             let mut budget =
                 DecodeBudget::with_cancellation_probe(rgb_limits.rgb_work_bound(), cancelled);
-            let decoded = match decode_rgb(
+            let (decoded, work) = match decode_rgb(
                 &encoded,
                 capsule.source_digest.bytes(),
                 ComponentInterpretation::YCbCr,
                 rgb_limits,
                 &mut budget,
             ) {
-                Ok(img) => img,
+                Ok(img) => (img, budget.used()),
                 Err(DecodeError::Unsupported) => {
                     let mut gray_budget = DecodeBudget::with_cancellation_probe(
                         rgb_limits.rgb_work_bound(),
                         cancelled,
                     );
-                    decode_rgb(
+                    let gray = decode_rgb(
                         &encoded,
                         capsule.source_digest.bytes(),
                         ComponentInterpretation::Grayscale,
                         rgb_limits,
                         &mut gray_budget,
                     )
-                    .map_err(|err| {
-                        HydrationError::CodecFailure(format!("JPEG decode failed: {err}"))
-                    })?
+                    .map_err(|err| match err {
+                        DecodeError::Cancelled => HydrationError::Cancelled,
+                        other => {
+                            HydrationError::CodecFailure(format!("JPEG decode failed: {other}"))
+                        }
+                    })?;
+                    (gray, budget.used() + gray_budget.used())
                 }
                 Err(DecodeError::Cancelled) => return Err(HydrationError::Cancelled),
                 Err(err) => {
@@ -77,12 +85,12 @@ pub(super) fn decode_segment_rgb(
             Ok((
                 decoded.pixels().to_vec(),
                 decoded.dimensions(),
-                encoded.len() as u64,
-                budget.used(),
+                chunks.chunk_bytes_read() - previous_bytes,
+                work,
             ))
         }
         "annexb" | "mp4avc" | "mkvavc" | "flvavc" => {
-            let mut range = RecordedH264Range::open(
+            let mut range = RecordedH264Range::open_with_budget(
                 owner,
                 RecordedH264Request {
                     import_identity: retained.import_identity(),
@@ -92,6 +100,7 @@ pub(super) fn decode_segment_rgb(
                     read_limits,
                     decoder_limits: H264DecoderLimits::default(),
                 },
+                video,
                 cx,
             )
             .map_err(native_h3_error)?;
@@ -100,12 +109,20 @@ pub(super) fn decode_segment_rgb(
                     "H.264 privacy mask binding mismatch".into(),
                 ));
             }
-            while let Some(frame) = range.next_frame(owner, cx).map_err(native_h3_error)? {
+            while let Some(frame) = range
+                .next_frame_with_budget(owner, video, cx)
+                .map_err(native_h3_error)?
+            {
                 if frame.segment_index() as usize == seg_index {
                     let rgb = frame.to_rgb().map_err(|err| {
                         HydrationError::CodecFailure(format!("RGB convert failed: {err}"))
                     })?;
-                    return Ok((rgb, frame.dimensions(), capsule.source_bytes, 0));
+                    return Ok((
+                        rgb,
+                        frame.dimensions(),
+                        range.chunk_bytes_read(),
+                        video.used() - prior,
+                    ));
                 }
             }
             Err(HydrationError::NotFound(format!(
@@ -113,7 +130,7 @@ pub(super) fn decode_segment_rgb(
             )))
         }
         "hevc" | "mp4hevc" | "mkvhevc" => {
-            let mut range = RecordedH265Range::open(
+            let mut range = RecordedH265Range::open_with_budget(
                 owner,
                 RecordedH265Request {
                     import_identity: retained.import_identity(),
@@ -123,6 +140,7 @@ pub(super) fn decode_segment_rgb(
                     read_limits,
                     decoder_limits: H265DecoderLimits::default(),
                 },
+                video,
                 cx,
             )
             .map_err(native_h3_error)?;
@@ -131,12 +149,20 @@ pub(super) fn decode_segment_rgb(
                     "H.265 privacy mask binding mismatch".into(),
                 ));
             }
-            while let Some(frame) = range.next_frame(owner, cx).map_err(native_h3_error)? {
+            while let Some(frame) = range
+                .next_frame_with_budget(owner, video, cx)
+                .map_err(native_h3_error)?
+            {
                 if frame.segment_index() as usize == seg_index {
                     let rgb = frame.to_rgb().map_err(|err| {
                         HydrationError::CodecFailure(format!("RGB convert failed: {err}"))
                     })?;
-                    return Ok((rgb, frame.dimensions(), capsule.source_bytes, 0));
+                    return Ok((
+                        rgb,
+                        frame.dimensions(),
+                        range.chunk_bytes_read(),
+                        video.used() - prior,
+                    ));
                 }
             }
             Err(HydrationError::NotFound(format!(

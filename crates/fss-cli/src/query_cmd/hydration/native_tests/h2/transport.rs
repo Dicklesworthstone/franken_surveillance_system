@@ -116,6 +116,48 @@ fn native_h2_mcp_cli_and_library_return_identical_complete_envelopes() -> Test {
 }
 
 #[test]
+fn native_h2_charges_the_complete_payload_even_at_the_exact_token_boundary() -> Test {
+    let fixture = H2Fixture::new(false, true)?;
+    let mut request = exact_request(&fixture)?;
+    let before = files(&fixture.source.root)?;
+    let answer = hydrate_native_h2(&request, &|| false)?;
+    let bytes = answer.to_json().len();
+    let exact = u64::try_from(bytes.div_ceil(4))?;
+    assert_eq!(answer.budget.serialized_bytes, bytes);
+    assert_eq!(answer.budget.vector.tokens, exact);
+    assert!(answer.budget.vector.bytes > u64::try_from(bytes)?);
+    for limit in [exact, exact - 1] {
+        request.budget_tokens = Some(limit);
+        let mut selected = fields(&fixture, &request)?;
+        selected.insert(
+            "budget_tokens".to_owned(),
+            json::Value::Number(limit.to_string()),
+        );
+        let args =
+            parse_event_hydration_query_args(&tokenize_os_args(arguments(&fixture, &selected)?)?)?;
+        let (response, exit) = execute_event_hydration_query(&args);
+        assert_eq!(
+            (response.clone(), exit),
+            execute_native_h2(&request, &crate::RequestControl::uncancelled())
+        );
+        if limit == exact {
+            assert_eq!(exit, ExitIdentity::SUCCESS);
+            assert_eq!(
+                hydrate_native_h2(&request, &|| false)?.to_json(),
+                answer.to_json()
+            );
+        } else {
+            assert_eq!(exit, ExitIdentity::AGENT_REFUSED);
+            assert!(response.contains(ERR_HYDRATION_BOUNDS));
+            assert!(response.contains("\"payload\":null"));
+            assert!(!response.contains("\"nativeExplanation\":"));
+        }
+    }
+    assert_eq!(files(&fixture.source.root)?, before);
+    Ok(())
+}
+
+#[test]
 fn native_h2_transport_preserves_budget_and_launcher_grant_boundaries() -> Test {
     let fixture = H2Fixture::new(false, true)?;
     let request = exact_request(&fixture)?;

@@ -399,26 +399,40 @@ pub(crate) fn build_readonly_cx(
     })
 }
 
+fn read_limits() -> ImmutableRetainedReadLimits {
+    ImmutableRetainedReadLimits {
+        snapshot: OrientLimits::default(),
+        max_read_bytes: MAX_HYDRATION_READ_BYTES,
+        max_read_objects: MAX_HYDRATION_READ_OBJECTS,
+    }
+}
+
 /// Opens a bounded read-only `ImmutableRetainedSource` borrowing `cx` and `cancelled`.
+#[cfg(test)]
 pub(crate) fn open_readonly_source<'a>(
     root: &Path,
     cx: &'a ReplayCx,
     cancelled: &'a (dyn Fn() -> bool + Sync),
 ) -> Result<ImmutableRetainedSource<'a>, HydrationError> {
+    open_with_reads(root, cx, cancelled, read_limits().metadata_budget())
+}
+
+fn open_with_reads<'a>(
+    root: &Path,
+    cx: &'a ReplayCx,
+    cancelled: &'a (dyn Fn() -> bool + Sync),
+    reads: fss_reference::agent_orient::MetadataReadBudget,
+) -> Result<ImmutableRetainedSource<'a>, HydrationError> {
     if cancelled() {
         return Err(HydrationError::Cancelled);
     }
-    ImmutableRetainedSource::open_cancellable(
-        root,
-        ImmutableRetainedReadLimits {
-            snapshot: OrientLimits::default(),
-            max_read_bytes: MAX_HYDRATION_READ_BYTES,
-            max_read_objects: MAX_HYDRATION_READ_OBJECTS,
-        },
-        cx,
-        cancelled,
-    )
-    .map_err(|error| HydrationError::CustodyFailure(format!("retained source refused: {error}")))
+    ImmutableRetainedSource::open_with_metadata_budget(root, read_limits(), cx, cancelled, reads)
+        .map_err(|error| match error {
+            fss_reference::ingest::FileIngestError::CancellationRequested { .. } => {
+                HydrationError::Cancelled
+            }
+            other => HydrationError::CustodyFailure(format!("retained source refused: {other}")),
+        })
 }
 
 /// Validates that a digest is a canonical nonzero SHA-256 digest.
@@ -434,28 +448,36 @@ pub fn execute_extended(
 ) -> (String, ExitIdentity) {
     let cancelled = || control.is_cancelled();
     match request {
-        ExtendedHydrationRequest::H2(req) => match h2::hydrate_h2(req, &cancelled) {
-            Ok(answer) => envelope::render_h2_envelope(req, &answer),
-            Err(error) => envelope::render_refusal_envelope(
-                &req.root,
-                &req.principal,
-                req.session_id.as_ref(),
-                H2_PAYLOAD_SCHEMA,
-                H2_RECEIPT_DOMAIN,
-                &error,
-            ),
-        },
-        ExtendedHydrationRequest::H3(req) => match h3::hydrate_h3(req, &cancelled) {
-            Ok(answer) => envelope::render_h3_envelope(req, &answer),
-            Err(error) => envelope::render_refusal_envelope(
-                &req.root,
-                &req.principal,
-                req.session_id.as_ref(),
-                H3_PAYLOAD_SCHEMA,
-                H3_RECEIPT_DOMAIN,
-                &error,
-            ),
-        },
+        ExtendedHydrationRequest::H2(req) => {
+            let meter = budget::Meter::h2(req.budget_tokens);
+            match h2::hydrate_h2_mode(req, &cancelled, false, &meter) {
+                Ok(answer) => envelope::render_h2_envelope(req, &answer, &meter),
+                Err(error) => envelope::render_refusal_envelope(
+                    &req.root,
+                    &req.principal,
+                    req.session_id.as_ref(),
+                    H2_PAYLOAD_SCHEMA,
+                    H2_RECEIPT_DOMAIN,
+                    &meter,
+                    &error,
+                ),
+            }
+        }
+        ExtendedHydrationRequest::H3(req) => {
+            let meter = budget::Meter::h3(req.budget_tokens);
+            match h3::hydrate_metered(req, &cancelled, &meter) {
+                Ok(answer) => envelope::render_h3_envelope(req, &answer, &meter),
+                Err(error) => envelope::render_refusal_envelope(
+                    &req.root,
+                    &req.principal,
+                    req.session_id.as_ref(),
+                    H3_PAYLOAD_SCHEMA,
+                    H3_RECEIPT_DOMAIN,
+                    &meter,
+                    &error,
+                ),
+            }
+        }
     }
 }
 
@@ -469,14 +491,16 @@ pub fn execute_native_h2(
     control: &crate::RequestControl<'_>,
 ) -> (String, ExitIdentity) {
     let cancelled = || control.is_cancelled();
-    match h2::hydrate_native_h2(request, &cancelled) {
-        Ok(answer) => envelope::render_h2_envelope(request, &answer),
+    let meter = budget::Meter::h2(request.budget_tokens);
+    match h2::hydrate_h2_mode(request, &cancelled, true, &meter) {
+        Ok(answer) => envelope::render_h2_envelope(request, &answer, &meter),
         Err(error) => envelope::render_refusal_envelope(
             &request.root,
             &request.principal,
             None,
             NATIVE_H2_PAYLOAD_SCHEMA,
             NATIVE_H2_RECEIPT_DOMAIN,
+            &meter,
             &error,
         ),
     }

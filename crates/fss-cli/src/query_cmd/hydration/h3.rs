@@ -24,8 +24,10 @@ use fss_core::{
 };
 use fss_reference::agent_follow::{AnchorToken, snapshot_anchor_token};
 use fss_reference::ingest::privacy_mask::{MaskBinding, current_mask};
+use fss_reference::ingest::recorded_activity::RecordedActivityLimits;
 use fss_reference::ingest::recorded_decode::RecordedDecodeError;
 use fss_reference::ingest::recorded_decode::retained_source_capsule;
+use fss_reference::ingest::recorded_decode::video_budget::RecordedVideoDecodeBudget;
 use fss_reference::ingest::{RetainedReadLimits, VerifiedChunkCache};
 use fss_reference::retained_source::native::NativeFrameProvenance;
 
@@ -39,7 +41,7 @@ use super::render_json::{render_h3_answer_json, render_h3_frame_receipt_json};
 use super::{
     CAP_AGENT_HYDRATE_H3, CapabilityGrantContext, CropBox, DEFAULT_H3_JPEG_QUALITY,
     H3_RECEIPT_DOMAIN, H3Limits, HydrationError, HydrationTarget, build_readonly_cx, encode_base64,
-    open_readonly_source,
+    open_with_reads,
 };
 
 /// Explicit request for H3 privacy-masked visual keyframe/crop hydration.
@@ -177,6 +179,18 @@ pub fn hydrate_h3(
     request: &H3HydrationRequest,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<H3HydrationAnswer, HydrationError> {
+    hydrate_metered(
+        request,
+        cancelled,
+        &super::budget::Meter::h3(request.budget_tokens),
+    )
+}
+
+pub(super) fn hydrate_metered(
+    request: &H3HydrationRequest,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    meter: &super::budget::Meter,
+) -> Result<H3HydrationAnswer, HydrationError> {
     if cancelled() {
         return Err(HydrationError::Cancelled);
     }
@@ -227,7 +241,7 @@ pub fn hydrate_h3(
         &request.principal,
         &request.capabilities.granted_capabilities,
     )?;
-    let owner = open_readonly_source(&request.root, &cx, cancelled)?;
+    let owner = open_with_reads(&request.root, &cx, cancelled, meter.reads.clone())?;
     let snapshot = owner.snapshot();
     let anchor_token = snapshot_anchor_token(snapshot);
     if let Some(expected) = &request.expected_anchor
@@ -274,6 +288,10 @@ pub fn hydrate_h3(
     let mut encode_work_units = 0_u64;
     let mut verified_masks: Vec<(fss_core::SensorId, MaskBinding)> = Vec::new();
     let mut chunk_cache = VerifiedChunkCache::default();
+    // All recorded ranges share one allowance. Opening another range for a later
+    // picture charges its own parameter sets, references and reordered pictures.
+    let mut video =
+        RecordedVideoDecodeBudget::new(RecordedActivityLimits::default().max_decode_work);
 
     for selected in &sources.entries {
         let import_id = selected.import_id;
@@ -352,6 +370,7 @@ pub fn hydrate_h3(
                         &mask_binding,
                         read_limits,
                         &mut chunk_cache,
+                        &mut video,
                         &cx,
                         cancelled,
                     )?;
@@ -498,8 +517,13 @@ pub fn hydrate_h3(
             native.revalidate_mask().map_err(native_h3_error)?;
         }
     }
-    owner.revalidate().map_err(|err| {
-        HydrationError::CustodyFailure(format!("final H3 custody revalidation failed: {err}"))
+    owner.revalidate().map_err(|err| match err {
+        fss_reference::ingest::FileIngestError::CancellationRequested { .. } => {
+            HydrationError::Cancelled
+        }
+        other => {
+            HydrationError::CustodyFailure(format!("final H3 custody revalidation failed: {other}"))
+        }
     })?;
     // Session re-admission is context-only: no caller callback may run after source closure.
     descriptor.revalidate(&owner)?;
@@ -594,29 +618,7 @@ pub fn hydrate_h3(
         ],
     };
 
-    let usage = owner.usage();
-    let serialized_bytes = answer.to_json().len();
-    let budget = compute_budget(
-        PricingProfile::PayloadProportionalV2,
-        &HydrationCostInputs {
-            level: HydrationLevel::H3,
-            serialized_bytes,
-            storage_reads: usage.read_objects,
-            media_bytes_read,
-            decode_work_units,
-            encode_work_units,
-            frame_count: answer.frames.len(),
-        },
-    )?;
-    if let Some(limit) = request.budget_tokens
-        && budget.vector.tokens > limit
-    {
-        return Err(HydrationError::BoundsExceeded(format!(
-            "H3 visual response requires {} tokens, exceeding requested ceiling {limit}",
-            budget.vector.tokens
-        )));
-    }
-    answer.budget = budget;
+    answer.budget = meter.finish(answer.to_json().len(), &answer.budget, &cx)?;
     Ok(answer)
 }
 
@@ -640,7 +642,7 @@ pub(super) fn native_h3_error(error: RecordedDecodeError) -> HydrationError {
             detail: error.to_string(),
         },
         RecordedDecodeError::Limit => {
-            HydrationError::BoundsExceeded("native H3 decode bound exceeded".into())
+            HydrationError::BoundsExceeded("H3 decode bound exceeded".into())
         }
         other => HydrationError::CodecFailure(other.to_string()),
     }

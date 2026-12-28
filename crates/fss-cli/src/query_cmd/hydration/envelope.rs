@@ -4,17 +4,17 @@
 use std::path::Path;
 
 use fss_core::{
-    AgentResponseEnvelope, AgentView, BudgetVector, CanonicalEncoder, Completeness, ContentDigest,
+    AgentResponseEnvelope, AgentView, CanonicalEncoder, Completeness, ContentDigest,
     ExecutionBoundary, KnowledgeState, LedgerAnchor, PrincipalId, ResponseOutcome,
     ResponseSafeRetry, ResponseTaskState, SessionId,
 };
 
+use super::budget::Meter;
 use super::h2::{H2HydrationAnswer, H2HydrationRequest};
 use super::h3::{H3HydrationAnswer, H3HydrationRequest};
 use super::{
     CAP_AGENT_HYDRATE_H2, CAP_AGENT_HYDRATE_H3, H3_PAYLOAD_SCHEMA, H3_RECEIPT_DOMAIN,
-    HydrationError, MAX_H2_OUTPUT_BYTES, MAX_H3_OUTPUT_BYTES, MAX_HYDRATION_READ_BYTES,
-    MAX_HYDRATION_READ_OBJECTS,
+    HydrationError, MAX_H2_OUTPUT_BYTES, MAX_H3_OUTPUT_BYTES,
 };
 use crate::agent_json;
 use crate::error::ExitIdentity;
@@ -23,11 +23,14 @@ use crate::query_cmd::{privacy_projection_json, with_audit_requirement};
 pub(super) fn render_h2_envelope(
     req: &H2HydrationRequest,
     answer: &H2HydrationAnswer,
+    meter: &Meter,
 ) -> (String, ExitIdentity) {
     let payload_json = answer.to_json();
-    if payload_json.len() > MAX_H2_OUTPUT_BYTES {
+    if payload_json.len() != answer.budget.serialized_bytes
+        || payload_json.len() > MAX_H2_OUTPUT_BYTES
+    {
         let error = HydrationError::BoundsExceeded(
-            "H2 projection exceeds 256 KiB output bound; nothing was truncated".into(),
+            "H2 projection violates the measured size or 256 KiB output bound".into(),
         );
         return render_refusal_envelope(
             &req.root,
@@ -35,6 +38,7 @@ pub(super) fn render_h2_envelope(
             req.session_id.as_ref(),
             answer.payload_schema(),
             answer.receipt.domain(),
+            meter,
             &error,
         );
     }
@@ -62,12 +66,6 @@ pub(super) fn render_h2_envelope(
             "operator-notes",
         ],
     );
-    let requested = BudgetVector::builder()
-        .tokens(req.budget_tokens.unwrap_or(answer.budget.vector.tokens))
-        .bytes(MAX_HYDRATION_READ_BYTES as u64)
-        .storage_operations(MAX_HYDRATION_READ_OBJECTS as u64)
-        .build()
-        .unwrap_or(answer.budget.vector);
     let rendered = build_envelope(EnvelopeParams {
         principal: &req.principal,
         session_id: req.session_id.as_ref(),
@@ -81,7 +79,7 @@ pub(super) fn render_h2_envelope(
         payload_json,
         completeness: Completeness::Bounded,
         warnings: answer.warnings.clone(),
-        budgets_json: agent_json::budget_summary(&requested, &answer.budget.vector),
+        budgets_json: meter.summary(Some(&answer.budget)),
         proof_pointers: answer.proof_pointers.clone(),
         decision_fingerprint: answer.receipt.receipt_digest,
         boundary: ExecutionBoundary {
@@ -110,6 +108,7 @@ pub(super) fn render_h2_envelope(
             req.session_id.as_ref(),
             answer.payload_schema(),
             answer.receipt.domain(),
+            meter,
             &HydrationError::BoundsExceeded("H2 envelope exceeds 256 KiB ceiling".into()),
         ),
         Err(err) => render_refusal_envelope(
@@ -118,6 +117,7 @@ pub(super) fn render_h2_envelope(
             req.session_id.as_ref(),
             answer.payload_schema(),
             answer.receipt.domain(),
+            meter,
             &err,
         ),
     }
@@ -126,12 +126,14 @@ pub(super) fn render_h2_envelope(
 pub(super) fn render_h3_envelope(
     req: &H3HydrationRequest,
     answer: &H3HydrationAnswer,
+    meter: &Meter,
 ) -> (String, ExitIdentity) {
     let payload_json = answer.to_json();
-    if payload_json.len() > MAX_H3_OUTPUT_BYTES {
+    if payload_json.len() != answer.budget.serialized_bytes
+        || payload_json.len() > MAX_H3_OUTPUT_BYTES
+    {
         let error = HydrationError::BoundsExceeded(
-            "H3 visual response exceeds 1 MiB output ceiling; reduce max_h3_frames or max_dimension"
-                .into(),
+            "H3 visual response violates the measured size or 1 MiB output ceiling".into(),
         );
         return render_refusal_envelope(
             &req.root,
@@ -139,6 +141,7 @@ pub(super) fn render_h3_envelope(
             req.session_id.as_ref(),
             H3_PAYLOAD_SCHEMA,
             H3_RECEIPT_DOMAIN,
+            meter,
             &error,
         );
     }
@@ -151,12 +154,6 @@ pub(super) fn render_h3_envelope(
         ],
         &["unmasked-source-pixels", "raw-retained-bitstreams"],
     );
-    let requested = BudgetVector::builder()
-        .tokens(req.budget_tokens.unwrap_or(answer.budget.vector.tokens))
-        .bytes(req.limits.max_h3_bytes as u64)
-        .storage_operations(MAX_HYDRATION_READ_OBJECTS as u64)
-        .build()
-        .unwrap_or(answer.budget.vector);
     let rendered = build_envelope(EnvelopeParams {
         principal: &req.principal,
         session_id: req.session_id.as_ref(),
@@ -170,7 +167,7 @@ pub(super) fn render_h3_envelope(
         payload_json,
         completeness: Completeness::Bounded,
         warnings: answer.warnings.clone(),
-        budgets_json: agent_json::budget_summary(&requested, &answer.budget.vector),
+        budgets_json: meter.summary(Some(&answer.budget)),
         proof_pointers: answer.proof_pointers.clone(),
         decision_fingerprint: answer.receipt_digest,
         boundary: ExecutionBoundary {
@@ -199,6 +196,7 @@ pub(super) fn render_h3_envelope(
             req.session_id.as_ref(),
             H3_PAYLOAD_SCHEMA,
             H3_RECEIPT_DOMAIN,
+            meter,
             &HydrationError::BoundsExceeded("H3 envelope exceeds 1 MiB ceiling".into()),
         ),
         Err(err) => render_refusal_envelope(
@@ -207,6 +205,7 @@ pub(super) fn render_h3_envelope(
             req.session_id.as_ref(),
             H3_PAYLOAD_SCHEMA,
             H3_RECEIPT_DOMAIN,
+            meter,
             &err,
         ),
     }
@@ -218,6 +217,7 @@ pub(super) fn render_refusal_envelope(
     session_id: Option<&SessionId>,
     payload_schema: &'static str,
     domain: &'static str,
+    meter: &Meter,
     error: &HydrationError,
 ) -> (String, ExitIdentity) {
     let mut enc = CanonicalEncoder::new();
@@ -247,7 +247,7 @@ pub(super) fn render_refusal_envelope(
         payload_json: "null".to_owned(),
         completeness: Completeness::Partial,
         warnings: vec![error.to_string()],
-        budgets_json: agent_json::budget_summary(&BudgetVector::ZERO, &BudgetVector::ZERO),
+        budgets_json: meter.summary(None),
         proof_pointers: Vec::new(),
         decision_fingerprint: fingerprint,
         boundary: ExecutionBoundary {
@@ -289,7 +289,7 @@ struct EnvelopeParams<'a> {
     payload_json: String,
     completeness: Completeness,
     warnings: Vec<String>,
-    budgets_json: String,
+    budgets_json: Result<String, HydrationError>,
     proof_pointers: Vec<String>,
     decision_fingerprint: ContentDigest,
     boundary: ExecutionBoundary,
@@ -326,11 +326,12 @@ fn build_envelope(params: EnvelopeParams<'_>) -> Result<String, HydrationError> 
         params.completeness,
         params.warnings,
         Vec::new(),
-        vec![
-            "Payload tokens are computed deterministically as ceil(serialized_bytes / 4)."
-                .to_owned(),
-        ],
-        params.budgets_json,
+        vec![if params.outcome == ResponseOutcome::Ok {
+            "Tokens cover the complete payload at four bytes per token, rounded up. Bytes cover that payload and debited retained reads. Codec units are separate. CPU time and energy are unmeasured.".to_owned()
+        } else {
+            "No payload delivered. Retained reads remain charged. Refusal counters exclude unfinished codec work, CPU time and energy.".to_owned()
+        }],
+        params.budgets_json?,
         params.proof_pointers,
         Vec::new(),
         params.decision_fingerprint,

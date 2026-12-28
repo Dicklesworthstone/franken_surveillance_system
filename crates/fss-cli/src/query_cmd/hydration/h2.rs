@@ -32,7 +32,7 @@ use super::render_json::render_h2_answer_json;
 pub use super::h2_native::H2NativeExplanation;
 use super::{
     CAP_AGENT_HYDRATE_H2, CapabilityGrantContext, HydrationError, HydrationTarget,
-    build_readonly_cx, is_valid_sha256, open_readonly_source,
+    build_readonly_cx, is_valid_sha256, open_with_reads,
 };
 
 const DEFAULT_RETENTION_HORIZON_NS: i128 = 3_600_000_000_000;
@@ -250,7 +250,12 @@ pub fn hydrate_h2(
     request: &H2HydrationRequest,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<H2HydrationAnswer, HydrationError> {
-    hydrate_h2_mode(request, cancelled, false)
+    hydrate_h2_mode(
+        request,
+        cancelled,
+        false,
+        &super::budget::Meter::h2(request.budget_tokens),
+    )
 }
 
 /// Explicit read-only native event mode for operator/launcher H2 grants.
@@ -262,24 +267,31 @@ pub fn hydrate_native_h2(
     request: &H2HydrationRequest,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<H2HydrationAnswer, HydrationError> {
-    if !matches!(&request.target, HydrationTarget::Event { .. })
-        || request.expected_anchor.is_none()
-        || request.expected_descriptor.is_some()
-        || request.session_id.is_some()
-        || request.session_generation.is_some()
+    hydrate_h2_mode(
+        request,
+        cancelled,
+        true,
+        &super::budget::Meter::h2(request.budget_tokens),
+    )
+}
+
+pub(super) fn hydrate_h2_mode(
+    request: &H2HydrationRequest,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    native_only: bool,
+    meter: &super::budget::Meter,
+) -> Result<H2HydrationAnswer, HydrationError> {
+    if native_only
+        && (!matches!(&request.target, HydrationTarget::Event { .. })
+            || request.expected_anchor.is_none()
+            || request.expected_descriptor.is_some()
+            || request.session_id.is_some()
+            || request.session_generation.is_some())
     {
         return Err(HydrationError::InvalidRequest(
             "native H2 requires exact event/revision/anchor and explicit operator grants; session, descriptor and import scopes are not admitted".into(),
         ));
     }
-    hydrate_h2_mode(request, cancelled, true)
-}
-
-fn hydrate_h2_mode(
-    request: &H2HydrationRequest,
-    cancelled: &(dyn Fn() -> bool + Sync),
-    native_only: bool,
-) -> Result<H2HydrationAnswer, HydrationError> {
     if cancelled() {
         return Err(HydrationError::Cancelled);
     }
@@ -294,7 +306,7 @@ fn hydrate_h2_mode(
         &request.principal,
         &request.capabilities.granted_capabilities,
     )?;
-    let owner = open_readonly_source(&request.root, &cx, cancelled)?;
+    let owner = open_with_reads(&request.root, &cx, cancelled, meter.reads.clone())?;
     let snapshot = owner.snapshot();
     let anchor_token = snapshot_anchor_token(snapshot);
     if let Some(expected) = &request.expected_anchor
@@ -369,29 +381,7 @@ fn hydrate_h2_mode(
         }
     })?;
     descriptor.revalidate(&owner)?;
-    let usage = owner.usage();
-    let preliminary_bytes = answer.to_json().len();
-    let budget = compute_budget(
-        PricingProfile::PayloadProportionalV2,
-        &HydrationCostInputs {
-            level: HydrationLevel::H2,
-            serialized_bytes: preliminary_bytes,
-            storage_reads: usage.read_objects,
-            media_bytes_read: 0,
-            decode_work_units: 0,
-            encode_work_units: 0,
-            frame_count: 0,
-        },
-    )?;
-    if let Some(limit) = request.budget_tokens
-        && budget.vector.tokens > limit
-    {
-        return Err(HydrationError::BoundsExceeded(format!(
-            "H2 payload requires {} tokens, exceeding requested ceiling {limit}",
-            budget.vector.tokens
-        )));
-    }
-    answer.budget = budget;
+    answer.budget = meter.finish(answer.to_json().len(), &answer.budget, &cx)?;
     Ok(answer)
 }
 
