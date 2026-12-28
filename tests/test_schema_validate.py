@@ -833,11 +833,21 @@ def assert_reviewed_inventory(test: unittest.TestCase, result: dict[str, Any]) -
         "SCHEMA-DOMAIN-AGENT-MEDIA-HYDRATION-PROFILE-001",
         "SCHEMA-DOMAIN-AGENT-MEDIA-HYDRATION-CATALOG-001",
     }
-    historical_domains = [d for d in result["digestDomains"] if d["stableId"] not in media]
-    test.assertEqual(result["digestDomainCount"], 1582)
+    # RC-209 binds compiled reads to the selected scope without changing
+    # any previously reviewed domain, including unfiltered event queries.
+    previous_domains = [
+        d for d in result["digestDomains"] if d["stableId"] != "SCHEMA-DOMAIN-NL-QUERY-DISPATCH-001"
+    ]
+    historical_domains = [d for d in previous_domains if d["stableId"] not in media]
+    test.assertEqual(result["digestDomainCount"], 1583)
+    test.assertEqual(len(previous_domains), 1582)
     test.assertEqual(len(historical_domains), 1580)
     test.assertEqual(
         inventory_digest(result["digestDomains"]),
+        "978004e7bbd474e4bdff8db9c946b3bb619006523fe97c07644b021c74b394a5",
+    )
+    test.assertEqual(
+        inventory_digest(previous_domains),
         "5850078c229745e1e693170c3201b657942f7310824d7e096490e90ee5545b4d",
     )
     test.assertEqual(
